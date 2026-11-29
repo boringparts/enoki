@@ -5,6 +5,8 @@ import { artifactInputSchema } from "./artifact-schema.ts";
 import type { ArtifactInput } from "./artifact-schema.ts";
 
 export type { ArtifactInput } from "./artifact-schema.ts";
+export { compileRuleWorkspace } from "./rule-compiler.ts";
+export type { RuleCompilation, RuleDiagnostic } from "./rule-compiler.ts";
 
 export type ArtifactKey = {
   readonly fileName: string;

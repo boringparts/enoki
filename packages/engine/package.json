@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@enoki/core": "workspace:*",
+    "typescript": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
