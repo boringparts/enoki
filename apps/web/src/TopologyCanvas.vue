@@ -219,7 +219,7 @@ function tileOpacity(nodeId: string): number {
         type="checkbox"
         class="size-4 accent-action"
       />
-      显示检查连线
+      显示检查
     </label>
     <button
       v-if="layout"

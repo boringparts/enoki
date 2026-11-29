@@ -68,11 +68,11 @@ export default {
   await expect(skeleton).toHaveCount(1);
   const probeLink = canvas.getByRole("img", { name: /Phone reachability/u });
   await expect(probeLink).toHaveCount(0);
-  await page.getByLabel("显示检查连线").check();
+  await page.getByLabel("显示检查").check();
   await expect(probeLink).toHaveCount(1);
   await expect(skeleton).toHaveCount(1);
   await expect(tile).toBeVisible();
-  await page.getByLabel("显示检查连线").uncheck();
+  await page.getByLabel("显示检查").uncheck();
   await expect(probeLink).toHaveCount(0);
   await expect(skeleton).toHaveCount(1);
 

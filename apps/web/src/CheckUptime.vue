@@ -48,7 +48,7 @@ function cellColor({ up, degraded, down, unknown }: CheckCounts): string {
           <div
             aria-label="90 天求值记录"
             role="group"
-            class="grid min-w-84 grid-cols-[repeat(90,minmax(0,1fr))] gap-px"
+            class="grid min-w-84 grid-cols-90 gap-px"
           >
             <span
               v-for="{ from, counts } in check.days"
