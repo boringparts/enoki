@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+import {
+  checkLinkSchema,
+  checkSurfaceSchema,
+  checkUptimeSchema,
+  type CheckSurface,
+} from "./checks.ts";
 import { metricDescriptorSchema } from "./metrics.ts";
 import { attributeValueSchema } from "./observation-envelope.ts";
 import {
@@ -67,6 +73,8 @@ export const nodeSurfaceSchema = z.object({
   addressConflicts: z.array(addressConflictSchema),
   lastSelfAt: z.number().optional(),
   metrics: z.array(metricDescriptorSchema).optional(),
+  checks: z.array(checkSurfaceSchema).default([]),
+  uptime: z.array(checkUptimeSchema).optional(),
 });
 export type NodeSurface = z.infer<typeof nodeSurfaceSchema>;
 
@@ -87,11 +95,13 @@ export type TopologyLink = z.infer<typeof topologyLinkSchema>;
 export const fleetSurfaceSchema = z.object({
   at: z.number(),
   nodes: z.array(nodeSurfaceSchema),
+  uptime: z.array(checkUptimeSchema).optional(),
 });
 export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
 
 export const topologySurfaceSchema = fleetSurfaceSchema.extend({
   links: z.array(topologyLinkSchema),
+  checkLinks: z.array(checkLinkSchema).default([]),
   lanScopes: z.array(lanScopeSchema),
 });
 export type TopologySurface = z.infer<typeof topologySurfaceSchema>;
@@ -133,12 +143,8 @@ export function projectNodeSurface({
       identityAnchor ??
       nodeId,
     ...(role === undefined ? {} : { role }),
-    nodeIndicator:
-      addressConflicts.length > 0
-        ? "critical"
-        : healthState === "up"
-          ? "unchecked"
-          : healthState,
+    nodeIndicator: nodeIndicator(healthState, addressConflicts, []),
+    checks: [],
     attributes: Object.fromEntries(
       Object.entries(attributeRevisions).map(([key, revision]) => [
         key,
@@ -151,5 +157,46 @@ export function projectNodeSurface({
 export function projectTopologySurface(
   graph: ObservationGraph,
 ): TopologySurface {
-  return { ...graph, nodes: graph.nodes.map(projectNodeSurface) };
+  return {
+    ...graph,
+    nodes: graph.nodes.map(projectNodeSurface),
+    checkLinks: [],
+  };
+}
+
+/** Check responsibility follows the link's target, or its source for a self-check. */
+export function withCheckIndicators(
+  node: NodeSurface,
+  checks: CheckSurface[],
+): NodeSurface {
+  return {
+    ...node,
+    checks,
+    nodeIndicator: nodeIndicator(
+      node.healthState,
+      node.addressConflicts,
+      checks,
+    ),
+  };
+}
+
+function nodeIndicator(
+  healthState: NodeSurface["healthState"],
+  conflicts: readonly AddressConflict[],
+  checks: readonly CheckSurface[],
+): NodeSurface["nodeIndicator"] {
+  if (
+    conflicts.length > 0 ||
+    checks.some(({ verdict }) => verdict.state === "down")
+  )
+    return "critical";
+  if (checks.some(({ verdict }) => verdict.state === "degraded"))
+    return "warning";
+  if (healthState === "asleep") return "asleep";
+  if (
+    healthState === "unknown" ||
+    checks.some(({ verdict }) => verdict.state === "unknown")
+  )
+    return "unknown";
+  return checks.length > 0 ? "healthy" : "unchecked";
 }

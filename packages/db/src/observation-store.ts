@@ -346,6 +346,9 @@ export function createObservationStore(sqlite: DatabaseSync) {
   const recordDisconnection = sqlite.prepare(`
     INSERT INTO disconnection_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
   `);
+  const attributeKeys = sqlite.prepare(
+    "SELECT DISTINCT key FROM attribute_confirmations WHERE node_id = ? ORDER BY key",
+  );
   const readDisconnections = sqlite.prepare(`
     SELECT observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt, snapshot
     FROM disconnection_records WHERE recovered_at BETWEEN ? AND ?
@@ -423,6 +426,8 @@ export function createObservationStore(sqlite: DatabaseSync) {
     },
     nodeIdForObserver: (observerId: string): string | undefined =>
       findObserver(`observer:${observerId}`),
+    nodeIdForAnchor: (anchor: string): string | undefined =>
+      findObserver(`anchor:${anchor}`),
     recordDisconnection(
       observerId: string,
       { startedAt, recoveredAt, frozenSnapshot }: DisconnectionReport,
@@ -472,6 +477,12 @@ export function createObservationStore(sqlite: DatabaseSync) {
       return [...disconnections, ...revisions]
         .sort((left, right) => right.observedAt - left.observedAt)
         .slice(0, limit);
+    },
+    listAttributeKeys(nodeId: string): string[] {
+      if (!/^n[0-9]{8,}$/u.test(nodeId)) return [];
+      return (attributeKeys.all(nodeId.slice(1)) as { key: string }[]).map(
+        ({ key }) => key,
+      );
     },
     resolveNodeId(nodeId: string): string {
       return /^n[0-9]{8,}$/u.test(nodeId)

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { transitionEventSchema } from "./checks.ts";
 import { disconnectionReportSchema } from "./observation-envelope.ts";
 import { attributeRevisionSchema } from "./surfaces.ts";
 
@@ -23,6 +24,7 @@ export type AttributeTimelineEvent = z.infer<typeof attributeEventSchema>;
 export const timelineEventSchema = z.discriminatedUnion("kind", [
   disconnectionEventSchema,
   attributeEventSchema,
+  transitionEventSchema,
 ]);
 export type TimelineEvent = z.infer<typeof timelineEventSchema>;
 

@@ -12,8 +12,10 @@ import {
   text,
 } from "drizzle-orm/sqlite-core";
 
+import { createCheckStore } from "./check-store.ts";
 import { createMetricStore } from "./metric-store.ts";
 import { createObservationStore } from "./observation-store.ts";
+import { createRuleStore } from "./rule-store.ts";
 
 const edgeTokens = sqliteTable("edge_tokens", {
   observerId: text("observer_id").primaryKey(),
@@ -60,8 +62,12 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     `);
     const observationsStore = createObservationStore(sqlite);
     const metrics = createMetricStore(sqlite);
+    const rules = createRuleStore(sqlite);
+    const checks = createCheckStore(sqlite);
+    let writing = false;
     function transact<T>(write: () => T): T {
       sqlite.exec("BEGIN IMMEDIATE");
+      writing = true;
       try {
         const result = write();
         sqlite.exec("COMMIT");
@@ -69,10 +75,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       } catch (error) {
         sqlite.exec("ROLLBACK");
         throw error;
+      } finally {
+        writing = false;
       }
     }
     const maintainMetrics = (at: number): void => {
-      if (metrics.needsMaintenance(at)) transact(() => metrics.maintain(at));
+      if (!writing && metrics.needsMaintenance(at))
+        transact(() => metrics.maintain(at));
     };
     if (
       sqlite
@@ -105,6 +114,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       envelopes: readonly ObservationEnvelope[],
       at = now(),
       recovery?: { observerId: string; report: DisconnectionReport },
+      onAccepted?: (observation: ObservationEnvelope) => void,
     ): ObservationEnvelope[] {
       return transact(() => {
         if (metrics.needsMaintenance(at)) metrics.maintain(at);
@@ -128,6 +138,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         for (const observation of accepted) {
           observationsStore.record(observation);
           metrics.record(observation, at);
+          onAccepted?.(observation);
         }
         if (recovery !== undefined)
           observationsStore.recordDisconnection(
@@ -139,6 +150,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     }
     return {
       sqlite,
+      ...rules,
+      ...checks,
+      transact,
       /** Throws if the SQLite store cannot serve a query. */
       checkReady: () => void health.get(),
       close: () => sqlite.close(),
@@ -184,7 +198,14 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
       readTimeline: (from: number, at: number, limit: number) =>
-        observationsStore.readTimeline(from, at, limit),
+        [
+          ...observationsStore.readTimeline(from, at, limit),
+          ...checks.readTransitions(from, at, limit),
+        ]
+          .sort((left, right) => right.observedAt - left.observedAt)
+          .slice(0, limit),
+      listAttributeKeys: observationsStore.listAttributeKeys,
+      listMetricKeys: metrics.listMetricKeys,
       maintainMetrics,
       readLatestMetric(
         nodeId: string,
@@ -212,6 +233,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         return metrics.readMetricWindow(nodeId, key, window);
       },
       nodeIdForObserver: observationsStore.nodeIdForObserver,
+      nodeIdForAnchor: observationsStore.nodeIdForAnchor,
       resolveNodeId: (nodeId: string) =>
         observationsStore.resolveNodeId(nodeId),
     };

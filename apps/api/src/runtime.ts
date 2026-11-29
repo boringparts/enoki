@@ -2,13 +2,14 @@ import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 
 import {
-  buildObservationGraph,
   counterWindowStart,
   observationBatchSchema,
   observationEnvelopeSchema,
   observedAtSchema,
   observerIdSchema,
-  projectTopologySurface,
+  workspacePushSchema,
+  notificationSinkSchema,
+  rulePathSchema,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -17,7 +18,10 @@ import { routePath } from "hono/route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
+import type { CheckService } from "./check-service.ts";
+import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
+import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
 type Env = {
   Variables: { observerId: string; errorCode: string; startedAt: number };
@@ -53,6 +57,8 @@ export function createApp(
   adminHash: Buffer,
   telemetry: Observability,
   webRoot?: string,
+  checks?: CheckService,
+  notifications?: NotificationSink,
 ) {
   function observedTime(input: string | undefined) {
     if (input === undefined || !/^-?\d+$/u.test(input)) return undefined;
@@ -65,14 +71,17 @@ export function createApp(
     return query === undefined ? telemetry.clock.now() : observedTime(query);
   }
 
-  function topologyFor(context: Context<Env>) {
-    if (database === undefined)
+  function topologyFor(context: Context<Env>, includeUptime = false) {
+    if (checks === undefined)
       return failure(context, 503, "database_unavailable");
     const at = atFor(context);
     if (at === undefined)
       return failure(context, 400, "invalid_observation_time");
-    return projectTopologySurface(
-      buildObservationGraph(at, database.readObservations(at)),
+    return checks.read(
+      at,
+      telemetry.clock.now(),
+      context.req.query("at") !== undefined,
+      includeUptime,
     );
   }
 
@@ -87,11 +96,15 @@ export function createApp(
       : { node, at: topology.at };
   }
 
-  function fleetFor(context: Context<Env>) {
-    const topology = topologyFor(context);
+  function fleetFor(context: Context<Env>, includeUptime = false) {
+    const topology = topologyFor(context, includeUptime);
     return topology instanceof Response
       ? topology
-      : context.json({ at: topology.at, nodes: topology.nodes });
+      : context.json({
+          at: topology.at,
+          nodes: topology.nodes,
+          uptime: topology.uptime,
+        });
   }
 
   const app = new Hono<Env>()
@@ -195,18 +208,92 @@ export function createApp(
       }
       return context.body(null, 204);
     })
+    .get("/api/workspace/pull", (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      return context.json(pullWorkspace(database, telemetry.clock.now()));
+    })
+    .post("/api/workspace/push", async (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const request = workspacePushSchema.safeParse(
+        await readJson(context.req.raw),
+      );
+      if (!request.success) return failure(context, 400, "invalid_workspace");
+      const now = telemetry.clock.now();
+      const result = pushWorkspace(
+        database,
+        request.data,
+        now,
+        (path, revision) => checks?.activate(path, revision, now),
+      );
+      if ("status" in result) {
+        const { status, code, diagnostics } = result;
+        context.set("errorCode", code);
+        return context.json({ code, diagnostics }, status);
+      }
+      if (request.data.dryRun !== true) notifications?.flush();
+      return context.json(result.result);
+    })
+    .get("/api/notification-sink", (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      return context.json({ url: database.readNotificationSink() });
+    })
+    .put("/api/notification-sink", async (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const sink = notificationSinkSchema.safeParse(
+        await readJson(context.req.raw),
+      );
+      if (!sink.success)
+        return failure(context, 400, "invalid_notification_sink");
+      database.setNotificationSink(sink.data.url);
+      return context.body(null, 204);
+    })
+    .get("/api/checks/:checkId", (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const checkId = context.req.param("checkId");
+      const path = `checks/${checkId}.ts`;
+      const at = atFor(context);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      if (!rulePathSchema.safeParse(path).success)
+        return failure(context, 404, "check_not_found");
+      const revisions = database
+        .readRuleHistory(path, at)
+        .map(({ revisionId, activatedAt, source }) => ({
+          revisionId,
+          activatedAt,
+          source,
+        }));
+      return revisions.length === 0
+        ? failure(context, 404, "check_not_found")
+        : context.json({ checkId, revisions });
+    })
     .get("/api/topology", (context) => {
       const topology = topologyFor(context);
       return topology instanceof Response ? topology : context.json(topology);
     })
-    .get("/api/global", fleetFor)
-    .get("/api/nodes", fleetFor)
+    .get("/api/global", (context) => fleetFor(context, true))
+    .get("/api/nodes", (context) => fleetFor(context))
     .get("/api/nodes/:nodeId", (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
       const found = findNode(context);
       if (found instanceof Response) return found;
       const { node, at } = found;
-      const metrics = database?.listMetricDescriptors(node.nodeId, at);
-      return context.json({ ...node, ...(metrics?.length ? { metrics } : {}) });
+      const metrics = database.listMetricDescriptors(node.nodeId, at);
+      const uptime = node.checks.map((check) => ({
+        ...check,
+        ...database.readCheckUptime(`checks/${check.checkId}.ts`, at),
+      }));
+      return context.json({
+        ...node,
+        ...(metrics?.length ? { metrics } : {}),
+        ...(uptime?.length ? { uptime } : {}),
+      });
     })
     .get("/api/nodes/:nodeId/metrics/:key", (context) => {
       if (database === undefined)
@@ -294,13 +381,16 @@ export function createApp(
       const observerId = context.get("observerId");
       if (batch.envelopes.some((entry) => entry.observerId !== observerId))
         return failure(context, 403, "observer_mismatch");
-      database.appendObservations(
+      const now = telemetry.clock.now();
+      const accepted = database.appendObservations(
         batch.envelopes,
-        telemetry.clock.now(),
+        now,
         batch.disconnectionRecord === undefined
           ? undefined
           : { observerId, report: batch.disconnectionRecord },
+        (observation) => checks?.accept(observation, now),
       );
+      if (accepted.length > 0) notifications?.flush();
       return context.json({ ok: true }, 202);
     });
   if (webRoot !== undefined) {

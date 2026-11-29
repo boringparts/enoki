@@ -1,6 +1,7 @@
 import type { LanInterface } from "@enoki/core";
 
 import { lan, network } from "./network-fixtures.ts";
+import type { ScenarioObservation } from "./scenario-client.ts";
 
 const cidr = "192.168.10.0/24";
 const routerIp = "192.168.10.1";
@@ -110,6 +111,19 @@ export const standardHomeSamples = {
   },
 };
 
+function phoneProbe(
+  envelopeId: string,
+  reachable: boolean,
+): ScenarioObservation {
+  return {
+    observerId: "home-router",
+    envelopeId,
+    collectorId: "fixture:phone-probe",
+    collectorVersion: "fixture-v1",
+    output: { attributes: { "probe.phone_reachable": reachable } },
+  };
+}
+
 export const standardHome = {
   initial: [
     standardHomeSamples.anchorUpgrade.discovery,
@@ -157,9 +171,22 @@ export const standardHome = {
       },
       { name: "Roaming phone", lifecycle: "ephemeral", leaseMs: 30_000 },
     ),
+    {
+      observerId: "roaming-phone",
+      envelopeId: "battery-baseline",
+      collectorId: "fixture:battery",
+      collectorVersion: "fixture-v1",
+      output: {
+        metrics: [
+          { key: "battery.charge_pct", kind: "gauge", unit: "pct", value: 75 },
+        ],
+      },
+    } satisfies ScenarioObservation,
+    phoneProbe("probe-initial", true),
   ],
   phases: [
     { afterMs: 10_000, envelopes: [standardHomeSamples.anchorUpgrade.self] },
     { afterMs: 30_001, envelopes: [] },
+    { afterMs: 31_000, envelopes: [phoneProbe("probe-failed", false)] },
   ],
 };

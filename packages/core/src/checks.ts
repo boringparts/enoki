@@ -1,0 +1,142 @@
+import { z } from "zod";
+
+export const checkStateSchema = z.enum(["up", "degraded", "down", "unknown"]);
+export type CheckState = z.infer<typeof checkStateSchema>;
+
+export const checkVerdictSchema = z.object({
+  state: checkStateSchema,
+  detail: z.string(),
+});
+export type CheckVerdict = z.infer<typeof checkVerdictSchema>;
+
+export const checkHeaderSchema = z.strictObject({
+  name: z.string().trim().min(1),
+  source: z.string().min(1),
+  target: z
+    .union([
+      z.strictObject({ node: z.string().min(1) }),
+      z.strictObject({
+        address: z.string().min(1),
+        scope: z.string().min(1).optional(),
+      }),
+    ])
+    .optional(),
+  ttlSeconds: z
+    .number()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER / 1000),
+  debounce: z.number().int().min(1).optional(),
+});
+export type CheckHeader = z.infer<typeof checkHeaderSchema>;
+
+export const checkCountsSchema = z.object({
+  up: z.number().int().nonnegative(),
+  degraded: z.number().int().nonnegative(),
+  down: z.number().int().nonnegative(),
+  unknown: z.number().int().nonnegative(),
+});
+export type CheckCounts = z.infer<typeof checkCountsSchema>;
+
+export const checkSurfaceSchema = z.object({
+  checkId: z.string(),
+  revisionId: z.number(),
+  name: z.string(),
+  sourceId: z.string(),
+  targetId: z.string().optional(),
+  verdict: checkVerdictSchema,
+});
+export type CheckSurface = z.infer<typeof checkSurfaceSchema>;
+
+export const checkUptimeSchema = checkSurfaceSchema.extend({
+  counts: checkCountsSchema,
+  days: z.array(z.object({ from: z.number(), counts: checkCountsSchema })),
+});
+export type CheckUptime = z.infer<typeof checkUptimeSchema>;
+
+export const checkLinkSchema = z.object({
+  linkId: z.string(),
+  checkId: z.string(),
+  name: z.string(),
+  sourceId: z.string(),
+  targetId: z.string(),
+  verdict: checkVerdictSchema,
+});
+export type CheckLink = z.infer<typeof checkLinkSchema>;
+
+export const transitionEventSchema = z.object({
+  kind: z.literal("transitionEvent"),
+  eventId: z.string(),
+  observedAt: z.number(),
+  checkId: z.string(),
+  name: z.string(),
+  nodeId: z.string(),
+  previousRevisionId: z.number(),
+  revisionId: z.number(),
+  before: checkVerdictSchema,
+  after: checkVerdictSchema,
+  cause: z.enum(["realityChange", "standardChange", "both"]),
+});
+export type TransitionEvent = z.infer<typeof transitionEventSchema>;
+
+export const rulePathSchema = z
+  .string()
+  .regex(/^(checks|lenses)\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.ts$/u);
+export const ruleSourcesSchema = z.record(rulePathSchema, z.string());
+export const workspaceStateSchema = z.strictObject({
+  version: z.literal(1),
+  hashes: z.record(rulePathSchema, z.string().regex(/^[a-f0-9]{64}$/u)),
+});
+export type WorkspaceState = z.infer<typeof workspaceStateSchema>;
+
+export const workspacePullSchema = z.object({
+  files: ruleSourcesSchema,
+  state: workspaceStateSchema,
+  sdk: z.string(),
+  tsconfig: z.string(),
+});
+
+export const workspacePushSchema = z.strictObject({
+  state: workspaceStateSchema,
+  files: ruleSourcesSchema,
+  dryRun: z.boolean().optional(),
+  allowUnobserved: z.boolean().optional(),
+  at: z.iso.datetime({ offset: true }).optional(),
+});
+export type WorkspacePush = z.infer<typeof workspacePushSchema>;
+
+export const workspacePushResultSchema = z.object({
+  state: workspaceStateSchema,
+  changes: z.array(
+    z.object({
+      path: rulePathSchema,
+      before: checkVerdictSchema.nullable(),
+      after: checkVerdictSchema.nullable(),
+    }),
+  ),
+});
+export type WorkspacePushResult = z.infer<typeof workspacePushResultSchema>;
+
+export const notificationSinkSchema = z.strictObject({
+  url: z.url({ protocol: /^https?$/u }).nullable(),
+});
+
+export const checkHistorySchema = z.object({
+  checkId: z.string(),
+  revisions: z.array(
+    z.object({
+      revisionId: z.number(),
+      activatedAt: z.number(),
+      source: z.string(),
+    }),
+  ),
+});
+
+export const ruleDiagnosticSchema = z.object({
+  path: rulePathSchema.optional(),
+  code: z.number().optional(),
+  line: z.number().optional(),
+  column: z.number().optional(),
+  message: z.string(),
+});
+
+export type RuleDiagnostic = z.infer<typeof ruleDiagnosticSchema>;

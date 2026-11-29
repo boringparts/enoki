@@ -2,6 +2,7 @@
 import { fleetSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
+import CheckUptime from "./CheckUptime.vue";
 import { indicatorLabels } from "./node-indicator.ts";
 import { useObservationTime } from "./observation-time.ts";
 import SectionView from "./SectionView.vue";
@@ -26,6 +27,7 @@ const {
     :loading="fleet === undefined"
     @retry="reload"
   >
+    <CheckUptime v-if="fleet?.uptime?.length" :checks="fleet.uptime" />
     <p v-if="fleet?.nodes.length === 0" class="py-8 text-sm text-muted">
       暂无节点。
     </p>

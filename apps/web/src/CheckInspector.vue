@@ -1,0 +1,152 @@
+<script setup lang="ts">
+import { checkHistorySchema } from "@enoki/core";
+import {
+  DialogClose,
+  DialogContent,
+  DialogOverlay,
+  DialogPortal,
+  DialogRoot,
+  DialogTitle,
+  DialogTrigger,
+} from "reka-ui";
+import { computed, ref, watch } from "vue";
+
+import { displayObservationTime } from "./observation-time.ts";
+import SurfaceStatus from "./SurfaceStatus.vue";
+import { useSurface } from "./use-surface.ts";
+
+const { checkId, name } = defineProps<{ checkId: string; name: string }>();
+const open = ref(false);
+const mode = ref<"source" | "diff">("source");
+const selected = ref<number>();
+const { data, failed, reload } = useSurface(
+  () => (open.value ? `/api/checks/${encodeURIComponent(checkId)}` : undefined),
+  (value) => checkHistorySchema.parse(value),
+);
+watch(data, (history) => {
+  selected.value = history?.revisions[0]?.revisionId;
+  mode.value = "source";
+});
+const index = computed(
+  () =>
+    data.value?.revisions.findIndex(
+      ({ revisionId }) => revisionId === selected.value,
+    ) ?? -1,
+);
+const revision = computed(() => data.value?.revisions[index.value]);
+const previous = computed(() => data.value?.revisions[index.value + 1]);
+
+const difference = computed(() => {
+  const before = previous.value?.source.split("\n") ?? [];
+  const after = revision.value?.source.split("\n") ?? [];
+  let start = 0;
+  while (
+    start < before.length &&
+    start < after.length &&
+    before[start] === after[start]
+  )
+    start++;
+  let end = 0;
+  while (
+    end < before.length - start &&
+    end < after.length - start &&
+    before[before.length - end - 1] === after[after.length - end - 1]
+  )
+    end++;
+  return [
+    ...after
+      .slice(0, start)
+      .map((line) => ({ line: `  ${line}`, kind: "context" })),
+    ...before
+      .slice(start, before.length - end)
+      .map((line) => ({ line: `- ${line}`, kind: "removed" })),
+    ...after
+      .slice(start, after.length - end)
+      .map((line) => ({ line: `+ ${line}`, kind: "added" })),
+    ...after
+      .slice(after.length - end)
+      .map((line) => ({ line: `  ${line}`, kind: "context" })),
+  ];
+});
+</script>
+
+<template>
+  <DialogRoot v-model:open="open">
+    <DialogTrigger
+      class="min-w-0 text-left font-medium wrap-anywhere hover:text-forest hover:underline focus-visible:outline-2 focus-visible:outline-forest"
+    >
+      {{ name }}
+    </DialogTrigger>
+    <DialogPortal>
+      <DialogOverlay class="fixed inset-0 z-20 bg-forest/25 backdrop-blur-sm" />
+      <DialogContent
+        :aria-describedby="undefined"
+        class="fixed inset-x-3 top-[8dvh] z-30 mx-auto max-w-4xl rounded-xl border border-line bg-panel p-4 shadow-xl shadow-forest/15 outline-none sm:p-6"
+      >
+        <div class="flex items-start justify-between gap-4">
+          <DialogTitle class="text-xl font-semibold wrap-anywhere">{{
+            name
+          }}</DialogTitle>
+          <DialogClose
+            class="rounded-md px-2 py-1 text-sm text-muted hover:text-forest focus-visible:outline-2 focus-visible:outline-forest"
+            >关闭</DialogClose
+          >
+        </div>
+        <SurfaceStatus
+          :failed="failed"
+          :loading="data === undefined"
+          @retry="reload"
+        >
+          <template v-if="revision">
+            <div class="my-4 flex flex-wrap items-center gap-2 text-sm">
+              <label class="flex items-center gap-2 text-muted">
+                修订
+                <select
+                  v-model="selected"
+                  class="rounded-md border border-line bg-paper px-2 py-1 text-ink"
+                  @change="mode = 'source'"
+                >
+                  <option
+                    v-for="entry in data?.revisions"
+                    :key="entry.revisionId"
+                    :value="entry.revisionId"
+                  >
+                    {{ displayObservationTime(entry.activatedAt) }}
+                  </option>
+                </select>
+              </label>
+              <button
+                type="button"
+                :aria-pressed="mode === 'source'"
+                class="rounded-md border border-line px-2 py-1 aria-pressed:border-forest aria-pressed:text-forest"
+                @click="mode = 'source'"
+              >
+                源码
+              </button>
+              <button
+                v-if="previous"
+                type="button"
+                :aria-pressed="mode === 'diff'"
+                class="rounded-md border border-line px-2 py-1 aria-pressed:border-forest aria-pressed:text-forest"
+                @click="mode = 'diff'"
+              >
+                修订差异
+              </button>
+            </div>
+            <pre
+              v-if="mode === 'source'"
+              class="max-h-[60dvh] overflow-auto rounded-md border border-line bg-paper p-3 text-xs"
+            ><code>{{ revision.source }}</code></pre>
+            <pre
+              v-else
+              class="max-h-[60dvh] overflow-auto rounded-md border border-line bg-paper p-3 text-xs"
+            ><code><span
+              v-for="(entry, line) in difference" :key="line" class="block"
+              :class="{ 'bg-emerald-50 text-emerald-800': entry.kind === 'added', 'bg-rose-50 text-rose-800': entry.kind === 'removed' }"
+            >{{ entry.line }}</span></code></pre>
+          </template>
+        </SurfaceStatus>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>

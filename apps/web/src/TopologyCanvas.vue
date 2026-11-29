@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TopologyLink, TopologySurface } from "@enoki/core";
+import type { TopologySurface } from "@enoki/core";
 import {
   computed,
   onMounted,
@@ -11,9 +11,13 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
+import {
+  checkLabels,
+  indicatorClasses,
+  indicatorLabels,
+} from "./node-indicator.ts";
 import { useObservationTime } from "./observation-time.ts";
-import { layoutTopology } from "./topology-layout.ts";
+import { layoutTopology, type TopologyPath } from "./topology-layout.ts";
 
 const props = defineProps<{ topology: TopologySurface }>();
 const { replayLink } = useObservationTime();
@@ -23,7 +27,18 @@ const layoutError = ref(false);
 const size = ref({ width: 1, height: 1 });
 const camera = ref({ x: 0, y: 0, scale: 1 });
 const hoveredNode = ref<string>();
-const hoveredLink = ref<TopologyLink>();
+const hoveredLink = ref<TopologyPath>();
+const showChecks = ref(false);
+const paths = computed(
+  () =>
+    layout.value?.paths.filter(
+      (path) => showChecks.value || !("checkId" in path),
+    ) ?? [],
+);
+watch(showChecks, () => {
+  if (hoveredLink.value && "checkId" in hoveredLink.value)
+    hoveredLink.value = undefined;
+});
 const drag = shallowRef<{
   id: number;
   x: number;
@@ -136,7 +151,7 @@ function endPan(event: PointerEvent): void {
   if (drag.value?.id === event.pointerId) drag.value = undefined;
 }
 
-function linkOpacity(link: TopologyLink): number {
+function linkOpacity(link: TopologyPath): number {
   if (hoveredNode.value !== undefined)
     return link.sourceId === hoveredNode.value ||
       link.targetId === hoveredNode.value
@@ -149,7 +164,7 @@ function linkOpacity(link: TopologyLink): number {
 
 function tileOpacity(nodeId: string): number {
   if (hoveredNode.value !== undefined) {
-    const nearby = props.topology.links.some(
+    const nearby = paths.value.some(
       ({ sourceId, targetId }) =>
         (sourceId === nodeId && targetId === hoveredNode.value) ||
         (targetId === nodeId && sourceId === hoveredNode.value),
@@ -169,6 +184,17 @@ function tileOpacity(nodeId: string): number {
   <div
     class="relative mt-6 overflow-hidden rounded-xl border border-line bg-panel"
   >
+    <label
+      v-if="layout && topology.checkLinks.length"
+      class="absolute top-3 left-3 z-1 flex items-center gap-2 rounded-md border border-line bg-panel px-3 py-1.5 text-sm shadow-sm"
+    >
+      <input
+        v-model="showChecks"
+        type="checkbox"
+        class="size-4 accent-forest"
+      />
+      显示检查连线
+    </label>
     <button
       v-if="layout"
       type="button"
@@ -231,7 +257,7 @@ function tileOpacity(nodeId: string): number {
         </text>
       </g>
       <g
-        v-for="link in layout?.paths"
+        v-for="link in paths"
         :key="link.linkId"
         role="img"
         :aria-label="link.label"
@@ -240,17 +266,30 @@ function tileOpacity(nodeId: string): number {
         @pointerenter="hoveredLink = link"
         @pointerleave="hoveredLink = undefined"
       >
-        <title>{{ link.label }}</title>
+        <title>
+          {{ link.label }}
+          <template v-if="'checkId' in link">
+            · {{ checkLabels[link.verdict.state] }}
+            <template v-if="link.verdict.detail">
+              · {{ link.verdict.detail }}
+            </template>
+          </template>
+        </title>
         <path
           :d="link.d"
           vector-effect="non-scaling-stroke"
           class="pointer-events-none fill-none stroke-1"
-          :class="
-            hoveredLink?.linkId === link.linkId ||
-            (hoveredNode !== undefined && linkOpacity(link) === 1)
-              ? 'stroke-forest stroke-2'
-              : 'stroke-muted/75'
-          "
+          :class="[
+            'checkId' in link ? '[stroke-dasharray:5_4]' : '',
+            'checkId' in link && link.verdict.state === 'down'
+              ? 'stroke-rose-700'
+              : 'checkId' in link && link.verdict.state === 'degraded'
+                ? 'stroke-amber-700'
+                : hoveredLink?.linkId === link.linkId ||
+                    (hoveredNode !== undefined && linkOpacity(link) === 1)
+                  ? 'stroke-forest stroke-2'
+                  : 'stroke-muted/75',
+          ]"
         />
         <path
           :d="link.d"

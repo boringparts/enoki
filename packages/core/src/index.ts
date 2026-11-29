@@ -16,3 +16,4 @@ export * from "./metrics.ts";
 export * from "./surfaces.ts";
 export * from "./timeline.ts";
 export * from "./topology.ts";
+export * from "./checks.ts";

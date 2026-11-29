@@ -58,6 +58,9 @@ const {
               aria-hidden="true"
             />
             {{ indicatorLabels[node.nodeIndicator] }}
+            <span v-if="node.checks.length" class="ml-auto tabular-nums"
+              >{{ node.checks.length }} 项检查</span
+            >
           </p>
         </RouterLink>
       </li>

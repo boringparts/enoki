@@ -109,6 +109,27 @@ export function compileRuleWorkspace(
     options: compilerOptions,
     host,
   });
+  for (const [sourcePath] of sources) {
+    const file = program.getSourceFile(workspacePath(sourcePath));
+    const asynchronous =
+      file === undefined ? undefined : asynchronousSyntax(file);
+    if (file !== undefined && asynchronous !== undefined) {
+      const { line, character } = file.getLineAndCharacterOfPosition(
+        asynchronous.getStart(file),
+      );
+      return {
+        ok: false,
+        diagnostics: [
+          {
+            path: sourcePath,
+            line: line + 1,
+            column: character + 1,
+            message: "Rules must use synchronous JavaScript.",
+          },
+        ],
+      };
+    }
+  }
   const diagnostics = ts.getPreEmitDiagnostics(program);
   if (diagnostics.length > 0) {
     return {
@@ -144,6 +165,21 @@ export function compileRuleWorkspace(
   }
 
   return { ok: true, javascript };
+}
+
+function asynchronousSyntax(node: ts.Node): ts.Node | undefined {
+  if (
+    ts.isAwaitExpression(node) ||
+    (ts.isForOfStatement(node) && node.awaitModifier !== undefined) ||
+    (ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword) ||
+    (ts.canHaveModifiers(node) &&
+      ts
+        .getModifiers(node)
+        ?.some((modifier) => modifier.kind === ts.SyntaxKind.AsyncKeyword))
+  )
+    return node;
+  return ts.forEachChild(node, asynchronousSyntax);
 }
 
 function workspacePath(fileName: string): string {

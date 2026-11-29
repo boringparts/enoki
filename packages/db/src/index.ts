@@ -22,3 +22,15 @@ export function createArtifactKey(input: ArtifactInput): ArtifactKey {
 }
 
 export { openDatabase, type CenterDatabase } from "./database.ts";
+export type {
+  CheckBinding,
+  RuleActivation,
+  RuleRevision,
+} from "./rule-store.ts";
+export {
+  checkRawRetentionMs,
+  type CheckEvaluation,
+  type CheckRuntime,
+  type CheckSignal,
+  type Notification,
+} from "./check-store.ts";

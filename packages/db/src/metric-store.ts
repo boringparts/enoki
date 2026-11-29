@@ -397,6 +397,9 @@ export function createMetricStore(sqlite: DatabaseSync) {
         ({ reading }) => reading,
       );
     },
+    listMetricKeys(nodeId: string, at = Number.MAX_SAFE_INTEGER): string[] {
+      return [...new Set(seriesFor(nodeId, at).map(({ key }) => key))];
+    },
     listMetricDescriptors(
       nodeId: string,
       at: number,

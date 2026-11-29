@@ -1,0 +1,631 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+
+import { createTestWorld } from "@enoki/api/testing";
+import { createScenarioClient } from "@enoki/test-scenarios";
+
+void it("validates the whole workspace against the server SDK and previews changes without writing", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = createScenarioClient(world);
+    const { edgeToken } = await scenario.issueEdgeToken("workstation");
+    await scenario.ingest(edgeToken, {
+      observerId: "workstation",
+      envelopeId: "one",
+      collectorId: "builtin:system",
+      collectorVersion: "v1",
+      output: { attributes: { "sys.name": "Workstation", "sys.load": 8 } },
+    });
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const pull = () =>
+      fetch(new URL("/api/workspace/pull", world.url), { headers });
+    const push = (payload: object) =>
+      fetch(new URL("/api/workspace/push", world.url), {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+    const pulled = await pull();
+    assert.equal(pulled.status, 200);
+    const { state, files, sdk } = await pulled.json();
+    assert.deepEqual(files, {});
+    assert.match(String(sdk), /"Workstation"/u);
+    assert.match(String(sdk), /"sys.load": number/u);
+    const source = `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Load", source: "Workstation", ttlSeconds: 60,
+  evaluate(ctx) {
+    return ctx.self.attr("sys.load") > 4 ? ctx.down("Load above 4") : ctx.up();
+  }
+} satisfies CheckDefinition;`;
+    const invalid = {
+      state,
+      files: {
+        "checks/load.ts": source,
+        "checks/bad.ts": source.replace('ctx.down("Load above 4")', "42"),
+      },
+    };
+    for (const dryRun of [true, false]) {
+      const rejected = await push({ ...invalid, dryRun });
+      assert.equal(rejected.status, 422);
+      const result = await rejected.json();
+      assert.equal(result.code, "typecheck_failed");
+      assert.equal(result.diagnostics[0].path, "checks/bad.ts");
+    }
+
+    const draft = { state, files: { "checks/load.ts": source } };
+    const preview = await push({ ...draft, dryRun: true });
+    assert.equal(preview.status, 200, await preview.clone().text());
+    assert.deepEqual((await preview.json()).changes, [
+      {
+        path: "checks/load.ts",
+        before: null,
+        after: { state: "down", detail: "Load above 4" },
+      },
+    ]);
+    assert.deepEqual((await (await pull()).json()).files, {});
+    assert.equal((await push(draft)).status, 200);
+    assert.deepEqual((await (await pull()).json()).files, draft.files);
+  });
+});
+
+void it(
+  "replays late failures while debouncing and notifying current transitions once",
+  { timeout: 10_000 },
+  async () => {
+    const { once } = await import("node:events");
+    const { createServer } = await import("node:http");
+    const received: unknown[] = [];
+    const receiver = createServer(async (request, response) => {
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of request) chunks.push(chunk as Uint8Array);
+      received.push(JSON.parse(Buffer.concat(chunks).toString()));
+      response.writeHead(204).end();
+      receiver.emit("notification");
+    });
+    receiver.listen(0, "127.0.0.1");
+    await once(receiver, "listening");
+    try {
+      const address = receiver.address();
+      assert.ok(address !== null && typeof address === "object");
+      await (
+        await createTestWorld()
+      ).run(async (world) => {
+        const start = world.clock.now();
+        const scenario = createScenarioClient(world);
+        const { edgeToken } = await scenario.issueEdgeToken("workstation");
+        const sample = (envelopeId: string, offset: number, value: number) =>
+          scenario.ingest(edgeToken, {
+            observerId: "workstation",
+            envelopeId,
+            collectorId: "builtin:system",
+            collectorVersion: "v1",
+            observedAt: start + offset,
+            leaseMs: 120_000,
+            output: {
+              topology: { anchors: ["machine:workstation"] },
+              attributes: { "sys.name": "Workstation" },
+              metrics: [
+                { key: "sys.load", kind: "gauge", unit: "count", value },
+              ],
+            },
+          });
+        await sample("initial", 0, 0);
+        const headers = {
+          Authorization: `Bearer ${world.adminToken}`,
+          "Content-Type": "application/json",
+        };
+        const put = await fetch(new URL("/api/notification-sink", world.url), {
+          method: "PUT",
+          headers,
+          body: JSON.stringify({
+            url: `http://127.0.0.1:${address.port}/events`,
+          }),
+        });
+        assert.equal(put.status, 204);
+        const pull = await fetch(new URL("/api/workspace/pull", world.url), {
+          headers,
+        });
+        const { state } = await pull.json();
+        const path = "checks/load.ts";
+        const source = `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Load", source: "Workstation", ttlSeconds: 60, debounce: 2,
+  evaluate(ctx) { return ctx.self.metric("sys.load") > 1 ? ctx.down("Overloaded") : ctx.up(); }
+} satisfies CheckDefinition;`;
+        const pushed = await fetch(new URL("/api/workspace/push", world.url), {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ state, files: { [path]: source } }),
+        });
+        assert.equal(pushed.status, 200, await pushed.clone().text());
+        const read = async (path: string) => {
+          const response = await fetch(new URL(path, world.url), { headers });
+          assert.equal(response.status, 200);
+          return await response.json();
+        };
+        world.clock.advance(5_000);
+        await sample("recovery-first", 5_000, 0);
+        await sample("older-failure", 2_000, 9);
+        await sample("older-failure", 2_000, 9);
+        const live = await read("/api/global");
+        const past = await read(`/api/global?at=${start + 2_000}`);
+        assert.equal(live.nodes[0].nodeIndicator, "healthy");
+        assert.equal(past.nodes[0].nodeIndicator, "critical");
+        assert.deepEqual(live.uptime[0].counts, {
+          up: 2,
+          degraded: 0,
+          down: 1,
+          unknown: 0,
+        });
+        assert.equal(received.length, 0);
+        world.clock.advance(1_000);
+        await sample("first-live-failure", 6_000, 9);
+        await sample("first-live-failure", 6_000, 9);
+        assert.equal(
+          (await read("/api/global")).nodes[0].nodeIndicator,
+          "critical",
+        );
+        assert.deepEqual(
+          (await read("/api/timeline")).events.filter(
+            (event: { kind: string }) => event.kind === "transitionEvent",
+          ),
+          [],
+        );
+        const notified = once(receiver, "notification");
+        world.clock.advance(1_000);
+        await sample("second-live-failure", 7_000, 9);
+        await notified;
+        await sample("second-live-failure", 7_000, 9);
+        const events = (await read("/api/timeline")).events.filter(
+          (event: { kind: string }) => event.kind === "transitionEvent",
+        );
+        assert.equal(events.length, 1);
+        assert.equal(events[0].cause, "realityChange");
+        assert.equal(events[0].before.state, "up");
+        assert.equal(events[0].after.state, "down");
+        assert.deepEqual(received, [{ type: "alert", event: events[0] }]);
+
+        const recovered = once(receiver, "notification");
+        world.clock.advance(1_000);
+        await sample("first-recovery", 8_000, 0);
+        world.clock.advance(1_000);
+        await sample("second-recovery", 9_000, 0);
+        await recovered;
+        const recovery = (await read("/api/timeline")).events.find(
+          (event: { kind: string }) => event.kind === "transitionEvent",
+        );
+        assert.equal(recovery.after.state, "up");
+        assert.deepEqual(received, [
+          { type: "alert", event: events[0] },
+          { type: "recovery", event: recovery },
+        ]);
+      });
+    } finally {
+      receiver.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        receiver.close((error) =>
+          error === undefined ? resolve() : reject(error),
+        ),
+      );
+    }
+  },
+);
+
+void it("keeps a named check on an adopted node and follows a scoped VIP to its new owner", async () => {
+  const { loadNetworkScenario, standardHomeSamples } =
+    await import("@enoki/test-scenarios");
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const topology = async () => {
+      const response = await fetch(new URL("/api/topology", world.url), {
+        headers,
+      });
+      assert.equal(response.status, 200);
+      return await response.json();
+    };
+    const home = await loadNetworkScenario(world, "standard-home");
+    const bypass = await loadNetworkScenario(world, "bypass-gateway");
+    const initial = await topology();
+    const peer = initial.nodes.find(
+      ({ title }: { title: string }) =>
+        title === standardHomeSamples.anchorUpgrade.discoveredTitle,
+    );
+    const router = (title: string, frame: typeof initial) =>
+      frame.nodes.find((node: { title: string }) => node.title === title)
+        .nodeId;
+    const state = (
+      await (
+        await fetch(new URL("/api/workspace/pull", world.url), { headers })
+      ).json()
+    ).state;
+    const source = (
+      definition: string,
+    ) => `import type { CheckDefinition } from "@enoki/sdk"; export default {
+      ${definition}, ttlSeconds: 60,
+      evaluate(ctx) { return ctx.up(ctx.target?.id ?? ctx.self.id); }
+    } satisfies CheckDefinition;`;
+    const result = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        state,
+        files: {
+          "checks/peer.ts": source('name: "Peer", source: "living-room"'),
+          "checks/vip.ts": source(
+            'name: "VIP", source: "Primary client", target: { address: "192.168.2.254", scope: "lan" }',
+          ),
+        },
+      }),
+    });
+    assert.equal(result.status, 200, await result.clone().text());
+    const first = await topology();
+    assert.equal(
+      first.checkLinks[0].targetId,
+      router("Primary router", initial),
+    );
+    await home.advance();
+    await bypass.advance();
+    const transferred = await topology();
+    const adopted = transferred.nodes.find(
+      ({ title }: { title: string }) =>
+        title === standardHomeSamples.anchorUpgrade.enrolledTitle,
+    );
+    assert.equal(adopted.nodeId, peer.nodeId);
+    assert.partialDeepStrictEqual(adopted.checks, [
+      { name: "Peer", sourceId: peer.nodeId, verdict: { detail: peer.nodeId } },
+    ]);
+    assert.partialDeepStrictEqual(transferred.checkLinks, [
+      {
+        name: "VIP",
+        targetId: router("Bypass router", transferred),
+        verdict: { detail: router("Bypass router", transferred) },
+      },
+    ]);
+  });
+});
+
+void it("enforces key lookup, short-circuiting and the synchronous VM on actual workspace pushes", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = createScenarioClient(world);
+    const { edgeToken } = await scenario.issueEdgeToken("local");
+    const sample = (
+      envelopeId: string,
+      attrs: Record<string, string | number>,
+    ) =>
+      scenario.ingest(edgeToken, {
+        observerId: "local",
+        envelopeId,
+        collectorId: "builtin:system",
+        collectorVersion: "v1",
+        leaseMs: 300_000,
+        output: {
+          attributes: { "sys.name": "Local", ...attrs },
+          topology: { anchors: ["machine:local"] },
+        },
+      });
+    await sample("initial", {
+      "sys.load": 1,
+      "sys.issued": "2024-12-31T23:59:00Z",
+      "sys.expires": "2025-01-02T00:00:00Z",
+    });
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const pull = async () =>
+      (
+        await fetch(new URL("/api/workspace/pull", world.url), { headers })
+      ).json();
+    const { state } = await pull();
+    const path = "checks/load.ts";
+    const source = (
+      body: string,
+      preface = "",
+      extra = "",
+    ) => `import type { CheckDefinition } from "@enoki/sdk";
+${preface}
+export default { name: "Load", source: "Local", ttlSeconds: 60, ${extra}
+  evaluate(ctx) { ${body} }
+} satisfies CheckDefinition;`;
+    const push = (file: string, options: object = {}, base = state) =>
+      fetch(new URL("/api/workspace/push", world.url), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          state: base,
+          files: { [path]: file },
+          ...options,
+        }),
+      });
+    const typo = source('ctx.self.metric("sys.loadd"); return ctx.up();');
+    const rejected = await push(typo, { dryRun: true });
+    assert.equal(rejected.status, 422);
+    const missing = await rejected.json();
+    assert.equal(missing.code, "unobserved_keys");
+    // Same-kind suggestions use the target node's real history.
+    const typoAttr = source('ctx.self.attr("sys.loadd"); return ctx.up();');
+    const typoResult = await push(typoAttr);
+    assert.equal(typoResult.status, 422);
+    assert.match(
+      (await typoResult.json()).diagnostics[0].message,
+      /Closest keys: sys\.load/u,
+    );
+    assert.deepEqual((await pull()).files, {});
+    const tolerated = await push(typoAttr, {
+      dryRun: true,
+      allowUnobserved: true,
+    });
+    assert.equal(tolerated.status, 200);
+    assert.equal((await tolerated.json()).changes[0].after.state, "unknown");
+
+    const valid = source(`
+      const sameTime = new Date(Date.now()).toISOString() === ctx.at;
+      const frozen = Object.isFrozen(Object.prototype) && Object.isFrozen(Array.prototype) && Object.isFrozen(Math);
+      const noIo = !("fetch" in globalThis) && !("process" in globalThis);
+      const fresh = ctx.self.isFresh("sys.load", 30);
+      const elapsed = ctx.self.sinceSeconds("sys.issued");
+      const remaining = ctx.self.untilDays("sys.expires");
+      return sameTime && frozen && noIo && fresh && elapsed === 60 && remaining === 1
+        ? ctx.up("valid") : ctx.down("invalid realm");
+    `);
+    const passed = await push(valid, { dryRun: true });
+    assert.equal(passed.status, 200, await passed.clone().text());
+    assert.deepEqual((await passed.json()).changes[0].after, {
+      state: "up",
+      detail: "valid",
+    });
+
+    for (const invalid of [
+      source("while (true) {}"),
+      source('return { state: "up", detail: "forged" };'),
+      source("return ctx.up();", "", 'why: "Unsupported",'),
+    ]) {
+      const response = await push(invalid);
+      assert.equal(response.status, 422, await response.clone().text());
+      assert.ok(
+        ["typecheck_failed", "preview_failed"].includes(
+          (await response.json()).code,
+        ),
+      );
+    }
+    const asynchronous = await push(
+      source("return ctx.up();", "const deferred = async () => 42;"),
+    );
+    assert.equal(asynchronous.status, 422, await asynchronous.clone().text());
+    assert.match(
+      (await asynchronous.json()).diagnostics[0].message,
+      /synchronous/u,
+    );
+
+    const catcher = source(`
+      try { ctx.self.attr("sys.load"); }
+      catch { return ctx.down("catch must not replace unknown"); }
+      return ctx.up();
+    `);
+    world.clock.advance(61_000);
+    const stale = await push(catcher);
+    assert.equal(stale.status, 200, await stale.clone().text());
+    assert.equal((await stale.json()).changes[0].after.state, "unknown");
+    await sample("fresh", { "sys.load": 2 });
+    const global = await fetch(new URL("/api/global", world.url), { headers });
+    assert.equal((await global.json()).uptime[0].verdict.state, "up");
+  });
+});
+
+void it("lets a late reset alter the live counter only once and rolls heartbeats into whole historical hours", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const start = world.clock.now();
+    const scenario = createScenarioClient(world);
+    const { edgeToken } = await scenario.issueEdgeToken("metered");
+    const sample = (envelopeId: string, age: number, value: number) =>
+      scenario.ingest(edgeToken, {
+        observerId: "metered",
+        envelopeId,
+        collectorId: "builtin:network",
+        collectorVersion: "v1",
+        observedAt: start + age,
+        output: {
+          attributes: { "sys.name": "Metered" },
+          metrics: [
+            { key: "net.tx_bytes", kind: "counter", unit: "bytes", value },
+          ],
+        },
+      });
+    await sample("start", 0, 100);
+    world.clock.advance(4_000);
+    await sample("later", 4_000, 120);
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const state = (
+      await (
+        await fetch(new URL("/api/workspace/pull", world.url), { headers })
+      ).json()
+    ).state;
+    const source = `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Traffic", source: "Metered", ttlSeconds: 60, debounce: 2,
+  evaluate(ctx) {
+    const bytes = ctx.self.counterDelta("net.tx_bytes", { windowSeconds: 3600 });
+    return bytes > 50 ? ctx.down(String(bytes)) : ctx.up(String(bytes));
+  },
+} satisfies CheckDefinition;`;
+    const push = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ state, files: { "checks/traffic.ts": source } }),
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+    assert.deepEqual((await push.json()).changes[0].after, {
+      state: "up",
+      detail: "20",
+    });
+    const read = async (path: string) =>
+      (await fetch(new URL(path, world.url), { headers })).json();
+
+    await sample("reset", 2_000, 7);
+    assert.deepEqual((await read("/api/global")).uptime[0].verdict, {
+      state: "down",
+      detail: "120",
+    });
+    await sample("reset", 2_000, 7);
+    assert.equal(
+      (await read("/api/timeline")).events.filter(
+        (event: { kind: string }) => event.kind === "transitionEvent",
+      ).length,
+      0,
+    );
+    world.clock.advance(1_000);
+    await sample("confirm", 5_000, 120);
+    await sample("confirm", 5_000, 120);
+    const transitions = (await read("/api/timeline")).events.filter(
+      (event: { kind: string }) => event.kind === "transitionEvent",
+    );
+    assert.equal(transitions.length, 1);
+    assert.equal(transitions[0].after.detail, "120");
+    assert.deepEqual((await read("/api/global")).uptime[0].counts, {
+      up: 0,
+      degraded: 0,
+      down: 3,
+      unknown: 0,
+    });
+
+    const day = 86_400_000;
+    world.clock.advance(8 * day);
+    const early = (await read(`/api/global?at=${start + 900_000}`)).uptime[0];
+    assert.deepEqual(early.counts, { up: 0, degraded: 0, down: 0, unknown: 0 });
+    const wholeHour = (await read(`/api/global?at=${start + 3_600_000}`))
+      .uptime[0];
+    assert.deepEqual(wholeHour.counts, {
+      up: 0,
+      degraded: 0,
+      down: 3,
+      unknown: 0,
+    });
+    assert.equal(wholeHour.days.length, 90);
+    world.clock.advance(90 * day);
+    assert.deepEqual((await read("/api/global")).uptime[0].counts, {
+      up: 0,
+      degraded: 0,
+      down: 0,
+      unknown: 1,
+    });
+  });
+});
+
+void it("distinguishes a changed standard from a transition that needs changed data and a changed standard", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = createScenarioClient(world);
+    const { edgeToken } = await scenario.issueEdgeToken("vps");
+    const sample = (id: string, value: number) =>
+      scenario.ingest(edgeToken, {
+        observerId: "vps",
+        envelopeId: id,
+        collectorId: "builtin:system",
+        collectorVersion: "v1",
+        output: { attributes: { "sys.name": "VPS", "sys.load": value } },
+      });
+    await sample("initial", 0);
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const read = async (path: string) =>
+      (await fetch(new URL(path, world.url), { headers })).json();
+    const source = (
+      body: string,
+      debounce: number,
+    ) => `import type { CheckDefinition } from "@enoki/sdk";
+export default { name: "Load", source: "VPS", ttlSeconds: 60, debounce: ${debounce},
+  evaluate(ctx) { const load = ctx.self.attr("sys.load"); ${body} }
+} satisfies CheckDefinition;`;
+    const push = async (files: Record<string, string>) => {
+      const { state } = await read("/api/workspace/pull");
+      const response = await fetch(new URL("/api/workspace/push", world.url), {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ state, files }),
+      });
+      assert.equal(response.status, 200, await response.clone().text());
+      return await response.json();
+    };
+    const original = {
+      "checks/standard.ts": source(
+        'return load > 1 ? ctx.down("Busy") : ctx.up();',
+        1,
+      ),
+      "checks/both.ts": source(
+        'return load > 4 ? ctx.down("Busy") : load > 1 ? ctx.degraded("Elevated") : ctx.up();',
+        2,
+      ),
+    };
+    await push(original);
+    const start = world.clock.now();
+    world.clock.advance(1_000);
+    const preview = await push({
+      "checks/standard.ts": source(
+        'return load >= 0 ? ctx.down("Busy") : ctx.up();',
+        1,
+      ),
+      "checks/both.ts": source(
+        'return load >= 2 ? ctx.down("Busy") : ctx.degraded("Elevated");',
+        2,
+      ),
+    });
+    assert.partialDeepStrictEqual(preview.changes, [
+      {
+        path: "checks/both.ts",
+        before: { state: "up" },
+        after: { state: "degraded" },
+      },
+      {
+        path: "checks/standard.ts",
+        before: { state: "up" },
+        after: { state: "down" },
+      },
+    ]);
+    const historical = await read(`/api/checks/standard?at=${start}`);
+    assert.deepEqual(
+      historical.revisions.map(({ source }: { source: string }) => source),
+      [original["checks/standard.ts"]],
+    );
+    for (const id of ["first", "second"]) {
+      world.clock.advance(1_000);
+      await sample(id, 3);
+    }
+    const events = (await read("/api/timeline")).events.filter(
+      (event: { kind: string }) => event.kind === "transitionEvent",
+    );
+    assert.partialDeepStrictEqual(events, [
+      {
+        checkId: "both",
+        cause: "both",
+        before: { state: "up" },
+        after: { state: "down" },
+      },
+      {
+        checkId: "standard",
+        cause: "standardChange",
+        before: { state: "up" },
+        after: { state: "down" },
+      },
+    ]);
+  });
+});

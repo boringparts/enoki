@@ -8,6 +8,8 @@ import { openDatabase, type CenterDatabase } from "@enoki/db";
 import { getRequestListener, RequestError } from "@hono/node-server";
 
 import { tokenHash, tokenPattern } from "./auth.ts";
+import { createCheckService } from "./check-service.ts";
+import { createNotificationSink } from "./notification-sink.ts";
 import {
   createObservability,
   scheduleCenterSweep,
@@ -81,11 +83,28 @@ export async function startCenter(options: CenterOptions) {
   } catch {
     telemetry.internalError("database_open_failed", startedAt);
   }
+  const checks =
+    database === undefined
+      ? undefined
+      : createCheckService(database, () =>
+          telemetry.internalError("check_evaluation_failed", performance.now()),
+        );
+  const notifications =
+    database === undefined
+      ? undefined
+      : createNotificationSink(database, () =>
+          telemetry.internalError(
+            "notification_delivery_failed",
+            performance.now(),
+          ),
+        );
   const app = createApp(
     database,
     tokenHash(options.adminToken),
     telemetry,
     options.webRoot,
+    checks,
+    notifications,
   );
   const listener = getRequestListener(app.fetch, {
     overrideGlobalObjects: false,
@@ -104,7 +123,10 @@ export async function startCenter(options: CenterOptions) {
   function sweep(): void {
     const started = performance.now();
     try {
-      database?.maintainMetrics(telemetry.clock.now());
+      const now = telemetry.clock.now();
+      database?.maintainMetrics(now);
+      checks?.sweep(now);
+      notifications?.flush();
     } catch {
       telemetry.internalError("metric_maintenance_failed", started);
     }
@@ -120,8 +142,12 @@ export async function startCenter(options: CenterOptions) {
       for (const result of results)
         if (result.status === "rejected") throw result.reason;
     } finally {
-      database?.close();
-      telemetry.diagnostics();
+      try {
+        await notifications?.close();
+      } finally {
+        database?.close();
+        telemetry.diagnostics();
+      }
     }
   }
   try {

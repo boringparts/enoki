@@ -22,3 +22,12 @@ export function createArtifactKey(input: ArtifactInput): ArtifactKey {
   const digest = createHash("sha256").update(fileName).digest("hex");
   return { fileName, digest };
 }
+export { attributeType, createRuleSdk, type RuleCatalog } from "./check-sdk.ts";
+export {
+  createCheckRunner,
+  type CheckInvocation,
+  type CheckNode,
+  type CheckRead,
+  type CheckReading,
+} from "./check-runner.ts";
+export { createRuleScript } from "./rule-vm.ts";

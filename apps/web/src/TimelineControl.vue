@@ -11,6 +11,7 @@ import {
 } from "reka-ui";
 import { ref, watch } from "vue";
 
+import { checkLabels } from "./node-indicator.ts";
 import {
   dateTimeInput,
   displayObservationTime,
@@ -20,6 +21,11 @@ import {
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useSurface } from "./use-surface.ts";
 
+const causeLabels = {
+  realityChange: "现实变化",
+  standardChange: "检查修订",
+  both: "现实与检查均变化",
+};
 const open = ref(false);
 const selection = ref("");
 const { at, changeObservationTime } = useObservationTime();
@@ -146,11 +152,21 @@ function apply(): void {
                     }}
                   </span>
                 </template>
-                <template v-else>
+                <template v-else-if="event.kind === 'disconnectionRecord'">
                   <span class="mt-1 block text-sm font-medium">断联恢复</span>
                   <span class="block text-sm wrap-anywhere"
                     >{{ event.observerId }} ·
                     {{ displayObservationTime(event.startedAt) }} 起</span
+                  >
+                </template>
+                <template v-else-if="event.kind === 'transitionEvent'">
+                  <span class="mt-1 block text-sm font-medium wrap-anywhere">{{
+                    event.name
+                  }}</span>
+                  <span class="block text-sm"
+                    >{{ checkLabels[event.before.state] }} →
+                    {{ checkLabels[event.after.state] }} ·
+                    {{ causeLabels[event.cause] }}</span
                   >
                 </template>
               </button>

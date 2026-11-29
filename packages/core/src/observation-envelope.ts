@@ -4,7 +4,7 @@ import { observerIdSchema } from "./edge-credentials.ts";
 
 const ipv4 = z.ipv4();
 const ipv6 = z.ipv6().refine((value) => !value.includes("%"));
-const ip = z
+export const ipAddressSchema = z
   .union([ipv4, ipv6])
   .transform((value) =>
     value.includes(":") ? formatIpv6(addressWords(value)) : value,
@@ -65,7 +65,7 @@ function formatIpv6(words: readonly number[]): string {
 
 const cidr = z.string().transform((value, context) => {
   const parts = value.split("/");
-  const address = ip.safeParse(parts[0]);
+  const address = ipAddressSchema.safeParse(parts[0]);
   const prefix = Number(parts[1]);
   const v6 = address.success && address.data.includes(":");
   const wordBits = v6 ? 16 : 8;
@@ -115,7 +115,7 @@ export type AttributeValue = z.infer<typeof attributeValueSchema>;
 const attributes = z.record(key, attributeValueSchema);
 const lanAddress = z.strictObject({
   interface: interfaceName,
-  address: ip,
+  address: ipAddressSchema,
   cidr,
   mac: mac.optional(),
 });
@@ -125,7 +125,7 @@ export const topologyOutputSchema = z.strictObject({
   globalAddresses: z
     .array(
       z.strictObject({
-        address: z.union([ip, hostname]),
+        address: z.union([ipAddressSchema, hostname]),
         role: z.enum(["owned", "egress"]),
         interface: interfaceName.optional(),
       }),
@@ -134,8 +134,8 @@ export const topologyOutputSchema = z.strictObject({
   lanInterfaces: z
     .array(
       lanAddress.extend({
-        gatewayIp: ip.optional(),
-        neighbors: z.array(z.tuple([ip, mac])).optional(),
+        gatewayIp: ipAddressSchema.optional(),
+        neighbors: z.array(z.tuple([ipAddressSchema, mac])).optional(),
       }),
     )
     .optional(),
@@ -143,7 +143,9 @@ export const topologyOutputSchema = z.strictObject({
     .array(
       z.strictObject({
         anchors: z.array(anchor).min(1),
-        globalAddresses: z.array(z.union([ip, hostname])).optional(),
+        globalAddresses: z
+          .array(z.union([ipAddressSchema, hostname]))
+          .optional(),
         lanAddresses: z.array(lanAddress).optional(),
         attributes: attributes.optional(),
       }),

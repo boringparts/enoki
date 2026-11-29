@@ -1,4 +1,9 @@
-import type { NodeSurface, TopologyLink, TopologySurface } from "@enoki/core";
+import type {
+  CheckLink,
+  NodeSurface,
+  TopologyLink,
+  TopologySurface,
+} from "@enoki/core";
 import type {
   ELK as ElkEngine,
   ElkNode,
@@ -13,13 +18,16 @@ let layoutEngine: ElkEngine | undefined;
 type Bounds = ElkPoint & { width: number; height: number };
 type Tile = Bounds & { id: string; node: NodeSurface };
 type Frame = Bounds & { id: string; kind: "lan" | "host"; title: string };
-type Path = TopologyLink & { d: string; label: string };
+export type TopologyPath = (TopologyLink | CheckLink) & {
+  d: string;
+  label: string;
+};
 type Layout = {
   width: number;
   height: number;
   frames: Frame[];
   tiles: Tile[];
-  paths: Path[];
+  paths: TopologyPath[];
 };
 
 function distance(a: ElkPoint, b: ElkPoint): number {
@@ -128,10 +136,14 @@ export async function layoutTopology(
         scopeBoxes.get(scope)?.children?.push(tile(node, scope));
     }
   }
+  const links = [...surface.links, ...surface.checkLinks].filter(
+    ({ sourceId, targetId }) =>
+      nodeById.has(sourceId) && nodeById.has(targetId),
+  );
   const graph: ElkNode = {
     id: "topology",
     children,
-    edges: surface.links.map(({ linkId, sourceId, targetId }) => {
+    edges: links.map(({ linkId, sourceId, targetId }) => {
       const common = nodeById
         .get(sourceId)
         ?.lanScopes.find((scope) =>
@@ -184,7 +196,7 @@ export async function layoutTopology(
     }
   }
   collect(root.children ?? []);
-  const linkById = new Map(surface.links.map((link) => [link.linkId, link]));
+  const linkById = new Map(links.map((link) => [link.linkId, link]));
   const paths = (root.edges ?? []).flatMap((edge) => {
     const link = linkById.get(edge.id);
     if (link === undefined || !edge.sections?.length) return [];
@@ -192,7 +204,7 @@ export async function layoutTopology(
       {
         ...link,
         d: edge.sections.map(roundedPath).join(" "),
-        label: `${nodeById.get(link.sourceId)?.title} → ${nodeById.get(link.targetId)?.title}`,
+        label: `${nodeById.get(link.sourceId)?.title} → ${nodeById.get(link.targetId)?.title}${"checkId" in link ? ` · ${link.name}` : ""}`,
       },
     ];
   });

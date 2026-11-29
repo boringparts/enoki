@@ -21,6 +21,7 @@ const briefNodeSchema = nodeSurfaceSchema.pick({
   lanScopes: true,
   addresses: true,
   lastSelfAt: true,
+  checks: true,
 });
 const briefSchema = topologySurfaceSchema
   .pick({ at: true, lanScopes: true })
@@ -330,7 +331,11 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
               success: {
                 nodes: ({ nodes }) => {
                   const [first, ...rest] = nodes.flatMap((node) => [
-                    nodeLine(node),
+                    `${nodeLine(node)}\tOnline state: ${node.healthState}`,
+                    ...node.checks.map(
+                      ({ name, verdict }) =>
+                        `  ${name}: ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
+                    ),
                     ...Object.entries(node.attributes).map(
                       ([key, value]) => `  ${key}: ${String(value)}`,
                     ),
@@ -395,6 +400,8 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                     const time = formatTime(event.observedAt);
                     if (event.kind === "disconnectionRecord")
                       return `${time}\t${event.observerId}\tConnection recovered (since ${formatTime(event.startedAt)})\t${JSON.stringify(event.frozenSnapshot)}`;
+                    if (event.kind === "transitionEvent")
+                      return `${time}\t${event.nodeId}\t${event.name}\t${event.before.state} → ${event.after.state}\t${event.cause}`;
                     const previous = event.revision.previousValue;
                     return `${time}\t${event.nodeId}\t${event.key}\t${previous === undefined ? "" : `${JSON.stringify(previous)} → `}${JSON.stringify(event.revision.value)}`;
                   });

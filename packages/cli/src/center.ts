@@ -1,3 +1,6 @@
+import { ruleDiagnosticSchema, type RuleDiagnostic } from "@enoki/core";
+import { z } from "zod";
+
 export type CenterConfiguration = {
   readonly url?: string | undefined;
   readonly adminToken?: string | undefined;
@@ -19,43 +22,61 @@ export const centerErrorMessages = {
   invalid_metric_window: "The center rejected the metric window.",
   invalid_observation_time: "The center rejected the observation time.",
   invalid_timeline_window: "The center rejected the timeline window.",
+  invalid_workspace: "The center rejected the workspace.",
+  workspace_conflict: "The workspace has concurrent changes.",
+  typecheck_failed: "The workspace failed TypeScript checking.",
+  unobserved_keys: "The workspace reads unobserved data keys.",
+  preview_failed: "The workspace failed its real-data preview.",
 } as const;
 
-async function responseError(response: Response): Promise<CenterErrorCode> {
+type CenterFailure = {
+  readonly ok: false;
+  readonly code: CenterErrorCode;
+  readonly diagnostics?: RuleDiagnostic[];
+};
+
+const errorBody = z.object({
+  code: z.string(),
+  diagnostics: z.array(ruleDiagnosticSchema).optional(),
+});
+
+async function responseError(response: Response): Promise<CenterFailure> {
   const { status } = response;
-  if (status === 400 || status === 404) {
-    const body: unknown = await response.json().catch(() => undefined);
-    if (typeof body === "object" && body !== null && "code" in body) {
-      const { code } = body;
-      if (
-        code === "invalid_metric_window" ||
-        code === "invalid_observation_time" ||
-        code === "invalid_timeline_window" ||
-        code === "metric_not_found"
-      )
-        return code;
+  if ([400, 404, 409, 422].includes(status)) {
+    const parsed = errorBody.safeParse(
+      await response.json().catch(() => undefined),
+    );
+    const body = parsed.data;
+    if (body !== undefined && Object.hasOwn(centerErrorMessages, body.code)) {
+      return {
+        ok: false,
+        code: body.code as CenterErrorCode,
+        ...(body.diagnostics === undefined
+          ? {}
+          : { diagnostics: body.diagnostics }),
+      };
     }
   } else {
     await response.body?.cancel().catch(() => {});
   }
   switch (status) {
     case 400:
-      return "invalid_observer";
+      return { ok: false, code: "invalid_observer" };
     case 401:
     case 403:
-      return "unauthorized";
+      return { ok: false, code: "unauthorized" };
     case 404:
-      return "not_found";
+      return { ok: false, code: "not_found" };
     case 409:
-      return "conflict";
+      return { ok: false, code: "conflict" };
     default:
-      return "center_unavailable";
+      return { ok: false, code: "center_unavailable" };
   }
 }
 
 export type CenterResult<T> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly code: CenterErrorCode };
+  | CenterFailure;
 
 /** Executes CLI requests without forwarding the admin token across redirects. */
 export function createCenterClient(configuration: CenterConfiguration) {
@@ -98,7 +119,7 @@ export function createCenterClient(configuration: CenterConfiguration) {
       return { ok: false, code: "unreachable" };
     }
     if (!response.ok) {
-      return { ok: false, code: await responseError(response) };
+      return await responseError(response);
     }
     try {
       return { ok: true, value: await options.decode(response) };

@@ -2,6 +2,8 @@
 import { nodeSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
+import CheckList from "./CheckList.vue";
+import CheckUptime from "./CheckUptime.vue";
 import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
 import NodeMetrics from "./NodeMetrics.vue";
 import { useObservationTime } from "./observation-time.ts";
@@ -66,6 +68,8 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           </li>
         </ul>
       </section>
+      <CheckList :checks="node.checks" />
+      <CheckUptime v-if="node.uptime?.length" :checks="node.uptime" />
       <NodeMetrics
         v-if="node.metrics?.length"
         :key="node.nodeId"

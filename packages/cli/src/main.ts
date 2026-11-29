@@ -15,6 +15,7 @@ import { createCenterClient, type CenterConfiguration } from "./center.ts";
 import type { CliCommandIdentity } from "./cli-command-identity.ts";
 import { edgeCommands, type CliDependencies } from "./edge.ts";
 import { topologyCommands } from "./read-topology.ts";
+import { workspaceCommands } from "./workspace.ts";
 
 export type CliRuntime = {
   readonly argv: readonly string[];
@@ -67,6 +68,7 @@ function createCliContract(identity: CliCommandIdentity) {
       },
       ...edgeCommands(define),
       ...topologyCommands(define),
+      ...workspaceCommands(define),
     },
   });
 }
