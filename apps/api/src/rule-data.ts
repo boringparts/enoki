@@ -177,8 +177,15 @@ export function evaluateCheck(
   frame: ObservationFrame,
   rule: RuleActivation,
   now: number,
-  onRead?: (request: CheckRead) => void,
-  runner = createCheckRunner(rule.javascript),
+  {
+    onRead,
+    onIncompleteHistory,
+    runner = createCheckRunner(rule.javascript),
+  }: {
+    onRead?: (request: CheckRead) => void;
+    onIncompleteHistory?: () => void;
+    runner?: ReturnType<typeof createCheckRunner>;
+  } = {},
 ) {
   const at = frame.topology.at;
   const { binding } = rule;
@@ -202,7 +209,13 @@ export function evaluateCheck(
     },
     (request) => {
       onRead?.(request);
-      return readObservedValue(database, frame, now, request);
+      return readObservedValue(
+        database,
+        frame,
+        now,
+        request,
+        onIncompleteHistory,
+      );
     },
   );
 }
@@ -212,6 +225,7 @@ export function readObservedValue(
   frame: ObservationFrame,
   now: number,
   { nodeId, kind, key, window }: CheckRead,
+  onIncompleteHistory?: () => void,
 ): CheckReading | undefined {
   const at = frame.topology.at;
   const node: NodeSurface | undefined = frame.nodes.get(nodeId);
@@ -227,6 +241,11 @@ export function readObservedValue(
   }
   if (kind === "metric" || kind === "fresh") {
     const metric = database.readLatestMetric(nodeId, key, at, now);
+    // An hour summary cannot reconstruct a point read at an arbitrary time in that hour.
+    if (onIncompleteHistory !== undefined && metric?.granularity !== "raw") {
+      onIncompleteHistory();
+      return undefined;
+    }
     return metric === undefined
       ? undefined
       : { value: metric.value, observedAt: metric.observedAt };
@@ -239,6 +258,13 @@ export function readObservedValue(
   const from = counterWindowStart(at, window, resetDay);
   if (from === undefined) return undefined;
   const result = database.readMetricWindow(nodeId, key, { from, at, now });
+  if (
+    onIncompleteHistory !== undefined &&
+    (result?.status !== "available" || result.gaps.length > 0)
+  ) {
+    onIncompleteHistory();
+    return undefined;
+  }
   return result?.kind !== "counter" ||
     result.status !== "available" ||
     result.delta === undefined ||

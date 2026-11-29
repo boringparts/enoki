@@ -10,6 +10,11 @@ import type {
 export const checkRawRetentionMs = 7 * 86_400_000;
 const hourMs = 3_600_000;
 const dayMs = 86_400_000;
+export const checkHourRetentionMs = 365 * dayMs;
+
+function firstRetainedHour(now: number): number {
+  return Math.ceil((now - checkHourRetentionMs) / hourMs) * hourMs;
+}
 
 export type CheckSignal = {
   nodeId: string;
@@ -151,6 +156,10 @@ export function createCheckStore(sqlite: DatabaseSync) {
     GROUP BY path, floor(observed_at / ${hourMs}.0), state
     ON CONFLICT(path, hour_at, state) DO UPDATE SET count = count + excluded.count
   `);
+  const addHourCount = sqlite.prepare(`
+    INSERT INTO check_hours VALUES (?, ?, ?, 1)
+    ON CONFLICT(path, hour_at, state) DO UPDATE SET count = count + 1
+  `);
   const removeRaw = sqlite.prepare(
     "DELETE FROM check_evaluations WHERE observed_at < ?",
   );
@@ -248,9 +257,21 @@ export function createCheckStore(sqlite: DatabaseSync) {
     readCheckEvaluationsSince(at: number): CheckEvaluation[] {
       return (rawAfter.all(at) as EvaluationRow[]).map(decodeEvaluation);
     },
+    /** Adds an exact old evaluation inside the transaction that first accepts its envelope. */
+    recordBackfilledCheckHour(
+      path: string,
+      observedAt: number,
+      now: number,
+      state: CheckState,
+    ): boolean {
+      const hour = Math.floor(observedAt / hourMs) * hourMs;
+      if (hour < firstRetainedHour(now)) return false;
+      addHourCount.run(path, hour, state);
+      return true;
+    },
     maintainEvaluations(now: number): void {
       const rawFrom = now - checkRawRetentionMs;
-      const hoursFrom = Math.ceil((now - 365 * dayMs) / hourMs) * hourMs;
+      const hoursFrom = firstRetainedHour(now);
       retainHours.run(hoursFrom, rawFrom);
       removeRaw.run(rawFrom);
       removeHours.run(hoursFrom);

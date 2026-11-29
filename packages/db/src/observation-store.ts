@@ -202,16 +202,28 @@ export function createObservationStore(
       }
     }
   }
-  function bind(identities: string[]): number {
+  function bind(anchors: readonly string[], observerId?: string): number {
+    const identities = anchors.map((anchor) => `anchor:${anchor}`);
     const bound = new Set<number>();
     for (const identity of identities) {
       const row = findIdentity.get(identity) as { node_id: number } | undefined;
       if (row !== undefined) bound.add(row.node_id);
     }
+    // Preserve the earliest published anchored ID when a claim connects two identities.
+    // An observer without a shared anchor is provisional until it confirms a known anchor.
+    const anchored = [...bound].sort((left, right) => left - right);
+    if (observerId !== undefined) {
+      const identity = `observer:${observerId}`;
+      identities.push(identity);
+      const row = findIdentity.get(identity) as { node_id: number } | undefined;
+      if (row !== undefined) bound.add(row.node_id);
+    }
     const nodeId =
-      bound.values().next().value ?? Number(addNode.run().lastInsertRowid);
+      anchored[0] ??
+      bound.values().next().value ??
+      Number(addNode.run().lastInsertRowid);
     bound.delete(nodeId);
-    for (const obsolete of bound) {
+    for (const obsolete of [...bound].sort((left, right) => left - right)) {
       mergeIdentities.run(nodeId, obsolete);
       mergeConfirmations.run(nodeId, obsolete);
       clearRevisions.run(obsolete);
@@ -438,11 +450,7 @@ export function createObservationStore(
         output,
       } = envelope;
       const { topology, attributes } = output;
-      // A discovered anchor keeps its public node ID when a previously unanchored observer joins it.
-      const nodeId = bind([
-        ...(topology?.anchors ?? []).map((anchor) => `anchor:${anchor}`),
-        `observer:${observerId}`,
-      ]);
+      const nodeId = bind(topology?.anchors ?? [], observerId);
       addSelfObservation.run(observerId, observedAt);
       if (topology !== undefined && leaseMs !== undefined) {
         const next = nextInterval.get(
@@ -469,9 +477,7 @@ export function createObservationStore(
           JSON.stringify(topology),
         );
         for (const neighbor of topology.neighbors ?? []) {
-          const peerId = bind(
-            neighbor.anchors.map((anchor) => `anchor:${anchor}`),
-          );
+          const peerId = bind(neighbor.anchors);
           recordAttributes(envelope, peerId, neighbor.attributes, "neighbor");
         }
       }

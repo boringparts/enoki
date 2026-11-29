@@ -320,14 +320,10 @@ export function pushWorkspace(
             ),
           };
           candidates.set(path, candidate);
-          after = evaluateCheck(
-            database,
-            observed,
-            candidate,
-            now,
-            (read) => addUnobserved(path, read),
+          after = evaluateCheck(database, observed, candidate, now, {
+            onRead: (read) => addUnobserved(path, read),
             runner,
-          );
+          });
         }
         changes.push({ path, before, after });
       } catch (error) {
