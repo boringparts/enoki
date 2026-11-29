@@ -27,6 +27,7 @@
   },
   "devDependencies": {
     "@enoki/api": "workspace:*",
+    "@enoki/test-scenarios": "workspace:*",
     "@enoki/tooling-config": "workspace:*",
     "@types/node": "catalog:node-24",
     "oxfmt": "catalog:",

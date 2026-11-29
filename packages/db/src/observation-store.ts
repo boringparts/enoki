@@ -1,0 +1,423 @@
+import type { DatabaseSync } from "node:sqlite";
+
+import {
+  hasTopology,
+  type AttributeRevision,
+  type AttributeValue,
+  type ObservationEnvelope,
+  type TopologyOutput,
+} from "@enoki/core";
+
+type IdentityRow = { nodeId: string };
+type Confirmation = {
+  value: string;
+  observedAt: number;
+  observerId: string;
+  collectorId: string;
+  collectorVersion: string;
+};
+type RevisionRow = Confirmation & {
+  nodeId: string;
+  key: string;
+  previousValue: string | null;
+  authority: AttributeRevision["authority"];
+  firstMs: number;
+};
+
+function nodeSelect(sql: string, sqlite: DatabaseSync) {
+  const statement = sqlite.prepare(sql);
+  return (id: string) => (statement.get(id) as IdentityRow | undefined)?.nodeId;
+}
+
+export function createObservationStore(sqlite: DatabaseSync) {
+  sqlite.exec(`
+    BEGIN;
+    CREATE TABLE IF NOT EXISTS topology_nodes (
+      id INTEGER PRIMARY KEY,
+      alias_of INTEGER REFERENCES topology_nodes(id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS topology_identities (
+      identity TEXT PRIMARY KEY NOT NULL,
+      node_id INTEGER NOT NULL REFERENCES topology_nodes(id)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS topology_intervals (
+      observer_id TEXT NOT NULL,
+      collector_id TEXT NOT NULL,
+      envelope_id TEXT NOT NULL,
+      valid_from INTEGER NOT NULL,
+      valid_to INTEGER NOT NULL,
+      output TEXT NOT NULL,
+      PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS topology_by_interval ON topology_intervals(valid_to, valid_from);
+    CREATE TABLE IF NOT EXISTS self_observations (
+      observer_id TEXT NOT NULL,
+      observed_at INTEGER NOT NULL,
+      PRIMARY KEY (observer_id, observed_at)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS attribute_confirmations (
+      node_id INTEGER NOT NULL REFERENCES topology_nodes(id),
+      key TEXT NOT NULL,
+      authority TEXT NOT NULL,
+      value TEXT NOT NULL,
+      observer_id TEXT NOT NULL,
+      collector_id TEXT NOT NULL,
+      collector_version TEXT NOT NULL,
+      envelope_id TEXT NOT NULL,
+      observed_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS confirmations_by_node ON attribute_confirmations(
+      node_id, key, authority, observed_at, observer_id, collector_id, envelope_id
+    );
+    CREATE TABLE IF NOT EXISTS attribute_revisions (
+      node_id INTEGER NOT NULL REFERENCES topology_nodes(id),
+      key TEXT NOT NULL,
+      authority TEXT NOT NULL,
+      value TEXT NOT NULL,
+      previous_value TEXT,
+      first_ms INTEGER NOT NULL,
+      last_confirmed_ms INTEGER NOT NULL,
+      PRIMARY KEY (node_id, key, authority, first_ms)
+    ) STRICT;
+    COMMIT;
+  `);
+
+  const findIdentity = sqlite.prepare(
+    "SELECT node_id FROM topology_identities WHERE identity = ?",
+  );
+  const addIdentity = sqlite.prepare(
+    "INSERT INTO topology_identities(identity, node_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
+  );
+  const addNode = sqlite.prepare("INSERT INTO topology_nodes DEFAULT VALUES");
+  const mergeIdentities = sqlite.prepare(
+    "UPDATE topology_identities SET node_id = ? WHERE node_id = ?",
+  );
+  const mergeConfirmations = sqlite.prepare(
+    "UPDATE attribute_confirmations SET node_id = ? WHERE node_id = ?",
+  );
+  const clearRevisions = sqlite.prepare(
+    "DELETE FROM attribute_revisions WHERE node_id = ?",
+  );
+  const mergeAliases = sqlite.prepare(
+    "UPDATE topology_nodes SET alias_of = ? WHERE id = ? OR alias_of = ?",
+  );
+  const confirmationKeys = sqlite.prepare(
+    "SELECT DISTINCT key, authority FROM attribute_confirmations WHERE node_id = ?",
+  );
+  const clearFieldRevisions = sqlite.prepare(
+    "DELETE FROM attribute_revisions WHERE node_id = ? AND key = ? AND authority = ?",
+  );
+  const fieldConfirmations = sqlite.prepare(`
+    SELECT observed_at AS observedAt, value FROM attribute_confirmations
+    WHERE node_id = ? AND key = ? AND authority = ?
+    ORDER BY observed_at ASC, observer_id ASC, collector_id ASC, envelope_id ASC
+  `);
+  const latestRevision = sqlite.prepare(`
+    SELECT value, first_ms AS firstMs, last_confirmed_ms AS lastConfirmedMs
+    FROM attribute_revisions WHERE node_id = ? AND key = ? AND authority = ?
+    ORDER BY first_ms DESC LIMIT 1
+  `);
+  const confirmRevision = sqlite.prepare(`
+    UPDATE attribute_revisions SET last_confirmed_ms = ?
+    WHERE node_id = ? AND key = ? AND authority = ? AND first_ms = ?
+  `);
+  const addRevision = sqlite.prepare(`
+    INSERT INTO attribute_revisions(node_id, key, authority, value, previous_value, first_ms, last_confirmed_ms)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  function rebuildRevisions(
+    nodeId: number,
+    key: string,
+    authority: string,
+  ): void {
+    clearFieldRevisions.run(nodeId, key, authority);
+    const events = fieldConfirmations.all(nodeId, key, authority) as Pick<
+      Confirmation,
+      "value" | "observedAt"
+    >[];
+    let current: { value: string; firstMs: number } | undefined;
+    for (const [index, { value, observedAt }] of events.entries()) {
+      // At equal timestamps, keep the final declaration in the deterministic source order.
+      if (events[index + 1]?.observedAt === observedAt) continue;
+      if (current?.value === value) {
+        confirmRevision.run(
+          observedAt,
+          nodeId,
+          key,
+          authority,
+          current.firstMs,
+        );
+      } else {
+        addRevision.run(
+          nodeId,
+          key,
+          authority,
+          value,
+          current?.value ?? null,
+          observedAt,
+          observedAt,
+        );
+        current = { value, firstMs: observedAt };
+      }
+    }
+  }
+  function bind(identities: string[]): number {
+    const bound = new Set<number>();
+    for (const identity of identities) {
+      const row = findIdentity.get(identity) as { node_id: number } | undefined;
+      if (row !== undefined) bound.add(row.node_id);
+    }
+    const nodeId =
+      bound.values().next().value ?? Number(addNode.run().lastInsertRowid);
+    bound.delete(nodeId);
+    for (const obsolete of bound) {
+      mergeIdentities.run(nodeId, obsolete);
+      mergeConfirmations.run(nodeId, obsolete);
+      clearRevisions.run(obsolete);
+      mergeAliases.run(nodeId, obsolete, obsolete);
+    }
+    if (bound.size > 0) {
+      for (const { key, authority } of confirmationKeys.all(nodeId) as {
+        key: string;
+        authority: string;
+      }[]) {
+        rebuildRevisions(nodeId, key, authority);
+      }
+    }
+    for (const identity of identities) addIdentity.run(identity, nodeId);
+    return nodeId;
+  }
+
+  const addSelfObservation = sqlite.prepare(
+    "INSERT INTO self_observations VALUES (?, ?) ON CONFLICT DO NOTHING",
+  );
+  const addConfirmation = sqlite.prepare(
+    "INSERT INTO attribute_confirmations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  function recordAttributes(
+    envelope: ObservationEnvelope,
+    nodeId: number,
+    attributes: Record<string, AttributeValue> | undefined,
+    authority: AttributeRevision["authority"],
+  ): void {
+    const {
+      observerId,
+      collectorId,
+      collectorVersion,
+      envelopeId,
+      observedAt,
+    } = envelope;
+    for (const [key, value] of Object.entries(attributes ?? {})) {
+      const json = JSON.stringify(value);
+      addConfirmation.run(
+        nodeId,
+        key,
+        authority,
+        json,
+        observerId,
+        collectorId,
+        collectorVersion,
+        envelopeId,
+        observedAt,
+      );
+      const current = latestRevision.get(nodeId, key, authority) as
+        | { value: string; firstMs: number; lastConfirmedMs: number }
+        | undefined;
+      if (current !== undefined && observedAt <= current.lastConfirmedMs) {
+        rebuildRevisions(nodeId, key, authority);
+      } else if (current?.value === json) {
+        confirmRevision.run(
+          observedAt,
+          nodeId,
+          key,
+          authority,
+          current.firstMs,
+        );
+      } else {
+        addRevision.run(
+          nodeId,
+          key,
+          authority,
+          json,
+          current?.value ?? null,
+          observedAt,
+          observedAt,
+        );
+      }
+    }
+  }
+
+  const nextInterval = sqlite.prepare(`
+    SELECT valid_from FROM topology_intervals
+    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) > (?, ?)
+    ORDER BY valid_from, envelope_id LIMIT 1
+  `);
+  const closeInterval = sqlite.prepare(`
+    UPDATE topology_intervals SET valid_to = min(valid_to, ?)
+    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) = (
+      SELECT valid_from, envelope_id FROM topology_intervals
+      WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) < (?, ?)
+      ORDER BY valid_from DESC, envelope_id DESC LIMIT 1
+    )
+  `);
+  const addInterval = sqlite.prepare(
+    "INSERT INTO topology_intervals VALUES (?, ?, ?, ?, ?, ?)",
+  );
+
+  const readIntervals = sqlite.prepare(`
+    SELECT observer_id AS observerId, valid_from AS observedAt, output
+    FROM topology_intervals WHERE valid_to > ? AND valid_from <= ?
+    ORDER BY observer_id, collector_id
+  `);
+  const readIdentities = sqlite.prepare(`
+    SELECT identity, printf('n%08d', node_id) AS nodeId FROM topology_identities ORDER BY identity
+  `);
+  const readObservers = sqlite.prepare(`
+    SELECT observer_id AS observerId, max(observed_at) AS lastSelfAt
+    FROM self_observations WHERE observed_at <= ? GROUP BY observer_id ORDER BY observer_id
+  `);
+  const readRevisions = sqlite.prepare(`
+    WITH visible AS (
+      SELECT *, row_number() OVER (PARTITION BY node_id, key
+        ORDER BY authority DESC, first_ms DESC) AS precedence
+      FROM attribute_revisions WHERE first_ms <= ?
+    )
+    SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
+      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+    FROM visible rev
+    JOIN attribute_confirmations c ON c.rowid = (
+      SELECT f.rowid FROM attribute_confirmations f
+      WHERE f.node_id = rev.node_id AND f.key = rev.key AND f.authority = rev.authority
+        AND f.observed_at BETWEEN rev.first_ms AND min(rev.last_confirmed_ms, ?)
+      ORDER BY f.observed_at DESC, f.observer_id DESC, f.collector_id DESC, f.envelope_id DESC
+      LIMIT 1
+    )
+    WHERE precedence = 1 ORDER BY rev.node_id, rev.key
+  `);
+  const findAlias = nodeSelect(
+    `
+    SELECT printf('n%08d', coalesce(alias_of, id)) AS nodeId
+    FROM topology_nodes WHERE id = ?
+  `,
+    sqlite,
+  );
+  const findObserver = nodeSelect(
+    `
+    SELECT printf('n%08d', node_id) AS nodeId
+    FROM topology_identities WHERE identity = ?
+  `,
+    sqlite,
+  );
+
+  return {
+    /** Updates derived data only after the surrounding transaction accepts a new envelope ID. */
+    record(envelope: ObservationEnvelope): void {
+      const {
+        observerId,
+        collectorId,
+        envelopeId,
+        observedAt,
+        leaseMs,
+        output,
+      } = envelope;
+      const { topology, attributes } = output;
+      // A discovered anchor keeps its public node ID when a previously unanchored observer joins it.
+      const nodeId = bind([
+        ...(topology?.anchors ?? []).map((anchor) => `anchor:${anchor}`),
+        `observer:${observerId}`,
+      ]);
+      addSelfObservation.run(observerId, observedAt);
+      if (topology !== undefined && leaseMs !== undefined) {
+        const next = nextInterval.get(
+          observerId,
+          collectorId,
+          observedAt,
+          envelopeId,
+        ) as { valid_from: number } | undefined;
+        closeInterval.run(
+          observedAt,
+          observerId,
+          collectorId,
+          observerId,
+          collectorId,
+          observedAt,
+          envelopeId,
+        );
+        addInterval.run(
+          observerId,
+          collectorId,
+          envelopeId,
+          observedAt,
+          Math.min(observedAt + leaseMs, next?.valid_from ?? Infinity),
+          JSON.stringify(topology),
+        );
+        for (const neighbor of topology.neighbors ?? []) {
+          const peerId = bind(
+            neighbor.anchors.map((anchor) => `anchor:${anchor}`),
+          );
+          recordAttributes(envelope, peerId, neighbor.attributes, "neighbor");
+        }
+      }
+      // A peer claim can connect newly linked anchors, so resolve the final observer binding.
+      const self = findIdentity.get(`observer:${observerId}`) as
+        | { node_id: number }
+        | undefined;
+      recordAttributes(envelope, self?.node_id ?? nodeId, attributes, "self");
+    },
+    nodeIdForObserver: (observerId: string): string | undefined =>
+      findObserver(`observer:${observerId}`),
+    resolveNodeId(nodeId: string): string {
+      return /^n[0-9]{8,}$/u.test(nodeId)
+        ? (findAlias(nodeId.slice(1)) ?? nodeId)
+        : nodeId;
+    },
+    read(at: number) {
+      const identities = new Map<string, string>(
+        (readIdentities.all() as (IdentityRow & { identity: string })[]).map(
+          ({ identity, nodeId }) => [identity, nodeId],
+        ),
+      );
+      const observations = readObservers.all(at) as {
+        observerId: string;
+        lastSelfAt: number;
+      }[];
+      const intervals = (
+        readIntervals.all(at, at) as {
+          observerId: string;
+          observedAt: number;
+          output: string;
+        }[]
+      ).flatMap(({ observerId, observedAt, output }) => {
+        const topology = JSON.parse(output) as TopologyOutput;
+        return hasTopology(topology)
+          ? [{ observerId, observedAt, topology }]
+          : [];
+      });
+      const attributeRevisions = (
+        readRevisions.all(at, at) as RevisionRow[]
+      ).map((row) => ({
+        nodeId: row.nodeId,
+        key: row.key,
+        revision: {
+          value: JSON.parse(row.value) as AttributeValue,
+          ...(row.previousValue === null
+            ? {}
+            : {
+                previousValue: JSON.parse(row.previousValue) as AttributeValue,
+              }),
+          firstMs: row.firstMs,
+          lastConfirmedMs: row.observedAt,
+          authority: row.authority,
+          provenance: {
+            observerId: row.observerId,
+            collectorId: row.collectorId,
+            collectorVersion: row.collectorVersion,
+            observedAt: row.observedAt,
+          },
+        } satisfies AttributeRevision,
+      }));
+      return { identities, observations, intervals, attributeRevisions };
+    },
+  };
+}

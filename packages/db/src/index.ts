@@ -21,8 +21,4 @@ export function createArtifactKey(input: ArtifactInput): ArtifactKey {
   return { fileName, digest };
 }
 
-export {
-  openDatabase,
-  type CenterDatabase,
-  type Observation,
-} from "./database.ts";
+export { openDatabase, type CenterDatabase } from "./database.ts";

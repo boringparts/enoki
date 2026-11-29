@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@enoki/api": "workspace:*",
+    "@enoki/test-scenarios": "workspace:*",
     "@enoki/tooling-config": "workspace:*",
     "@enoki/web": "workspace:*",
     "@playwright/test": "catalog:",

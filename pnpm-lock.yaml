@@ -206,6 +206,9 @@ catalogs:
     drizzle-orm:
       specifier: 1.0.0-rc.6
       version: 1.0.0-rc.6
+    elkjs:
+      specifier: ^0.11.1
+      version: 0.11.1
     hono:
       specifier: ^4.13.19
       version: 4.13.23
@@ -339,6 +342,9 @@ importers:
       '@enoki/core':
         specifier: workspace:*
         version: link:../../packages/core
+      elkjs:
+        specifier: 'catalog:'
+        version: 0.11.1
       reka-ui:
         specifier: 'catalog:'
         version: 2.12.0(vue@3.5.46)
@@ -413,6 +419,9 @@ importers:
       '@enoki/api':
         specifier: workspace:*
         version: link:../../apps/api
+      '@enoki/test-scenarios':
+        specifier: workspace:*
+        version: link:../test-scenarios
       '@enoki/tooling-config':
         specifier: workspace:*
         version: link:../tooling-config
@@ -499,6 +508,9 @@ importers:
       '@enoki/api':
         specifier: workspace:*
         version: link:../../apps/api
+      '@enoki/test-scenarios':
+        specifier: workspace:*
+        version: link:../test-scenarios
       '@enoki/tooling-config':
         specifier: workspace:*
         version: link:../tooling-config
@@ -1799,6 +1811,9 @@ packages:
     resolution: {integrity: sha512-T0ix8GhtxyKVfUFEcvdNDt3YGqlwkFHbD4/5bgFUDgFmxhI/cSRAeJ87/Sz//Cq8Eam6JX/e23RkoFO71P7aAA==}
     engines: {node: '>=20'}
     hasBin: true
+
+  elkjs@0.11.1:
+    resolution: {integrity: sha512-zxxR9k+rx5ktMwT/FwyLdPCrq7xN6e4VGGHH8hA01vVYKjTFik7nHOxBnAYtrgYUB1RpAiLvA1/U2YraWxyKKg==}
 
   enhanced-resolve@5.27.0:
     resolution: {integrity: sha512-Do6BB2xzlcc/odFg+XEYyneAx4T/WfywO71yw9ePS2tVfRsf7JVR4mUeELadIeHzixkzbG5DpluiEFPi2WGfYQ==}
@@ -3382,6 +3397,8 @@ snapshots:
       commander: 14.0.3
       minimatch: 10.2.6
       semver: 7.8.6
+
+  elkjs@0.11.1: {}
 
   enhanced-resolve@5.27.0:
     dependencies:

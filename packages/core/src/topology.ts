@@ -1,0 +1,491 @@
+import {
+  isLinkLocal,
+  type LanInterface,
+  type TopologyOutput,
+} from "./observation-envelope.ts";
+import type {
+  AddressConflict,
+  AttributeRevision,
+  LanScope,
+  NodeSurface,
+  ScopedAddress,
+  TopologyLink,
+} from "./surfaces.ts";
+
+export type ObservedTopology = {
+  readonly identities: ReadonlyMap<string, string>;
+  readonly observations: readonly { observerId: string; lastSelfAt: number }[];
+  readonly intervals: readonly {
+    observerId: string;
+    observedAt: number;
+    topology: TopologyOutput;
+  }[];
+  readonly attributeRevisions: readonly {
+    nodeId: string;
+    key: string;
+    revision: AttributeRevision;
+  }[];
+};
+
+export type ObservedNode = {
+  nodeId: string;
+  observerId?: string;
+  identityAnchor?: string;
+  healthState: NodeSurface["healthState"];
+  authority: NodeSurface["authority"];
+  lifecycle: NodeSurface["lifecycle"];
+  lanScopes: string[];
+  parentId?: string;
+  addresses: ScopedAddress[];
+  attributeRevisions: Record<string, AttributeRevision>;
+  addressConflicts: AddressConflict[];
+  lastSelfAt?: number;
+};
+
+export type ObservationGraph = {
+  at: number;
+  nodes: ObservedNode[];
+  lanScopes: LanScope[];
+  links: TopologyLink[];
+};
+
+type NodeDraft = {
+  id: string;
+  observerId?: string;
+  anchor?: string;
+  lastSelfAt?: number;
+  active: boolean;
+  hasSelfGlobal: boolean;
+  hasSelfLan: boolean;
+  addresses: ScopedAddress[];
+  revisions: Record<string, AttributeRevision>;
+  parentId?: string;
+};
+
+type LanPort = {
+  nodeId: string;
+  key: string;
+  value: LanInterface;
+  witnesses: readonly (readonly [string, string])[];
+};
+
+function isHostInterface(name: string): boolean {
+  return /^(?:lo$|br-[a-f0-9]{12}$|docker|veth|tun)/iu.test(name);
+}
+
+function lanPort(nodeId: string, value: LanInterface): LanPort {
+  return {
+    nodeId,
+    key: JSON.stringify([nodeId, value.interface, value.cidr]),
+    value,
+    witnesses: (value.neighbors ?? []).filter(
+      ([address]) => !isLinkLocal(address),
+    ),
+  };
+}
+
+/** Connects interfaces only through a common IP/MAC witness; CIDR overlap alone is ambiguous. */
+function broadcastDomains(ports: readonly LanPort[]) {
+  const roots = new Map<string, string>();
+  function root(key: string): string {
+    let current = key;
+    let parent = roots.get(current);
+    while (parent !== undefined) {
+      current = parent;
+      parent = roots.get(current);
+    }
+    if (key !== current) roots.set(key, current);
+    return current;
+  }
+  const seen = new Map<string, string>();
+  for (const { key, value, witnesses } of ports) {
+    const pairs =
+      value.mac !== undefined
+        ? [...witnesses, [value.address, value.mac] as const]
+        : witnesses;
+    for (const [ip, mac] of pairs) {
+      const witness = `${ip}/${mac}`;
+      const other = seen.get(witness);
+      if (other === undefined) {
+        seen.set(witness, key);
+      } else {
+        const first = root(key);
+        const second = root(other);
+        if (first !== second)
+          roots.set(
+            first < second ? second : first,
+            first < second ? first : second,
+          );
+      }
+    }
+  }
+  function scopeFor(port: LanPort): string {
+    return `lan:${root(port.key)}`;
+  }
+  const networks = new Map<string, Set<string>>();
+  for (const port of ports) {
+    const scopeKey = scopeFor(port);
+    const cidrs = networks.get(scopeKey) ?? new Set<string>();
+    cidrs.add(port.value.cidr);
+    networks.set(scopeKey, cidrs);
+  }
+  const lanScopes: LanScope[] = [...networks].map(([scopeKey, cidrs]) => ({
+    scopeKey,
+    cidrs: [...cidrs].sort(),
+  }));
+  lanScopes.sort((left, right) => left.scopeKey.localeCompare(right.scopeKey));
+  return { scopeFor, lanScopes };
+}
+
+export function stringAttribute(
+  revisions: Readonly<Record<string, AttributeRevision>>,
+  key: string,
+  authority?: AttributeRevision["authority"],
+): string | undefined {
+  const revision = revisions[key];
+  return revision !== undefined &&
+    (authority === undefined || revision.authority === authority) &&
+    typeof revision.value === "string" &&
+    revision.value.trim() !== ""
+    ? revision.value
+    : undefined;
+}
+
+function observeNode(
+  draft: NodeDraft,
+  conflicts: AddressConflict[],
+): ObservedNode {
+  const {
+    id,
+    active,
+    lastSelfAt,
+    addresses,
+    revisions,
+    observerId,
+    anchor,
+    parentId,
+  } = draft;
+  const declaredLifecycle = stringAttribute(revisions, "sys.lifecycle", "self");
+  const lifecycle =
+    declaredLifecycle === "ephemeral" || declaredLifecycle === "retired"
+      ? declaredLifecycle
+      : "alwaysOn";
+  const healthState =
+    active && lifecycle !== "retired"
+      ? "up"
+      : lifecycle === "ephemeral"
+        ? "asleep"
+        : "unknown";
+  return {
+    nodeId: id,
+    healthState,
+    lifecycle,
+    ...(observerId === undefined ? {} : { observerId }),
+    ...(anchor === undefined ? {} : { identityAnchor: anchor }),
+    authority: lastSelfAt === undefined ? "neighbor" : "self",
+    lanScopes: [
+      ...new Set(
+        addresses
+          .filter((entry) => entry.scope === "lan")
+          .map((entry) => entry.scopeKey),
+      ),
+    ].sort(),
+    ...(parentId === undefined ? {} : { parentId }),
+    addresses,
+    attributeRevisions: revisions,
+    addressConflicts: conflicts,
+    ...(lastSelfAt === undefined ? {} : { lastSelfAt }),
+  };
+}
+
+function addressKey(scopeKey: string, address: string): string {
+  return JSON.stringify([scopeKey, address]);
+}
+
+function addAddress(node: NodeDraft, entry: ScopedAddress): void {
+  if (!isLinkLocal(entry.address)) node.addresses.push(entry);
+}
+
+function reconcileAddresses(
+  nodes: ReadonlyMap<string, NodeDraft>,
+): Map<string, AddressConflict[]> {
+  const owners = new Map<string, Set<string>>();
+  for (const node of nodes.values()) {
+    for (const {
+      address,
+      scopeKey,
+      addressRole,
+      claimAuthority,
+    } of node.addresses) {
+      if (addressRole !== "owned" || claimAuthority !== "self") continue;
+      const key = addressKey(scopeKey, address);
+      const ids = owners.get(key) ?? new Set<string>();
+      ids.add(node.id);
+      owners.set(key, ids);
+    }
+  }
+  const result = new Map<string, AddressConflict[]>();
+  for (const node of nodes.values()) {
+    const addresses = new Map<string, ScopedAddress>();
+    for (const entry of node.addresses) {
+      const ownedKey = addressKey(entry.scopeKey, entry.address);
+      if (
+        entry.claimAuthority === "neighbor" &&
+        entry.addressRole === "owned" &&
+        owners.has(ownedKey)
+      )
+        continue;
+      const key = JSON.stringify([ownedKey, entry.addressRole]);
+      if (!addresses.has(key) || entry.claimAuthority === "self")
+        addresses.set(key, entry);
+    }
+    node.addresses = [...addresses.values()].sort(
+      (first, second) =>
+        first.scope.localeCompare(second.scope) ||
+        first.address.localeCompare(second.address) ||
+        first.scopeKey.localeCompare(second.scopeKey) ||
+        first.addressRole.localeCompare(second.addressRole),
+    );
+    for (const entry of node.addresses) {
+      if (entry.addressRole !== "owned") continue;
+      const ids = owners.get(addressKey(entry.scopeKey, entry.address));
+      if (ids === undefined || ids.size < 2) continue;
+      const conflicts = result.get(node.id) ?? [];
+      conflicts.push({
+        address: entry.address,
+        scopeKey: entry.scopeKey,
+        nodeIds: [...ids].sort(),
+      });
+      result.set(node.id, conflicts);
+    }
+  }
+  return result;
+}
+
+/** Stitches the effective declarations at one observation time into the observation graph. */
+export function buildObservationGraph(
+  at: number,
+  observed: ObservedTopology,
+): ObservationGraph {
+  const nodes = new Map<string, NodeDraft>();
+  function node(id: string): NodeDraft {
+    let draft = nodes.get(id);
+    if (draft === undefined) {
+      draft = {
+        id,
+        active: false,
+        hasSelfGlobal: false,
+        hasSelfLan: false,
+        addresses: [],
+        revisions: Object.create(null) as Record<string, AttributeRevision>,
+      };
+      nodes.set(id, draft);
+    }
+    return draft;
+  }
+  for (const { observerId, lastSelfAt } of observed.observations) {
+    const id = observed.identities.get(`observer:${observerId}`);
+    if (id === undefined) continue;
+    const draft = node(id);
+    if (draft.lastSelfAt === undefined || lastSelfAt > draft.lastSelfAt) {
+      draft.lastSelfAt = lastSelfAt;
+      draft.observerId = observerId;
+    }
+  }
+  const links = new Map<string, TopologyLink>();
+  function addLink(
+    sourceId: string,
+    targetId: string,
+    kind: TopologyLink["kind"],
+  ): void {
+    if (sourceId === targetId) return;
+    const linkId = JSON.stringify([kind, sourceId, targetId]);
+    links.set(linkId, { linkId, sourceId, targetId, kind });
+  }
+  const active = observed.intervals.flatMap(({ observerId, topology }) => {
+    const id = observed.identities.get(`observer:${observerId}`);
+    return id === undefined ? [] : [{ draft: node(id), topology }];
+  });
+  const ports: LanPort[] = [];
+  const hostClaims: { host: string; mac: string }[] = [];
+  const macOwners = new Map<string, Set<string>>();
+  function addMacOwner(mac: string | undefined, owner: string): void {
+    if (mac === undefined) return;
+    const owners = macOwners.get(mac) ?? new Set<string>();
+    owners.add(owner);
+    macOwners.set(mac, owners);
+  }
+  for (const { draft, topology } of active) {
+    draft.active = true;
+    draft.hasSelfGlobal ||= topology.globalAddresses !== undefined;
+    draft.hasSelfLan ||= topology.lanInterfaces !== undefined;
+    for (const { address, role } of topology.globalAddresses ?? []) {
+      addAddress(draft, {
+        address,
+        addressRole: role,
+        scope: "global",
+        scopeKey: "global",
+        claimAuthority: "self",
+      });
+    }
+    for (const value of topology.lanInterfaces ?? []) {
+      addMacOwner(value.mac, draft.id);
+      if (isLinkLocal(value.address)) continue;
+      if (isHostInterface(value.interface)) {
+        addAddress(draft, {
+          address: value.address,
+          addressRole: "owned",
+          scope: "host",
+          scopeKey: `host:${draft.id}`,
+          claimAuthority: "self",
+        });
+      } else {
+        ports.push(lanPort(draft.id, value));
+      }
+    }
+    for (const { mac } of topology.hostedGuestMacs ?? [])
+      hostClaims.push({ host: draft.id, mac });
+  }
+  const { scopeFor, lanScopes } = broadcastDomains(ports);
+  const portsByNode = new Map<string, LanPort[]>();
+  const lanOwners = new Map<string, Set<string>>();
+  for (const port of ports) {
+    const scopeKey = scopeFor(port);
+    const { address } = port.value;
+    const ownersKey = addressKey(scopeKey, address);
+    const owners = lanOwners.get(ownersKey) ?? new Set<string>();
+    owners.add(port.nodeId);
+    lanOwners.set(ownersKey, owners);
+    addAddress(node(port.nodeId), {
+      address,
+      addressRole: "owned",
+      scope: "lan",
+      scopeKey,
+      claimAuthority: "self",
+    });
+    const matching = portsByNode.get(port.nodeId) ?? [];
+    matching.push(port);
+    portsByNode.set(port.nodeId, matching);
+  }
+  for (const { draft, topology } of active) {
+    for (const peer of topology.neighbors ?? []) {
+      const anchor = peer.anchors[0];
+      const id = observed.identities.get(`anchor:${anchor}`);
+      if (id === undefined || id === draft.id) continue;
+      const discovered = node(id);
+      if (anchor !== undefined && discovered.anchor === undefined)
+        discovered.anchor = anchor;
+      addLink(draft.id, id, "neighbor");
+      if (!discovered.hasSelfGlobal) {
+        for (const address of peer.globalAddresses ?? []) {
+          addAddress(discovered, {
+            address,
+            addressRole: "owned",
+            scope: "global",
+            scopeKey: "global",
+            claimAuthority: "neighbor",
+          });
+        }
+      }
+      if (!discovered.hasSelfLan) {
+        for (const address of peer.lanAddresses ?? []) {
+          for (const port of portsByNode.get(draft.id) ?? []) {
+            if (
+              port.value.interface !== address.interface ||
+              port.value.cidr !== address.cidr
+            )
+              continue;
+            const matching = port.witnesses.filter(
+              ([ip, mac]) =>
+                ip === address.address &&
+                (address.mac === undefined || address.mac === mac),
+            );
+            if (matching.length > 0) {
+              const macs = new Set(matching.map(([, mac]) => mac));
+              if (macs.size === 1) addMacOwner(macs.values().next().value, id);
+              addAddress(discovered, {
+                address: address.address,
+                addressRole: "owned",
+                scope: "lan",
+                scopeKey: scopeFor(port),
+                claimAuthority: "neighbor",
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+  const gatewayGroups = new Map<
+    string,
+    { address: string; scopeKey: string; sources: Set<string> }
+  >();
+  for (const port of ports) {
+    const address = port.value.gatewayIp;
+    if (address === undefined || isLinkLocal(address)) continue;
+    const scopeKey = scopeFor(port);
+    const key = addressKey(scopeKey, address);
+    const group = gatewayGroups.get(key) ?? {
+      address,
+      scopeKey,
+      sources: new Set<string>(),
+    };
+    group.sources.add(port.nodeId);
+    gatewayGroups.set(key, group);
+  }
+  for (const [key, { address, scopeKey, sources }] of gatewayGroups) {
+    const owners = lanOwners.get(key);
+    let targetId: string;
+    if (owners !== undefined) {
+      // Multiple self owners are an address conflict, so no unique route can be asserted.
+      const ownerId = owners.values().next().value;
+      if (owners.size !== 1 || ownerId === undefined) continue;
+      targetId = ownerId;
+    } else if (sources.size >= 2) {
+      targetId = `gateway:${key}`;
+      addAddress(node(targetId), {
+        address,
+        addressRole: "owned",
+        scope: "lan",
+        scopeKey,
+        claimAuthority: "neighbor",
+      });
+    } else {
+      continue;
+    }
+    for (const sourceId of sources) addLink(sourceId, targetId, "gateway");
+  }
+  const parents = new Map<string, Set<string>>();
+  for (const { host, mac } of hostClaims) {
+    const owners = macOwners.get(mac);
+    if (owners?.size !== 1) continue;
+    const child = owners.values().next().value;
+    if (child === undefined || child === host) continue;
+    const candidates = parents.get(child) ?? new Set<string>();
+    candidates.add(host);
+    parents.set(child, candidates);
+  }
+  for (const [child, candidates] of parents) {
+    const parent = candidates.values().next().value;
+    if (parent === undefined || candidates.size !== 1) continue;
+    let ancestor: string | undefined = parent;
+    while (ancestor !== undefined && ancestor !== child)
+      ancestor = nodes.get(ancestor)?.parentId;
+    if (ancestor !== child) node(child).parentId = parent;
+  }
+  for (const { nodeId, key, revision } of observed.attributeRevisions) {
+    const draft = nodes.get(nodeId);
+    if (draft !== undefined) draft.revisions[key] = revision;
+  }
+  const conflicts = reconcileAddresses(nodes);
+  return {
+    at,
+    nodes: [...nodes.values()]
+      .sort((left, right) => left.id.localeCompare(right.id))
+      .map((draft) => observeNode(draft, conflicts.get(draft.id) ?? [])),
+    lanScopes,
+    links: [...links.values()].sort((left, right) =>
+      left.linkId.localeCompare(right.linkId),
+    ),
+  };
+}

@@ -1,0 +1,296 @@
+<script setup lang="ts">
+import type { TopologyLink, TopologySurface } from "@enoki/core";
+import {
+  computed,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from "vue";
+import { RouterLink } from "vue-router";
+
+import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
+import { layoutTopology } from "./topology-layout.ts";
+
+const props = defineProps<{ topology: TopologySurface }>();
+const viewport = useTemplateRef<SVGSVGElement>("viewport");
+const layout = shallowRef<Awaited<ReturnType<typeof layoutTopology>>>();
+const layoutError = ref(false);
+const size = ref({ width: 1, height: 1 });
+const camera = ref({ x: 0, y: 0, scale: 1 });
+const hoveredNode = ref<string>();
+const hoveredLink = ref<TopologyLink>();
+const drag = shallowRef<{
+  id: number;
+  x: number;
+  y: number;
+  originX: number;
+  originY: number;
+}>();
+const viewBox = computed(() => {
+  const { x, y, scale } = camera.value;
+  return `${x} ${y} ${size.value.width / scale} ${size.value.height / scale}`;
+});
+
+function fit(): void {
+  if (layout.value === undefined) return;
+  const { width, height } = size.value;
+  const content = layout.value;
+  const scale = Math.min(
+    1.25,
+    width / (content.width + 48),
+    height / (content.height + 48),
+  );
+  camera.value = {
+    scale,
+    x: (content.width - width / scale) / 2,
+    y: (content.height - height / scale) / 2,
+  };
+}
+
+watch(
+  () => props.topology,
+  async (surface, _previous, cleanup) => {
+    let current = true;
+    cleanup(() => {
+      current = false;
+    });
+    layoutError.value = false;
+    try {
+      const drawing = await layoutTopology(surface);
+      if (current) {
+        layout.value = drawing;
+        fit();
+      }
+    } catch {
+      if (current) layoutError.value = true;
+    }
+  },
+  { immediate: true },
+);
+
+const resize = new ResizeObserver(([entry]) => {
+  if (entry === undefined) return;
+  size.value = {
+    width: entry.contentRect.width,
+    height: entry.contentRect.height,
+  };
+  fit();
+});
+onMounted(() => {
+  if (viewport.value !== null) resize.observe(viewport.value);
+});
+onUnmounted(() => resize.disconnect());
+
+function zoom(event: WheelEvent): void {
+  const rect = viewport.value?.getBoundingClientRect();
+  if (layout.value === undefined || rect === undefined) return;
+  const x = event.clientX - rect.left;
+  const y = event.clientY - rect.top;
+  const current = camera.value;
+  const delta =
+    event.deltaY *
+    (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
+  const scale = Math.min(
+    5,
+    Math.max(0.04, current.scale * Math.exp(-delta * 0.0015)),
+  );
+  camera.value = {
+    scale,
+    x: current.x + x / current.scale - x / scale,
+    y: current.y + y / current.scale - y / scale,
+  };
+}
+
+function startPan(event: PointerEvent): void {
+  if (
+    event.button !== 0 ||
+    (event.target instanceof Element &&
+      event.target.closest("a,[data-topology-link]"))
+  )
+    return;
+  drag.value = {
+    id: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    originX: camera.value.x,
+    originY: camera.value.y,
+  };
+  viewport.value?.setPointerCapture(event.pointerId);
+}
+
+function pan(event: PointerEvent): void {
+  if (drag.value?.id !== event.pointerId) return;
+  camera.value = {
+    ...camera.value,
+    x: drag.value.originX - (event.clientX - drag.value.x) / camera.value.scale,
+    y: drag.value.originY - (event.clientY - drag.value.y) / camera.value.scale,
+  };
+}
+
+function endPan(event: PointerEvent): void {
+  if (drag.value?.id === event.pointerId) drag.value = undefined;
+}
+
+function linkOpacity(link: TopologyLink): number {
+  if (hoveredNode.value !== undefined)
+    return link.sourceId === hoveredNode.value ||
+      link.targetId === hoveredNode.value
+      ? 1
+      : 0.2;
+  if (hoveredLink.value !== undefined)
+    return link.linkId === hoveredLink.value.linkId ? 1 : 0.2;
+  return 0.8;
+}
+
+function tileOpacity(nodeId: string): number {
+  if (hoveredNode.value !== undefined) {
+    const nearby = props.topology.links.some(
+      ({ sourceId, targetId }) =>
+        (sourceId === nodeId && targetId === hoveredNode.value) ||
+        (targetId === nodeId && sourceId === hoveredNode.value),
+    );
+    return hoveredNode.value === nodeId || nearby ? 1 : 0.32;
+  }
+  if (hoveredLink.value !== undefined)
+    return hoveredLink.value.sourceId === nodeId ||
+      hoveredLink.value.targetId === nodeId
+      ? 1
+      : 0.32;
+  return 1;
+}
+</script>
+
+<template>
+  <div
+    class="relative mt-6 overflow-hidden rounded-xl border border-line bg-panel"
+  >
+    <button
+      v-if="layout"
+      type="button"
+      title="适应画布"
+      class="absolute top-3 right-3 z-1 rounded-md border border-line bg-panel px-3 py-1.5 text-sm font-medium shadow-sm hover:border-forest focus-visible:outline-2 focus-visible:outline-forest"
+      @click="fit"
+    >
+      Fit
+    </button>
+    <p
+      v-if="layoutError"
+      role="alert"
+      class="absolute top-4 left-4 text-sm text-muted"
+    >
+      暂时无法绘制拓扑。
+    </p>
+    <svg
+      ref="viewport"
+      role="group"
+      aria-label="网络拓扑"
+      class="block h-[min(68dvh,42rem)] min-h-80 w-full touch-none select-none"
+      :class="drag ? 'cursor-grabbing' : 'cursor-grab'"
+      :viewBox="viewBox"
+      @wheel.prevent="zoom"
+      @pointerdown="startPan"
+      @pointermove="pan"
+      @pointerup="endPan"
+      @pointercancel="endPan"
+      @lostpointercapture="endPan"
+    >
+      <g
+        v-for="frame in layout?.frames"
+        :key="frame.id"
+        role="group"
+        :aria-label="
+          frame.kind === 'host' ? `${frame.title} 宿生框` : frame.title
+        "
+        class="pointer-events-none"
+      >
+        <rect
+          :x="frame.x"
+          :y="frame.y"
+          :width="frame.width"
+          :height="frame.height"
+          rx="13"
+          class="stroke-line"
+          :class="
+            frame.kind === 'lan'
+              ? 'fill-paper'
+              : 'fill-panel [stroke-dasharray:4_4]'
+          "
+          vector-effect="non-scaling-stroke"
+        />
+        <text
+          :x="frame.x + 14"
+          :y="frame.y + 22"
+          class="fill-muted text-xs font-medium"
+        >
+          {{ frame.title }}
+        </text>
+      </g>
+      <g
+        v-for="link in layout?.paths"
+        :key="link.linkId"
+        role="img"
+        :aria-label="link.label"
+        :opacity="linkOpacity(link)"
+        data-topology-link
+        @pointerenter="hoveredLink = link"
+        @pointerleave="hoveredLink = undefined"
+      >
+        <title>{{ link.label }}</title>
+        <path
+          :d="link.d"
+          vector-effect="non-scaling-stroke"
+          class="pointer-events-none fill-none stroke-1"
+          :class="
+            hoveredLink?.linkId === link.linkId ||
+            (hoveredNode !== undefined && linkOpacity(link) === 1)
+              ? 'stroke-forest stroke-2'
+              : 'stroke-muted/75'
+          "
+        />
+        <path
+          :d="link.d"
+          vector-effect="non-scaling-stroke"
+          class="pointer-events-stroke fill-none stroke-transparent stroke-14"
+        />
+      </g>
+      <foreignObject
+        v-for="tile in layout?.tiles"
+        :key="tile.id"
+        :x="tile.x"
+        :y="tile.y"
+        :width="tile.width"
+        :height="tile.height"
+        :opacity="tileOpacity(tile.node.nodeId)"
+      >
+        <RouterLink
+          :to="tile.node.href"
+          :aria-label="tile.node.title"
+          class="flex h-full w-full items-center gap-2.5 rounded-lg border border-line bg-panel px-3 outline-none hover:border-forest focus-visible:border-forest focus-visible:ring-2 focus-visible:ring-forest/50 focus-visible:ring-inset"
+          @pointerenter="hoveredNode = tile.node.nodeId"
+          @pointerleave="hoveredNode = undefined"
+          @focus="hoveredNode = tile.node.nodeId"
+          @blur="hoveredNode = undefined"
+        >
+          <span
+            class="size-2 shrink-0 rounded-full"
+            :class="indicatorClasses[tile.node.nodeIndicator]"
+            :title="indicatorLabels[tile.node.nodeIndicator]"
+          />
+          <span class="flex min-w-0 flex-col">
+            <span
+              class="truncate text-sm font-semibold"
+              :title="tile.node.title"
+              >{{ tile.node.title }}</span
+            >
+            <span v-if="tile.node.role" class="truncate text-xs text-muted">{{
+              tile.node.role
+            }}</span>
+          </span>
+        </RouterLink>
+      </foreignObject>
+    </svg>
+  </div>
+</template>

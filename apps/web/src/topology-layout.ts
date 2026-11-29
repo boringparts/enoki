@@ -1,0 +1,206 @@
+import type { NodeSurface, TopologyLink, TopologySurface } from "@enoki/core";
+import type {
+  ELK as ElkEngine,
+  ElkNode,
+  ElkPoint,
+  ElkEdgeSection,
+} from "elkjs/lib/elk.bundled.js";
+
+const tileWidth = 172;
+const tileHeight = 52;
+let layoutEngine: ElkEngine | undefined;
+
+type Bounds = ElkPoint & { width: number; height: number };
+type Tile = Bounds & { id: string; node: NodeSurface };
+type Frame = Bounds & { id: string; kind: "lan" | "host"; title: string };
+type Path = TopologyLink & { d: string; label: string };
+type Layout = {
+  width: number;
+  height: number;
+  frames: Frame[];
+  tiles: Tile[];
+  paths: Path[];
+};
+
+function distance(a: ElkPoint, b: ElkPoint): number {
+  return Math.hypot(b.x - a.x, b.y - a.y);
+}
+
+function approach(corner: ElkPoint, end: ElkPoint, amount: number): ElkPoint {
+  const ratio = amount / distance(corner, end);
+  return {
+    x: corner.x + (end.x - corner.x) * ratio,
+    y: corner.y + (end.y - corner.y) * ratio,
+  };
+}
+
+function roundedPath({
+  startPoint,
+  bendPoints,
+  endPoint,
+}: ElkEdgeSection): string {
+  const points = [startPoint, ...(bendPoints ?? []), endPoint];
+  let path = `M${startPoint.x},${startPoint.y}`;
+  for (let index = 1; index < points.length - 1; index += 1) {
+    const before = points[index - 1]!;
+    const corner = points[index]!;
+    const after = points[index + 1]!;
+    const radius = Math.min(
+      8,
+      distance(before, corner) / 2,
+      distance(corner, after) / 2,
+    );
+    if (radius === 0) continue;
+    const start = approach(corner, before, radius);
+    const end = approach(corner, after, radius);
+    path += `L${start.x},${start.y}Q${corner.x},${corner.y} ${end.x},${end.y}`;
+  }
+  return `${path}L${endPoint.x},${endPoint.y}`;
+}
+
+/** Computes Web-only geometry. ELK returns every frame, tile, and edge in root coordinates. */
+export async function layoutTopology(
+  surface: TopologySurface,
+): Promise<Layout> {
+  const { default: ELK } = await import("elkjs/lib/elk.bundled.js");
+  layoutEngine ??= new ELK({ algorithms: ["layered"] });
+  const padding = "[top=36,left=20,bottom=20,right=20]";
+  const nodeById = new Map(surface.nodes.map((node) => [node.nodeId, node]));
+  const scopeBoxes = new Map<string, ElkNode>();
+  const hosted = new Map<string, NodeSurface[]>();
+  for (const node of surface.nodes) {
+    if (node.parentId === undefined || !nodeById.has(node.parentId)) continue;
+    const children = hosted.get(node.parentId) ?? [];
+    children.push(node);
+    hosted.set(node.parentId, children);
+  }
+  const tileNodes = new Map<string, NodeSurface>();
+  const frameLabels = new Map<string, { kind: Frame["kind"]; title: string }>();
+  const primary = new Map<string, string | undefined>();
+  function compound(
+    id: string,
+    kind: Frame["kind"],
+    title: string,
+    children: ElkNode[],
+  ): ElkNode {
+    frameLabels.set(id, { kind, title });
+    return {
+      id,
+      layoutOptions: { "elk.padding": padding, "elk.spacing.nodeNode": "22" },
+      children,
+    };
+  }
+  function tileId(nodeId: string, extraScope?: string): string {
+    return JSON.stringify([nodeId, extraScope]);
+  }
+  function tile(node: NodeSurface, extraScope?: string): ElkNode {
+    const id = tileId(node.nodeId, extraScope);
+    tileNodes.set(id, node);
+    return { id, width: tileWidth, height: tileHeight };
+  }
+  function nodeGroup(node: NodeSurface, scope?: string): ElkNode {
+    primary.set(node.nodeId, scope);
+    const appearance = tile(node);
+    const children = hosted.get(node.nodeId);
+    return children === undefined
+      ? appearance
+      : compound(`host:${node.nodeId}`, "host", node.title, [
+          appearance,
+          ...children.map((child) => nodeGroup(child, scope)),
+        ]);
+  }
+  const children: ElkNode[] = [];
+  for (const scope of surface.lanScopes) {
+    const box = compound(scope.scopeKey, "lan", scope.cidrs.join(", "), []);
+    scopeBoxes.set(scope.scopeKey, box);
+    children.push(box);
+  }
+  for (const node of surface.nodes) {
+    if (node.parentId !== undefined && nodeById.has(node.parentId)) continue;
+    const scope = node.lanScopes[0];
+    const box = scope === undefined ? undefined : scopeBoxes.get(scope);
+    (box?.children ?? children).push(nodeGroup(node, scope));
+  }
+  // A node with multiple LAN memberships still opens the same detail from every domain.
+  for (const node of surface.nodes) {
+    for (const scope of node.lanScopes) {
+      if (scope !== primary.get(node.nodeId))
+        scopeBoxes.get(scope)?.children?.push(tile(node, scope));
+    }
+  }
+  const graph: ElkNode = {
+    id: "topology",
+    children,
+    edges: surface.links.map(({ linkId, sourceId, targetId }) => {
+      const common = nodeById
+        .get(sourceId)
+        ?.lanScopes.find((scope) =>
+          nodeById.get(targetId)?.lanScopes.includes(scope),
+        );
+      return {
+        id: linkId,
+        sources: [
+          tileId(
+            sourceId,
+            common === primary.get(sourceId) ? undefined : common,
+          ),
+        ],
+        targets: [
+          tileId(
+            targetId,
+            common === primary.get(targetId) ? undefined : common,
+          ),
+        ],
+      };
+    }),
+    layoutOptions: {
+      "elk.algorithm": "layered",
+      "elk.direction": "RIGHT",
+      "elk.edgeRouting": "ORTHOGONAL",
+      "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+      "elk.json.shapeCoords": "ROOT",
+      "elk.json.edgeCoords": "ROOT",
+      "elk.layered.spacing.nodeNodeBetweenLayers": "48",
+      "elk.spacing.nodeNode": "30",
+    },
+  };
+  const root = await layoutEngine.layout(graph);
+  const frames: Frame[] = [];
+  const tiles: Tile[] = [];
+  function collect(items: ElkNode[]): void {
+    for (const item of items) {
+      const bounds = {
+        id: item.id,
+        x: item.x ?? 0,
+        y: item.y ?? 0,
+        width: item.width ?? 0,
+        height: item.height ?? 0,
+      };
+      const frame = frameLabels.get(item.id);
+      const node = tileNodes.get(item.id);
+      if (frame !== undefined) frames.push({ ...bounds, ...frame });
+      if (node !== undefined) tiles.push({ ...bounds, node });
+      collect(item.children ?? []);
+    }
+  }
+  collect(root.children ?? []);
+  const linkById = new Map(surface.links.map((link) => [link.linkId, link]));
+  const paths = (root.edges ?? []).flatMap((edge) => {
+    const link = linkById.get(edge.id);
+    if (link === undefined || !edge.sections?.length) return [];
+    return [
+      {
+        ...link,
+        d: edge.sections.map(roundedPath).join(" "),
+        label: `${nodeById.get(link.sourceId)?.title} → ${nodeById.get(link.targetId)?.title}`,
+      },
+    ];
+  });
+  return {
+    width: root.width ?? 1,
+    height: root.height ?? 1,
+    frames,
+    tiles,
+    paths,
+  };
+}

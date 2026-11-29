@@ -16,12 +16,16 @@ void it("loads observations over HTTP at the scenario's supplied clock", async (
       observerId,
       envelopeId: "snapshot-1",
       collectorId: "builtin:system",
+      collectorVersion: "v1",
       output: { attributes: { "sys.name": "router" } },
     });
     await assert.rejects(
       scenario.ingest(token.edgeToken, {
         observerId: "other-observer",
         envelopeId: "snapshot-2",
+        collectorId: "builtin:system",
+        collectorVersion: "v1",
+        output: {},
       }),
       /ingest request failed with HTTP 403/u,
     );

@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import type { ObservationEnvelope } from "@enoki/core";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-sqlite";
 import {
@@ -10,6 +11,8 @@ import {
   sqliteTable,
   text,
 } from "drizzle-orm/sqlite-core";
+
+import { createObservationStore } from "./observation-store.ts";
 
 const edgeTokens = sqliteTable("edge_tokens", {
   observerId: text("observer_id").primaryKey(),
@@ -34,12 +37,6 @@ type EdgeTokenHash = {
   readonly hash: string;
 };
 
-export type Observation = {
-  readonly observerId: string;
-  readonly envelopeId: string;
-  readonly observedAt: number;
-};
-
 /** Opens the center's SQLite datastore and initializes its schema before use. */
 export function openDatabase(path: string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -62,6 +59,7 @@ export function openDatabase(path: string) {
       ) STRICT;
       COMMIT;
     `);
+    const observationsStore = createObservationStore(sqlite);
     const db = drizzle({ client: sqlite });
     const health = sqlite.prepare(
       "SELECT observer_id FROM edge_tokens LIMIT 1",
@@ -105,18 +103,32 @@ export function openDatabase(path: string) {
           .where(eq(edgeTokens.hash, hash))
           .get()?.observerId;
       },
-      /** Retains the original observation on retries of the same envelope. */
-      appendObservation(observation: Observation): void {
-        db.insert(observations)
-          .values({
-            observerId: observation.observerId,
-            envelopeId: observation.envelopeId,
-            observedAt: observation.observedAt,
-            payload: JSON.stringify(observation),
-          })
-          .onConflictDoNothing()
-          .run();
+      /** Commits the immutable envelope and its derived observations together. */
+      appendObservation(observation: ObservationEnvelope): void {
+        sqlite.exec("BEGIN IMMEDIATE");
+        try {
+          const inserted =
+            db
+              .insert(observations)
+              .values({
+                observerId: observation.observerId,
+                envelopeId: observation.envelopeId,
+                observedAt: observation.observedAt,
+                payload: JSON.stringify(observation),
+              })
+              .onConflictDoNothing()
+              .run().changes === 1;
+          if (inserted) observationsStore.record(observation);
+          sqlite.exec("COMMIT");
+        } catch (error) {
+          sqlite.exec("ROLLBACK");
+          throw error;
+        }
       },
+      readObservations: (at: number) => observationsStore.read(at),
+      nodeIdForObserver: observationsStore.nodeIdForObserver,
+      resolveNodeId: (nodeId: string) =>
+        observationsStore.resolveNodeId(nodeId),
     };
   } catch (error) {
     sqlite.close();

@@ -1,8 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 
-import { observerIdSchema } from "@enoki/core";
-import type { CenterDatabase, Observation } from "@enoki/db";
+import {
+  buildObservationGraph,
+  observationEnvelopeSchema,
+  observedAtSchema,
+  observerIdSchema,
+  projectTopologySurface,
+} from "@enoki/core";
+import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context } from "hono";
 import { routePath } from "hono/route";
@@ -28,21 +34,6 @@ function isObserverId(input: unknown): input is string {
   return observerIdSchema.safeParse(input).success;
 }
 
-function isObservation(input: unknown): input is Observation {
-  return (
-    typeof input === "object" &&
-    input !== null &&
-    "observerId" in input &&
-    isObserverId(input.observerId) &&
-    "envelopeId" in input &&
-    typeof input.envelopeId === "string" &&
-    input.envelopeId.trim().length > 0 &&
-    "observedAt" in input &&
-    typeof input.observedAt === "number" &&
-    Number.isSafeInteger(input.observedAt)
-  );
-}
-
 async function readJson(request: Request): Promise<unknown> {
   try {
     return await request.json();
@@ -61,6 +52,21 @@ export function createApp(
   telemetry: Observability,
   webRoot?: string,
 ) {
+  function topologyFor(context: Context<Env>) {
+    if (database === undefined)
+      return failure(context, 503, "database_unavailable");
+    const query = context.req.query("at");
+    const at = query === undefined ? telemetry.clock.now() : Number(query);
+    if (
+      (query !== undefined && !/^-?\d+$/u.test(query)) ||
+      !observedAtSchema.safeParse(at).success
+    )
+      return failure(context, 400, "invalid_observation_time");
+    return projectTopologySurface(
+      buildObservationGraph(at, database.readObservations(at)),
+    );
+  }
+
   const app = new Hono<Env>()
     .onError((_error, context) => {
       telemetry.internalError("request_failed", context.get("startedAt"));
@@ -162,12 +168,34 @@ export function createApp(
       }
       return context.body(null, 204);
     })
+    .get("/api/topology", (context) => {
+      const topology = topologyFor(context);
+      return topology instanceof Response ? topology : context.json(topology);
+    })
+    .get("/api/nodes", (context) => {
+      const topology = topologyFor(context);
+      return topology instanceof Response
+        ? topology
+        : context.json({ at: topology.at, nodes: topology.nodes });
+    })
+    .get("/api/nodes/:nodeId", (context) => {
+      const topology = topologyFor(context);
+      if (topology instanceof Response) return topology;
+      const requestedId = context.req.param("nodeId");
+      const nodeId = database?.resolveNodeId(requestedId) ?? requestedId;
+      const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
+      return node === undefined
+        ? failure(context, 404, "node_not_found")
+        : context.json(node);
+    })
     .post("/api/ingest", async (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
-      const observation = await readJson(context.req.raw);
-      if (!isObservation(observation))
-        return failure(context, 400, "invalid_envelope");
+      const parsed = observationEnvelopeSchema.safeParse(
+        await readJson(context.req.raw),
+      );
+      if (!parsed.success) return failure(context, 400, "invalid_envelope");
+      const observation = parsed.data;
       if (context.get("observerId") !== observation.observerId) {
         return failure(context, 403, "observer_mismatch");
       }
@@ -182,7 +210,7 @@ export function createApp(
       const { path } = context.req;
       if (
         isApiPath(path) ||
-        posix.extname(path) !== "" ||
+        (posix.extname(path) !== "" && !/^\/nodes\/[^/]+$/u.test(path)) ||
         !(path === "/" || context.req.header("Accept")?.includes("text/html"))
       ) {
         return await next();

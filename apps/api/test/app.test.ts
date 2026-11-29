@@ -109,6 +109,9 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
         body: JSON.stringify({
           observerId,
           envelopeId: "snapshot-1",
+          collectorId: "fixture:system",
+          collectorVersion: "v1",
+          output: {},
           observedAt: clock.now(),
         }),
       });
@@ -137,6 +140,9 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
         body: JSON.stringify({
           observerId,
           envelopeId: "snapshot-2",
+          collectorId: "fixture:system",
+          collectorVersion: "v1",
+          output: {},
           observedAt: clock.now(),
         }),
       });
@@ -325,6 +331,9 @@ void it("retains an issued edge credential when the center restarts on the same 
         body: JSON.stringify({
           observerId,
           envelopeId: "after-restart",
+          collectorId: "fixture:system",
+          collectorVersion: "v1",
+          output: {},
           observedAt: 1_730_000_000_000,
         }),
       });

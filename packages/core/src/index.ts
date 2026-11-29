@@ -11,3 +11,6 @@ export {
   edgeTokenSummarySchema,
   issuedEdgeTokenSchema,
 } from "./edge-credentials.ts";
+export * from "./observation-envelope.ts";
+export * from "./surfaces.ts";
+export * from "./topology.ts";

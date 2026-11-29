@@ -1,4 +1,4 @@
-import { issuedEdgeTokenSchema } from "@enoki/core";
+import { issuedEdgeTokenSchema, type ObservationEnvelope } from "@enoki/core";
 
 export type ScenarioContext = {
   readonly url: string | URL;
@@ -6,9 +6,7 @@ export type ScenarioContext = {
   readonly clock: { readonly now: () => number };
 };
 
-export type ScenarioObservation = Readonly<Record<string, unknown>> & {
-  readonly observerId: string;
-  readonly envelopeId: string;
+export type ScenarioObservation = Omit<ObservationEnvelope, "observedAt"> & {
   readonly observedAt?: number;
 };
 

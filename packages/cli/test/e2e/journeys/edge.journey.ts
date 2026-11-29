@@ -70,6 +70,9 @@ const journey: CliJourney = {
         body: JSON.stringify({
           observerId: "regional-router",
           envelopeId,
+          collectorId: "fixture:system",
+          collectorVersion: "v1",
+          output: {},
           observedAt: world.clock.now(),
         }),
       });
