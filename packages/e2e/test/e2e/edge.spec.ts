@@ -742,24 +742,25 @@ test("evicts the oldest observations when the disconnection ring fills", async (
     await createScenarioClient(world).issueEdgeToken(observerId);
   const capacity = 3;
   const attempted: IngestBatch[] = [];
+  const seenEnvelopeIds = new Set<string>();
   let recovered: IngestBatch | undefined;
+  let recoveryAccepted = false;
   const gateway = ingestServer(async (batch, headers, _request, response) => {
     attempted.push(batch);
-    const first = attempted[0]?.envelopes[0];
     if (recovered === undefined) {
-      if (
-        first === undefined ||
-        batch.envelopes.length !== capacity ||
-        batch.envelopes.some(
-          ({ envelopeId }) => envelopeId === first.envelopeId,
-        )
-      ) {
+      for (const { envelopeId } of batch.envelopes) {
+        seenEnvelopeIds.add(envelopeId);
+      }
+      if (seenEnvelopeIds.size <= capacity) {
         response.writeHead(503).end();
         return;
       }
-      recovered = batch;
     }
     const result = await forward(String(world.url), headers, batch);
+    if (result.status === 202) {
+      recovered ??= batch;
+      recoveryAccepted ||= batch.disconnectionRecord !== undefined;
+    }
     response
       .writeHead(result.status, { "Content-Type": "application/json" })
       .end(result.text);
@@ -774,13 +775,7 @@ test("evicts the oldest observations when the disconnection ring fills", async (
       capacity,
     });
     try {
-      await expect
-        .poll(() =>
-          attempted.some(
-            ({ disconnectionRecord }) => disconnectionRecord !== undefined,
-          ),
-        )
-        .toBe(true);
+      await expect.poll(() => recoveryAccepted).toBe(true);
       expect(
         attempted.every(({ envelopes }) => envelopes.length <= capacity),
       ).toBe(true);
@@ -789,10 +784,12 @@ test("evicts the oldest observations when the disconnection ring fills", async (
         throw new Error("Missing ring recovery");
       expect(recovered.envelopes).toHaveLength(capacity);
       expect(
-        recovered.envelopes.every(
-          ({ observedAt }) => observedAt > first.observedAt,
-        ),
-      ).toBe(true);
+        recovered.envelopes.map(({ envelopeId }) => envelopeId),
+      ).not.toContain(first.envelopeId);
+      // Different collectors can sample in the same millisecond.
+      for (const { observedAt } of recovered.envelopes) {
+        expect(observedAt).toBeGreaterThanOrEqual(first.observedAt);
+      }
       expect(
         agent.lines.some((line) =>
           line.includes('"errorCode":"buffer_eviction"'),
