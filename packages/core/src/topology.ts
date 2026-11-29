@@ -1,5 +1,6 @@
 import {
   isLinkLocal,
+  networkAddressSchema,
   type LanInterface,
   type TopologyOutput,
 } from "./observation-envelope.ts";
@@ -27,6 +28,8 @@ export type ObservedTopology = {
     key: string;
     revision: AttributeRevision;
   }[];
+  /** Peers whose discovery alone does not attest contact, with the last known contact if any. */
+  readonly peerContacts?: ReadonlyMap<string, number | undefined>;
 };
 
 export type ObservedNode = {
@@ -169,23 +172,13 @@ function observeNode(
     id,
     active,
     lastSelfAt,
-    lastSeenAt: lastObservationAt,
+    lastSeenAt,
     addresses,
     revisions,
     observerId,
     anchor,
     parentId,
   } = draft;
-  const tailnetStatus = revisions["overlay.tailnet.online"]?.value;
-  const tailnetContact = revisions["overlay.tailnet.last_seen_at"];
-  // An offline peer can be listed in every poll without being seen online again.
-  const lastSeenAt =
-    tailnetStatus === false &&
-    typeof tailnetContact?.value === "number" &&
-    tailnetContact.value >= 0 &&
-    tailnetContact.value <= tailnetContact.lastConfirmedMs
-      ? Math.max(lastSelfAt ?? -Infinity, tailnetContact.value)
-      : lastObservationAt;
   const declaredLifecycle = stringAttribute(revisions, "sys.lifecycle", "self");
   const lifecycle =
     declaredLifecycle === "ephemeral" || declaredLifecycle === "retired"
@@ -222,6 +215,54 @@ function observeNode(
 
 function addressKey(scopeKey: string, address: string): string {
   return JSON.stringify([scopeKey, address]);
+}
+
+/** An address endpoint retained by user knowledge has no current connectivity evidence. */
+export function unobservedAddressNode(
+  nodeId: string,
+  { address, scopeKey }: { address: string; scopeKey: string },
+): ObservedNode {
+  const scope = scopeKey.startsWith("host:")
+    ? "host"
+    : scopeKey.startsWith("lan:")
+      ? "lan"
+      : "global";
+  return {
+    nodeId,
+    identityAnchor: address,
+    healthState: "unknown",
+    authority: "neighbor",
+    lifecycle: "alwaysOn",
+    lanScopes: scope === "lan" ? [scopeKey] : [],
+    addresses: [
+      {
+        address,
+        scopeKey,
+        scope,
+        addressRole: "owned",
+        claimAuthority: "neighbor",
+      },
+    ],
+    attributeRevisions: {},
+    addressConflicts: [],
+  };
+}
+
+/** A shared next hop's published ID preserves its address and broadcast domain. */
+export function addressOfGatewayNode(
+  nodeId: string,
+): { address: string; scopeKey: string } | undefined {
+  if (!nodeId.startsWith("gateway:")) return undefined;
+  try {
+    const key: unknown = JSON.parse(nodeId.slice("gateway:".length));
+    if (!Array.isArray(key) || key.length !== 2) return undefined;
+    const [scopeKey, address] = key;
+    if (typeof scopeKey !== "string" || !scopeKey.startsWith("lan:"))
+      return undefined;
+    return { scopeKey, address: networkAddressSchema.parse(address) };
+  } catch {
+    return undefined;
+  }
 }
 
 function addAddress(node: NodeDraft, entry: ScopedAddress): void {
@@ -522,6 +563,16 @@ export function buildObservationGraph(
   for (const { nodeId, key, revision } of observed.attributeRevisions) {
     const draft = nodes.get(nodeId);
     if (draft !== undefined) draft.revisions[key] = revision;
+  }
+  for (const [nodeId, contactAt] of observed.peerContacts ?? []) {
+    const draft = nodes.get(nodeId);
+    if (draft === undefined) continue;
+    if (contactAt === undefined) {
+      if (draft.lastSelfAt === undefined) delete draft.lastSeenAt;
+      else draft.lastSeenAt = draft.lastSelfAt;
+    } else {
+      draft.lastSeenAt = Math.max(draft.lastSelfAt ?? contactAt, contactAt);
+    }
   }
   const conflicts = reconcileAddresses(nodes);
   return {

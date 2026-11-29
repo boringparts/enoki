@@ -163,6 +163,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...knowledge,
       hasObservedNode: observationsStore.hasObservedNode,
       lastObservedAt: observationsStore.lastObservedAt,
+      lastAttributeConfirmationAt:
+        observationsStore.lastAttributeConfirmationAt,
       transact,
       /** Throws if the SQLite store cannot serve a query. */
       checkReady: () => void health.get(),

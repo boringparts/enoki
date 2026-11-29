@@ -8,7 +8,7 @@ export type CheckBinding = {
   sourceId: string;
   targetId?: string;
   /** Stable synthetic endpoint for an address that the observation graph has yet to discover. */
-  targetAddress?: { address: string; scopeKey: string };
+  targetAddress?: { address: string; scopeKey: string; scopeResolved?: true };
   refs: Record<string, string>;
 };
 
@@ -63,6 +63,12 @@ export function createRuleStore(sqlite: DatabaseSync) {
   const byId = sqlite.prepare(
     `SELECT ${revisionColumns} FROM rule_revisions WHERE revision_id = ?`,
   );
+  const byAddressTarget = sqlite.prepare(`
+    SELECT binding, activated_at AS activatedAt FROM rule_revisions
+    WHERE activated_at <= ? AND json_extract(binding, '$.targetId') = ?
+      AND json_type(binding, '$.targetAddress') = 'object'
+    ORDER BY activated_at DESC, revision_id DESC LIMIT 1
+  `);
   const end = sqlite.prepare(
     "UPDATE rule_revisions SET ended_at = ? WHERE path = ? AND ended_at IS NULL",
   );
@@ -81,6 +87,14 @@ export function createRuleStore(sqlite: DatabaseSync) {
     readRuleRevision(revisionId: number): RuleRevision | undefined {
       const row = byId.get(revisionId) as RuleRow | undefined;
       return row === undefined ? undefined : revision(row);
+    },
+    readAddressTarget(nodeId: string, at: number) {
+      const row = byAddressTarget.get(at, nodeId) as
+        | Pick<RuleRow, "binding" | "activatedAt">
+        | undefined;
+      return row === undefined
+        ? undefined
+        : { ...row, binding: JSON.parse(row.binding) as CheckBinding };
     },
     /** Closes the previous revision even on deletion, keeping its historical source available. */
     activateRule(

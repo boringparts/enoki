@@ -1,10 +1,11 @@
 import {
+  projectNodeSurface,
+  unobservedAddressNode,
   withCheckIndicators,
   withGuardrail,
   type CheckSurface,
   type CheckVerdict,
   type ObservationEnvelope,
-  type ScopedAddress,
   type TopologySurface,
   type TransitionEvent,
 } from "@enoki/core";
@@ -408,38 +409,10 @@ export function createCheckService(
       }
     }
     const nodes = [...frame.topology.nodes];
-    for (const [nodeId, { address, scopeKey }] of blackboxes) {
-      const scope: ScopedAddress["scope"] = scopeKey.startsWith("host:")
-        ? "host"
-        : scopeKey.startsWith("lan:")
-          ? "lan"
-          : "global";
+    for (const [nodeId, address] of blackboxes) {
       nodes.push(
         withGuardrail(
-          {
-            nodeId,
-            title: address,
-            href: `/nodes/${encodeURIComponent(nodeId)}`,
-            healthState: "unknown",
-            nodeIndicator: "unknown",
-            authority: "neighbor",
-            lifecycle: "alwaysOn",
-            lanScopes: scope === "lan" ? [scopeKey] : [],
-            addresses: [
-              {
-                address,
-                scope,
-                scopeKey,
-                addressRole: "owned",
-                claimAuthority: "neighbor",
-              },
-            ],
-            attributes: {},
-            attributeRevisions: {},
-            blocks: [],
-            addressConflicts: [],
-            checks: [],
-          },
+          projectNodeSurface(unobservedAddressNode(nodeId, address)),
           database.readGuardrail(nodeId),
         ),
       );

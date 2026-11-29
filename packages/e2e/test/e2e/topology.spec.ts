@@ -1,6 +1,59 @@
 import { loadNetworkScenario } from "@enoki/test-scenarios";
+import type { Locator } from "@playwright/test";
 
 import { expect, test } from "./fixtures.ts";
+
+/** Measures the route's painted stroke in screen coordinates, independent of its hit area. */
+function paintedRoute(route: Locator, samples = 0) {
+  return route.evaluate((element, samples) => {
+    const pixel = new OffscreenCanvas(1, 1).getContext("2d")!;
+    let painted = {
+      opacity: 0,
+      length: 0,
+      points: [] as { x: number; y: number }[],
+    };
+    for (const path of element.querySelectorAll("path")) {
+      const style = getComputedStyle(path);
+      if (
+        style.visibility !== "visible" ||
+        Number.parseFloat(style.strokeWidth) <= 0
+      )
+        continue;
+      pixel.clearRect(0, 0, 1, 1);
+      pixel.fillStyle = "transparent";
+      pixel.fillStyle = style.stroke;
+      pixel.fillRect(0, 0, 1, 1);
+      const colorAlpha = pixel.getImageData(0, 0, 1, 1).data[3]! / 255;
+      let opacity = colorAlpha * Number(style.strokeOpacity);
+      for (
+        let ancestor: Element | null = path;
+        ancestor !== null && opacity > 0;
+        ancestor = ancestor.parentElement
+      ) {
+        const container = getComputedStyle(ancestor);
+        opacity *= container.display === "none" ? 0 : Number(container.opacity);
+      }
+      if (opacity <= painted.opacity) continue;
+      const length = path.getTotalLength();
+      const matrix = path.getScreenCTM();
+      if (length === 0 || matrix === null) continue;
+      painted = {
+        opacity,
+        length,
+        points:
+          samples === 0
+            ? []
+            : Array.from({ length: samples + 1 }, (_, index) => {
+                const { x, y } = path
+                  .getPointAtLength((length * index) / samples)
+                  .matrixTransform(matrix);
+                return { x, y };
+              }),
+      };
+    }
+    return painted;
+  }, samples);
+}
 
 test("opens the same node from the grid and from the fitted interactive LAN topology", async ({
   page,
@@ -81,21 +134,7 @@ export default {
   await expect(nas).toHaveAttribute("href", href ?? "");
   const route = canvas.getByRole("img", { name: "Home NAS → Home router" });
   const other = canvas.getByRole("img", { name: "Home guest → Home router" });
-  await expect(route).toBeVisible();
-  const trajectory = await route
-    .locator("path")
-    .first()
-    .evaluate((element) => {
-      const path = element as SVGPathElement;
-      const matrix = path.getScreenCTM()!;
-      const length = path.getTotalLength();
-      return Array.from({ length: 129 }, (_, index) => {
-        const { x, y } = path
-          .getPointAtLength((length * index) / 128)
-          .matrixTransform(matrix);
-        return { x, y };
-      });
-    });
+  const { points: trajectory } = await paintedRoute(route, 128);
   const directions = trajectory.slice(1).map(({ x, y }, index) => {
     const previous = trajectory[index]!;
     return Math.atan2(y - previous.y, x - previous.x);
@@ -106,12 +145,15 @@ export default {
   expect(directions.some((angle) => Math.abs(Math.cos(angle)) < 0.01)).toBe(
     true,
   );
+  const corner = directions.filter(
+    (angle) =>
+      Math.min(Math.abs(Math.sin(angle)), Math.abs(Math.cos(angle))) > 0.05,
+  );
   expect(
-    directions.filter(
-      (angle) =>
-        Math.min(Math.abs(Math.sin(angle)), Math.abs(Math.cos(angle))) > 0.05,
-    ).length,
-  ).toBeGreaterThan(1);
+    corner.some((angle) =>
+      corner.some((other) => Math.abs(Math.sin(angle - other)) > 0.05),
+    ),
+  ).toBe(true);
   for (const tile of await canvas.getByRole("link").all()) {
     const card = await tile.boundingBox();
     expect(card).not.toBeNull();
@@ -129,12 +171,8 @@ export default {
   await expect
     .poll(
       async () =>
-        (await route.evaluate((element) =>
-          Number(getComputedStyle(element).opacity),
-        )) -
-        (await other.evaluate((element) =>
-          Number(getComputedStyle(element).opacity),
-        )),
+        (await paintedRoute(route)).opacity -
+        (await paintedRoute(other)).opacity,
     )
     .toBeGreaterThan(0);
 
@@ -145,12 +183,14 @@ export default {
   const beforeToggle = await nodePositions();
   await expect(probe).toBeHidden();
   await toggle.check();
-  await expect(probe).toBeVisible();
-  await expect(route).toBeVisible();
+  await expect
+    .poll(async () => (await paintedRoute(probe)).opacity)
+    .toBeGreaterThan(0);
+  expect((await paintedRoute(route)).opacity).toBeGreaterThan(0);
   await expect.poll(nodePositions).toEqual(beforeToggle);
   await toggle.uncheck();
   await expect(probe).toBeHidden();
-  await expect(route).toBeVisible();
+  expect((await paintedRoute(route)).opacity).toBeGreaterThan(0);
   await expect.poll(nodePositions).toEqual(beforeToggle);
 
   await fit.click();
@@ -254,22 +294,8 @@ for (const [scenario, domain, expectedRoute] of [
       canvas.getByRole("group", { name: domain, exact: true }).first(),
     ).toBeVisible();
     const route = canvas.getByRole("img", { name: expectedRoute, exact: true });
-    const stroke = await route
-      .locator("path")
-      .first()
-      .evaluate((element) => {
-        const path = element as SVGPathElement;
-        const style = getComputedStyle(path);
-        return {
-          length: path.getTotalLength(),
-          visible:
-            style.visibility === "visible" &&
-            style.stroke !== "none" &&
-            style.stroke !== "rgba(0, 0, 0, 0)" &&
-            Number.parseFloat(style.strokeWidth) > 0,
-        };
-      });
-    expect(stroke.visible).toBe(true);
+    const stroke = await paintedRoute(route);
+    expect(stroke.opacity).toBeGreaterThan(0);
     expect(stroke.length).toBeGreaterThan(0);
     if (scenario === "vps-fleet") {
       const gateway = canvas.getByRole("link", {

@@ -1,14 +1,18 @@
 import { createHash } from "node:crypto";
 
 import {
+  addressOfGatewayNode,
   buildObservationGraph,
   counterWindowStart,
   isAddressInCidr,
   networkAddressSchema,
   projectTopologySurface,
+  unobservedAddressNode,
   type CheckHeader,
+  type LanScope,
   type NodeSurface,
   type ObservationGraph,
+  type ScopedAddress,
 } from "@enoki/core";
 import type { CenterDatabase, CheckBinding, RuleActivation } from "@enoki/db";
 import {
@@ -21,6 +25,41 @@ import {
 
 import type { Observability } from "./observability.ts";
 
+function readGraph(
+  database: CenterDatabase,
+  at: number,
+  retired: ReadonlySet<string>,
+) {
+  const observations = database.readObservations(at);
+  const peerContacts = new Map<string, number | undefined>();
+  const tailnetContacts = new Map<string, number>();
+  for (const { nodeId, key, revision } of observations.attributeRevisions) {
+    if (
+      key === "overlay.tailnet.last_seen_at" &&
+      typeof revision.value === "number" &&
+      revision.value >= 0 &&
+      revision.value <= revision.lastConfirmedMs
+    )
+      tailnetContacts.set(nodeId, revision.value);
+  }
+  for (const { nodeId, key, revision } of observations.attributeRevisions) {
+    if (key !== "overlay.tailnet.online" || revision.value !== false) continue;
+    // Listing an offline peer attests no new contact; some daemons omit LastSeen.
+    peerContacts.set(
+      nodeId,
+      tailnetContacts.get(nodeId) ??
+        database.lastAttributeConfirmationAt(
+          nodeId,
+          key,
+          revision.authority,
+          true,
+          at,
+        ),
+    );
+  }
+  return buildObservationGraph(at, { ...observations, peerContacts }, retired);
+}
+
 export function observationFrame(
   database: CenterDatabase,
   at: number,
@@ -28,20 +67,12 @@ export function observationFrame(
 ) {
   const retired = database.readRetiredNodeIds(at);
   if (includeRetiredNode !== undefined) retired.delete(includeRetiredNode);
-  const graph = buildObservationGraph(
-    at,
-    database.readObservations(at),
-    retired,
-  );
+  const graph = readGraph(database, at, retired);
   const snapshots = new Map([[at, graph]]);
   function graphAt(time: number): ObservationGraph {
     let snapshot = snapshots.get(time);
     if (snapshot === undefined) {
-      snapshot = buildObservationGraph(
-        time,
-        database.readObservations(time),
-        database.readRetiredNodeIds(time),
-      );
+      snapshot = readGraph(database, time, database.readRetiredNodeIds(time));
       snapshots.set(time, snapshot);
     }
     return snapshot;
@@ -49,6 +80,7 @@ export function observationFrame(
   const current = new Set(graph.nodes.map(({ nodeId }) => nodeId));
   const guardrails = database.readGuardrails();
   const referenced = new Set(guardrails.keys());
+  if (includeRetiredNode !== undefined) referenced.add(includeRetiredNode);
   for (const file of database.readCaseIndex()) {
     if (file.createdAt <= at) for (const id of file.nodeIds) referenced.add(id);
   }
@@ -63,6 +95,25 @@ export function observationFrame(
     const nodeId = database.resolveNodeId(id);
     if (current.has(nodeId) || retained.has(nodeId) || retired.has(nodeId))
       continue;
+    const gateway = addressOfGatewayNode(nodeId);
+    const storedTarget = nodeId.startsWith("address-")
+      ? database.readAddressTarget(nodeId, at)
+      : undefined;
+    const address =
+      gateway ??
+      (storedTarget === undefined
+        ? undefined
+        : checkTargetAddress(
+            storedTarget.binding,
+            graphAt,
+            storedTarget.activatedAt,
+            database,
+          ));
+    if (address !== undefined) {
+      observedNodes.push(unobservedAddressNode(nodeId, address));
+      retained.add(nodeId);
+      continue;
+    }
     const lastAt = database.lastObservedAt(nodeId, at);
     if (lastAt === undefined || lastAt === at) continue;
     const peer = graphAt(lastAt).nodes.find((node) => node.nodeId === nodeId);
@@ -110,6 +161,46 @@ export function observationFrame(
 }
 
 export type ObservationFrame = ReturnType<typeof observationFrame>;
+
+function checkAddressScopes(
+  address: string,
+  scope: string | undefined,
+  sourceId: string,
+  sourceScopes: readonly string[],
+  lanScopes: readonly LanScope[],
+  nodes: Iterable<{ addresses: readonly ScopedAddress[] }>,
+): string[] {
+  function matches(scopeKey: string, kind: string): boolean {
+    return scope === undefined
+      ? kind === "global" ||
+          sourceScopes.includes(scopeKey) ||
+          scopeKey === `host:${sourceId}`
+      : scopeKey === scope ||
+          (kind === scope && sourceScopes.includes(scopeKey)) ||
+          (scope === "host" && scopeKey === `host:${sourceId}`);
+  }
+  const scopes = new Set<string>();
+  for (const node of nodes) {
+    for (const entry of node.addresses) {
+      if (
+        entry.addressRole === "owned" &&
+        entry.address === address &&
+        matches(entry.scopeKey, entry.scope)
+      )
+        scopes.add(entry.scopeKey);
+    }
+  }
+  if (scope === undefined && scopes.size === 0) {
+    for (const lan of lanScopes) {
+      if (
+        sourceScopes.includes(lan.scopeKey) &&
+        lan.cidrs.some((cidr) => isAddressInCidr(address, cidr))
+      )
+        scopes.add(lan.scopeKey);
+    }
+  }
+  return [...scopes];
+}
 
 export function observedCatalog(
   database: CenterDatabase,
@@ -163,65 +254,54 @@ export function resolveCheckBinding(
   }
 
   const address = networkAddressSchema.parse(header.target.address);
-  const source = frame.nodes.get(sourceId);
+  const source = frame.retained.has(sourceId)
+    ? undefined
+    : frame.nodes.get(sourceId);
   const scope = header.target.scope;
-  const matches = (scopeKey: string, kind: string) =>
-    scope === undefined
-      ? kind === "global" ||
-        (source?.lanScopes.includes(scopeKey) ?? false) ||
-        scopeKey === `host:${sourceId}`
-      : scopeKey === scope ||
-        (kind === scope && (source?.lanScopes.includes(scopeKey) ?? false)) ||
-        (scope === "host" && scopeKey === `host:${sourceId}`);
-  const matched = [...frame.nodes.values()]
-    .filter(({ nodeId }) => !frame.retained.has(nodeId))
-    .flatMap((node) =>
-      node.addresses.filter(
-        (entry) =>
-          entry.addressRole === "owned" &&
-          entry.address === address &&
-          matches(entry.scopeKey, entry.scope),
-      ),
-    );
-  const knownScopes = [...new Set(matched.map(({ scopeKey }) => scopeKey))];
+  const sourceScopes = source?.lanScopes ?? [];
+  const knownScopes = checkAddressScopes(
+    address,
+    scope,
+    sourceId,
+    sourceScopes,
+    frame.topology.lanScopes,
+    [...frame.nodes.values()].filter(
+      ({ nodeId }) => !frame.retained.has(nodeId),
+    ),
+  );
   if (knownScopes.length > 1)
     throw new Error(
       `Ambiguous check target address: ${address}. Specify its scope.`,
     );
 
-  const sourceScopes = source?.lanScopes ?? [];
-  const localScope =
-    sourceScopes.length === 1
-      ? frame.topology.lanScopes.find(
-          ({ scopeKey }) => scopeKey === sourceScopes[0],
-        )
-      : undefined;
   const scopeKey =
     knownScopes[0] ??
     (scope === "host"
       ? `host:${sourceId}`
       : scope === "lan"
         ? (sourceScopes[0] ?? `lan:${sourceId}`)
-        : scope === undefined &&
-            localScope?.cidrs.some((cidr) => isAddressInCidr(address, cidr))
-          ? localScope.scopeKey
-          : (scope ?? "global"));
+        : (scope ?? "global"));
   const targetId = `address-${createHash("sha256")
     .update(JSON.stringify([scopeKey, address]))
     .digest("hex")
     .slice(0, 24)}`;
-  return { ...binding, targetId, targetAddress: { address, scopeKey } };
+  return {
+    ...binding,
+    targetId,
+    targetAddress: { address, scopeKey, scopeResolved: true },
+  };
 }
 
 function checkTargetAddress(
   binding: CheckBinding,
-  frame: ObservationFrame,
+  graphAt: (time: number) => ObservationGraph,
   activatedAt: number | undefined,
+  database: CenterDatabase,
 ) {
   const { targetAddress, header } = binding;
   if (
     targetAddress === undefined ||
-    !targetAddress.scopeKey.startsWith("lan:") ||
+    targetAddress.scopeResolved === true ||
     activatedAt === undefined ||
     header.target === undefined ||
     "node" in header.target ||
@@ -229,25 +309,23 @@ function checkTargetAddress(
   )
     return targetAddress;
 
-  // Old unscoped checks used the source's LAN even for addresses outside that LAN.
-  // Reproduce the activation frame to distinguish those bindings from genuine LAN targets.
-  const { address, scopeKey } = targetAddress;
-  const initial = frame.graphAt(activatedAt);
-  const scope = initial.lanScopes.find((entry) => entry.scopeKey === scopeKey);
-  if (
-    scope === undefined ||
-    scope.cidrs.some((cidr) => isAddressInCidr(address, cidr)) ||
-    initial.nodes.some(({ addresses }) =>
-      addresses.some(
-        (claim) =>
-          claim.addressRole === "owned" &&
-          claim.address === address &&
-          claim.scopeKey === scopeKey,
-      ),
-    )
-  )
-    return targetAddress;
-  return { address, scopeKey: "global" };
+  // Old unscoped checks picked a fallback by counting the source's LANs.
+  // Use the activation frame and preserve the published endpoint ID.
+  const { address } = targetAddress;
+  const initial = graphAt(activatedAt);
+  const sourceId = database.resolveNodeId(binding.sourceId);
+  const source = initial.nodes.find(({ nodeId }) => nodeId === sourceId);
+  if (source === undefined) return targetAddress;
+  const possible = checkAddressScopes(
+    address,
+    undefined,
+    sourceId,
+    source.lanScopes,
+    initial.lanScopes,
+    initial.nodes,
+  );
+  if (possible.length > 1) return targetAddress;
+  return { address, scopeKey: possible[0] ?? "global" };
 }
 
 export function checkTarget(
@@ -259,7 +337,12 @@ export function checkTarget(
   database: CenterDatabase,
 ) {
   const { targetId } = binding;
-  const targetAddress = checkTargetAddress(binding, frame, activatedAt);
+  const targetAddress = checkTargetAddress(
+    binding,
+    frame.graphAt,
+    activatedAt,
+    database,
+  );
   if (targetAddress !== undefined) {
     const matched = [...frame.nodes.values()].filter(
       ({ nodeId, addresses }) =>

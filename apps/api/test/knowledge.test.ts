@@ -41,16 +41,20 @@ void it("reports Tailnet peer downtime from its last online contact across polls
         leaseMs: 90_000,
         output: {
           topology: {
-            neighbors: [
-              {
-                anchors: ["tailnet:mobile"],
-                attributes: {
-                  "overlay.dns_name": "mobile.example",
-                  "overlay.tailnet.online": false,
-                  "overlay.tailnet.last_seen_at": 1735632000000,
-                },
+            neighbors: (
+              [
+                ["mobile", false, 1735632000000],
+                ["unknown", false, null],
+                ["known", envelopeId === "first", null],
+              ] as const
+            ).map(([name, online, lastSeen]) => ({
+              anchors: [`tailnet:${name}`],
+              attributes: {
+                "overlay.dns_name": `${name}.example`,
+                "overlay.tailnet.online": online,
+                "overlay.tailnet.last_seen_at": lastSeen,
               },
-            ],
+            })),
           },
         },
       });
@@ -61,6 +65,17 @@ void it("reports Tailnet peer downtime from its last online contact across polls
         nodes.find(({ title }: { title: string }) => title === "mobile"),
         { lastSeenAt: 1735632000000, offlineForMs },
       );
+      const unknown = nodes.find(
+        ({ title }: { title: string }) => title === "unknown",
+      );
+      assert.equal(unknown.lastSeenAt, undefined);
+      assert.equal(unknown.offlineForMs, undefined);
+      if (envelopeId === "next") {
+        assert.partialDeepStrictEqual(
+          nodes.find(({ title }: { title: string }) => title === "known"),
+          { lastSeenAt: 1735804800000, offlineForMs: 45_000 },
+        );
+      }
       clock.advance(45_000);
     }
   });
@@ -177,6 +192,21 @@ export default {
       ),
     );
 
+    const router = first.nodes.find(
+      ({ title }: { title: string }) => title === observerId,
+    );
+    assert.ok(router);
+    assert.equal(
+      (await request(`/api/nodes/${router.nodeId}/retire`, "POST", {})).status,
+      200,
+    );
+    const afterObserverRetirement = await request(`/api/nodes/${manual}`);
+    assert.equal(afterObserverRetirement.status, 200);
+    assert.partialDeepStrictEqual(await afterObserverRetirement.json(), {
+      nodeId: manual,
+      guardrail,
+    });
+
     assert.equal(
       (await request(`/api/nodes/${manual}/retire`, "POST", {})).status,
       200,
@@ -190,6 +220,75 @@ export default {
       await (await request(`/api/nodes/${manual}`)).json(),
       { nodeId: manual, lifecycle: "retired", guardrail },
     );
+  });
+});
+
+void it("keeps a referenced shared next hop after both observations expire", async () => {
+  const world = await createTestWorld();
+  await world.run(async ({ clock }) => {
+    const scenario = createScenarioClient(world);
+    for (const [observerId, address] of [
+      ["router-a", "10.1.0.2"],
+      ["router-b", "10.1.0.3"],
+    ] as const) {
+      const { edgeToken } = await scenario.issueEdgeToken(observerId);
+      await scenario.ingest(edgeToken, {
+        observerId,
+        collectorId: "fixture:network",
+        collectorVersion: "v1",
+        envelopeId: "route",
+        leaseMs: 1000,
+        output: {
+          topology: {
+            lanInterfaces: [
+              {
+                interface: "eth0",
+                address,
+                cidr: "10.1.0.0/24",
+                gatewayIp: "10.1.0.1",
+                neighbors: [["10.1.0.1", "02:11:22:33:44:55"]],
+              },
+            ],
+          },
+        },
+      });
+    }
+    const request = centerRequest(world);
+    const live = await (await request("/api/topology")).json();
+    const gateway = live.nodes.find(
+      ({ title }: { title: string }) => title === "10.1.0.1",
+    );
+    assert.ok(gateway);
+    const nodePath = `/api${gateway.href}`;
+    const guardrail = { pointer: ["SSH via the shared gateway"], taboo: [] };
+    assert.equal(
+      (await request(`${nodePath}/guardrail`, "PUT", guardrail)).status,
+      200,
+    );
+    clock.advance(1001);
+    const node = await request(nodePath);
+    assert.equal(node.status, 200);
+    const expected = {
+      nodeId: gateway.nodeId,
+      title: "10.1.0.1",
+      healthState: "unknown",
+      guardrail,
+      addresses: [{ address: "10.1.0.1", scope: "lan" }],
+    };
+    assert.partialDeepStrictEqual(await node.json(), expected);
+    assert.deepEqual(
+      await (await request(`${nodePath}/guardrail`)).json(),
+      guardrail,
+    );
+    const brief = await (await request("/api/brief")).json();
+    assert.partialDeepStrictEqual(
+      brief.nodes.find(
+        ({ nodeId }: { nodeId: string }) => nodeId === gateway.nodeId,
+      ),
+      expected,
+    );
+    const current = await (await request("/api/topology")).json();
+    assert.deepEqual(current.links, []);
   });
 });
 

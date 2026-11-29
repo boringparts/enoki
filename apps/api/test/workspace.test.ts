@@ -431,7 +431,7 @@ void it("keeps a named check on an adopted node and follows a scoped VIP to its 
   });
 });
 
-void it("attaches an unscoped public check target to its eventual global owner", async () => {
+void it("attaches unscoped check targets to their eventual global or uniquely matching LAN owner", async () => {
   const world = await createTestWorld();
   await world.run(async () => {
     const scenario = createScenarioClient(world);
@@ -444,6 +444,12 @@ void it("attaches an unscoped public check target to its eventual global owner",
               interface: "br-lan",
               cidr: "192.168.20.0/24",
               address: "192.168.20.1",
+            },
+            {
+              interface: "eth1",
+              cidr: "192.168.30.0/24",
+              address: "192.168.30.1",
+              neighbors: [["192.168.30.7", "02:00:00:00:00:07"]],
             },
           ],
         },
@@ -485,12 +491,21 @@ export default {
   name: "Public endpoint", source: "router", target: { address: "203.0.113.7" }, ttlSeconds: 90,
   evaluate(ctx) { return ctx.down("Probe failed"); }
 } satisfies CheckDefinition;`,
+          "checks/lan.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "LAN endpoint", source: "router", target: { address: "192.168.30.7" }, ttlSeconds: 90,
+  evaluate(ctx) { return ctx.down("LAN probe failed"); }
+} satisfies CheckDefinition;`,
         },
       }),
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     const before = await read("/api/topology");
-    const [{ targetId: blackbox }] = before.checkLinks;
+    const targetId = (graph: typeof before, name: string): string =>
+      graph.checkLinks.find((link: { name: string }) => link.name === name)
+        .targetId;
+    const blackbox = targetId(before, "Public endpoint");
+    const lanBlackbox = targetId(before, "LAN endpoint");
     assert.partialDeepStrictEqual(
       before.nodes.find(
         ({ nodeId }: { nodeId: string }) => nodeId === blackbox,
@@ -501,6 +516,22 @@ export default {
         nodeIndicator: "critical",
       },
     );
+    assert.partialDeepStrictEqual(
+      before.nodes.find(
+        ({ nodeId }: { nodeId: string }) => nodeId === lanBlackbox,
+      ),
+      { title: "192.168.30.7", addresses: [{ scope: "lan" }] },
+    );
+    const guardrail = { pointer: ["Probe through an offsite host"], taboo: [] };
+    const saved = await fetch(
+      new URL(`/api/nodes/${blackbox}/guardrail`, world.url),
+      {
+        method: "PUT",
+        headers,
+        body: JSON.stringify(guardrail),
+      },
+    );
+    assert.equal(saved.status, 200);
 
     const { edgeToken } = await scenario.issueEdgeToken("remote");
     world.clock.advance(1000);
@@ -517,17 +548,104 @@ export default {
         },
       },
     });
+    const lanOwner = await scenario.issueEdgeToken("local-owner");
+    await scenario.ingest(lanOwner.edgeToken, {
+      observerId: "local-owner",
+      collectorId: "fixture:network",
+      collectorVersion: "v1",
+      envelopeId: "claim",
+      leaseMs: 60_000,
+      output: {
+        attributes: { "sys.name": "Local owner" },
+        topology: {
+          lanInterfaces: [
+            {
+              interface: "eth0",
+              address: "192.168.30.7",
+              cidr: "192.168.30.0/24",
+              mac: "02:00:00:00:00:07",
+            },
+          ],
+        },
+      },
+    });
     const after = await read("/api/topology");
     const owner = after.nodes.find(
       ({ title }: { title: string }) => title === "Remote owner",
     );
     assert.ok(owner);
     assert.equal(owner.nodeIndicator, "critical");
-    assert.equal(after.checkLinks[0].targetId, owner.nodeId);
+    assert.equal(targetId(after, "Public endpoint"), owner.nodeId);
+    assert.equal(owner.guardrail, undefined);
+    const local = after.nodes.find(
+      ({ title }: { title: string }) => title === "Local owner",
+    );
+    assert.ok(local);
+    assert.equal(targetId(after, "LAN endpoint"), local.nodeId);
+    assert.equal(local.nodeIndicator, "critical");
     assert.ok(
       !after.nodes.some(
-        ({ nodeId }: { nodeId: string }) => nodeId === blackbox,
+        ({ nodeId }: { nodeId: string }) => nodeId === lanBlackbox,
       ),
+    );
+    const old = await read(`/api/nodes/${blackbox}`);
+    assert.partialDeepStrictEqual(old, {
+      nodeId: blackbox,
+      healthState: "unknown",
+      guardrail,
+      checks: [],
+    });
+    assert.deepEqual(await read(`/api/nodes/${blackbox}/guardrail`), guardrail);
+    const brief = await read("/api/brief");
+    assert.partialDeepStrictEqual(
+      brief.nodes.find(({ nodeId }: { nodeId: string }) => nodeId === blackbox),
+      { nodeId: blackbox, guardrail, checks: [] },
+    );
+
+    const overlapping = await scenario.issueEdgeToken("overlapping-router");
+    await scenario.ingest(overlapping.edgeToken, {
+      observerId: "overlapping-router",
+      collectorId: "fixture:network",
+      collectorVersion: "v1",
+      envelopeId: "overlapping-lans",
+      leaseMs: 60_000,
+      output: {
+        topology: {
+          lanInterfaces: [
+            {
+              interface: "eth0",
+              address: "192.168.33.1",
+              cidr: "192.168.33.0/24",
+            },
+            {
+              interface: "eth1",
+              address: "192.168.33.2",
+              cidr: "192.168.33.0/24",
+            },
+          ],
+        },
+      },
+    });
+    const current = await read("/api/workspace/pull");
+    const rejected = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        state: current.state,
+        files: {
+          ...current.files,
+          "checks/ambiguous.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Ambiguous", source: "overlapping-router", target: { address: "192.168.33.22" }, ttlSeconds: 90,
+  evaluate(ctx) { return ctx.up(); }
+} satisfies CheckDefinition;`,
+        },
+      }),
+    });
+    assert.equal(rejected.status, 422);
+    assert.match(
+      (await rejected.json()).diagnostics[0].message,
+      /Ambiguous check target address/u,
     );
   });
 });

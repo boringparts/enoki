@@ -363,6 +363,15 @@ export function createObservationStore(
     )
     WHERE precedence = 1 ORDER BY rev.node_id, rev.key
   `);
+  const lastConfirmedValue = sqlite.prepare(`
+    SELECT max(c.observed_at) AS observedAt
+    FROM attribute_revisions r
+    JOIN attribute_confirmations c ON c.node_id = r.node_id AND c.key = r.key
+      AND c.authority = r.authority AND c.value = r.value
+      AND c.observed_at BETWEEN r.first_ms AND r.last_confirmed_ms
+    WHERE r.node_id = ? AND r.key = ? AND r.authority = ? AND r.value = ?
+      AND c.observed_at <= ?
+  `);
   function attributeEventsSql(nodeOnly: boolean) {
     const visible = nodeOnly
       ? "SELECT * FROM attribute_revisions WHERE node_id = ? AND first_ms <= ?"
@@ -583,6 +592,24 @@ export function createObservationStore(
       return (
         /^n[0-9]{8,}$/u.test(nodeId) && findAlias(nodeId.slice(1)) !== undefined
       );
+    },
+    lastAttributeConfirmationAt(
+      this: void,
+      nodeId: string,
+      key: string,
+      authority: AttributeRevision["authority"],
+      value: AttributeValue,
+      at: number,
+    ): number | undefined {
+      if (!/^n[0-9]{8,}$/u.test(nodeId)) return undefined;
+      const row = lastConfirmedValue.get(
+        nodeId.slice(1),
+        key,
+        authority,
+        JSON.stringify(value),
+        at,
+      ) as { observedAt: number | null };
+      return row.observedAt ?? undefined;
     },
     resolveNodeId(nodeId: string): string {
       return /^n[0-9]{8,}$/u.test(nodeId)
