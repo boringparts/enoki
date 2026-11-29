@@ -1,16 +1,9 @@
 import { z } from "zod";
 
 import { transitionEventSchema } from "./checks.ts";
-import { disconnectionReportSchema } from "./observation-envelope.ts";
+import { retirementEventSchema } from "./knowledge.ts";
+import { disconnectionRecordSchema } from "./observation-envelope.ts";
 import { attributeRevisionSchema } from "./surfaces.ts";
-
-const disconnectionEventSchema = disconnectionReportSchema.safeExtend({
-  kind: z.literal("disconnectionRecord"),
-  observedAt: z.number(),
-  observerId: z.string(),
-  nodeId: z.string().optional(),
-});
-export type DisconnectionRecord = z.infer<typeof disconnectionEventSchema>;
 
 const attributeEventSchema = z.object({
   kind: z.literal("attributeRevision"),
@@ -22,9 +15,18 @@ const attributeEventSchema = z.object({
 export type AttributeTimelineEvent = z.infer<typeof attributeEventSchema>;
 
 export const timelineEventSchema = z.discriminatedUnion("kind", [
-  disconnectionEventSchema,
+  disconnectionRecordSchema,
   attributeEventSchema,
   transitionEventSchema,
+  retirementEventSchema,
+  z.object({
+    kind: z.literal("caseArchived"),
+    observedAt: z.number(),
+    caseId: z.string(),
+    title: z.string(),
+    verdict: z.string(),
+    nodeIds: z.array(z.string()),
+  }),
 ]);
 export type TimelineEvent = z.infer<typeof timelineEventSchema>;
 

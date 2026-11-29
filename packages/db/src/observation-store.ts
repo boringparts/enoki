@@ -12,6 +12,10 @@ import {
 } from "@enoki/core";
 
 type IdentityRow = { nodeId: string };
+type DisconnectionRow = Omit<DisconnectionReport, "frozenSnapshot"> & {
+  observerId: string;
+  snapshot: string;
+};
 type Confirmation = {
   value: string;
   observedAt: number;
@@ -50,7 +54,14 @@ function nodeSelect(sql: string, sqlite: DatabaseSync) {
   return (id: string) => (statement.get(id) as IdentityRow | undefined)?.nodeId;
 }
 
-export function createObservationStore(sqlite: DatabaseSync) {
+function publicNodeId(id: number): string {
+  return `n${String(id).padStart(8, "0")}`;
+}
+
+export function createObservationStore(
+  sqlite: DatabaseSync,
+  mergeNodeKnowledge: (nodeId: string, aliasId: string) => void,
+) {
   sqlite.exec(`
     BEGIN;
     CREATE TABLE IF NOT EXISTS topology_nodes (
@@ -205,6 +216,7 @@ export function createObservationStore(sqlite: DatabaseSync) {
       mergeConfirmations.run(nodeId, obsolete);
       clearRevisions.run(obsolete);
       mergeAliases.run(nodeId, obsolete, obsolete);
+      mergeNodeKnowledge(publicNodeId(nodeId), publicNodeId(obsolete));
     }
     if (bound.size > 0) {
       for (const { key, authority } of confirmationKeys.all(nodeId) as {
@@ -325,11 +337,13 @@ export function createObservationStore(sqlite: DatabaseSync) {
     )
     WHERE precedence = 1 ORDER BY rev.node_id, rev.key
   `);
-  const readAttributeEvents = sqlite.prepare(`
-    WITH visible AS (
-      SELECT * FROM attribute_revisions WHERE first_ms BETWEEN ? AND ?
-      ORDER BY first_ms DESC, node_id, key, authority LIMIT ?
-    )
+  function attributeEventsSql(nodeOnly: boolean) {
+    const visible = nodeOnly
+      ? "SELECT * FROM attribute_revisions WHERE node_id = ? AND first_ms <= ?"
+      : `SELECT * FROM attribute_revisions WHERE first_ms BETWEEN ? AND ?
+         ORDER BY first_ms DESC, node_id, key, authority LIMIT ?`;
+    return `
+    WITH visible AS (${visible})
     SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
       rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
       c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
@@ -342,7 +356,10 @@ export function createObservationStore(sqlite: DatabaseSync) {
       LIMIT 1
     )
     ORDER BY firstMs DESC, rev.node_id, rev.key, rev.authority
-  `);
+  `;
+  }
+  const readAttributeEvents = sqlite.prepare(attributeEventsSql(false));
+  const readNodeRevisions = sqlite.prepare(attributeEventsSql(true));
   const recordDisconnection = sqlite.prepare(`
     INSERT INTO disconnection_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
   `);
@@ -354,6 +371,13 @@ export function createObservationStore(sqlite: DatabaseSync) {
     FROM disconnection_records WHERE recovered_at BETWEEN ? AND ?
     ORDER BY recovered_at DESC, observer_id, started_at LIMIT ?
   `);
+  const readNodeDisconnections = sqlite.prepare(`
+    SELECT r.observer_id AS observerId, r.started_at AS startedAt, r.recovered_at AS recoveredAt, r.snapshot
+    FROM disconnection_records r
+    JOIN topology_identities i ON i.identity = 'observer:' || r.observer_id
+    WHERE i.node_id = ? AND r.recovered_at <= ?
+    ORDER BY r.recovered_at DESC, r.observer_id, r.started_at
+  `);
   const findAlias = nodeSelect(
     `
     SELECT printf('n%08d', coalesce(alias_of, id)) AS nodeId
@@ -361,6 +385,19 @@ export function createObservationStore(sqlite: DatabaseSync) {
   `,
     sqlite,
   );
+  const lastSeen = sqlite.prepare(`
+    SELECT max(at) AS observedAt FROM (
+      SELECT s.observed_at AS at FROM self_observations s
+      JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
+      WHERE i.node_id = ? AND s.observed_at <= ?
+      UNION ALL
+      SELECT t.valid_from AS at FROM topology_intervals t
+      JOIN json_each(t.output, '$.neighbors') peer
+      JOIN json_each(peer.value, '$.anchors') anchor
+      JOIN topology_identities i ON i.identity = 'anchor:' || anchor.value
+      WHERE i.node_id = ? AND t.valid_from <= ? AND t.valid_to > t.valid_from
+    )
+  `);
   const findObserver = nodeSelect(
     `
     SELECT printf('n%08d', node_id) AS nodeId
@@ -368,6 +405,26 @@ export function createObservationStore(sqlite: DatabaseSync) {
   `,
     sqlite,
   );
+
+  function disconnection({
+    observerId,
+    startedAt,
+    recoveredAt,
+    snapshot,
+  }: DisconnectionRow): DisconnectionRecord {
+    const nodeId = findObserver(`observer:${observerId}`);
+    return {
+      kind: "disconnectionRecord",
+      observedAt: recoveredAt,
+      observerId,
+      startedAt,
+      recoveredAt,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      frozenSnapshot: JSON.parse(
+        snapshot,
+      ) as DisconnectionReport["frozenSnapshot"],
+    };
+  }
 
   return {
     /** Updates derived data only after the surrounding transaction accepts a new envelope ID. */
@@ -453,35 +510,45 @@ export function createObservationStore(sqlite: DatabaseSync) {
           }) satisfies AttributeTimelineEvent,
       );
       const disconnections = (
-        readDisconnections.all(from, at, limit) as (Omit<
-          DisconnectionReport,
-          "frozenSnapshot"
-        > & {
-          observerId: string;
-          snapshot: string;
-        })[]
-      ).map(({ observerId, startedAt, recoveredAt, snapshot }) => {
-        const nodeId = findObserver(`observer:${observerId}`);
-        return {
-          kind: "disconnectionRecord",
-          observedAt: recoveredAt,
-          observerId,
-          startedAt,
-          recoveredAt,
-          ...(nodeId === undefined ? {} : { nodeId }),
-          frozenSnapshot: JSON.parse(
-            snapshot,
-          ) as DisconnectionReport["frozenSnapshot"],
-        } satisfies DisconnectionRecord;
-      });
+        readDisconnections.all(from, at, limit) as DisconnectionRow[]
+      ).map(disconnection);
       return [...disconnections, ...revisions]
         .sort((left, right) => right.observedAt - left.observedAt)
         .slice(0, limit);
+    },
+    readNodeBlame(this: void, nodeId: string, at: number) {
+      if (!/^n[0-9]{8,}$/u.test(nodeId)) return {};
+      const id = nodeId.slice(1);
+      const history = new Map<string, AttributeRevision[]>();
+      for (const row of readNodeRevisions.all(id, at, at) as RevisionRow[]) {
+        const revisions = history.get(row.key) ?? [];
+        revisions.push(attributeRevision(row));
+        history.set(row.key, revisions);
+      }
+      return {
+        attributeHistory: Object.fromEntries(history),
+        disconnectionRecords: (
+          readNodeDisconnections.all(id, at) as DisconnectionRow[]
+        ).map(disconnection),
+      };
     },
     listAttributeKeys(nodeId: string): string[] {
       if (!/^n[0-9]{8,}$/u.test(nodeId)) return [];
       return (attributeKeys.all(nodeId.slice(1)) as { key: string }[]).map(
         ({ key }) => key,
+      );
+    },
+    lastObservedAt(this: void, nodeId: string, at: number): number | undefined {
+      if (!/^n[0-9]{8,}$/u.test(nodeId)) return undefined;
+      const id = nodeId.slice(1);
+      return (
+        (lastSeen.get(id, at, id, at) as { observedAt: number | null })
+          .observedAt ?? undefined
+      );
+    },
+    hasObservedNode(this: void, nodeId: string): boolean {
+      return (
+        /^n[0-9]{8,}$/u.test(nodeId) && findAlias(nodeId.slice(1)) !== undefined
       );
     },
     resolveNodeId(nodeId: string): string {

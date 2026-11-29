@@ -17,9 +17,23 @@ import {
   type RuleCatalog,
 } from "@enoki/engine";
 
-export function observationFrame(database: CenterDatabase, at: number) {
-  const graph = buildObservationGraph(at, database.readObservations(at));
-  const topology = projectTopologySurface(graph);
+export function observationFrame(
+  database: CenterDatabase,
+  at: number,
+  includeRetiredNode?: string,
+) {
+  const retired = database.readRetiredNodeIds(at);
+  if (includeRetiredNode !== undefined) retired.delete(includeRetiredNode);
+  const graph = buildObservationGraph(
+    at,
+    database.readObservations(at),
+    retired,
+  );
+  const topology = projectTopologySurface(
+    graph,
+    undefined,
+    database.readGuardrails(),
+  );
   const references = new Map<string, Set<string>>();
   for (const { nodeId, title } of topology.nodes) {
     const observed = graph.nodes.find((node) => node.nodeId === nodeId);
@@ -39,6 +53,7 @@ export function observationFrame(database: CenterDatabase, at: number) {
   );
   return {
     topology,
+    retired,
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
   };

@@ -10,36 +10,44 @@ export type ScenarioObservation = Omit<ObservationEnvelope, "observedAt"> & {
   readonly observedAt?: number;
 };
 
+export async function scenarioRequest(
+  url: ScenarioContext["url"],
+  method: string,
+  path: string,
+  token: string,
+  body?: object,
+): Promise<Response> {
+  const response = await fetch(new URL(`/api/${path}`, url), {
+    method,
+    redirect: "error",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`${path} request failed with HTTP ${response.status}`);
+  }
+  return response;
+}
+
 /** Runs scenario writes against the same authenticated HTTP endpoints as a real observer. */
 export function createScenarioClient({
   url,
   adminToken,
   clock,
 }: ScenarioContext) {
-  async function post(
-    path: string,
-    token: string,
-    payload: object,
-  ): Promise<Response> {
-    const response = await fetch(new URL(`/api/${path}`, url), {
-      method: "POST",
-      redirect: "error",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`${path} request failed with HTTP ${response.status}`);
-    }
-    return response;
-  }
-
   return {
     async issueEdgeToken(observerId: string) {
-      const response = await post("edge-tokens", adminToken, { observerId });
+      const response = await scenarioRequest(
+        url,
+        "POST",
+        "edge-tokens",
+        adminToken,
+        { observerId },
+      );
       return issuedEdgeTokenSchema.parse(await response.json());
     },
     /** Uses the scenario clock unless the envelope already has an explicit observation time. */
@@ -47,7 +55,7 @@ export function createScenarioClient({
       edgeToken: string,
       envelope: ScenarioObservation,
     ): Promise<void> {
-      const response = await post("ingest", edgeToken, {
+      const response = await scenarioRequest(url, "POST", "ingest", edgeToken, {
         ...envelope,
         observedAt: envelope.observedAt ?? clock.now(),
       });

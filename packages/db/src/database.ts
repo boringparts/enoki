@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { createCheckStore } from "./check-store.ts";
+import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
 import { createObservationStore } from "./observation-store.ts";
@@ -61,7 +62,11 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ) STRICT;
       COMMIT;
     `);
-    const observationsStore = createObservationStore(sqlite);
+    const knowledge = createKnowledgeStore(sqlite);
+    const observationsStore = createObservationStore(
+      sqlite,
+      knowledge.mergeNodeKnowledge,
+    );
     const metrics = createMetricStore(sqlite);
     const rules = createRuleStore(sqlite);
     const lenses = createLensStore(sqlite);
@@ -155,6 +160,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...rules,
       ...lenses,
       ...checks,
+      ...knowledge,
+      hasObservedNode: observationsStore.hasObservedNode,
+      lastObservedAt: observationsStore.lastObservedAt,
       transact,
       /** Throws if the SQLite store cannot serve a query. */
       checkReady: () => void health.get(),
@@ -204,9 +212,12 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         [
           ...observationsStore.readTimeline(from, at, limit),
           ...checks.readTransitions(from, at, limit),
+          ...knowledge.readCaseTimeline(from, at, limit),
+          ...knowledge.readRetirementTimeline(from, at, limit),
         ]
           .sort((left, right) => right.observedAt - left.observedAt)
           .slice(0, limit),
+      readNodeBlame: observationsStore.readNodeBlame,
       listAttributeKeys: (nodeId: string) =>
         observationsStore.listAttributeKeys(nodeId),
       listMetricKeys: (nodeId: string, at?: number) =>

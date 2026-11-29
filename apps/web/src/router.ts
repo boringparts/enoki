@@ -1,9 +1,9 @@
 import { createRouter, createWebHistory } from "vue-router";
 
+import CaseView from "./CaseView.vue";
 import FleetView from "./FleetView.vue";
 import GlobalView from "./GlobalView.vue";
 import NodeView from "./NodeView.vue";
-import SectionView from "./SectionView.vue";
 import TopologyView from "./TopologyView.vue";
 
 export const views = [
@@ -16,7 +16,7 @@ export const views = [
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    ...views.map(({ path, name, title }) => ({
+    ...views.map(({ path, name }) => ({
       path,
       name,
       component:
@@ -26,8 +26,7 @@ export const router = createRouter({
             ? TopologyView
             : name === "global"
               ? GlobalView
-              : SectionView,
-      props: name === "cases" ? { title } : false,
+              : CaseView,
     })),
     { path: "/nodes/:nodeId", name: "node", component: NodeView, props: true },
     { path: "/:pathMatch(.*)*", redirect: "/" },

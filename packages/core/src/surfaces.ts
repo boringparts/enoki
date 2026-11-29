@@ -7,12 +7,20 @@ import {
   type CheckSurface,
 } from "./checks.ts";
 import {
+  caseIndexSchema,
+  guardrailSchema,
+  type Guardrail,
+} from "./knowledge.ts";
+import {
   fallbackMetricGroupSchema,
   seriesSurfaceSchema,
   viewBlockSchema,
 } from "./lenses.ts";
 import { metricDescriptorSchema } from "./metrics.ts";
-import { attributeValueSchema } from "./observation-envelope.ts";
+import {
+  attributeValueSchema,
+  disconnectionRecordSchema,
+} from "./observation-envelope.ts";
 import {
   stringAttribute,
   type ObservationGraph,
@@ -59,6 +67,9 @@ export const nodeSurfaceSchema = z.object({
   href: z.string(),
   title: z.string(),
   role: z.string().optional(),
+  guardrail: guardrailSchema.optional(),
+  openCaseCount: z.number().int().positive().optional(),
+  retiredAt: z.number().optional(),
   healthState: z.enum(["up", "asleep", "unknown"]),
   nodeIndicator: z.enum([
     "critical",
@@ -75,8 +86,13 @@ export const nodeSurfaceSchema = z.object({
   addresses: z.array(scopedAddressSchema),
   attributes: z.record(z.string(), attributeValueSchema),
   attributeRevisions: z.record(z.string(), attributeRevisionSchema),
+  attributeHistory: z
+    .record(z.string(), z.array(attributeRevisionSchema))
+    .optional(),
+  disconnectionRecords: z.array(disconnectionRecordSchema).optional(),
   addressConflicts: z.array(addressConflictSchema),
   lastSelfAt: z.number().optional(),
+  lastSeenAt: z.number().optional(),
   metrics: z.array(metricDescriptorSchema).optional(),
   metricWindows: z
     .object({
@@ -114,6 +130,7 @@ export const fleetSurfaceSchema = z.object({
 export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
 
 export const globalSurfaceSchema = fleetSurfaceSchema.extend({
+  openCaseCount: z.number().int().positive().optional(),
   blocks: z.array(viewBlockSchema).default([]),
   series: z.array(seriesSurfaceSchema).optional(),
   fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
@@ -181,11 +198,33 @@ export function projectNodeSurface(
 export function projectTopologySurface(
   graph: ObservationGraph,
   query?: SurfaceQuery,
+  guardrails?: ReadonlyMap<string, Guardrail>,
 ): TopologySurface {
   return {
     ...graph,
-    nodes: graph.nodes.map((node) => projectNodeSurface(node, query)),
+    nodes: graph.nodes.map((node) => {
+      const surface = projectNodeSurface(node, query);
+      return withGuardrail(surface, guardrails?.get(node.nodeId));
+    }),
     checkLinks: [],
+  };
+}
+
+/** Manual names and roles describe neighbor-observed nodes until they attest their own identity. */
+export function withGuardrail(
+  node: NodeSurface,
+  guardrail: Guardrail | undefined,
+): NodeSurface {
+  if (guardrail === undefined) return node;
+  return {
+    ...node,
+    guardrail,
+    ...(node.authority === "neighbor" && guardrail.name !== undefined
+      ? { title: guardrail.name }
+      : {}),
+    ...(node.authority === "neighbor" && guardrail.role !== undefined
+      ? { role: guardrail.role }
+      : {}),
   };
 }
 
@@ -225,3 +264,48 @@ function nodeIndicator(
     return "unknown";
   return checks.length > 0 ? "healthy" : "unchecked";
 }
+
+const briefCaseSchema = caseIndexSchema.pick({
+  caseId: true,
+  title: true,
+  verdict: true,
+});
+
+export const briefNodeSchema = nodeSurfaceSchema
+  .pick({
+    nodeId: true,
+    title: true,
+    role: true,
+    healthState: true,
+    nodeIndicator: true,
+    lanScopes: true,
+    lastSeenAt: true,
+    guardrail: true,
+    checks: true,
+  })
+  .extend({
+    addresses: z.array(
+      scopedAddressSchema.pick({ address: true, scope: true }).extend({
+        scopeKey: scopedAddressSchema.shape.scopeKey
+          .optional()
+          .describe("LAN domain for a multi-LAN node"),
+      }),
+    ),
+
+    offlineForMs: z.number().nonnegative().optional(),
+    openCases: z.array(briefCaseSchema).optional(),
+  });
+
+export const briefSurfaceSchema = topologySurfaceSchema
+  .pick({ at: true, lanScopes: true, checkLinks: true })
+  .extend({
+    nodes: z.array(briefNodeSchema),
+    cases: z.array(
+      briefCaseSchema.extend({
+        nodeIds: z.array(z.string()),
+        archivedAt: z.number().optional(),
+      }),
+    ),
+  });
+
+export type BriefSurface = z.infer<typeof briefSurfaceSchema>;

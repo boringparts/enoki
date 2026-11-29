@@ -14,6 +14,7 @@ import { isNodeBrokenPipe } from "@boringparts/cli-contract/node";
 import { createCenterClient, type CenterConfiguration } from "./center.ts";
 import type { CliCommandIdentity } from "./cli-command-identity.ts";
 import { edgeCommands, type CliDependencies } from "./edge.ts";
+import { knowledgeCommands } from "./knowledge.ts";
 import { topologyCommands } from "./read-topology.ts";
 import { workspaceCommands } from "./workspace.ts";
 
@@ -43,10 +44,14 @@ function createCliContract(identity: CliCommandIdentity) {
       wording: {
         commandPlaceholder: "command",
         outputModePlaceholder: "mode",
+        choices: "{usage} (choices: {choices})",
         choicesAndDefault: "{usage} (choices: {choices}, default: {value})",
         list: "{left}, {right}",
         countAtMost: "Use at most {max} of {fields}.",
         whenOtherwise: "Without {facts}, {otherwise}.",
+        whenOnMatchOtherwise:
+          "With {facts}, {onMatch}. Otherwise, {otherwise}.",
+        require: "supply {fields}",
         present: "{field}",
         forbid: "omit {fields}",
       },
@@ -67,6 +72,7 @@ function createCliContract(identity: CliCommandIdentity) {
         description: "Query and maintain Enoki.",
       },
       ...edgeCommands(define),
+      ...knowledgeCommands(define),
       ...topologyCommands(define),
       ...workspaceCommands(define),
     },

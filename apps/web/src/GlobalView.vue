@@ -2,6 +2,7 @@
 import { globalSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
+import CaseBadge from "./CaseBadge.vue";
 import { indicatorLabels } from "./node-indicator.ts";
 import { useObservationTime } from "./observation-time.ts";
 import SectionView from "./SectionView.vue";
@@ -21,7 +22,9 @@ const {
 </script>
 
 <template>
-  <SectionView title="全局" />
+  <SectionView title="全局">
+    <CaseBadge v-if="fleet?.openCaseCount" :count="fleet.openCaseCount" />
+  </SectionView>
   <SurfaceStatus
     :failed="failed"
     :loading="fleet === undefined"
