@@ -163,6 +163,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...knowledge,
       hasObservedNode: observationsStore.hasObservedNode,
       lastObservedAt: observationsStore.lastObservedAt,
+      sharedGatewayObservationTimes:
+        observationsStore.sharedGatewayObservationTimes,
       lastAttributeConfirmationAt:
         observationsStore.lastAttributeConfirmationAt,
       transact,

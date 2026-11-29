@@ -226,6 +226,8 @@ export default {
 void it("keeps a referenced shared next hop after both observations expire", async () => {
   const world = await createTestWorld();
   await world.run(async ({ clock }) => {
+    const beforeDiscovery = clock.now();
+    const discoveredAt = clock.advance(5000);
     const scenario = createScenarioClient(world);
     for (const [observerId, address] of [
       ["router-a", "10.1.0.2"],
@@ -265,6 +267,18 @@ void it("keeps a referenced shared next hop after both observations expire", asy
       (await request(`${nodePath}/guardrail`, "PUT", guardrail)).status,
       200,
     );
+    const historical = await (
+      await request(`/api/topology?at=${beforeDiscovery}`)
+    ).json();
+    assert.ok(
+      !historical.nodes.some(
+        ({ nodeId }: { nodeId: string }) => nodeId === gateway.nodeId,
+      ),
+    );
+    assert.equal(
+      (await request(`${nodePath}?at=${beforeDiscovery}`)).status,
+      404,
+    );
     clock.advance(1001);
     const node = await request(nodePath);
     assert.equal(node.status, 200);
@@ -272,6 +286,7 @@ void it("keeps a referenced shared next hop after both observations expire", asy
       nodeId: gateway.nodeId,
       title: "10.1.0.1",
       healthState: "unknown",
+      lastSeenAt: discoveredAt,
       guardrail,
       addresses: [{ address: "10.1.0.1", scope: "lan" }],
     };
@@ -285,7 +300,7 @@ void it("keeps a referenced shared next hop after both observations expire", asy
       brief.nodes.find(
         ({ nodeId }: { nodeId: string }) => nodeId === gateway.nodeId,
       ),
-      expected,
+      { ...expected, offlineForMs: 1001 },
     );
     const current = await (await request("/api/topology")).json();
     assert.deepEqual(current.links, []);

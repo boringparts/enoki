@@ -95,28 +95,45 @@ export function observationFrame(
     const nodeId = database.resolveNodeId(id);
     if (current.has(nodeId) || retained.has(nodeId) || retired.has(nodeId))
       continue;
-    const gateway = addressOfGatewayNode(nodeId);
     const storedTarget = nodeId.startsWith("address-")
       ? database.readAddressTarget(nodeId, at)
       : undefined;
     const address =
-      gateway ??
-      (storedTarget === undefined
+      storedTarget === undefined
         ? undefined
         : checkTargetAddress(
             storedTarget.binding,
             graphAt,
             storedTarget.activatedAt,
             database,
-          ));
+          );
     if (address !== undefined) {
       observedNodes.push(unobservedAddressNode(nodeId, address));
       retained.add(nodeId);
       continue;
     }
-    const lastAt = database.lastObservedAt(nodeId, at);
-    if (lastAt === undefined || lastAt === at) continue;
-    const peer = graphAt(lastAt).nodes.find((node) => node.nodeId === nodeId);
+    let peer: ObservationGraph["nodes"][number] | undefined;
+    const gateway = addressOfGatewayNode(nodeId);
+    if (gateway === undefined) {
+      const lastAt = database.lastObservedAt(nodeId, at);
+      if (lastAt !== undefined && lastAt !== at)
+        peer = graphAt(lastAt).nodes.find((node) => node.nodeId === nodeId);
+    } else {
+      // A gateway ID alone carries no proof it existed in this broadcast domain at this time.
+      for (const time of database.sharedGatewayObservationTimes(
+        gateway.address,
+        at,
+      )) {
+        if (time === at) continue;
+        const snapshot = readGraph(
+          database,
+          time,
+          database.readRetiredNodeIds(time),
+        );
+        peer = snapshot.nodes.find((node) => node.nodeId === nodeId);
+        if (peer !== undefined) break;
+      }
+    }
     if (peer?.authority !== "neighbor") continue;
     // Keep the last known route and identity without asserting a live topology link or ownership.
     const { parentId: _parentId, ...node } = peer;

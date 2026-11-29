@@ -430,8 +430,36 @@ export function createObservationStore(
       JOIN json_each(t.output, '$.neighbors') peer
       JOIN json_each(peer.value, '$.anchors') anchor
       JOIN topology_identities i ON i.identity = 'anchor:' || anchor.value
+      JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
+      LEFT JOIN retirements r
+        ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= t.valid_from
       WHERE i.node_id = ? AND t.valid_from <= ? AND t.valid_to > t.valid_from
+        AND r.node_id IS NULL
     )
+  `);
+  const gatewayChanges = sqlite.prepare(`
+    WITH routes AS (
+      SELECT observer_id, valid_from, valid_to FROM topology_intervals t
+      WHERE valid_from <= ? AND valid_to > valid_from AND EXISTS (
+        SELECT 1 FROM json_each(t.output, '$.lanInterfaces') port
+        WHERE json_extract(port.value, '$.gatewayIp') = ?
+      )
+    ), earliest AS (
+      SELECT min(valid_from) AS observedAt FROM routes
+    ), changes AS (
+      SELECT valid_from AS observedAt FROM topology_intervals
+      WHERE valid_from BETWEEN (SELECT observedAt FROM earliest) AND ?
+      UNION
+      SELECT valid_to AS observedAt FROM topology_intervals
+      WHERE valid_to BETWEEN (SELECT observedAt FROM earliest) AND ?
+      UNION
+      SELECT retired_at AS observedAt FROM retirements
+      WHERE retired_at BETWEEN (SELECT observedAt FROM earliest) AND ?
+    )
+    SELECT changes.observedAt FROM changes
+    JOIN routes ON routes.valid_from <= changes.observedAt AND routes.valid_to > changes.observedAt
+    GROUP BY changes.observedAt HAVING count(DISTINCT routes.observer_id) >= 2
+    ORDER BY changes.observedAt DESC
   `);
   const findObserver = nodeSelect(
     `
@@ -587,6 +615,21 @@ export function createObservationStore(
         (lastSeen.get(id, at, id, at) as { observedAt: number | null })
           .observedAt ?? undefined
       );
+    },
+    /** Loads candidate observation times while at least two observers reported this next hop. */
+    *sharedGatewayObservationTimes(
+      this: void,
+      address: string,
+      at: number,
+    ): Iterable<number> {
+      for (const { observedAt } of gatewayChanges.iterate(
+        at,
+        address,
+        at,
+        at,
+        at,
+      ) as Iterable<{ observedAt: number }>)
+        yield observedAt;
     },
     hasObservedNode(this: void, nodeId: string): boolean {
       return (
