@@ -41,7 +41,14 @@ export default {
   evaluate(ctx) { return ctx.self.attr("probe.phone_reachable") ? ctx.up() : ctx.down("Phone unreachable"); }
 } satisfies CheckDefinition;
 `;
+    const guest = `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Guest service", source: "Home guest", ttlSeconds: 60,
+  evaluate(ctx) { return ctx.degraded("Slow response"); }
+} satisfies CheckDefinition;
+`;
     await writeFile(battery, source);
+    await writeFile(join(work, "checks", "guest.ts"), guest);
     await writeFile(join(work, "checks", "reachability.ts"), probe);
     const base = await readFile(join(work, ".enoki", "state.json"), "utf8");
     const preview = await command([
@@ -58,6 +65,11 @@ export default {
         dryRun: true,
         changes: [
           { path: "checks/battery.ts", before: null, after: { state: "up" } },
+          {
+            path: "checks/guest.ts",
+            before: null,
+            after: { state: "degraded" },
+          },
           {
             path: "checks/reachability.ts",
             before: null,
@@ -88,7 +100,10 @@ export default {
     ).data.nodes.find(({ title }) => title === "Roaming phone");
     assert.ok(phone);
     assert.equal(phone.nodeIndicator, "healthy");
-    assert.match((await command(["brief"])).stdout, /Home NAS.*unchecked/u);
+    const brief = (await command(["brief"])).stdout;
+    assert.match(brief, /Home NAS.*unchecked/u);
+    assert.match(brief, /Home guest.*warning/u);
+    assert.match(brief, /remote-peer.*unknown/u);
     await home.advance();
     await home.advance();
     const sleeping = await command(["node", phone.nodeId]);

@@ -53,6 +53,10 @@ export default {
     page.getByRole("link", { name: /Home guest/u }).getByText("降级"),
   ).toBeVisible();
 
+  await expect(
+    page.getByRole("link", { name: /remote-peer/u }).getByText("状态未知"),
+  ).toBeVisible();
+
   const nav = page.getByRole("navigation", { name: "主导航" });
   await nav.getByRole("link", { name: "拓扑" }).click();
   const canvas = page.getByRole("group", { name: "网络拓扑" });
