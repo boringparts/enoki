@@ -5,7 +5,7 @@ import {
 
 import { expect, test } from "./fixtures.ts";
 
-test("replays a frozen outage and the same metric window across the site's views", async ({
+test("replays a frozen outage and node charts across the site's views", async ({
   page,
   world,
 }) => {
@@ -97,8 +97,9 @@ test("replays a frozen outage and the same metric window across the site's views
       .getByRole("group", { name: "网络拓扑" })
       .getByRole("link", { name: "Old router" }),
   ).toBeVisible();
-  await nav.getByRole("link", { name: "全局" }).click();
-  await expect(page.getByRole("link", { name: /Old router/u })).toBeVisible();
+  await nav.getByRole("link", { name: "主页" }).click();
+  await expect(page).toHaveURL(new URL(`/?at=${start}`, world.url).href);
+  await nav.getByRole("link", { name: "节点" }).click();
   await page.getByRole("link", { name: /Old router/u }).click();
   await expect(page.getByRole("heading", { name: "Old router" })).toBeVisible();
   await page.reload();
@@ -110,11 +111,10 @@ test("replays a frozen outage and the same metric window across the site's views
   await expect(
     page.getByRole("heading", { name: "Current router" }),
   ).toBeVisible();
-  await page.getByText("查询指标窗口", { exact: true }).click();
-  await page.getByLabel(/窗口起点/u).fill("2025-01-01T00:00");
-  await page.getByRole("button", { name: "查询" }).click();
-  await expect(page.getByText("7 bytes", { exact: true })).toBeVisible();
-  await expect(page.getByText("小时汇总", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("figure", { name: "net.rx_bytes" }).locator("canvas"),
+  ).toBeVisible();
+  await expect(page.getByText("查询指标窗口", { exact: true })).toHaveCount(0);
 
   await page.getByRole("button", { name: "时间线" }).click();
   await drawer.getByRole("button", { name: "返回实时" }).click();

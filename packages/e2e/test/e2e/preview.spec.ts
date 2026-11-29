@@ -2,16 +2,29 @@ import { loadScenarioHistory } from "@enoki/test-scenarios";
 
 import { expect, test } from "./fixtures.ts";
 
-test("shows all six node indicators together in the standard home preview", async ({
+test("shows home charts and keeps node indicators in the node and topology views", async ({
   page,
   world,
 }) => {
   const history = await loadScenarioHistory(world, "standard-home");
-  await page.goto(new URL("/nodes", world.url).href);
+  await page.goto(world.url.href);
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
   await unlock.getByLabel("访问密钥").fill(world.adminToken);
   await unlock.getByRole("button", { name: "解锁" }).click();
 
+  const home = page.getByRole("main");
+  await expect(
+    home.getByRole("figure", { name: "链路响应时延" }).locator("canvas"),
+  ).toBeVisible();
+  await expect(home.getByRole("table", { name: "最近采样" })).toBeVisible();
+  await expect(home.getByText("在线节点", { exact: true })).toHaveCount(0);
+  await expect(
+    home.getByRole("link", { name: /Home router|Living room/u }),
+  ).toHaveCount(0);
+  await expect(home.getByRole("link", { name: /在查案卷/u })).toHaveCount(0);
+
+  const navigation = page.getByRole("navigation", { name: "主导航" });
+  await navigation.getByRole("link", { name: "节点", exact: true }).click();
   for (const [name, summary, indicator] of [
     [/Home NAS/u, "全部通过 1 项检查", "全部通过"],
     [/Living room/u, "未设检查", "未设检查"],
@@ -21,10 +34,7 @@ test("shows all six node indicators together in the standard home preview", asyn
     await expect(card.getByTitle(indicator)).toHaveCount(0);
   }
 
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: "拓扑" })
-    .click();
+  await navigation.getByRole("link", { name: "拓扑" }).click();
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   for (const [name, summary] of [
     ["Home guest", "故障"],
@@ -66,7 +76,10 @@ test("opens cases and replays node attributes in the all-in-one preview", async 
   await unlock.getByLabel("访问密钥").fill(world.adminToken);
   await unlock.getByRole("button", { name: "解锁" }).click();
 
-  await page.getByRole("link", { name: "1 件在查案卷" }).click();
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("link", { name: "案卷" })
+    .click();
   const investigation = page.getByRole("article").filter({
     has: page.getByRole("heading", { name: "宿主升级后存储来宾失联" }),
   });
@@ -83,8 +96,8 @@ test("opens cases and replays node attributes in the all-in-one preview", async 
     .getByRole("link", { name: "Virtualization host" })
     .click();
   await expect(
-    page.getByRole("link", { name: "1 件在查案卷" }),
-  ).toHaveAttribute("href", /[?&]node=/u);
+    page.getByRole("heading", { name: "Virtualization host" }),
+  ).toBeVisible();
   await page.getByRole("tab", { name: "护栏与属性" }).click();
   await expect(page.getByText("勿在来宾运行时重建共享网桥。")).toBeVisible();
   const release = page

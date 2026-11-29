@@ -243,7 +243,6 @@ export default {
       return latency === undefined ? [] : [{ node: title, latency }];
     });
     return [
-      ctx.stat({ id: "online", title: "在线节点", value: String(online.length) }),
       ctx.series({ id: "latency", title: "链路响应时延", unit: "ms", lines: [...lines] }),
       ctx.table({ id: "readings", title: "最近采样", columns: [
         { key: "node", label: "节点" }, { key: "latency", label: "时延 (ms)", align: "right" },

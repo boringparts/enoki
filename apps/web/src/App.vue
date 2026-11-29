@@ -15,7 +15,6 @@ import {
   sessionStatus,
   unlockSession,
 } from "./api.ts";
-import BrandMark from "./BrandMark.vue";
 import { useObservationTime } from "./observation-time.ts";
 import { views } from "./router.ts";
 import TimelineControl from "./TimelineControl.vue";
@@ -23,7 +22,7 @@ import UnlockDialog from "./UnlockDialog.vue";
 
 const pending = ref(false);
 const unlockError = ref("");
-const { replayLink } = useObservationTime();
+const { at, replayLink } = useObservationTime();
 const route = useRoute();
 const fullCanvas = computed(
   () => route.name === "topology" && sessionStatus.value === "unlocked",
@@ -58,22 +57,10 @@ async function unlock(token: string): Promise<void> {
   >
     <header class="sticky top-0 z-5 shrink-0 border-b border-line bg-panel">
       <div
-        class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 px-4 sm:gap-x-8 sm:px-8"
+        class="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-2 sm:px-4 lg:px-8"
       >
-        <RouterLink
-          :to="replayLink({ path: '/' })"
-          class="flex h-14 shrink-0 items-center gap-2.5 rounded-sm text-lg font-semibold tracking-tight text-action outline-none focus-visible:ring-2 focus-visible:ring-action/50"
-        >
-          <BrandMark class="size-8" />
-          Enoki
-        </RouterLink>
-        <NavigationMenuRoot
-          aria-label="主导航"
-          class="order-3 w-full sm:order-0 sm:w-auto sm:flex-1"
-        >
-          <NavigationMenuList
-            class="flex h-11 items-stretch gap-3 sm:h-14 sm:gap-5"
-          >
+        <NavigationMenuRoot aria-label="主导航" class="col-start-2 row-start-1">
+          <NavigationMenuList class="flex h-14 items-stretch gap-1 sm:gap-5">
             <NavigationMenuItem
               v-for="view in views"
               :key="view.name"
@@ -87,7 +74,7 @@ async function unlock(token: string): Promise<void> {
                 <NavigationMenuLink
                   :href="href"
                   :active="isExactActive"
-                  class="inline-flex items-center border-b-2 border-transparent px-1.5 text-sm font-medium whitespace-nowrap text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-active:border-action data-active:text-action"
+                  class="inline-flex items-center border-b-2 border-transparent px-1 text-sm font-medium whitespace-nowrap text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-active:border-action data-active:text-action sm:px-1.5"
                   @click="navigate"
                   >{{ view.title }}</NavigationMenuLink
                 >
@@ -97,7 +84,12 @@ async function unlock(token: string): Promise<void> {
         </NavigationMenuRoot>
         <div
           v-if="sessionStatus === 'unlocked'"
-          class="ml-auto flex items-center gap-2 sm:gap-3"
+          class="col-span-full row-start-2 mb-2 flex items-center justify-self-end gap-1 sm:gap-2"
+          :class="
+            at === undefined
+              ? 'min-[360px]:col-span-1 min-[360px]:col-start-3 min-[360px]:row-start-1 min-[360px]:mb-0'
+              : 'md:col-span-1 md:col-start-3 md:row-start-1 md:mb-0'
+          "
         >
           <TimelineControl />
           <button

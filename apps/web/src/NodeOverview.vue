@@ -3,11 +3,9 @@ import type { NodeSurface } from "@enoki/core";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed } from "vue";
 
-import CaseBadge from "./CaseBadge.vue";
 import CheckList from "./CheckList.vue";
 import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
-import NodeMetrics from "./NodeMetrics.vue";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
 const { node } = defineProps<{ node: NodeSurface }>();
@@ -51,21 +49,11 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
 <template>
   <article class="min-w-0 space-y-5">
     <header class="space-y-2 border-b border-line pb-5">
-      <div class="flex items-start justify-between gap-4">
-        <h1
-          class="text-2xl font-semibold tracking-tight wrap-anywhere sm:text-3xl"
-        >
-          {{ node.title }}
-        </h1>
-        <div class="flex flex-wrap justify-end gap-2">
-          <CaseBadge
-            v-if="node.openCaseCount"
-            :count="node.openCaseCount"
-            :node-id="node.nodeId"
-          />
-          <slot name="identity-links" />
-        </div>
-      </div>
+      <h1
+        class="text-2xl font-semibold tracking-tight wrap-anywhere sm:text-3xl"
+      >
+        {{ node.title }}
+      </h1>
       <p v-if="node.role" class="text-sm text-muted">{{ node.role }}</p>
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span
@@ -141,13 +129,6 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         >
           <template #checks><CheckList :checks="node.checks" /></template>
         </WhiteboardBlocks>
-        <NodeMetrics
-          v-if="node.metricWindows?.metrics.length"
-          :key="node.nodeId"
-          :node-id="node.nodeId"
-          :metrics="node.metricWindows.metrics"
-          :billing-available="node.metricWindows.billingAvailable"
-        />
       </TabsContent>
       <TabsContent v-if="showKnowledge" value="knowledge">
         <NodeKnowledge :node="node" />

@@ -148,7 +148,7 @@ export default {
   ).toBeVisible();
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: "全局" })
+    .getByRole("link", { name: "主页" })
     .click();
   await expect(page.getByText("Fleet size")).toBeVisible();
   const fleetLoad = page.getByRole("figure", { name: "Fleet load" });

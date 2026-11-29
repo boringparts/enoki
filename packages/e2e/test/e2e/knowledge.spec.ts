@@ -5,7 +5,7 @@ import {
 
 import { expect, test } from "./fixtures.ts";
 
-test("opens cases from either whiteboard and shows observation provenance in the shared node tab", async ({
+test("opens related nodes from cases and shows observation provenance in the shared node tab", async ({
   page,
   world,
 }) => {
@@ -81,7 +81,8 @@ test("opens cases from either whiteboard and shows observation provenance in the
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
   await unlock.getByLabel("访问密钥").fill(world.adminToken);
   await unlock.getByRole("button", { name: "解锁" }).click();
-  await page.getByRole("link", { name: "1 件在查案卷" }).click();
+  const navigation = page.getByRole("navigation", { name: "主导航" });
+  await navigation.getByRole("link", { name: "案卷" }).click();
   await expect(
     page.getByRole("heading", { name: "在查", exact: true }),
   ).toBeVisible();
@@ -98,9 +99,7 @@ test("opens cases from either whiteboard and shows observation provenance in the
   await expect(
     page.getByRole("heading", { name: "Current router" }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("link", { name: "1 件在查案卷" }),
-  ).toHaveAttribute("href", /[?&]node=/u);
+  await expect(page.getByRole("link", { name: /在查案卷/u })).toHaveCount(0);
   await expect(page.getByText("经跳板机连接")).toBeHidden();
   await page.getByRole("tab", { name: "护栏与属性" }).click();
   await expect(page.getByText("经跳板机连接")).toBeVisible();
@@ -113,10 +112,7 @@ test("opens cases from either whiteboard and shows observation provenance in the
     page.getByText(old.collectorId, { exact: false }).first(),
   ).toBeVisible();
 
-  await page
-    .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: "拓扑" })
-    .click();
+  await navigation.getByRole("link", { name: "拓扑" }).click();
   await page
     .getByRole("group", { name: "网络拓扑" })
     .getByRole("link", { name: "Current router" })
@@ -132,9 +128,10 @@ test("opens cases from either whiteboard and shows observation provenance in the
       })
     ).status,
   ).toBe(200);
-  await page.goto(new URL(node.href, world.url).href);
+  await drawer.getByRole("button", { name: "关闭" }).click();
+  await navigation.getByRole("link", { name: "案卷" }).click();
+  await expect(page.getByText("上游已恢复", { exact: true })).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Current router" }),
-  ).toBeVisible();
-  await expect(page.getByRole("link", { name: /在查案卷/u })).toHaveCount(0);
+    page.getByRole("heading", { name: "在查", exact: true }),
+  ).toBeHidden();
 });

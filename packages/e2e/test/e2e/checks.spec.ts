@@ -115,7 +115,7 @@ export default {
       "No response from phone",
     ),
   });
-  await nav.getByRole("link", { name: "全局" }).click();
+  await nav.getByRole("link", { name: "主页" }).click();
   const matrix = page.getByRole("region", { name: "90 天可用率" });
   const row = matrix
     .getByRole("listitem")
