@@ -34,6 +34,17 @@
       "outputs": [],
       "tags": ["work:repair"]
     },
+    "preview:scenarios": {
+      "cache": false,
+      "dependsOn": [
+        "@enoki/api#build",
+        "@enoki/test-scenarios#build",
+        "@enoki/web#build"
+      ],
+      "outputs": [],
+      "persistent": true,
+      "tags": ["work:on-demand"]
+    },
     "test:e2e": {
       "cache": false,
       "dependsOn": [

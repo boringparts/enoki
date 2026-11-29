@@ -10,7 +10,8 @@
     "lint:fix": "oxlint --format=unix . --fix",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
     "browser:prepare": "playwright install chromium",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "preview:scenarios": "node scripts/preview.ts"
   },
   "devDependencies": {
     "@enoki/api": "workspace:*",

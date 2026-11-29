@@ -246,36 +246,43 @@ const scenarios = {
 export type NetworkScenario = keyof typeof scenarios;
 export const networkScenarioNames = Object.keys(scenarios) as NetworkScenario[];
 
-type ScenarioClock = ScenarioContext["clock"] & {
-  advance(milliseconds: number): number;
+export type NetworkScenarioContext = ScenarioContext & {
+  readonly clock: ScenarioContext["clock"] & {
+    advance(milliseconds: number): number;
+  };
 };
 
 /** Loads a baseline via HTTP. Each subsequent advance applies the next scripted phase at its observation time. */
 export async function loadNetworkScenario(
-  context: ScenarioContext & { readonly clock: ScenarioClock },
+  context: NetworkScenarioContext,
   name: NetworkScenario,
 ) {
   const scenario: Scenario = scenarios[name];
   const client = createScenarioClient(context);
   const baselineAt = context.clock.now();
   const tokens = new Map<string, string>();
+  async function ingest(envelope: ScenarioObservation): Promise<void> {
+    let edgeToken = tokens.get(envelope.observerId);
+    if (edgeToken === undefined) {
+      ({ edgeToken } = await client.issueEdgeToken(envelope.observerId));
+      tokens.set(envelope.observerId, edgeToken);
+    }
+    await client.ingest(edgeToken, envelope);
+  }
   async function load(
     envelopes: readonly ScenarioObservation[],
     observedAt: number,
   ): Promise<void> {
     for (const envelope of envelopes) {
-      let edgeToken = tokens.get(envelope.observerId);
-      if (edgeToken === undefined) {
-        ({ edgeToken } = await client.issueEdgeToken(envelope.observerId));
-        tokens.set(envelope.observerId, edgeToken);
-      }
-      await client.ingest(edgeToken, { ...envelope, observedAt });
+      await ingest({ ...envelope, observedAt });
     }
   }
   await load(scenario.initial, baselineAt);
   let phase = 0;
   return {
     baselineAt,
+    /** Appends an observation without replacing a scripted observer's credential. */
+    ingest,
     async advance(): Promise<number | undefined> {
       const next = scenario.phases[phase];
       if (next === undefined) return undefined;

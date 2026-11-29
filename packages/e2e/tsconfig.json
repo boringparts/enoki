@@ -5,5 +5,5 @@
     "customConditions": [],
     "types": ["node"]
   },
-  "include": ["*.config.ts", "test/**/*.ts"]
+  "include": ["*.config.ts", "scripts/**/*.ts", "test/**/*.ts"]
 }
