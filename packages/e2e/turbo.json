@@ -1,6 +1,6 @@
 {
   "extends": ["//"],
-  "tags": ["app"],
+  "tags": ["e2e"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
@@ -36,7 +36,12 @@
     },
     "test:e2e": {
       "cache": false,
-      "dependsOn": ["@enoki/api#build", "@enoki/web#build", "browser:prepare"],
+      "dependsOn": [
+        "@enoki/api#build",
+        "@enoki/enoki-edge#build",
+        "@enoki/web#build",
+        "browser:prepare"
+      ],
       "outputs": [],
       "tags": ["quality:heavy"]
     },

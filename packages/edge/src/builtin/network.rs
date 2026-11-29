@@ -376,3 +376,96 @@ fn unicast_mac(bytes: &[u8]) -> Option<[u8; 6]> {
     let mac: [u8; 6] = bytes.try_into().ok()?;
     (mac != [0; 6] && mac[0] & 1 == 0).then_some(mac)
 }
+
+/// Watches default routes and carrier transitions independently of collector sampling.
+pub async fn monitor(mut changed: impl FnMut(serde_json::Value)) -> io::Result<()> {
+    use rtnetlink::MulticastGroup::{Ipv4Route, Ipv6Route, Link};
+    use serde_json::json;
+
+    let (connection, _, mut messages) =
+        rtnetlink::new_multicast_connection(&[Link, Ipv4Route, Ipv6Route])?;
+    let mut carriers: BTreeMap<_, _> = sample()
+        .await?
+        .interfaces
+        .into_iter()
+        .map(|(index, link)| (index, link.carrier_up))
+        .collect();
+    let receive = async {
+        while let Some((message, sender)) = messages.next().await {
+            if sender.port_number() != 0 {
+                continue;
+            }
+            match message.payload {
+                NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link)) => {
+                    let index = link.header.index;
+                    let carrier_up = link.header.flags.contains(LinkFlags::LowerUp);
+                    if carriers
+                        .insert(index, carrier_up)
+                        .is_some_and(|previous| previous != carrier_up)
+                    {
+                        let name = link
+                            .attributes
+                            .iter()
+                            .find_map(|attribute| match attribute {
+                                LinkAttribute::IfName(name) => Some(name),
+                                _ => None,
+                            });
+                        changed(
+                            json!({ "kind": "carrier", "interface": name, "carrierUp": carrier_up }),
+                        );
+                    }
+                }
+                NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelLink(link)) => {
+                    if carriers.remove(&link.header.index) == Some(true) {
+                        let name = link
+                            .attributes
+                            .iter()
+                            .find_map(|attribute| match attribute {
+                                LinkAttribute::IfName(name) => Some(name),
+                                _ => None,
+                            });
+                        changed(
+                            json!({ "kind": "carrier", "interface": name, "carrierUp": false }),
+                        );
+                    }
+                }
+                NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(route)) => {
+                    if let Some(route) = read_default_route(&route) {
+                        changed(route_event("added", &route));
+                    }
+                }
+                NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelRoute(route)) => {
+                    if let Some(route) = read_default_route(&route) {
+                        changed(route_event("removed", &route));
+                    }
+                }
+                NetlinkPayload::Overrun(_) => changed(json!({ "kind": "networkMonitorOverrun" })),
+                _ => {}
+            }
+        }
+    };
+    tokio::select! {
+        () = receive => Err(io::Error::other("NETLINK_ROUTE notifications closed")),
+        () = connection => Err(io::Error::other("NETLINK_ROUTE monitor closed")),
+    }
+}
+
+fn route_event(action: &str, route: &DefaultRoute) -> serde_json::Value {
+    use serde_json::json;
+
+    let family = if route.family == AddressFamily::Inet {
+        "ipv4"
+    } else {
+        "ipv6"
+    };
+    let next_hops: Vec<_> = route
+        .next_hops
+        .iter()
+        .map(|hop| json!({ "interfaceIndex": hop.interface_index, "gateway": hop.gateway }))
+        .collect();
+    json!({
+        "kind": "defaultRoute", "action": action, "family": family,
+        "table": route.table, "priority": route.priority, "source": route.source,
+        "nextHops": next_hops, "nextHopId": route.next_hop_id,
+    })
+}
