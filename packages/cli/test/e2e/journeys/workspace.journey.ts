@@ -100,6 +100,17 @@ export default {
     ).data.nodes.find(({ title }) => title === "Roaming phone");
     assert.ok(phone);
     assert.equal(phone.nodeIndicator, "healthy");
+    assert.partialDeepStrictEqual(JSON.parse(overview.stdout), {
+      data: {
+        checkLinks: [
+          {
+            checkId: "reachability",
+            targetId: phone.nodeId,
+            verdict: { state: "up" },
+          },
+        ],
+      },
+    });
     const brief = (await command(["brief"])).stdout;
     assert.match(brief, /Home NAS.*unchecked/u);
     assert.match(brief, /Home guest.*warning/u);

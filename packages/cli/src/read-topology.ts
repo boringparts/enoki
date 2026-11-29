@@ -24,7 +24,7 @@ const briefNodeSchema = nodeSurfaceSchema.pick({
   checks: true,
 });
 const briefSchema = topologySurfaceSchema
-  .pick({ at: true, lanScopes: true })
+  .pick({ at: true, lanScopes: true, checkLinks: true })
   .extend({
     nodes: z.array(briefNodeSchema),
   });
