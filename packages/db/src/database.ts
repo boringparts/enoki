@@ -121,7 +121,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       envelopes: readonly ObservationEnvelope[],
       at = now(),
       recovery?: { observerId: string; report: DisconnectionReport },
-      onAccepted?: (observation: ObservationEnvelope) => void,
+      onAccepted?: (observations: readonly ObservationEnvelope[]) => void,
     ): ObservationEnvelope[] {
       return transact(() => {
         if (metrics.needsMaintenance(at)) metrics.maintain(at);
@@ -145,13 +145,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         for (const observation of accepted) {
           observationsStore.record(observation);
           metrics.record(observation, at);
-          onAccepted?.(observation);
         }
         if (recovery !== undefined)
           observationsStore.recordDisconnection(
             recovery.observerId,
             recovery.report,
           );
+        if (accepted.length > 0) onAccepted?.(accepted);
         return accepted;
       });
     }
@@ -205,7 +205,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       appendObservation(observation: ObservationEnvelope, at = now()): boolean {
         return appendObservations([observation], at).length === 1;
       },
-      /** Returns the newly accepted envelopes in observation order after commit. */
+      /** Derives check effects from the complete accepted upload before committing it. */
       appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
       readTimeline: (from: number, at: number, limit: number) =>

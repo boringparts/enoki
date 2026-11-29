@@ -9,6 +9,7 @@ import {
   type TransitionEvent,
 } from "@enoki/core";
 import {
+  checkHourRetentionMs,
   checkRawRetentionMs,
   type CenterDatabase,
   type CheckEvaluation,
@@ -53,9 +54,15 @@ export function createCheckService(
   const compiled = new Map<number, ReturnType<typeof createCheckRunner>>();
   let lastSweep: number | undefined;
 
-  function run(rule: RuleRevision, frame: ObservationFrame, now: number) {
+  function run(
+    rule: RuleRevision,
+    frame: ObservationFrame,
+    now: number,
+    exactHistory = false,
+  ) {
     const dependencies = new Map<string, CheckSignal>();
     let verdict: CheckVerdict;
+    let complete = true;
     try {
       let runner = compiled.get(rule.revisionId);
       if (runner === undefined) {
@@ -64,25 +71,29 @@ export function createCheckService(
           compiled.delete(compiled.keys().next().value!);
         compiled.set(rule.revisionId, runner);
       }
-      verdict = evaluateCheck(
-        database,
-        frame,
-        rule,
-        now,
-        (read) => {
+      verdict = evaluateCheck(database, frame, rule, now, {
+        onRead(read) {
           for (const signal of readSignals(read))
             dependencies.set(signalKey(signal), signal);
         },
+        ...(exactHistory
+          ? {
+              onIncompleteHistory: () => {
+                complete = false;
+              },
+            }
+          : {}),
         runner,
-      );
+      });
     } catch {
       logFailure();
+      complete = false;
       verdict = {
         state: "unknown",
         detail: "The check could not be evaluated.",
       };
     }
-    return { verdict, signals: [...dependencies.values()] };
+    return { verdict, signals: [...dependencies.values()], complete };
   }
 
   function advance(
@@ -91,6 +102,7 @@ export function createCheckService(
     now: number,
     { verdict, signals }: Pick<CheckEvaluation, "verdict" | "signals">,
     observedAt?: number,
+    replay = false,
   ): void {
     const { path, revisionId, binding } = rule;
     const previous = database.readCheckRuntime(path);
@@ -120,7 +132,7 @@ export function createCheckService(
 
     if (
       previous !== undefined &&
-      (!late || verdict.state !== previous.latest.state)
+      ((!late && !replay) || verdict.state !== previous.latest.state)
     ) {
       if (previous.stable.verdict.state === verdict.state) {
         state.stable = stable;
@@ -179,14 +191,15 @@ export function createCheckService(
     rule: RuleRevision,
     trigger: string,
     observedAt: number,
-    result: ReturnType<typeof run>,
+    { verdict, signals }: ReturnType<typeof run>,
   ): void {
     database.recordCheckEvaluation({
       path: rule.path,
       trigger,
       observedAt,
       revisionId: rule.revisionId,
-      ...result,
+      verdict,
+      signals,
     });
   }
 
@@ -212,19 +225,11 @@ export function createCheckService(
     return signals;
   }
 
-  function accept(envelope: ObservationEnvelope, now: number): void {
-    const at = envelope.observedAt;
-    const signals = envelopeSignals(envelope);
-    const touched = new Set(signals.map(signalKey));
-    const matches = (entries: readonly CheckSignal[]) =>
-      entries.some((entry) =>
-        touched.has(
-          signalKey({ ...entry, nodeId: database.resolveNodeId(entry.nodeId) }),
-        ),
-      );
-    const livePaths = database.checksForSignals(signals);
-    const liveRules = database.readRules();
-    if (liveRules.length === 0 && at === now) return;
+  function accept(
+    envelopes: readonly ObservationEnvelope[],
+    now: number,
+    replay: boolean,
+  ): void {
     const frames = new Map<number, ObservationFrame>();
     const frame = (time: number) => {
       let existing = frames.get(time);
@@ -235,60 +240,112 @@ export function createCheckService(
       return existing;
     };
 
-    // Repairs the retained trajectory without feeding it to the live debounce state.
-    if (at < now) {
-      for (const heartbeat of database.readCheckEvaluationsSince(
-        Math.max(at, now - checkRawRetentionMs),
-      )) {
-        if (!matches(heartbeat.signals)) continue;
-        const rule = database.readRuleRevision(heartbeat.revisionId);
-        if (rule === undefined) continue;
-        record(
-          rule,
-          heartbeat.trigger,
-          heartbeat.observedAt,
-          run(rule, frame(heartbeat.observedAt), now),
-        );
-      }
-    }
-
-    const trigger = JSON.stringify([
-      "envelope",
-      envelope.observerId,
-      envelope.envelopeId,
-    ]);
-    const historical = new Set<string>();
-    if (at !== now && at >= now - checkRawRetentionMs) {
-      for (const rule of database.readRules(at)) {
-        const result = run(rule, frame(at), now);
-        if (!matches(result.signals)) continue;
-        historical.add(rule.path);
-        record(rule, trigger, at, result);
-      }
-    }
-    if (at > now) return;
-    for (const rule of liveRules) {
+    type LiveTrigger = {
+      rule: RuleRevision;
+      at: number;
+      trigger: string;
+      recordedHistory: boolean;
+    };
+    function updateLive(
+      { rule, at, trigger, recordedHistory }: LiveTrigger,
+      replaying: boolean,
+    ): void {
       const previous = database.readCheckRuntime(rule.path);
-      const movedTarget =
-        rule.binding.targetAddress !== undefined &&
-        envelope.output.topology !== undefined &&
-        previous?.targetId !== checkTarget(rule.binding, frame(now), database);
-      if (
-        !livePaths.has(rule.path) &&
-        !historical.has(rule.path) &&
-        !movedTarget
-      )
-        continue;
       const current = frame(now);
       const result = run(rule, current, now);
       if (
         at === now ||
-        (!historical.has(rule.path) &&
-          previous?.latest.state !== result.verdict.state)
+        (!recordedHistory && previous?.latest.state !== result.verdict.state)
       )
         record(rule, trigger, now, result);
-      advance(rule, current, now, result, at);
+      advance(rule, current, now, result, at, replaying);
     }
+
+    const liveRules = database.readRules();
+    const pendingReplay = new Map<string, LiveTrigger>();
+    for (const envelope of envelopes) {
+      const at = envelope.observedAt;
+      if (liveRules.length === 0 && at === now) continue;
+      const signals = envelopeSignals(envelope);
+      const touched = new Set(signals.map(signalKey));
+      const matches = (entries: readonly CheckSignal[]) =>
+        entries.some((entry) =>
+          touched.has(
+            signalKey({
+              ...entry,
+              nodeId: database.resolveNodeId(entry.nodeId),
+            }),
+          ),
+        );
+
+      if (at < now) {
+        // Repair existing raw heartbeats against the complete upload at their observation times.
+        for (const heartbeat of database.readCheckEvaluationsSince(
+          Math.max(at, now - checkRawRetentionMs),
+        )) {
+          if (!matches(heartbeat.signals)) continue;
+          const rule = database.readRuleRevision(heartbeat.revisionId);
+          if (rule === undefined) continue;
+          record(
+            rule,
+            heartbeat.trigger,
+            heartbeat.observedAt,
+            run(rule, frame(heartbeat.observedAt), now),
+          );
+        }
+      }
+
+      const trigger = JSON.stringify([
+        "envelope",
+        envelope.observerId,
+        envelope.envelopeId,
+      ]);
+      const historical = new Set<string>();
+      if (at !== now && at >= now - checkHourRetentionMs) {
+        const hourly = at < now - checkRawRetentionMs;
+        for (const rule of database.readRules(at)) {
+          const result = run(rule, frame(at), now, hourly);
+          if (!matches(result.signals) || (hourly && !result.complete))
+            continue;
+          if (hourly) {
+            if (
+              database.recordBackfilledCheckHour(
+                rule.path,
+                at,
+                now,
+                result.verdict.state,
+              )
+            )
+              historical.add(rule.path);
+          } else {
+            record(rule, trigger, at, result);
+            historical.add(rule.path);
+          }
+        }
+      }
+      if (at > now) continue;
+
+      const livePaths = database.checksForSignals(signals);
+      for (const rule of liveRules) {
+        const movedTarget =
+          rule.binding.targetAddress !== undefined &&
+          envelope.output.topology !== undefined &&
+          database.readCheckRuntime(rule.path)?.targetId !==
+            checkTarget(rule.binding, frame(now), database);
+        const recordedHistory = historical.has(rule.path);
+        if (!livePaths.has(rule.path) && !recordedHistory && !movedTarget)
+          continue;
+        const live = { rule, at, trigger, recordedHistory };
+        if (replay && at < now) {
+          pendingReplay.set(rule.path, live);
+        } else {
+          pendingReplay.delete(rule.path);
+          updateLive(live, false);
+        }
+      }
+    }
+    // Buffered observations each update history. Only the upload's final state can advance live debounce.
+    for (const live of pendingReplay.values()) updateLive(live, true);
   }
 
   function read(

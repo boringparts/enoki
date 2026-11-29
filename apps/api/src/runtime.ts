@@ -492,7 +492,13 @@ export function createApp(
         batch.disconnectionRecord === undefined
           ? undefined
           : { observerId, report: batch.disconnectionRecord },
-        (observation) => checks?.accept(observation, now),
+        (observations) =>
+          checks?.accept(
+            observations,
+            now,
+            batch.disconnectionRecord !== undefined ||
+              batch.envelopes.length > 1,
+          ),
       );
       if (accepted.length > 0) notifications?.flush();
       return context.json({ ok: true }, 202);

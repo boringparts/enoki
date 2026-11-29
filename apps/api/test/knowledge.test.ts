@@ -201,7 +201,9 @@ void it("keeps knowledge and a named check on the anchored device, then retires 
     const request = centerRequest(world);
     const scenario = createScenarioClient(world);
     const {
+      anchor,
       discovery,
+      beforeAnchor,
       self,
       sameNameAndAddress,
       discoveredTitle,
@@ -213,7 +215,9 @@ void it("keeps knowledge and a named check on the anchored device, then retires 
       sameNameAndAddress.observerId,
     );
     await scenario.ingest(router.edgeToken, discovery);
-    const { nodes: initial } = await (await request("/api/topology")).json();
+    const { nodes: initial, links } = await (
+      await request("/api/topology")
+    ).json();
     const peer = initial.find(
       ({ title }: { title: string }) => title === discoveredTitle,
     );
@@ -222,6 +226,10 @@ void it("keeps knowledge and a named check on the anchored device, then retires 
     );
     assert.ok(peer);
     assert.ok(home);
+    const peerLink = links.find(
+      ({ targetId }: { targetId: string }) => targetId === peer.nodeId,
+    );
+    assert.ok(peerLink);
     const nodePath = `/api${peer.href}`;
     const note = {
       pointer: ["Read /etc/local.conf"],
@@ -261,7 +269,26 @@ export default {
     });
     assert.equal(push.status, 200, await push.clone().text());
     world.clock.advance(10);
-    await scenario.ingest(enrolled.edgeToken, self);
+    const machineAnchor = "machine:living-room";
+    await scenario.ingest(enrolled.edgeToken, {
+      ...beforeAnchor,
+      leaseMs: 60_000,
+      output: {
+        ...beforeAnchor.output,
+        topology: { anchors: [machineAnchor] },
+      },
+    });
+    world.clock.advance(10);
+    await scenario.ingest(enrolled.edgeToken, {
+      ...self,
+      output: {
+        ...self.output,
+        topology: {
+          ...self.output.topology,
+          anchors: [machineAnchor, anchor],
+        },
+      },
+    });
     const beforeRetirement = world.clock.now();
     assert.partialDeepStrictEqual(await (await request(nodePath)).json(), {
       nodeId: peer.nodeId,
@@ -272,6 +299,17 @@ export default {
       checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       openCaseCount: 1,
     });
+    const upgraded = await (await request("/api/topology")).json();
+    assert.deepEqual(
+      upgraded.links.find(
+        ({ linkId }: { linkId: string }) => linkId === peerLink.linkId,
+      ),
+      peerLink,
+    );
+    assert.deepEqual(
+      (await (await request(`/api/cases/${caseId}`)).json()).nodeIds,
+      [home.nodeId, peer.nodeId],
+    );
     world.clock.advance(10);
     await scenario.ingest(replacement.edgeToken, sameNameAndAddress);
     const { nodes } = await (await request("/api/nodes")).json();

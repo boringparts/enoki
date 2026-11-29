@@ -159,6 +159,45 @@ void it("upgrades a discovered node in place when its agent confirms the same an
   });
 });
 
+void it("keeps the discovered ID when the shared anchor precedes the machine anchor", async () => {
+  const world = await createTestWorld();
+  await world.run(async () => {
+    const {
+      anchor,
+      discovery,
+      beforeAnchor,
+      self,
+      discoveredTitle,
+      enrolledTitle,
+    } = standardHomeSamples.anchorUpgrade;
+    const scenario = createScenarioClient(world);
+    const router = await scenario.issueEdgeToken(discovery.observerId);
+    const enrolled = await scenario.issueEdgeToken(self.observerId);
+    await scenario.ingest(router.edgeToken, discovery);
+    const peer = nodeNamed(await topology(world), discoveredTitle);
+    world.clock.advance(1);
+    const machineAnchor = "machine:living-room";
+    await scenario.ingest(enrolled.edgeToken, {
+      ...beforeAnchor,
+      leaseMs: 60_000,
+      output: {
+        ...beforeAnchor.output,
+        topology: { anchors: [machineAnchor] },
+      },
+    });
+    world.clock.advance(1);
+    await scenario.ingest(enrolled.edgeToken, {
+      ...self,
+      output: {
+        ...self.output,
+        topology: { ...self.output.topology, anchors: [anchor, machineAnchor] },
+      },
+    });
+    const upgraded = nodeNamed(await topology(world), enrolledTitle);
+    assert.equal(upgraded.nodeId, peer.nodeId);
+  });
+});
+
 void it("preserves observed-time attribute confirmations and isolated collector leases", async () => {
   const world = await createTestWorld({ now: 100 });
   await world.run(async () => {

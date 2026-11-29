@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
+import type { ObservationEnvelope } from "@enoki/core";
 import { createScenarioClient } from "@enoki/test-scenarios";
 
 void it("validates the whole workspace against the server SDK and previews changes without writing", async () => {
@@ -102,22 +103,25 @@ void it(
         const start = world.clock.now();
         const scenario = createScenarioClient(world);
         const { edgeToken } = await scenario.issueEdgeToken("workstation");
+        const envelope = (
+          envelopeId: string,
+          offset: number,
+          value: number,
+        ): ObservationEnvelope => ({
+          observerId: "workstation",
+          envelopeId,
+          collectorId: "builtin:system",
+          collectorVersion: "v1",
+          observedAt: start + offset,
+          leaseMs: 120_000,
+          output: {
+            topology: { anchors: ["machine:workstation"] },
+            attributes: { "sys.name": "Workstation" },
+            metrics: [{ key: "sys.load", kind: "gauge", unit: "count", value }],
+          },
+        });
         const sample = (envelopeId: string, offset: number, value: number) =>
-          scenario.ingest(edgeToken, {
-            observerId: "workstation",
-            envelopeId,
-            collectorId: "builtin:system",
-            collectorVersion: "v1",
-            observedAt: start + offset,
-            leaseMs: 120_000,
-            output: {
-              topology: { anchors: ["machine:workstation"] },
-              attributes: { "sys.name": "Workstation" },
-              metrics: [
-                { key: "sys.load", kind: "gauge", unit: "count", value },
-              ],
-            },
-          });
+          scenario.ingest(edgeToken, envelope(envelopeId, offset, value));
         await sample("initial", 0, 0);
         const headers = {
           Authorization: `Bearer ${world.adminToken}`,
@@ -153,23 +157,71 @@ export default {
           return await response.json();
         };
         world.clock.advance(5_000);
+        const reconnect = {
+          envelopes: [
+            envelope("buffered-recovery", 4_000, 0),
+            envelope("buffered-failure-one", 1_000, 9),
+            envelope("buffered-failure-two", 2_000, 9),
+          ],
+          disconnectionRecord: {
+            startedAt: start + 500,
+            recoveredAt: start + 5_000,
+            frozenSnapshot: { carrier: false },
+          },
+        };
+        const ingestBatch = async (payload: object) => {
+          const accepted = await fetch(new URL("/api/ingest", world.url), {
+            method: "POST",
+            headers: { ...headers, Authorization: `Bearer ${edgeToken}` },
+            body: JSON.stringify(payload),
+          });
+          assert.equal(accepted.status, 202);
+        };
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await ingestBatch(reconnect);
+        }
+        const replayed = await read("/api/timeline");
+        assert.deepEqual(
+          replayed.events.filter(
+            (event: { kind: string }) => event.kind === "transitionEvent",
+          ),
+          [],
+        );
+        assert.equal(
+          replayed.events.filter(
+            (event: { kind: string }) => event.kind === "disconnectionRecord",
+          ).length,
+          1,
+        );
+        assert.equal(
+          (await read(`/api/global?at=${start + 2_000}`)).uptime[0].verdict
+            .state,
+          "down",
+        );
+        assert.equal((await read("/api/global")).uptime[0].verdict.state, "up");
         await sample("recovery-first", 5_000, 0);
-        await sample("older-failure", 2_000, 9);
-        await sample("older-failure", 2_000, 9);
+        await sample("older-failure", 2_500, 9);
+        await sample("older-failure", 2_500, 9);
         const live = await read("/api/global");
-        const past = await read(`/api/global?at=${start + 2_000}`);
+        const past = await read(`/api/global?at=${start + 2_500}`);
         assert.equal(live.nodes[0].nodeIndicator, "healthy");
         assert.equal(past.nodes[0].nodeIndicator, "critical");
         assert.deepEqual(live.uptime[0].counts, {
-          up: 2,
+          up: 3,
           degraded: 0,
-          down: 1,
+          down: 3,
           unknown: 0,
         });
         assert.equal(received.length, 0);
-        world.clock.advance(1_000);
-        await sample("first-live-failure", 6_000, 9);
-        await sample("first-live-failure", 6_000, 9);
+        world.clock.advance(2_000);
+        const bufferedFailures = {
+          envelopes: [
+            envelope("first-buffered-failure", 6_000, 9),
+            envelope("second-buffered-failure", 6_500, 9),
+          ],
+        };
+        await ingestBatch(bufferedFailures);
+        await ingestBatch(bufferedFailures);
         assert.equal(
           (await read("/api/global")).nodes[0].nodeIndicator,
           "critical",
@@ -181,10 +233,9 @@ export default {
           [],
         );
         const notified = once(receiver, "notification");
-        world.clock.advance(1_000);
-        await sample("second-live-failure", 7_000, 9);
+        await sample("live-confirmation", 7_000, 9);
         await notified;
-        await sample("second-live-failure", 7_000, 9);
+        await sample("live-confirmation", 7_000, 9);
         const events = (await read("/api/timeline")).events.filter(
           (event: { kind: string }) => event.kind === "transitionEvent",
         );
@@ -197,8 +248,7 @@ export default {
         const recovered = once(receiver, "notification");
         world.clock.advance(1_000);
         await sample("first-recovery", 8_000, 0);
-        world.clock.advance(1_000);
-        await sample("second-recovery", 9_000, 0);
+        await sample("second-recovery", 8_000, 0);
         await recovered;
         const recovery = (await read("/api/timeline")).events.find(
           (event: { kind: string }) => event.kind === "transitionEvent",
@@ -529,6 +579,85 @@ export default {
       down: 0,
       unknown: 1,
     });
+  });
+});
+
+void it("adds a first-seen old heartbeat to its whole hour only when it can replay the required data", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const start = world.clock.now();
+    const scenario = createScenarioClient(world);
+    const { edgeToken } = await scenario.issueEdgeToken("station");
+    const sample = (envelopeId: string, offset: number, value: number) =>
+      scenario.ingest(edgeToken, {
+        observerId: "station",
+        envelopeId,
+        collectorId: "builtin:system",
+        collectorVersion: "v1",
+        observedAt: start + offset,
+        output: {
+          attributes: { "sys.name": "Station", "sys.level": value },
+          metrics: [{ key: "sys.load", kind: "gauge", unit: "count", value }],
+        },
+      });
+    await sample("initial", 0, 0);
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const read = async (path: string) => {
+      const response = await fetch(new URL(path, world.url), { headers });
+      assert.equal(response.status, 200);
+      return await response.json();
+    };
+    const { state, files } = await read("/api/workspace/pull");
+    const source = (
+      reading: string,
+    ) => `import type { CheckDefinition } from "@enoki/sdk";
+export default { name: "Station level", source: "Station", ttlSeconds: 2_000_000,
+  evaluate(ctx) { return ${reading} > 1 ? ctx.down("High") : ctx.up(); }
+} satisfies CheckDefinition;`;
+    const pushed = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        state,
+        files: {
+          ...files,
+          "checks/attribute.ts": source('ctx.self.attr("sys.level")'),
+          "checks/gauge.ts": source('ctx.self.metric("sys.load")'),
+        },
+      }),
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    world.clock.advance(5_000);
+    await sample("newer", 5_000, 0);
+    world.clock.advance(10 * 86_400_000);
+    const historical = async (offset: number) =>
+      (await read(`/api/global?at=${start + offset}`)).uptime;
+    const healthy = { up: 2, degraded: 0, down: 0, unknown: 0 };
+    assert.partialDeepStrictEqual(await historical(3_600_000), [
+      { checkId: "attribute", counts: healthy },
+      { checkId: "gauge", counts: healthy },
+    ]);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await sample("first-seen-old", 3_000, 9);
+      assert.partialDeepStrictEqual(await historical(3_600_000), [
+        { checkId: "attribute", counts: { ...healthy, down: 1 } },
+        { checkId: "gauge", counts: healthy },
+      ]);
+    }
+    assert.partialDeepStrictEqual(await historical(3_000), [
+      {
+        checkId: "attribute",
+        verdict: { state: "down" },
+        counts: { up: 0, degraded: 0, down: 0, unknown: 0 },
+      },
+    ]);
+    assert.partialDeepStrictEqual((await read("/api/global")).uptime, [
+      { checkId: "attribute", verdict: { state: "up" } },
+    ]);
   });
 });
 

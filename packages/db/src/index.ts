@@ -28,6 +28,7 @@ export type {
   RuleRevision,
 } from "./rule-store.ts";
 export {
+  checkHourRetentionMs,
   checkRawRetentionMs,
   type CheckEvaluation,
   type CheckRuntime,
