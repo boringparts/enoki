@@ -17,7 +17,7 @@
       "tags": ["quality:light"]
     },
     "format:write": {
-      "dependsOn": [],
+      "dependsOn": ["lint:fix"],
       "inputs": [],
       "outputs": [],
       "cache": false,
@@ -32,9 +32,8 @@
       "tags": ["quality:light"]
     },
     "typecheck": {
-      "dependsOn": ["lint"],
       "outputs": [],
-      "tags": []
+      "tags": ["quality:light"]
     },
     "test": {
       "dependsOn": [],
@@ -42,6 +41,28 @@
       "outputs": [],
       "passThroughEnv": ["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
       "tags": ["quality:light"]
+    },
+    "lint:fix": {
+      "cache": false,
+      "outputs": [],
+      "tags": ["work:repair"]
+    },
+    "test:release": {
+      "cache": false,
+      "outputs": [],
+      "passThroughEnv": [
+        "CARGO_BUILD_JOBS",
+        "CARGO_HOME",
+        "CARGO_ZIGBUILD_CACHE_DIR",
+        "CARGO_ZIGBUILD_PYTHON_PATH",
+        "CARGO_ZIGBUILD_ZIG_PATH",
+        "RUSTFLAGS",
+        "RUSTUP_HOME",
+        "RUSTUP_TOOLCHAIN",
+        "ZIG_GLOBAL_CACHE_DIR",
+        "ZIG_LOCAL_CACHE_DIR"
+      ],
+      "tags": ["quality:heavy"]
     }
   }
 }

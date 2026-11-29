@@ -40,3 +40,8 @@ nursery = "deny"
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = "symbols"

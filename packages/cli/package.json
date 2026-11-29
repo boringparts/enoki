@@ -9,6 +9,9 @@
     "dist"
   ],
   "type": "module",
+  "exports": {
+    "./binary": "./dist/cli.js"
+  },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json --pretty false",
     "format:check": "oxfmt --list-different .",

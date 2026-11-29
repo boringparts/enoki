@@ -41,10 +41,10 @@ async function listen(server: Server, options: ListenOptions): Promise<void> {
 function closeServer(server: Server): Promise<void> {
   if (!server.listening) return Promise.resolve();
   return new Promise((resolvePromise, reject) => {
+    // The database must remain open until active requests finish.
     server.close((error) =>
       error === undefined ? resolvePromise() : reject(error),
     );
-    server.closeAllConnections();
   });
 }
 

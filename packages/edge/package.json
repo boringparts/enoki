@@ -4,16 +4,26 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./binary": "./target/debug/enoki-edge"
+    "./binary": "./target/debug/enoki-edge",
+    "./release/x86_64": "./target/x86_64-unknown-linux-musl/release/enoki-edge",
+    "./release/aarch64": "./target/aarch64-unknown-linux-musl/release/enoki-edge"
   },
   "scripts": {
     "build": "cargo build",
-    "format:check": "cargo fmt --all -- --check && oxfmt --list-different package.json turbo.json rust-toolchain.toml",
-    "format:write": "cargo fmt --all && oxfmt --write package.json turbo.json rust-toolchain.toml",
-    "lint": "cargo clippy --all-targets -- -D warnings",
-    "test": "cargo test"
+    "format:check": "cargo fmt --all -- --check && oxfmt --list-different package.json turbo.json rust-toolchain.toml tsconfig.json scripts",
+    "format:write": "cargo fmt --all && oxfmt --write package.json turbo.json rust-toolchain.toml tsconfig.json scripts",
+    "lint": "cargo clippy --all-targets -- -D warnings && oxlint --quiet --format=unix scripts",
+    "test": "cargo test",
+    "lint:fix": "oxlint --format=unix scripts --fix",
+    "test:release": "node scripts/release.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
   },
   "devDependencies": {
-    "oxfmt": "catalog:"
+    "@enoki/tooling-config": "workspace:*",
+    "@types/node": "catalog:",
+    "oxfmt": "catalog:",
+    "oxlint": "catalog:",
+    "tsrs": "catalog:",
+    "typescript-7": "catalog:"
   }
 }

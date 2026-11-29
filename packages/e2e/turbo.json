@@ -49,7 +49,10 @@
       "cache": false,
       "dependsOn": [
         "@enoki/api#build",
+        "@enoki/enoki#build",
         "@enoki/enoki-edge#build",
+        "@enoki/enoki-edge#test:release",
+        "@enoki/test-scenarios#build",
         "@enoki/web#build",
         "browser:prepare"
       ],
