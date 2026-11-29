@@ -372,7 +372,7 @@ pub fn hostname(raw: &str) -> Option<String> {
     valid.then(|| host.to_ascii_lowercase())
 }
 
-fn interface(raw: &str) -> Option<String> {
+pub fn interface(raw: &str) -> Option<String> {
     const IFNAMSIZ: usize = 16;
     (!raw.is_empty()
         && raw.len() < IFNAMSIZ

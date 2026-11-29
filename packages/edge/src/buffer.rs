@@ -13,6 +13,12 @@ const MAX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SNAPSHOT_ENTRY_BYTES: usize = 16 * 1024;
 const MAX_RECENT: usize = 12;
 
+pub fn lock_path(buffer: &Path) -> PathBuf {
+    let mut lock = buffer.as_os_str().to_os_string();
+    lock.push(".lock");
+    PathBuf::from(lock)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Envelope {
@@ -68,9 +74,7 @@ pub struct Upload {
 
 impl Buffer {
     pub fn open(path: PathBuf, observer_id: &str, capacity: usize) -> io::Result<Self> {
-        let mut lock_path = path.as_os_str().to_os_string();
-        lock_path.push(".lock");
-        let lock_file = open_private(Path::new(&lock_path), true)?;
+        let lock_file = open_private(&lock_path(&path), true)?;
         let lock = Flock::lock(lock_file, FlockArg::LockExclusiveNonblock)
             .map_err(|(_, error)| io::Error::from(error))?;
 

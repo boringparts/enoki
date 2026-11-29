@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,8 +9,10 @@ use serde_json::json;
 use url::Url;
 
 use crate::collector::{Attributes, endpoint, normalize};
+use crate::script::Registration;
 
 pub const DEFAULT_CONFIG: &str = "/etc/enoki/edge.toml";
+pub const DEFAULT_TRIGGER_SOCKET: &str = "/run/enoki-edge.sock";
 
 /// The local settings used for either daemon operation or offline collection.
 #[derive(Deserialize)]
@@ -27,11 +30,15 @@ pub struct Config {
     #[serde(default = "buffer_capacity")]
     pub buffer_capacity: usize,
     #[serde(default)]
-    buffer_path: Option<PathBuf>,
+    pub buffer_path: Option<PathBuf>,
+    #[serde(default)]
+    pub socket_path: Option<PathBuf>,
     #[serde(default)]
     pub announce_addresses: Vec<String>,
     #[serde(default)]
     pub attributes: Attributes,
+    #[serde(default)]
+    pub collectors: Vec<Registration>,
 }
 
 impl Config {
@@ -83,6 +90,20 @@ impl Config {
             })?;
         }
         normalize(json!({ "attributes": config.attributes })).map_err(|error| error.to_string())?;
+        let directory = path
+            .parent()
+            .filter(|directory| !directory.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let directory = std::path::absolute(directory).map_err(|error| error.to_string())?;
+        let mut ids = HashSet::new();
+        for (index, script) in config.collectors.iter_mut().enumerate() {
+            script
+                .resolve(&directory)
+                .map_err(|error| format!("collectors[{index}]: {error}"))?;
+            if !ids.insert(&script.id) {
+                return Err(format!("collectors[{index}]: Duplicate collector ID"));
+            }
+        }
         Ok(config)
     }
 
@@ -99,9 +120,19 @@ impl Config {
     }
 
     pub fn buffer_path(&self) -> PathBuf {
-        self.buffer_path.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("enoki-edge-{}.json", self.observer_id))
-        })
+        self.buffer_path
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join(self.buffer_name()))
+    }
+
+    pub fn buffer_name(&self) -> String {
+        format!("enoki-edge-{}.json", self.observer_id)
+    }
+
+    pub fn socket_path(&self) -> PathBuf {
+        self.socket_path
+            .clone()
+            .unwrap_or_else(|| DEFAULT_TRIGGER_SOCKET.into())
     }
 }
 
