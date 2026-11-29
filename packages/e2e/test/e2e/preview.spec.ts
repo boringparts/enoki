@@ -55,3 +55,58 @@ test("shows all six node indicators together in the standard home preview", asyn
       .getByTitle("未设检查"),
   ).toBeVisible();
 });
+
+test("opens cases and replays node attributes in the all-in-one preview", async ({
+  page,
+  world,
+}) => {
+  const history = await loadScenarioHistory(world, "all-in-one");
+  await page.goto(world.url.href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  await page.getByRole("link", { name: "1 件在查案卷" }).click();
+  const investigation = page.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "宿主升级后存储来宾失联" }),
+  });
+  await investigation.getByText("排障过程", { exact: true }).click();
+  await expect(
+    investigation.getByText("管理网可达，存储来宾仍在运行。"),
+  ).toBeVisible();
+  await expect(page.getByRole("heading", { name: "已归档" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "管理地址迁移" }),
+  ).toBeVisible();
+
+  await investigation
+    .getByRole("link", { name: "Virtualization host" })
+    .click();
+  await expect(
+    page.getByRole("link", { name: "1 件在查案卷" }),
+  ).toHaveAttribute("href", /[?&]node=/u);
+  await page.getByRole("tab", { name: "护栏与属性" }).click();
+  await expect(page.getByText("勿在来宾运行时重建共享网桥。")).toBeVisible();
+  const release = page
+    .getByText("platform.release", { exact: true })
+    .locator("..");
+  await expect(
+    release.getByRole("definition").filter({ hasText: /^8\.3$/u }),
+  ).toBeVisible();
+  await release.getByText("历史修订", { exact: true }).click();
+  await expect(release.getByText("8.2", { exact: true })).toBeVisible();
+  await expect(release.getByText(/fixture:preview/u).first()).toBeVisible();
+  const snapshot = page.getByText("冻存快照", { exact: true });
+  await expect(snapshot).toBeVisible();
+  await snapshot.click();
+  await expect(page.getByText(/"carrier": false/u)).toBeVisible();
+
+  const replay = new URL(page.url());
+  replay.searchParams.set("at", String(history[0]));
+  await page.goto(replay.href);
+  await page.getByRole("tab", { name: "护栏与属性" }).click();
+  await expect(
+    release.getByRole("definition").filter({ hasText: /^8\.2$/u }),
+  ).toBeVisible();
+  await expect(snapshot).toHaveCount(0);
+});

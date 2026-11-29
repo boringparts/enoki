@@ -9,6 +9,7 @@ import {
   type NetworkScenario,
   type NetworkScenarioContext,
 } from "./network-scenarios.ts";
+import { loadScenarioKnowledge } from "./scenario-knowledge.ts";
 
 type SampledNode = {
   observerId: string;
@@ -300,7 +301,7 @@ export async function loadScenarioHistory(
   const measured = sampledNodes[name];
   const timeline: number[] = [];
 
-  async function record(at: number): Promise<void> {
+  async function record(at: number, outageStartedAt?: number): Promise<void> {
     const index = timeline.length;
     for (const node of measured) {
       const attributes: NonNullable<CollectorOutput["attributes"]> =
@@ -313,20 +314,30 @@ export async function loadScenarioHistory(
               ).toISOString(),
             }
           : {};
-      if (node.observerId === "virtualization-host") {
+      const isVirtualizationHost = node.observerId === "virtualization-host";
+      if (isVirtualizationHost) {
         attributes["platform.release"] = index === 0 ? "8.2" : "8.3";
       }
-      await scenario.ingest({
-        observerId: node.observerId,
-        envelopeId: `preview-${index}`,
-        collectorId: "fixture:preview",
-        collectorVersion: "fixture-v1",
-        observedAt: at,
-        output: {
-          attributes,
-          metrics: metrics(node, index, name === "vps-fleet"),
+      await scenario.ingest(
+        {
+          observerId: node.observerId,
+          envelopeId: `preview-${index}`,
+          collectorId: "fixture:preview",
+          collectorVersion: "fixture-v1",
+          observedAt: at,
+          output: {
+            attributes,
+            metrics: metrics(node, index, name === "vps-fleet"),
+          },
         },
-      });
+        isVirtualizationHost && outageStartedAt !== undefined
+          ? {
+              startedAt: outageStartedAt,
+              recoveredAt: at,
+              frozenSnapshot: { interface: "br-lan", carrier: false },
+            }
+          : undefined,
+      );
     }
     timeline.push(at);
   }
@@ -346,11 +357,16 @@ export async function loadScenarioHistory(
   ) {
     await record(at);
   }
-  await record(context.clock.advance(30_000));
+  const lastSampleAt = context.clock.now();
+  await record(
+    context.clock.advance(30_000),
+    name === "all-in-one" ? lastSampleAt : undefined,
+  );
   if (name === "vps-fleet") {
     // Revise the same sample's threshold to show a standardChange without new observations.
     timeline.push(context.clock.advance(1_000));
     await pushRules(context, { [fleetRulePath]: fleetCheck(45) });
   }
+  await loadScenarioKnowledge(context, name);
   return timeline;
 }

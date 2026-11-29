@@ -1,4 +1,4 @@
-import type { LanInterface } from "@enoki/core";
+import type { DisconnectionReport, LanInterface } from "@enoki/core";
 
 import { lan, network } from "./network-fixtures.ts";
 import {
@@ -261,13 +261,16 @@ export async function loadNetworkScenario(
   const client = createScenarioClient(context);
   const baselineAt = context.clock.now();
   const tokens = new Map<string, string>();
-  async function ingest(envelope: ScenarioObservation): Promise<void> {
+  async function ingest(
+    envelope: ScenarioObservation,
+    disconnectionRecord?: DisconnectionReport,
+  ): Promise<void> {
     let edgeToken = tokens.get(envelope.observerId);
     if (edgeToken === undefined) {
       ({ edgeToken } = await client.issueEdgeToken(envelope.observerId));
       tokens.set(envelope.observerId, edgeToken);
     }
-    await client.ingest(edgeToken, envelope);
+    await client.ingest(edgeToken, envelope, disconnectionRecord);
   }
   async function load(
     envelopes: readonly ScenarioObservation[],

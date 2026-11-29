@@ -1,4 +1,8 @@
-import { issuedEdgeTokenSchema, type ObservationEnvelope } from "@enoki/core";
+import {
+  issuedEdgeTokenSchema,
+  type DisconnectionReport,
+  type ObservationEnvelope,
+} from "@enoki/core";
 
 export type ScenarioContext = {
   readonly url: string | URL;
@@ -50,15 +54,25 @@ export function createScenarioClient({
       );
       return issuedEdgeTokenSchema.parse(await response.json());
     },
-    /** Uses the scenario clock unless the envelope already has an explicit observation time. */
+    /** Uses the scenario clock unless the envelope has an explicit observation time. An optional recovery report accompanies the envelope in a batch. */
     async ingest(
       edgeToken: string,
       envelope: ScenarioObservation,
+      disconnectionRecord?: DisconnectionReport,
     ): Promise<void> {
-      const response = await scenarioRequest(url, "POST", "ingest", edgeToken, {
+      const observation = {
         ...envelope,
         observedAt: envelope.observedAt ?? clock.now(),
-      });
+      };
+      const response = await scenarioRequest(
+        url,
+        "POST",
+        "ingest",
+        edgeToken,
+        disconnectionRecord === undefined
+          ? observation
+          : { envelopes: [observation], disconnectionRecord },
+      );
       await response.body?.cancel();
     },
   };
