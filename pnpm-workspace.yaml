@@ -1,0 +1,61 @@
+nodeLinker: isolated
+
+preferSymlinkedExecutables: true
+
+shellEmulator: true
+
+autoInstallPeers: false
+
+injectWorkspacePackages: false
+
+dedupeInjectedDeps: false
+
+syncInjectedDepsAfterScripts:
+  - build
+
+minimumReleaseAge: 1440
+
+minimumReleaseAgeStrict: true
+
+allowBuilds:
+  esbuild: true
+
+overrides:
+  vue>typescript: "-"
+
+minimumReleaseAgeExclude:
+  - "@boringparts/*"
+
+packages:
+  - apps/*
+  - packages/*
+
+catalog:
+  "@boringparts/cli-contract": 0.7.0
+  "@changesets/cli": 3.0.3
+  "@hono/node-server": ^2.1.11
+  "@playwright/test": 1.64.0
+  "@tailwindcss/vite": ^4.3.5
+  "@types/node": ^26.0.0
+  "@types/web-bluetooth": ^0.0.22
+  "@vitejs/plugin-vue": ^6.0.11
+  "@vitest/browser-playwright": ^5.1.1
+  "@vue/tsconfig": ^0.9.1
+  hono: ^4.13.19
+  oxfmt: ^0.79.0
+  oxlint: 1.94.0
+  playwright: 1.64.0
+  tsrs: 7.1.0-beta.tsrs4
+  turbo: 2.11.13
+  typescript: npm:@typescript/typescript6@^6.0.2
+  typescript-7: npm:typescript@^7.0.2
+  vite: ^8.3.8
+  vitest: ^5.1.1
+  vitest-browser-vue: ^3.1.0
+  vue: ^3.5.46
+  vue-tsc: ^3.3.14
+  zod: ^4.6.7
+
+catalogs:
+  node-24:
+    "@types/node": ~24.0.0

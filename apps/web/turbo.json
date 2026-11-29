@@ -1,0 +1,64 @@
+{
+  "extends": ["//"],
+  "tags": ["app"],
+  "tasks": {
+    "browser:prepare": {
+      "cache": false,
+      "outputs": [],
+      "tags": ["work:preparation"]
+    },
+    "build": {
+      "cache": true,
+      "dependsOn": ["@enoki/api#build", "^build"],
+      "outputs": ["dist/**"],
+      "tags": ["quality:light"]
+    },
+    "dev": {
+      "cache": false,
+      "dependsOn": ["^build"],
+      "outputs": [],
+      "persistent": true,
+      "tags": ["work:development"]
+    },
+    "format:check": {
+      "cache": true,
+      "outputs": [],
+      "tags": ["quality:light"]
+    },
+    "format:write": {
+      "cache": false,
+      "dependsOn": ["lint:fix"],
+      "outputs": [],
+      "tags": ["work:repair"]
+    },
+    "lint": {
+      "cache": true,
+      "dependsOn": ["@enoki/api#build", "^lint"],
+      "outputs": [],
+      "tags": ["quality:light"]
+    },
+    "lint:fix": {
+      "cache": false,
+      "dependsOn": ["@enoki/api#build"],
+      "outputs": [],
+      "tags": ["work:repair"]
+    },
+    "preview": {
+      "cache": false,
+      "outputs": [],
+      "tags": ["work:development"]
+    },
+    "test:browser": {
+      "cache": true,
+      "dependsOn": ["^build", "browser:prepare"],
+      "outputs": [],
+      "tags": ["quality:heavy"]
+    },
+    "typecheck": {
+      "cache": true,
+      "dependsOn": ["@enoki/api#build", "^typecheck"],
+      "outputs": [],
+      "tags": ["quality:light"]
+    }
+  }
+}

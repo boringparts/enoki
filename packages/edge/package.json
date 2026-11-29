@@ -1,0 +1,16 @@
+{
+  "name": "@enoki/enoki-edge",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cargo build",
+    "format:check": "cargo fmt --all -- --check && oxfmt --list-different package.json turbo.json rust-toolchain.toml",
+    "format:write": "cargo fmt --all && oxfmt --write package.json turbo.json rust-toolchain.toml",
+    "lint": "cargo clippy --all-targets -- -D warnings",
+    "test": "cargo test"
+  },
+  "devDependencies": {
+    "oxfmt": "catalog:"
+  }
+}

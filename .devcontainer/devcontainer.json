@@ -1,0 +1,45 @@
+{
+  "name": "enoki",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "args": {
+      "PLAYWRIGHT_CLI_PACKAGE": "@playwright/test@1.64.0",
+      "RUST_TOOLCHAIN": "1.100.0"
+    }
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "oxc.oxc-vscode",
+        "Vue.volar",
+        "bradlc.vscode-tailwindcss",
+        "vitest.explorer",
+        "rust-lang.rust-analyzer",
+        "tamasfe.even-better-toml"
+      ]
+    }
+  },
+  "mounts": [
+    {
+      "type": "volume",
+      "source": "${devcontainerId}-pnpm-store",
+      "target": "/pnpm/store"
+    },
+    {
+      "type": "volume",
+      "source": "${devcontainerId}-cargo-registry",
+      "target": "/usr/local/cargo/registry"
+    },
+    {
+      "type": "volume",
+      "source": "${devcontainerId}-cargo-git",
+      "target": "/usr/local/cargo/git"
+    }
+  ],
+  "containerEnv": {
+    "RUST_BACKTRACE": "1"
+  }
+}

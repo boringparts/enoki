@@ -1,0 +1,8 @@
+{
+  "extends": "@enoki/tooling-config/node.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": ["*.config.ts", "test/**/*.ts"]
+}
