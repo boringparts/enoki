@@ -5,7 +5,10 @@ import {
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
+  type LensPreview,
   type RuleDiagnostic,
+  type ViewBlock,
+  type WorkspacePushResult,
 } from "@enoki/core";
 import { z } from "zod";
 
@@ -58,6 +61,62 @@ function centerFailure(error: {
   diagnostics?: RuleDiagnostic[];
 }) {
   return { code: error.code, diagnostics: error.diagnostics };
+}
+
+function previewBlocks(blocks: ViewBlock[]): string {
+  return blocks.length === 0
+    ? "no blocks"
+    : blocks
+        .map((block) => {
+          switch (block.kind) {
+            case "stat":
+              return `${block.title} ${block.value}`;
+            case "meter":
+              return `${block.title} ${block.displayCurrent ?? block.current}/${block.displayMax ?? block.max}`;
+            case "table":
+              return `${block.title} (${block.rows.length} rows)`;
+            case "series":
+              return `${block.title} (${block.lines.length} series)`;
+          }
+        })
+        .join(", ");
+}
+
+function lensPreviewLines(side: string, preview: LensPreview | null): string[] {
+  if (preview === null) return [`  ${side}  —`];
+  if (preview.scope === "global")
+    return [`  ${side}  ${previewBlocks(preview.blocks)}`];
+  return [
+    `  ${side}  ${preview.nodes.length} nodes`,
+    ...preview.nodes.map(
+      ({ title, blocks }) => `    ${title}  ${previewBlocks(blocks)}`,
+    ),
+  ];
+}
+
+function previewLines({
+  path,
+  before,
+  after,
+}: WorkspacePushResult["changes"][number]): string[] {
+  if (
+    (before !== null && "scope" in before) ||
+    (after !== null && "scope" in after)
+  )
+    return [
+      path,
+      ...lensPreviewLines(
+        "Before",
+        before !== null && "scope" in before ? before : null,
+      ),
+      ...lensPreviewLines(
+        "After",
+        after !== null && "scope" in after ? after : null,
+      ),
+    ];
+  const state = (value: typeof before) =>
+    value !== null && "state" in value ? value.state : "—";
+  return [`${path}  ${state(before)} → ${state(after)}`];
 }
 
 export function workspaceCommands(define: DefineCli<CliDependencies>) {
@@ -134,7 +193,8 @@ export function workspaceCommands(define: DefineCli<CliDependencies>) {
       kind: "command",
       parent: "cli",
       name: "push",
-      description: "Validate and publish local check changes to the center.",
+      description:
+        "Validate and publish local check and lens changes to the center.",
       fields: {
         dir,
         dryRun: {
@@ -214,17 +274,14 @@ export function workspaceCommands(define: DefineCli<CliDependencies>) {
           modes: {
             structured: execution.structured(structured),
             text: execution.text({
-              description: "Rule paths and old and new verdicts",
+              description: "Rule paths, verdict changes, and lens previews",
               success: {
                 pushed: ({ dryRun, changes }) =>
                   text.lines([
                     changes.length === 0
                       ? "No rule changes."
                       : `${dryRun ? "Previewed" : "Published"} ${changes.length} rule changes.`,
-                    ...changes.map(
-                      ({ path, before, after }) =>
-                        `${path}  ${before?.state ?? "—"} → ${after?.state ?? "—"}`,
-                    ),
+                    ...changes.flatMap(previewLines),
                   ]),
               },
               failures: { workspaceError: renderFailure },

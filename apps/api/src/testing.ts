@@ -47,17 +47,19 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
     }
   }
   try {
-    const center = await startCenter({
-      adminToken,
-      clock,
-      databasePath: join(directory, "enoki.db"),
-      port: 0,
-      ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
-      log(event) {
-        logs.push(event);
-        if (logs.length > 100) logs.shift();
-      },
-    });
+    const start = () =>
+      startCenter({
+        adminToken,
+        clock,
+        databasePath: join(directory, "enoki.db"),
+        port: 0,
+        ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
+        log(event) {
+          logs.push(event);
+          if (logs.length > 100) logs.shift();
+        },
+      });
+    let center = await start();
     let closing: Promise<void> | undefined;
     async function dispose(): Promise<void> {
       try {
@@ -72,7 +74,16 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
       }
     }
     const world = {
-      url: center.url,
+      get url() {
+        return center.url;
+      },
+      /** Restarts the production service on the same database with a newly assigned loopback URL. */
+      async restart(): Promise<void> {
+        if (closing !== undefined)
+          throw new Error("Cannot restart a closed test world");
+        await center.close();
+        center = await start();
+      },
       adminToken,
       clock,
       dumpLogs,
@@ -98,8 +109,7 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
         return closing;
       },
     };
-    return {
-      ...world,
+    return Object.assign(world, {
       async run<T>(test: (scope: typeof world) => Promise<T>): Promise<T> {
         try {
           return await test(world);
@@ -110,7 +120,7 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
           await world.close();
         }
       },
-    };
+    });
   } catch (error) {
     dumpLogs();
     await rm(directory, { recursive: true, force: true });

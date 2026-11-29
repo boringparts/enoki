@@ -32,7 +32,10 @@ void it("validates the whole workspace against the server SDK and previews chang
     const pulled = await pull();
     assert.equal(pulled.status, 200);
     const { state, files, sdk } = await pulled.json();
-    assert.deepEqual(files, {});
+    assert.equal(
+      Object.keys(files).some((path) => path.startsWith("checks/")),
+      false,
+    );
     assert.match(String(sdk), /"Workstation"/u);
     assert.match(String(sdk), /"sys.load": number/u);
     const source = `import type { CheckDefinition } from "@enoki/sdk";
@@ -45,6 +48,7 @@ export default {
     const invalid = {
       state,
       files: {
+        ...files,
         "checks/load.ts": source,
         "checks/bad.ts": source.replace('ctx.down("Load above 4")', "42"),
       },
@@ -57,7 +61,7 @@ export default {
       assert.equal(result.diagnostics[0].path, "checks/bad.ts");
     }
 
-    const draft = { state, files: { "checks/load.ts": source } };
+    const draft = { state, files: { ...files, "checks/load.ts": source } };
     const preview = await push({ ...draft, dryRun: true });
     assert.equal(preview.status, 200, await preview.clone().text());
     assert.deepEqual((await preview.json()).changes, [
@@ -67,7 +71,7 @@ export default {
         after: { state: "down", detail: "Load above 4" },
       },
     ]);
-    assert.deepEqual((await (await pull()).json()).files, {});
+    assert.deepEqual((await (await pull()).json()).files, files);
     assert.equal((await push(draft)).status, 200);
     assert.deepEqual((await (await pull()).json()).files, draft.files);
   });
@@ -130,7 +134,7 @@ void it(
         const pull = await fetch(new URL("/api/workspace/pull", world.url), {
           headers,
         });
-        const { state } = await pull.json();
+        const { state, files } = await pull.json();
         const path = "checks/load.ts";
         const source = `import type { CheckDefinition } from "@enoki/sdk";
 export default {
@@ -140,7 +144,7 @@ export default {
         const pushed = await fetch(new URL("/api/workspace/push", world.url), {
           method: "POST",
           headers,
-          body: JSON.stringify({ state, files: { [path]: source } }),
+          body: JSON.stringify({ state, files: { ...files, [path]: source } }),
         });
         assert.equal(pushed.status, 200, await pushed.clone().text());
         const read = async (path: string) => {
@@ -243,11 +247,9 @@ void it("keeps a named check on an adopted node and follows a scoped VIP to its 
     const router = (title: string, frame: typeof initial) =>
       frame.nodes.find((node: { title: string }) => node.title === title)
         .nodeId;
-    const state = (
-      await (
-        await fetch(new URL("/api/workspace/pull", world.url), { headers })
-      ).json()
-    ).state;
+    const { state, files } = await (
+      await fetch(new URL("/api/workspace/pull", world.url), { headers })
+    ).json();
     const source = (
       definition: string,
     ) => `import type { CheckDefinition } from "@enoki/sdk"; export default {
@@ -260,6 +262,7 @@ void it("keeps a named check on an adopted node and follows a scoped VIP to its 
       body: JSON.stringify({
         state,
         files: {
+          ...files,
           "checks/peer.ts": source('name: "Peer", source: "living-room"'),
           "checks/vip.ts": source(
             'name: "VIP", source: "Primary client", target: { address: "192.168.2.254", scope: "lan" }',
@@ -328,7 +331,7 @@ void it("enforces key lookup, short-circuiting and the synchronous VM on actual 
       (
         await fetch(new URL("/api/workspace/pull", world.url), { headers })
       ).json();
-    const { state } = await pull();
+    const { state, files } = await pull();
     const path = "checks/load.ts";
     const source = (
       body: string,
@@ -345,7 +348,7 @@ export default { name: "Load", source: "Local", ttlSeconds: 60, ${extra}
         headers,
         body: JSON.stringify({
           state: base,
-          files: { [path]: file },
+          files: { ...files, [path]: file },
           ...options,
         }),
       });
@@ -362,7 +365,7 @@ export default { name: "Load", source: "Local", ttlSeconds: 60, ${extra}
       (await typoResult.json()).diagnostics[0].message,
       /Closest keys: sys\.load/u,
     );
-    assert.deepEqual((await pull()).files, {});
+    assert.deepEqual((await pull()).files, files);
     const tolerated = await push(typoAttr, {
       dryRun: true,
       allowUnobserved: true,
@@ -452,11 +455,9 @@ void it("lets a late reset alter the live counter only once and rolls heartbeats
       Authorization: `Bearer ${world.adminToken}`,
       "Content-Type": "application/json",
     };
-    const state = (
-      await (
-        await fetch(new URL("/api/workspace/pull", world.url), { headers })
-      ).json()
-    ).state;
+    const { state, files } = await (
+      await fetch(new URL("/api/workspace/pull", world.url), { headers })
+    ).json();
     const source = `import type { CheckDefinition } from "@enoki/sdk";
 export default {
   name: "Traffic", source: "Metered", ttlSeconds: 60, debounce: 2,
@@ -468,7 +469,10 @@ export default {
     const push = await fetch(new URL("/api/workspace/push", world.url), {
       method: "POST",
       headers,
-      body: JSON.stringify({ state, files: { "checks/traffic.ts": source } }),
+      body: JSON.stringify({
+        state,
+        files: { ...files, "checks/traffic.ts": source },
+      }),
     });
     assert.equal(push.status, 200, await push.clone().text());
     assert.deepEqual((await push.json()).changes[0].after, {
@@ -557,11 +561,11 @@ export default { name: "Load", source: "VPS", ttlSeconds: 60, debounce: ${deboun
   evaluate(ctx) { const load = ctx.self.attr("sys.load"); ${body} }
 } satisfies CheckDefinition;`;
     const push = async (files: Record<string, string>) => {
-      const { state } = await read("/api/workspace/pull");
+      const { state, files: active } = await read("/api/workspace/pull");
       const response = await fetch(new URL("/api/workspace/push", world.url), {
         method: "POST",
         headers,
-        body: JSON.stringify({ state, files }),
+        body: JSON.stringify({ state, files: { ...active, ...files } }),
       });
       assert.equal(response.status, 200, await response.clone().text());
       return await response.json();

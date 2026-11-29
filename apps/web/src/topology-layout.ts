@@ -11,8 +11,10 @@ import type {
   ElkEdgeSection,
 } from "elkjs/lib/elk.bundled.js";
 
+import { compactBlocks } from "./view-blocks.ts";
+
 const tileWidth = 172;
-const tileHeight = 52;
+const tileHeight = 36;
 let layoutEngine: ElkEngine | undefined;
 
 type Bounds = ElkPoint & { width: number; height: number };
@@ -104,7 +106,11 @@ export async function layoutTopology(
   function tile(node: NodeSurface, extraScope?: string): ElkNode {
     const id = tileId(node.nodeId, extraScope);
     tileNodes.set(id, node);
-    return { id, width: tileWidth, height: tileHeight };
+    return {
+      id,
+      width: tileWidth,
+      height: tileHeight + Math.min(2, compactBlocks(node.blocks).length) * 17,
+    };
   }
   function nodeGroup(node: NodeSurface, scope?: string): ElkNode {
     primary.set(node.nodeId, scope);

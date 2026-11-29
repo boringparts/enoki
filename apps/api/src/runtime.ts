@@ -10,6 +10,7 @@ import {
   workspacePushSchema,
   notificationSinkSchema,
   rulePathSchema,
+  type TopologySurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -19,8 +20,11 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CheckService } from "./check-service.ts";
+import { projectNodeLenses } from "./lens-data.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
+import { observationFrame } from "./rule-data.ts";
+import { createSeriesSurface, seriesPoints } from "./series-surface.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
 type Env = {
@@ -93,18 +97,48 @@ export function createApp(
     const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
     return node === undefined
       ? failure(context, 404, "node_not_found")
-      : { node, at: topology.at };
+      : { node, at: topology.at, topology };
+  }
+
+  function lensesFor(topology: TopologySurface, targetId?: string) {
+    const store = database!;
+    const frame = observationFrame(store, topology.at);
+    return projectNodeLenses(
+      store,
+      {
+        ...frame,
+        topology,
+        nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
+      },
+      telemetry.clock.now(),
+      () =>
+        telemetry.internalError("lens_projection_failed", performance.now()),
+      targetId,
+    );
   }
 
   function fleetFor(context: Context<Env>, includeUptime = false) {
     const topology = topologyFor(context, includeUptime);
-    return topology instanceof Response
-      ? topology
-      : context.json({
-          at: topology.at,
-          nodes: topology.nodes,
-          uptime: topology.uptime,
-        });
+    if (topology instanceof Response) return topology;
+    const lenses = lensesFor(topology);
+    const fleet = {
+      at: topology.at,
+      nodes: lenses.nodes,
+      uptime: topology.uptime,
+    };
+    if (!includeUptime) return context.json(fleet);
+    const blocks = lenses.globalBlocks();
+    const charts = createSeriesSurface(
+      database!,
+      topology.at,
+      telemetry.clock.now(),
+    );
+    return context.json({
+      ...fleet,
+      blocks,
+      series: charts.resolve(blocks),
+      fallbackMetrics: charts.fallback(lenses.nodes, lenses.consumed, true),
+    });
   }
 
   const app = new Hono<Env>()
@@ -226,6 +260,9 @@ export function createApp(
         request.data,
         now,
         (path, revision) => checks?.activate(path, revision, now),
+        checks === undefined
+          ? undefined
+          : (at) => checks.read(at, now, at !== now),
       );
       if ("status" in result) {
         const { status, code, diagnostics } = result;
@@ -274,7 +311,9 @@ export function createApp(
     })
     .get("/api/topology", (context) => {
       const topology = topologyFor(context);
-      return topology instanceof Response ? topology : context.json(topology);
+      return topology instanceof Response
+        ? topology
+        : context.json({ ...topology, nodes: lensesFor(topology).nodes });
     })
     .get("/api/global", (context) => fleetFor(context, true))
     .get("/api/nodes", (context) => fleetFor(context))
@@ -283,14 +322,33 @@ export function createApp(
         return failure(context, 503, "database_unavailable");
       const found = findNode(context);
       if (found instanceof Response) return found;
-      const { node, at } = found;
+      const { node, at, topology } = found;
+      const lenses = lensesFor(topology, node.nodeId);
+      const projected = lenses.nodes.find(
+        ({ nodeId }) => nodeId === node.nodeId,
+      )!;
+      const charts = createSeriesSurface(database, at, telemetry.clock.now());
       const metrics = database.listMetricDescriptors(node.nodeId, at);
+      const used = lenses.consumed.get(node.nodeId);
+      const fallback = metrics.filter(({ key }) => !used?.has(key));
+      const resetDay = node.attributes["billing.reset_day"];
       const uptime = node.checks.map((check) => ({
         ...check,
         ...database.readCheckUptime(`checks/${check.checkId}.ts`, at),
       }));
       return context.json({
-        ...node,
+        ...projected,
+        series: charts.resolve(projected.blocks),
+        fallbackMetrics: charts.fallback([projected], lenses.consumed),
+        metricWindows: {
+          metrics: fallback,
+          billingAvailable:
+            counterWindowStart(
+              at,
+              { monthlyResetDayAttr: "billing.reset_day" },
+              resetDay,
+            ) !== undefined,
+        },
         ...(metrics?.length ? { metrics } : {}),
         ...(uptime?.length ? { uptime } : {}),
       });
@@ -304,8 +362,17 @@ export function createApp(
       const {
         from: fromQuery,
         windowSeconds,
-        monthlyResetDayAttr,
+        monthlyResetDayAttr: requestedResetDay,
+        window,
+        view,
       } = context.req.query();
+      if (
+        window !== undefined &&
+        (window !== "billing" || requestedResetDay !== undefined)
+      )
+        return failure(context, 400, "invalid_metric_window");
+      const monthlyResetDayAttr =
+        window === "billing" ? "billing.reset_day" : requestedResetDay;
       if (
         [fromQuery, windowSeconds, monthlyResetDayAttr].filter(
           (value) => value !== undefined,
@@ -340,9 +407,31 @@ export function createApp(
           now: telemetry.clock.now(),
         },
       );
-      return result === undefined
-        ? failure(context, 404, "metric_not_found")
-        : context.json(result);
+      if (result === undefined)
+        return failure(context, 404, "metric_not_found");
+      if (view !== "chart") return context.json(result);
+      return context.json({
+        ...result,
+        series: {
+          kind: "series" as const,
+          blockId: JSON.stringify([node.nodeId, result.key, "window"]),
+          title: result.key,
+          unit: result.unit,
+          stale:
+            result.latestAt !== undefined && at - result.latestAt > 300_000,
+          lines: [
+            {
+              label: result.key,
+              nodeId: node.nodeId,
+              metricKey: result.key,
+              points: seriesPoints(
+                result,
+                result.kind === "counter" ? "cumulative_delta" : "raw",
+              ),
+            },
+          ],
+        },
+      });
     })
     .get("/api/timeline", (context) => {
       if (database === undefined)

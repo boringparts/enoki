@@ -14,11 +14,11 @@ test("shows check responsibility, roaming sleep, uptime, and revision source acr
   const pull = () =>
     fetch(new URL("/api/workspace/pull", world.url), { headers });
   const push = async (files: Record<string, string>) => {
-    const { state } = await (await pull()).json();
+    const { state, files: active } = await (await pull()).json();
     const result = await fetch(new URL("/api/workspace/push", world.url), {
       method: "POST",
       headers,
-      body: JSON.stringify({ state, files }),
+      body: JSON.stringify({ state, files: { ...active, ...files } }),
     });
     expect(result.status, await result.text()).toBe(200);
   };

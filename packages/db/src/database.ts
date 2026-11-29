@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { createCheckStore } from "./check-store.ts";
+import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
 import { createObservationStore } from "./observation-store.ts";
 import { createRuleStore } from "./rule-store.ts";
@@ -63,6 +64,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const observationsStore = createObservationStore(sqlite);
     const metrics = createMetricStore(sqlite);
     const rules = createRuleStore(sqlite);
+    const lenses = createLensStore(sqlite);
     const checks = createCheckStore(sqlite);
     let writing = false;
     function transact<T>(write: () => T): T {
@@ -151,6 +153,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     return {
       sqlite,
       ...rules,
+      ...lenses,
       ...checks,
       transact,
       /** Throws if the SQLite store cannot serve a query. */

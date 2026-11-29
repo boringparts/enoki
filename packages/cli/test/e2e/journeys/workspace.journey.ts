@@ -50,6 +50,16 @@ export default {
     await writeFile(battery, source);
     await writeFile(join(work, "checks", "guest.ts"), guest);
     await writeFile(join(work, "checks", "reachability.ts"), probe);
+    const lens = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  project(ctx) {
+    const charge = ctx.self.metric("battery.charge_pct");
+    return charge === undefined ? [] : [ctx.stat({ id: "charge", title: "Battery charge", value: String(charge) })];
+  }
+} satisfies LensDefinition;
+`;
+    await writeFile(join(work, "lenses", "battery.ts"), lens);
     const base = await readFile(join(work, ".enoki", "state.json"), "utf8");
     const preview = await command([
       "push",
@@ -78,6 +88,22 @@ export default {
         ],
       },
     });
+    const lensPreview = JSON.parse(preview.stdout).data.changes.find(
+      ({ path }: { path: string }) => path === "lenses/battery.ts",
+    );
+    assert.equal(lensPreview.after.scope, "node");
+    const entries = lensPreview.after.nodes as Array<{
+      title: string;
+      blocks: unknown[];
+    }>;
+    assert.partialDeepStrictEqual(
+      entries.find(({ title }) => title === "Roaming phone")?.blocks,
+      [{ title: "Battery charge" }],
+    );
+    assert.deepEqual(
+      entries.find(({ title }) => title === "Home NAS")?.blocks,
+      [],
+    );
     assert.equal(
       await readFile(join(work, ".enoki", "state.json"), "utf8"),
       base,
@@ -85,10 +111,15 @@ export default {
     const push = await command(["push", work]);
     assert.equal(push.exitCode, 0, push.stderr);
     assert.match(push.stdout, /checks\/battery\.ts/u);
+    assert.match(push.stdout, /Roaming phone +Battery charge/u);
     assert.equal((await command(["pull", second])).exitCode, 0);
     assert.equal(
       await readFile(join(second, "checks", "battery.ts"), "utf8"),
       source,
+    );
+    assert.equal(
+      await readFile(join(second, "lenses", "battery.ts"), "utf8"),
+      lens,
     );
     const overview = await command(["brief", "--output=structured"]);
     const phone = (

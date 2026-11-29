@@ -65,6 +65,41 @@ ${attributes}
     debounce?: number;
     evaluate(ctx: CheckEvalContext<N, A, M>): CheckVerdict;
   }
+  export type MetricUnit = "bytes" | "bps" | "s" | "ms" | "pct" | "count" | "celsius" | "watts" | "volts";
+  const viewBlock: unique symbol;
+  export type ViewBlock = { readonly [viewBlock]: true };
+  export interface LensNodeReader<A = Attributes, M extends string = MetricKey, N extends string = NodeRef> {
+    readonly id: N;
+    readonly title: string;
+    readonly healthState: "up" | "asleep" | "unknown";
+    readonly coverageState: "verified" | "violated" | "unknown" | "unchecked";
+    attr<K extends keyof A & string>(key: K): A[K] | undefined;
+    attr<T = unknown>(key: string): T | undefined;
+    metric(key: M | (string & {})): number | undefined;
+    listMetrics(prefix?: string): Array<{ key: string; kind: "gauge" | "counter"; value: number; unit: MetricUnit }>;
+    counterDelta(keys: M | string | readonly string[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number | undefined;
+    untilDays(key: keyof A & string | (string & {})): number | undefined;
+  }
+  export interface LensProjectContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
+    readonly at: string;
+    readonly self: LensNodeReader<A, M, N>;
+    nodes(): Array<LensNodeReader<A, M, N>>;
+    stat(spec: { id: string; title: string; value: string; subtitle?: string }): ViewBlock;
+    meter(spec: { id: string; title: string; current: number; max: number; unit?: MetricUnit; displayCurrent?: string; displayMax?: string }): ViewBlock;
+    table<Row extends Record<string, string | number>>(spec: {
+      id: string; title: string;
+      columns: Array<{ key: keyof Row & string; label: string; align?: "left" | "right" }>;
+      rows: Row[];
+    }): ViewBlock;
+    series(spec: {
+      id: string; title: string; unit: MetricUnit; mode?: "line" | "area";
+      lines: Array<{ label: string; node: N; metricKey: M | (string & {}); transform?: "raw" | "rate" | "cumulative_delta" }>;
+    }): ViewBlock;
+  }
+  export interface LensDefinition<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
+    scope: "node" | "global";
+    project(ctx: LensProjectContext<N, A, M>): ViewBlock[];
+  }
 }
 `;
 }

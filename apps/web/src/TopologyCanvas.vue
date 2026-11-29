@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { TopologySurface } from "@enoki/core";
+import type { NodeSurface, TopologySurface } from "@enoki/core";
 import {
   computed,
   onMounted,
@@ -18,8 +18,25 @@ import {
 } from "./node-indicator.ts";
 import { useObservationTime } from "./observation-time.ts";
 import { layoutTopology, type TopologyPath } from "./topology-layout.ts";
+import { compactBlocks, meterCurrent } from "./view-blocks.ts";
 
-const props = defineProps<{ topology: TopologySurface }>();
+const props = defineProps<{
+  topology: TopologySurface;
+  selected: string | undefined;
+}>();
+const emit = defineEmits<{ select: [node: NodeSurface] }>();
+function openNode(event: MouseEvent, node: NodeSurface): void {
+  if (
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  emit("select", node);
+}
 const { replayLink } = useObservationTime();
 const viewport = useTemplateRef<SVGSVGElement>("viewport");
 const layout = shallowRef<Awaited<ReturnType<typeof layoutTopology>>>();
@@ -181,9 +198,7 @@ function tileOpacity(nodeId: string): number {
 </script>
 
 <template>
-  <div
-    class="relative mt-6 overflow-hidden rounded-xl border border-line bg-panel"
-  >
+  <div class="relative overflow-hidden rounded-xl border border-line bg-panel">
     <label
       v-if="layout && topology.checkLinks.length"
       class="absolute top-3 left-3 z-1 flex items-center gap-2 rounded-md border border-line bg-panel px-3 py-1.5 text-sm shadow-sm"
@@ -202,7 +217,7 @@ function tileOpacity(nodeId: string): number {
       class="absolute top-3 right-3 z-1 rounded-md border border-line bg-panel px-3 py-1.5 text-sm font-medium shadow-sm hover:border-forest focus-visible:outline-2 focus-visible:outline-forest"
       @click="fit"
     >
-      Fit
+      适应画布
     </button>
     <p
       v-if="layoutError"
@@ -307,29 +322,49 @@ function tileOpacity(nodeId: string): number {
         :opacity="tileOpacity(tile.node.nodeId)"
       >
         <RouterLink
+          v-slot="{ href }"
           :to="replayLink({ path: tile.node.href })"
-          :aria-label="tile.node.title"
-          class="flex h-full w-full items-center gap-2.5 rounded-lg border border-line bg-panel px-3 outline-none hover:border-forest focus-visible:border-forest focus-visible:ring-2 focus-visible:ring-forest/50 focus-visible:ring-inset"
-          @pointerenter="hoveredNode = tile.node.nodeId"
-          @pointerleave="hoveredNode = undefined"
-          @focus="hoveredNode = tile.node.nodeId"
-          @blur="hoveredNode = undefined"
+          custom
         >
-          <span
-            class="size-2 shrink-0 rounded-full"
-            :class="indicatorClasses[tile.node.nodeIndicator]"
-            :title="indicatorLabels[tile.node.nodeIndicator]"
-          />
-          <span class="flex min-w-0 flex-col">
+          <a
+            :href="href"
+            :aria-label="tile.node.title"
+            :aria-expanded="selected === tile.node.nodeId"
+            class="flex h-full w-full flex-col justify-center gap-0.5 rounded-lg border bg-panel px-3 text-ink outline-none hover:border-forest focus-visible:border-forest focus-visible:ring-2 focus-visible:ring-forest/50 focus-visible:ring-inset"
+            :class="
+              selected === tile.node.nodeId ? 'border-forest' : 'border-line'
+            "
+            @click="openNode($event, tile.node)"
+            @pointerenter="hoveredNode = tile.node.nodeId"
+            @pointerleave="hoveredNode = undefined"
+            @focus="hoveredNode = tile.node.nodeId"
+            @blur="hoveredNode = undefined"
+          >
+            <span class="flex min-w-0 items-center gap-2">
+              <span
+                class="size-2 shrink-0 rounded-full"
+                :class="indicatorClasses[tile.node.nodeIndicator]"
+                :title="indicatorLabels[tile.node.nodeIndicator]"
+              />
+              <span
+                class="truncate text-sm font-semibold"
+                :title="tile.node.title"
+              >
+                {{ tile.node.title }}
+              </span>
+            </span>
             <span
-              class="truncate text-sm font-semibold"
-              :title="tile.node.title"
-              >{{ tile.node.title }}</span
+              v-for="block in compactBlocks(tile.node.blocks).slice(0, 2)"
+              :key="block.blockId"
+              class="flex min-w-0 items-baseline justify-between gap-1 pl-4 text-[11px] leading-3.5 tabular-nums"
+              :class="block.stale ? 'text-slate-500' : 'text-muted'"
             >
-            <span v-if="tile.node.role" class="truncate text-xs text-muted">{{
-              tile.node.role
-            }}</span>
-          </span>
+              <span class="truncate">{{ block.title }}</span>
+              <span class="min-w-0 shrink-0 max-w-20 truncate font-medium">{{
+                block.kind === "meter" ? meterCurrent(block) : block.value
+              }}</span>
+            </span>
+          </a>
         </RouterLink>
       </foreignObject>
     </svg>

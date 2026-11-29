@@ -1,0 +1,79 @@
+<script setup lang="ts">
+import type {
+  CheckUptime as Uptime,
+  FallbackMetricGroup,
+  SeriesSurface,
+  ViewBlock,
+} from "@enoki/core";
+
+import CheckUptime from "./CheckUptime.vue";
+import CompactBlocks from "./CompactBlocks.vue";
+import SeriesChart from "./SeriesChart.vue";
+
+defineProps<{
+  blocks: ViewBlock[];
+  uptime?: Uptime[] | undefined;
+  series?: SeriesSurface[] | undefined;
+  fallbackMetrics?: FallbackMetricGroup[] | undefined;
+}>();
+</script>
+
+<template>
+  <CompactBlocks :blocks="blocks" />
+  <slot name="checks" />
+  <CheckUptime v-if="uptime?.length" :checks="uptime" />
+  <SeriesChart v-for="chart in series" :key="chart.blockId" :block="chart" />
+  <template v-for="block in blocks" :key="block.blockId">
+    <div
+      v-if="block.kind === 'table' && block.rows.length"
+      class="overflow-x-auto rounded-xl border border-line bg-panel"
+      :class="block.stale ? 'text-muted' : ''"
+    >
+      <table class="w-full border-collapse text-left text-sm">
+        <caption class="px-4 py-3 text-left font-semibold">
+          {{ block.title }}
+          <span v-if="block.stale" class="sr-only">数据过期</span>
+        </caption>
+        <thead class="border-y border-line bg-paper text-xs text-muted">
+          <tr>
+            <th
+              v-for="column in block.columns"
+              :key="column.key"
+              scope="col"
+              class="px-4 py-2 font-medium"
+              :class="column.align === 'right' ? 'text-right' : ''"
+            >
+              {{ column.label }}
+            </th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-line">
+          <tr v-for="(row, index) in block.rows" :key="index">
+            <td
+              v-for="column in block.columns"
+              :key="column.key"
+              class="px-4 py-2 tabular-nums"
+              :class="column.align === 'right' ? 'text-right' : ''"
+            >
+              {{ row[column.key] }}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </template>
+  <section
+    v-for="group in fallbackMetrics"
+    :key="group.groupId"
+    class="space-y-2"
+  >
+    <h2 class="text-sm font-semibold">{{ group.title }}</h2>
+    <div class="grid min-w-0 gap-3 xl:grid-cols-2">
+      <SeriesChart
+        v-for="chart in group.series"
+        :key="chart.blockId"
+        :block="chart"
+      />
+    </div>
+  </section>
+</template>

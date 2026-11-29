@@ -1,44 +1,41 @@
 <script setup lang="ts">
-import { metricWindowSchema, type MetricDescriptor } from "@enoki/core";
+import { metricWindowSurfaceSchema, type MetricDescriptor } from "@enoki/core";
 import { computed, ref } from "vue";
 
 import {
   displayObservationTime,
   parseDateTimeInput,
 } from "./observation-time.ts";
+import SeriesChart from "./SeriesChart.vue";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useSurface } from "./use-surface.ts";
 
 const props = defineProps<{
   nodeId: string;
   metrics: MetricDescriptor[];
-  resetDay: unknown;
+  billingAvailable: boolean;
 }>();
+const expanded = ref(false);
 const metricKey = ref(props.metrics[0]?.key);
 const input = ref("");
 const from = ref<number>();
 const billing = ref(false);
 const canUseBilling = computed(() => {
   const metric = props.metrics.find(({ key }) => key === metricKey.value);
-  return (
-    metric?.kind === "counter" &&
-    typeof props.resetDay === "number" &&
-    Number.isInteger(props.resetDay) &&
-    props.resetDay >= 1 &&
-    props.resetDay <= 31
-  );
+  return metric?.kind === "counter" && props.billingAvailable;
 });
 const { data, failed, reload } = useSurface(
   () => {
-    if (metricKey.value === undefined) return undefined;
+    if (!expanded.value || metricKey.value === undefined) return undefined;
     const path =
       `/api/nodes/${encodeURIComponent(props.nodeId)}/metrics/${encodeURIComponent(metricKey.value)}` as const;
-    if (from.value !== undefined) return `${path}?from=${from.value}`;
+    if (from.value !== undefined)
+      return `${path}?view=chart&from=${from.value}`;
     if (billing.value && canUseBilling.value)
-      return `${path}?monthlyResetDayAttr=billing.reset_day`;
-    return path;
+      return `${path}?view=chart&window=billing`;
+    return `${path}?view=chart`;
   },
-  (value) => metricWindowSchema.parse(value),
+  (value) => metricWindowSurfaceSchema.parse(value),
 );
 
 function apply(): void {
@@ -54,8 +51,13 @@ function selectBilling(): void {
 </script>
 
 <template>
-  <section class="rounded-xl border border-line bg-panel p-5">
-    <h2 class="font-semibold">指标</h2>
+  <details
+    class="rounded-xl border border-line bg-panel px-4 py-3"
+    @toggle="expanded = ($event.currentTarget as HTMLDetailsElement).open"
+  >
+    <summary class="cursor-pointer text-sm font-medium text-forest">
+      查询指标窗口
+    </summary>
     <form class="mt-3 flex flex-wrap items-end gap-2" @submit.prevent="apply">
       <label class="grid gap-1.5 text-sm text-muted">
         指标
@@ -101,7 +103,8 @@ function selectBilling(): void {
       :loading="data === undefined"
       @retry="reload"
     >
-      <div v-if="data" class="mt-4">
+      <div v-if="data" class="mt-4 space-y-2">
+        <SeriesChart :block="data.series" />
         <p class="text-xs tabular-nums text-muted">
           {{ displayObservationTime(data.from) }} 至
           {{ displayObservationTime(data.to) }}
@@ -169,5 +172,5 @@ function selectBilling(): void {
         </ul>
       </div>
     </SurfaceStatus>
-  </section>
+  </details>
 </template>

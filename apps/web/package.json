@@ -32,6 +32,7 @@
     "@enoki/core": "workspace:*",
     "elkjs": "catalog:",
     "reka-ui": "catalog:",
+    "uplot": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"
   },

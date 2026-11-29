@@ -6,6 +6,11 @@ import {
   checkUptimeSchema,
   type CheckSurface,
 } from "./checks.ts";
+import {
+  fallbackMetricGroupSchema,
+  seriesSurfaceSchema,
+  viewBlockSchema,
+} from "./lenses.ts";
 import { metricDescriptorSchema } from "./metrics.ts";
 import { attributeValueSchema } from "./observation-envelope.ts";
 import {
@@ -73,6 +78,15 @@ export const nodeSurfaceSchema = z.object({
   addressConflicts: z.array(addressConflictSchema),
   lastSelfAt: z.number().optional(),
   metrics: z.array(metricDescriptorSchema).optional(),
+  metricWindows: z
+    .object({
+      metrics: z.array(metricDescriptorSchema),
+      billingAvailable: z.boolean(),
+    })
+    .optional(),
+  blocks: z.array(viewBlockSchema).default([]),
+  series: z.array(seriesSurfaceSchema).optional(),
+  fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
   checks: z.array(checkSurfaceSchema).default([]),
   uptime: z.array(checkUptimeSchema).optional(),
 });
@@ -99,6 +113,13 @@ export const fleetSurfaceSchema = z.object({
 });
 export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
 
+export const globalSurfaceSchema = fleetSurfaceSchema.extend({
+  blocks: z.array(viewBlockSchema).default([]),
+  series: z.array(seriesSurfaceSchema).optional(),
+  fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
+});
+export type GlobalSurface = z.infer<typeof globalSurfaceSchema>;
+
 export const topologySurfaceSchema = fleetSurfaceSchema.extend({
   links: z.array(topologyLinkSchema),
   checkLinks: z.array(checkLinkSchema).default([]),
@@ -106,12 +127,14 @@ export const topologySurfaceSchema = fleetSurfaceSchema.extend({
 });
 export type TopologySurface = z.infer<typeof topologySurfaceSchema>;
 
+/** Reserved for server-side filtering and ordering across presentation surfaces. */
+export type SurfaceQuery = Readonly<Record<string, never>>;
+
 /** Shares one presentation policy with the Web and CLI. */
-export function projectNodeSurface({
-  observerId,
-  identityAnchor,
-  ...node
-}: ObservedNode): NodeSurface {
+export function projectNodeSurface(
+  { observerId, identityAnchor, ...node }: ObservedNode,
+  _query?: SurfaceQuery,
+): NodeSurface {
   const {
     nodeId,
     addresses,
@@ -145,6 +168,7 @@ export function projectNodeSurface({
     ...(role === undefined ? {} : { role }),
     nodeIndicator: nodeIndicator(healthState, addressConflicts, []),
     checks: [],
+    blocks: [],
     attributes: Object.fromEntries(
       Object.entries(attributeRevisions).map(([key, revision]) => [
         key,
@@ -156,10 +180,11 @@ export function projectNodeSurface({
 
 export function projectTopologySurface(
   graph: ObservationGraph,
+  query?: SurfaceQuery,
 ): TopologySurface {
   return {
     ...graph,
-    nodes: graph.nodes.map(projectNodeSurface),
+    nodes: graph.nodes.map((node) => projectNodeSurface(node, query)),
     checkLinks: [],
   };
 }

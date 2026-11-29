@@ -49,7 +49,7 @@ export type ObservationFrame = ReturnType<typeof observationFrame>;
 export function observedCatalog(
   database: CenterDatabase,
   frame: ObservationFrame,
-  active: readonly RuleActivation[],
+  active: readonly { binding: { refs: Record<string, string> } }[],
 ): RuleCatalog {
   const attributes = new Map<string, Set<string>>();
   const metricKeys = new Set<string>();

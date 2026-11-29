@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { lensPreviewSchema } from "./lenses.ts";
+
 export const checkStateSchema = z.enum(["up", "degraded", "down", "unknown"]);
 export type CheckState = z.infer<typeof checkStateSchema>;
 
@@ -107,11 +109,18 @@ export type WorkspacePush = z.infer<typeof workspacePushSchema>;
 export const workspacePushResultSchema = z.object({
   state: workspaceStateSchema,
   changes: z.array(
-    z.object({
-      path: rulePathSchema,
-      before: checkVerdictSchema.nullable(),
-      after: checkVerdictSchema.nullable(),
-    }),
+    z.union([
+      z.object({
+        path: rulePathSchema.regex(/^checks\//u),
+        before: checkVerdictSchema.nullable(),
+        after: checkVerdictSchema.nullable(),
+      }),
+      z.object({
+        path: rulePathSchema.regex(/^lenses\//u),
+        before: lensPreviewSchema.nullable(),
+        after: lensPreviewSchema.nullable(),
+      }),
+    ]),
   ),
 });
 export type WorkspacePushResult = z.infer<typeof workspacePushResultSchema>;

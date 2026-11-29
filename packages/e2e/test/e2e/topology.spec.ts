@@ -28,7 +28,7 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
     .click();
 
   const canvas = page.getByRole("group", { name: "网络拓扑", exact: true });
-  const fit = page.getByRole("button", { name: "Fit" });
+  const fit = page.getByRole("button", { name: "适应画布" });
   const lan = canvas.getByRole("group", {
     name: "192.168.10.0/24",
     exact: true,
@@ -76,7 +76,9 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await fit.click();
   await expect(canvas).toHaveAttribute("viewBox", fitted ?? "");
   await nas.click();
-  await expect(page.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  const drawer = page.getByRole("dialog", { name: "Home NAS" });
+  await expect(drawer.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await expect(page).toHaveURL(/\/topology$/u);
 });
 
 for (const [scenario, domain, expectedRoute] of [
@@ -106,14 +108,20 @@ for (const [scenario, domain, expectedRoute] of [
         .first(),
     ).toHaveAttribute("d", /^M.+L/u);
     if (scenario === "vps-fleet") {
-      await canvas
-        .getByRole("link", { name: "10.12.0.1", exact: true })
-        .click();
+      const gateway = canvas.getByRole("link", {
+        name: "10.12.0.1",
+        exact: true,
+      });
+      const href = await gateway.getAttribute("href");
+      expect(href).not.toBeNull();
+      await gateway.click();
       const heading = page.getByRole("heading", {
         name: "10.12.0.1",
         exact: true,
       });
       await expect(heading).toBeVisible();
+      await page.getByRole("link", { name: "打开完整白板" }).click();
+      await expect(page).toHaveURL(new URL(href!, world.url).href);
       await page.reload();
       await expect(heading).toBeVisible();
     }

@@ -103,6 +103,7 @@ test("replays a frozen outage and the same metric window across the site's views
   await expect(
     page.getByRole("heading", { name: "Current router" }),
   ).toBeVisible();
+  await page.getByText("查询指标窗口", { exact: true }).click();
   await page.getByLabel(/窗口起点/u).fill("2025-01-01T00:00");
   await page.getByRole("button", { name: "查询" }).click();
   await expect(page.getByText("7 bytes", { exact: true })).toBeVisible();

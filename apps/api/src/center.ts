@@ -9,6 +9,7 @@ import { getRequestListener, RequestError } from "@hono/node-server";
 
 import { tokenHash, tokenPattern } from "./auth.ts";
 import { createCheckService } from "./check-service.ts";
+import { seedDefaultLenses } from "./default-lenses.ts";
 import { createNotificationSink } from "./notification-sink.ts";
 import {
   createObservability,
@@ -80,7 +81,10 @@ export async function startCenter(options: CenterOptions) {
   let database: CenterDatabase | undefined;
   try {
     database = openDatabase(options.databasePath, () => telemetry.clock.now());
+    seedDefaultLenses(database);
   } catch {
+    database?.close();
+    database = undefined;
     telemetry.internalError("database_open_failed", startedAt);
   }
   const checks =

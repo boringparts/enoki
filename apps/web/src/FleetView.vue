@@ -2,6 +2,7 @@
 import { fleetSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
+import CompactBlocks from "./CompactBlocks.vue";
 import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
 import { useObservationTime } from "./observation-time.ts";
 import SectionView from "./SectionView.vue";
@@ -39,11 +40,14 @@ const {
           :to="replayLink({ path: node.href })"
           class="flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel outline-none transition-colors hover:border-forest/60 focus-visible:ring-2 focus-visible:ring-forest/50"
         >
-          <div class="grow px-4 py-4">
-            <h2 class="font-semibold wrap-break-word">{{ node.title }}</h2>
-            <p v-if="node.role" class="mt-1 text-sm text-muted">
-              {{ node.role }}
-            </p>
+          <div class="grow space-y-3 px-4 py-4">
+            <div>
+              <h2 class="font-semibold wrap-break-word">{{ node.title }}</h2>
+              <p v-if="node.role" class="mt-1 text-sm text-muted">
+                {{ node.role }}
+              </p>
+            </div>
+            <CompactBlocks :blocks="node.blocks" />
           </div>
           <p
             class="flex items-center gap-2 border-t border-line px-4 py-2.5 text-xs text-muted"

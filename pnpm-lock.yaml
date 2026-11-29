@@ -236,6 +236,9 @@ catalogs:
     typescript-7:
       specifier: npm:typescript@^7.0.2
       version: 7.0.2
+    uplot:
+      specifier: 1.6.32
+      version: 1.6.32
     vite:
       specifier: ^8.3.8
       version: 8.4.0
@@ -348,6 +351,9 @@ importers:
       reka-ui:
         specifier: 'catalog:'
         version: 2.12.0(vue@3.5.46)
+      uplot:
+        specifier: 'catalog:'
+        version: 1.6.32
       vue:
         specifier: 'catalog:'
         version: 3.5.46
@@ -2443,6 +2449,9 @@ packages:
   undici-types@8.9.0:
     resolution: {integrity: sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==}
 
+  uplot@1.6.32:
+    resolution: {integrity: sha512-KIMVnG68zvu5XXUbC4LQEPnhwOxBuLyW1AHtpm6IKTXImkbLgkMy+jabjLgSLMasNuGGzQm/ep3tOkyTxpiQIw==}
+
   vite@8.4.0:
     resolution: {integrity: sha512-X2nUJg+9cutlz3hzqyO6p+WTwk9H257DjwAEf9EQYUFrQbDItmetadi9gYmb+l7VDy4r3VXLUnmLTwuPmzejDw==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -3767,6 +3776,8 @@ snapshots:
   undici-types@7.8.0: {}
 
   undici-types@8.9.0: {}
+
+  uplot@1.6.32: {}
 
   vite@8.4.0(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1):
     dependencies:

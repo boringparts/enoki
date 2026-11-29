@@ -25,7 +25,7 @@
     },
     "lint": {
       "cache": true,
-      "dependsOn": ["^lint"],
+      "dependsOn": ["@enoki/api#build", "^lint"],
       "outputs": [],
       "tags": ["quality:light"]
     },

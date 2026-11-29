@@ -31,3 +31,9 @@ export {
   type CheckReading,
 } from "./check-runner.ts";
 export { createRuleScript } from "./rule-vm.ts";
+export {
+  createLensRunner,
+  type LensRead,
+  type LensNode,
+  type LensContext,
+} from "./lens-runner.ts";

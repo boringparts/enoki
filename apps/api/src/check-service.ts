@@ -364,6 +364,7 @@ export function createCheckService(
         ],
         attributes: {},
         attributeRevisions: {},
+        blocks: [],
         addressConflicts: [],
         checks: [],
       });
