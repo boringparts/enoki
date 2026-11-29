@@ -3,16 +3,19 @@ mod builtin;
 mod collector;
 mod config;
 mod daemon;
+mod local;
 mod observability;
+mod script;
+mod service;
+mod trigger;
 mod uplink;
 
 use std::ffi::OsString;
 use std::io::{Write, stdout};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use config::{Config, DEFAULT_CONFIG};
+use config::Config;
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -25,6 +28,16 @@ fn main() -> ExitCode {
             concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION")),
         ),
         [command, options @ ..] if command == "run" => return run(options, started),
+        [command, options @ ..] if command == "collector" => {
+            return local_command("collector", started, local::collector(options));
+        }
+        [command, options @ ..] if command == "trigger" => {
+            return local_command("trigger", started, local::trigger(options));
+        }
+        [command, options @ ..] if command == "service" => {
+            return local_command("service", started, local::service(options));
+        }
+        [command] if command == "types" => ("types", script::TYPES.trim_end()),
         _ => return invalid_command(started),
     };
     if writeln!(stdout().lock(), "{output}").is_err() {
@@ -36,7 +49,7 @@ fn main() -> ExitCode {
 }
 
 const fn help() -> &'static str {
-    "Usage: enoki-edge run [--config <edge.toml>]\n       enoki-edge [--help | --version]"
+    "Usage: enoki-edge run [--config <edge.toml>] [--socket-path <path>] [--buffer-path <path>]\n       enoki-edge collector list | check | dry-run <id> [--config <edge.toml>]\n       enoki-edge types\n       enoki-edge trigger [id] [--config <edge.toml> | --socket-path <path>]\n       enoki-edge service install [--config-dir <path>] | upgrade --from <path> | uninstall [--purge]\n       enoki-edge [--help | --version]"
 }
 
 fn invalid_command(started: Instant) -> ExitCode {
@@ -45,12 +58,11 @@ fn invalid_command(started: Instant) -> ExitCode {
 }
 
 fn run(options: &[OsString], started: Instant) -> ExitCode {
-    let config_path = match options {
-        [] => PathBuf::from(DEFAULT_CONFIG),
-        [flag, path] if flag == "--config" => PathBuf::from(path),
-        _ => return invalid_command(started),
+    let Ok(paths) = local::RunPaths::parse(options) else {
+        return invalid_command(started);
     };
-    let config = match Config::read(&config_path) {
+    let config_path = paths.config.as_path();
+    let mut config = match Config::read(config_path) {
         Ok(config) => config,
         Err(error) => {
             observability::record_detail(
@@ -63,7 +75,8 @@ fn run(options: &[OsString], started: Instant) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match daemon::run(&config) {
+    paths.apply(&mut config);
+    match daemon::run(config_path, &config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             observability::record_detail(
@@ -71,6 +84,29 @@ fn run(options: &[OsString], started: Instant) -> ExitCode {
                 "run",
                 started,
                 Some("daemon_failed"),
+                Some(&error),
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn local_command(
+    operation: &'static str,
+    started: Instant,
+    result: Result<(), String>,
+) -> ExitCode {
+    match result {
+        Ok(()) => {
+            observability::record("command", operation, started, None);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            observability::record_detail(
+                "command",
+                operation,
+                started,
+                Some("command_failed"),
                 Some(&error),
             );
             ExitCode::FAILURE
