@@ -15,6 +15,19 @@ const hasData = computed(() =>
   ),
 );
 const colors = ["#26633f", "#245d91", "#9a4c33", "#76568d", "#705700"];
+const date = "{YYYY}-{MM}-{DD}";
+const minutes = "{HH}:{mm}";
+const seconds = `${minutes}:{ss}`;
+const day = 86_400;
+const dateLine = `\n${date}`;
+const timeTicks: uPlot.Axis.TimeValuesConfig = [
+  [365 * day, "{YYYY}"],
+  [28 * day, "{YYYY}-{MM}"],
+  [day, date],
+  [60, minutes, dateLine, null, dateLine, null, null, null, 1],
+  [1, seconds, dateLine, null, dateLine, null, null, null, 1],
+  [0.001, `${seconds}.{fff}`, dateLine, null, dateLine, null, null, null, 1],
+];
 let plot: uPlot | undefined;
 
 function draw(): void {
@@ -42,7 +55,13 @@ function draw(): void {
       height: 190,
       tzDate: (timestamp) => uPlot.tzDate(new Date(timestamp * 1000), "UTC"),
       axes: [
-        { stroke: "#505e56", grid: { show: false } },
+        {
+          stroke: "#505e56",
+          grid: { show: false },
+          // Leave enough room for the date when ticks cross midnight.
+          space: 88,
+          values: timeTicks,
+        },
         {
           stroke: "#505e56",
           size: 64,
@@ -52,7 +71,7 @@ function draw(): void {
         },
       ],
       series: [
-        { label: "时间（UTC）" },
+        { label: "时间（UTC）", value: `${date} ${seconds}` },
         ...lines.map(({ label, points }, index): uPlot.Series => {
           const color = stale ? "#64748b" : colors[index % colors.length]!;
           return {

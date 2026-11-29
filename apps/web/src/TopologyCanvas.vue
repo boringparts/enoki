@@ -41,7 +41,10 @@ const { replayLink } = useObservationTime();
 const viewport = useTemplateRef<SVGSVGElement>("viewport");
 const layout = shallowRef<Awaited<ReturnType<typeof layoutTopology>>>();
 const layoutError = ref(false);
-const size = ref({ width: 1, height: 1 });
+const size = ref<{ width: number; height: number }>();
+const aspectRatio = computed(() =>
+  size.value ? size.value.width / size.value.height : undefined,
+);
 const camera = ref({ x: 0, y: 0, scale: 1 });
 const hoveredNode = ref<string>();
 const hoveredLink = ref<TopologyPath>();
@@ -64,36 +67,41 @@ const drag = shallowRef<{
   originY: number;
 }>();
 const viewBox = computed(() => {
+  if (size.value === undefined) return;
   const { x, y, scale } = camera.value;
   return `${x} ${y} ${size.value.width / scale} ${size.value.height / scale}`;
 });
 
 function fit(): void {
-  if (layout.value === undefined) return;
+  if (layout.value === undefined || size.value === undefined) return;
   const { width, height } = size.value;
   const content = layout.value;
+  // Keep the fitted graph below the controls that overlay the SVG.
+  const toolbarInset = 48;
+  const gutter = 12;
   const scale = Math.min(
     1.25,
-    width / (content.width + 48),
-    height / (content.height + 48),
+    Math.max(1, width - gutter * 2) / Math.max(1, content.width),
+    Math.max(1, height - toolbarInset - gutter) / Math.max(1, content.height),
   );
   camera.value = {
     scale,
     x: (content.width - width / scale) / 2,
-    y: (content.height - height / scale) / 2,
+    y: (content.height - (height + toolbarInset - gutter) / scale) / 2,
   };
 }
 
 watch(
-  () => props.topology,
-  async (surface, _previous, cleanup) => {
+  [() => props.topology, aspectRatio],
+  async ([surface, ratio], _previous, cleanup) => {
+    if (ratio === undefined) return;
     let current = true;
     cleanup(() => {
       current = false;
     });
     layoutError.value = false;
     try {
-      const drawing = await layoutTopology(surface);
+      const drawing = await layoutTopology(surface, ratio);
       if (current) {
         layout.value = drawing;
         fit();
@@ -107,10 +115,9 @@ watch(
 
 const resize = new ResizeObserver(([entry]) => {
   if (entry === undefined) return;
-  size.value = {
-    width: entry.contentRect.width,
-    height: entry.contentRect.height,
-  };
+  const { width, height } = entry.contentRect;
+  if (width === 0 || height === 0) return;
+  size.value = { width, height };
   fit();
 });
 onMounted(() => {

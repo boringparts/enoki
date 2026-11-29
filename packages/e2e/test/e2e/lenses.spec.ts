@@ -151,8 +151,10 @@ export default {
     .getByRole("link", { name: "全局" })
     .click();
   await expect(page.getByText("Fleet size")).toBeVisible();
+  const fleetLoad = page.getByRole("figure", { name: "Fleet load" });
+  await fleetLoad.locator("canvas").hover({ force: true });
   await expect(
-    page.getByRole("figure", { name: "Fleet load" }).locator("canvas"),
+    fleetLoad.getByText(/^2025-01-01 00:00:(?:00|10)$/u),
   ).toBeVisible();
   await expect(
     page.getByRole("figure", { name: "app.queue" }).locator("canvas"),

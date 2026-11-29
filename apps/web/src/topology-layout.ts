@@ -6,6 +6,7 @@ import type {
 } from "@enoki/core";
 import type {
   ELK as ElkEngine,
+  ElkExtendedEdge,
   ElkNode,
   ElkPoint,
   ElkEdgeSection,
@@ -13,7 +14,6 @@ import type {
 
 import { compactBlocks } from "./view-blocks.ts";
 
-const tileWidth = 172;
 const tileHeight = 36;
 let layoutEngine: ElkEngine | undefined;
 
@@ -68,13 +68,83 @@ function roundedPath({
   return `${path}L${endPoint.x},${endPoint.y}`;
 }
 
+// Layered routes cross-hierarchy edges in compound graphs, but does not pack
+// their disconnected components. Keep each top-level subtree intact for packing.
+function connectedComponents(
+  children: ElkNode[],
+  edges: ElkExtendedEdge[],
+  direction: "RIGHT" | "DOWN",
+): ElkNode[] {
+  const subtreeById = new Map<string, string>();
+  function indexSubtree(node: ElkNode, subtree: string): void {
+    subtreeById.set(node.id, subtree);
+    for (const child of node.children ?? []) indexSubtree(child, subtree);
+  }
+  for (const child of children) indexSubtree(child, child.id);
+
+  const parentById = new Map<string, string>();
+  function find(id: string): string {
+    let parent = parentById.get(id);
+    while (parent !== undefined) {
+      const grandparent = parentById.get(parent);
+      if (grandparent !== undefined) parentById.set(id, grandparent);
+      id = parent;
+      parent = grandparent;
+    }
+    return id;
+  }
+  for (const edge of edges) {
+    const source = find(subtreeById.get(edge.sources[0]!)!);
+    const target = find(subtreeById.get(edge.targets[0]!)!);
+    if (source !== target) parentById.set(target, source);
+  }
+
+  const components = new Map<
+    string,
+    ElkNode & { children: ElkNode[]; edges: ElkExtendedEdge[] }
+  >();
+  const layoutOptions = {
+    "elk.algorithm": "layered",
+    "elk.direction": direction,
+    "elk.edgeRouting": "ORTHOGONAL",
+    "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "48",
+    "elk.spacing.nodeNode": "30",
+    "elk.padding": "[top=0,left=0,bottom=0,right=0]",
+  };
+  for (const child of children) {
+    const id = find(child.id);
+    const component = components.get(id);
+    if (component !== undefined) {
+      component.children.push(child);
+    } else {
+      components.set(id, {
+        id: `component:${components.size}`,
+        children: [child],
+        edges: [],
+        layoutOptions,
+      });
+    }
+  }
+  for (const edge of edges) {
+    const id = find(subtreeById.get(edge.sources[0]!)!);
+    components.get(id)!.edges.push(edge);
+  }
+  return [...components.values()];
+}
+
 /** Computes Web-only geometry. ELK returns every frame, tile, and edge in root coordinates. */
 export async function layoutTopology(
   surface: TopologySurface,
+  aspectRatio: number,
 ): Promise<Layout> {
   const { default: ELK } = await import("elkjs/lib/elk.bundled.js");
-  layoutEngine ??= new ELK({ algorithms: ["layered"] });
-  const padding = "[top=36,left=20,bottom=20,right=20]";
+  layoutEngine ??= new ELK({ algorithms: ["layered", "rectpacking"] });
+  const portrait = aspectRatio < 1;
+  const tileWidth = portrait ? 148 : 172;
+  const padding = portrait
+    ? "[top=30,left=12,bottom=12,right=12]"
+    : "[top=36,left=20,bottom=20,right=20]";
   const nodeById = new Map(surface.nodes.map((node) => [node.nodeId, node]));
   const scopeBoxes = new Map<string, ElkNode>();
   const hosted = new Map<string, NodeSurface[]>();
@@ -146,43 +216,34 @@ export async function layoutTopology(
     ({ sourceId, targetId }) =>
       nodeById.has(sourceId) && nodeById.has(targetId),
   );
-  const graph: ElkNode = {
+  const edges = links.map(({ linkId, sourceId, targetId }) => {
+    const common = nodeById
+      .get(sourceId)
+      ?.lanScopes.find((scope) =>
+        nodeById.get(targetId)?.lanScopes.includes(scope),
+      );
+    return {
+      id: linkId,
+      sources: [
+        tileId(sourceId, common === primary.get(sourceId) ? undefined : common),
+      ],
+      targets: [
+        tileId(targetId, common === primary.get(targetId) ? undefined : common),
+      ],
+    };
+  });
+  const root = await layoutEngine.layout<ElkNode>({
     id: "topology",
-    children,
-    edges: links.map(({ linkId, sourceId, targetId }) => {
-      const common = nodeById
-        .get(sourceId)
-        ?.lanScopes.find((scope) =>
-          nodeById.get(targetId)?.lanScopes.includes(scope),
-        );
-      return {
-        id: linkId,
-        sources: [
-          tileId(
-            sourceId,
-            common === primary.get(sourceId) ? undefined : common,
-          ),
-        ],
-        targets: [
-          tileId(
-            targetId,
-            common === primary.get(targetId) ? undefined : common,
-          ),
-        ],
-      };
-    }),
+    children: connectedComponents(children, edges, portrait ? "DOWN" : "RIGHT"),
     layoutOptions: {
-      "elk.algorithm": "layered",
-      "elk.direction": "RIGHT",
-      "elk.edgeRouting": "ORTHOGONAL",
-      "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+      "elk.algorithm": "rectpacking",
+      "elk.aspectRatio": String(aspectRatio),
+      "elk.padding": "[top=12,left=12,bottom=12,right=12]",
+      "elk.spacing.nodeNode": "18",
       "elk.json.shapeCoords": "ROOT",
       "elk.json.edgeCoords": "ROOT",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "48",
-      "elk.spacing.nodeNode": "30",
     },
-  };
-  const root = await layoutEngine.layout(graph);
+  });
   const frames: Frame[] = [];
   const tiles: Tile[] = [];
   function collect(items: ElkNode[]): void {
@@ -203,17 +264,19 @@ export async function layoutTopology(
   }
   collect(root.children ?? []);
   const linkById = new Map(links.map((link) => [link.linkId, link]));
-  const paths = (root.edges ?? []).flatMap((edge) => {
-    const link = linkById.get(edge.id);
-    if (link === undefined || !edge.sections?.length) return [];
-    return [
-      {
-        ...link,
-        d: edge.sections.map(roundedPath).join(" "),
-        label: `${nodeById.get(link.sourceId)?.title} → ${nodeById.get(link.targetId)?.title}${"checkId" in link ? ` · ${link.name}` : ""}`,
-      },
-    ];
-  });
+  const paths = (root.children ?? [])
+    .flatMap(({ edges }) => edges ?? [])
+    .flatMap((edge) => {
+      const link = linkById.get(edge.id);
+      if (link === undefined || !edge.sections?.length) return [];
+      return [
+        {
+          ...link,
+          d: edge.sections.map(roundedPath).join(" "),
+          label: `${nodeById.get(link.sourceId)?.title} → ${nodeById.get(link.targetId)?.title}${"checkId" in link ? ` · ${link.name}` : ""}`,
+        },
+      ];
+    });
   return {
     width: root.width ?? 1,
     height: root.height ?? 1,

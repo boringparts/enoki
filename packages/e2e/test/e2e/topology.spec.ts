@@ -86,12 +86,16 @@ for (const [scenario, domain, expectedRoute] of [
   ["all-in-one", "10.8.10.0/24", "Virtual NAS → Virtual router"],
   ["vps-fleet", "10.12.0.0/24", "VPS 4 → 10.12.0.1"],
 ] as const) {
-  test(`renders the ${scenario} topology on a narrow viewport`, async ({
+  test(`fits the ${scenario} topology into the viewport`, async ({
     page,
     world,
   }) => {
     await loadNetworkScenario(world, scenario);
-    await page.setViewportSize({ width: 390, height: 820 });
+    await page.setViewportSize(
+      scenario === "vps-fleet"
+        ? { width: 1440, height: 900 }
+        : { width: 390, height: 820 },
+    );
     await page.goto(new URL("/topology", world.url).href);
     const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
     await unlock.getByLabel("访问密钥").fill(world.adminToken);
@@ -112,6 +116,23 @@ for (const [scenario, domain, expectedRoute] of [
         name: "10.12.0.1",
         exact: true,
       });
+      const title = gateway.getByText("10.12.0.1", { exact: true });
+      for (const [width, height, minimumFontSize] of [
+        [1440, 900, 12],
+        [390, 820, 8],
+      ] as const) {
+        await page.setViewportSize({ width, height });
+        await expect
+          .poll(() =>
+            title.evaluate(
+              (element) =>
+                (Number.parseFloat(getComputedStyle(element).fontSize) *
+                  element.getBoundingClientRect().height) /
+                (element as HTMLElement).offsetHeight,
+            ),
+          )
+          .toBeGreaterThanOrEqual(minimumFontSize);
+      }
       const href = await gateway.getAttribute("href");
       expect(href).not.toBeNull();
       await gateway.click();
