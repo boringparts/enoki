@@ -1,0 +1,305 @@
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use nix::fcntl::{Flock, FlockArg};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+const MAX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SNAPSHOT_ENTRY_BYTES: usize = 16 * 1024;
+const MAX_RECENT: usize = 12;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Envelope {
+    pub observer_id: String,
+    #[serde(rename = "envelopeId")]
+    pub id: String,
+    pub collector_id: String,
+    pub collector_version: String,
+    pub observed_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_ms: Option<u64>,
+    pub output: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Outage {
+    started_at: i64,
+    recovered_at: Option<i64>,
+    frozen_snapshot: Value,
+}
+
+#[derive(Deserialize, Default, Serialize)]
+struct StoredBuffer {
+    envelopes: VecDeque<Envelope>,
+    outage: Option<Outage>,
+}
+
+struct QueuedEnvelope {
+    sequence: u64,
+    bytes: usize,
+    observation: Envelope,
+}
+
+pub struct Buffer {
+    path: PathBuf,
+    _lock: Flock<File>,
+    on_disk: bool,
+    capacity: usize,
+    bytes: usize,
+    next_sequence: u64,
+    pending: VecDeque<QueuedEnvelope>,
+    recent: VecDeque<Value>,
+    outage: Option<Outage>,
+}
+
+pub struct Upload {
+    pub payload: Value,
+    through: Option<u64>,
+    outage_started_at: Option<i64>,
+    includes_recovery: bool,
+}
+
+impl Buffer {
+    pub fn open(path: PathBuf, observer_id: &str, capacity: usize) -> io::Result<Self> {
+        let mut lock_path = path.as_os_str().to_os_string();
+        lock_path.push(".lock");
+        let lock_file = open_private(Path::new(&lock_path), true)?;
+        let lock = Flock::lock(lock_file, FlockArg::LockExclusiveNonblock)
+            .map_err(|(_, error)| io::Error::from(error))?;
+
+        let (stored, on_disk) = match open_private(&path, false) {
+            Ok(file) => {
+                let limit = u64::try_from(MAX_QUEUE_BYTES * 2).unwrap_or(u64::MAX);
+                let stored: StoredBuffer = serde_json::from_reader(file.take(limit))?;
+                if stored
+                    .envelopes
+                    .iter()
+                    .any(|envelope| envelope.observer_id != observer_id)
+                {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "Observation buffer belongs to a different observer",
+                    ));
+                }
+                (stored, true)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => (StoredBuffer::default(), false),
+            Err(error) => return Err(error),
+        };
+        let mut buffer = Self {
+            path,
+            _lock: lock,
+            on_disk,
+            capacity,
+            bytes: 0,
+            next_sequence: 0,
+            pending: VecDeque::new(),
+            recent: VecDeque::new(),
+            outage: stored.outage,
+        };
+        for observation in stored.envelopes {
+            buffer.enqueue(observation)?;
+        }
+        Ok(buffer)
+    }
+
+    /// Enqueues an immutable observation. The ring evicts oldest entries at either size limit.
+    pub fn push(&mut self, observation: Envelope) -> io::Result<usize> {
+        self.note(json!({
+            "observedAt": observation.observed_at,
+            "collectorId": observation.collector_id,
+            "output": observation.output,
+        }));
+        let dropped = self.enqueue(observation)?;
+        if self.outage.is_some() {
+            self.persist()?;
+        }
+        Ok(dropped)
+    }
+
+    fn enqueue(&mut self, observation: Envelope) -> io::Result<usize> {
+        let bytes = serde_json::to_vec(&observation)?.len();
+        if bytes > MAX_QUEUE_BYTES {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "Observation exceeds the ring capacity",
+            ));
+        }
+        let mut dropped = 0;
+        while self.pending.len() >= self.capacity
+            || self.bytes.saturating_add(bytes) > MAX_QUEUE_BYTES
+        {
+            if let Some(entry) = self.pending.pop_front() {
+                self.bytes -= entry.bytes;
+                dropped += 1;
+            }
+        }
+        self.next_sequence += 1;
+        self.bytes += bytes;
+        self.pending.push_back(QueuedEnvelope {
+            sequence: self.next_sequence,
+            bytes,
+            observation,
+        });
+        Ok(dropped)
+    }
+
+    fn note(&mut self, entry: Value) {
+        if serde_json::to_vec(&entry).is_ok_and(|bytes| bytes.len() <= MAX_SNAPSHOT_ENTRY_BYTES) {
+            if self.recent.len() == MAX_RECENT {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(entry);
+        }
+    }
+
+    /// Freezes the first local evidence of a continuous disconnection.
+    pub fn freeze(
+        &mut self,
+        reason: &'static str,
+        network_event: Option<&Value>,
+    ) -> io::Result<()> {
+        if self.outage.is_none() {
+            self.outage = Some(Outage {
+                started_at: now(),
+                recovered_at: None,
+                frozen_snapshot: json!({
+                    "reason": reason,
+                    "networkEvent": network_event,
+                    "recent": self.recent,
+                }),
+            });
+        }
+        self.persist()
+    }
+
+    pub fn upload(&self) -> Option<Upload> {
+        let through = self.pending.back().map(|entry| entry.sequence);
+        let recovery = self
+            .outage
+            .as_ref()
+            .filter(|report| report.recovered_at.is_some());
+        if through.is_none() && recovery.is_none() {
+            return None;
+        }
+        let single = self
+            .pending
+            .front()
+            .filter(|_| self.pending.len() == 1 && self.outage.is_none());
+        let payload = single.map_or_else(
+            || {
+                let envelopes: Vec<_> = self
+                    .pending
+                    .iter()
+                    .map(|entry| &entry.observation)
+                    .collect();
+                recovery.map_or_else(
+                    || json!({ "envelopes": envelopes }),
+                    |report| json!({ "envelopes": envelopes, "disconnectionRecord": report }),
+                )
+            },
+            |entry| json!(entry.observation),
+        );
+        Some(Upload {
+            payload,
+            through,
+            includes_recovery: recovery.is_some(),
+            outage_started_at: self.outage.as_ref().map(|report| report.started_at),
+        })
+    }
+
+    /// Removes only observations included in the acknowledged request.
+    pub fn confirm(&mut self, upload: &Upload) -> io::Result<()> {
+        if let Some(through) = upload.through {
+            while self
+                .pending
+                .front()
+                .is_some_and(|entry| entry.sequence <= through)
+            {
+                if let Some(entry) = self.pending.pop_front() {
+                    self.bytes -= entry.bytes;
+                }
+            }
+        }
+        if upload.includes_recovery {
+            self.outage = None;
+        } else if let Some(report) = &mut self.outage
+            && report.recovered_at.is_none()
+            && upload.outage_started_at == Some(report.started_at)
+        {
+            report.recovered_at = Some(now().max(report.started_at));
+        }
+        self.persist()
+    }
+
+    fn persist(&mut self) -> io::Result<()> {
+        if self.outage.is_none() {
+            if self.on_disk {
+                match std::fs::remove_file(&self.path) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == ErrorKind::NotFound => (),
+                    Err(error) => return Err(error),
+                }
+                self.on_disk = false;
+            }
+            return Ok(());
+        }
+        let parent = self
+            .path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        let envelopes: Vec<_> = self
+            .pending
+            .iter()
+            .map(|entry| &entry.observation)
+            .collect();
+        serde_json::to_writer(
+            temporary.as_file_mut(),
+            &json!({
+                "envelopes": envelopes,
+                "outage": self.outage,
+            }),
+        )?;
+        temporary.persist(&self.path)?;
+        self.on_disk = true;
+        Ok(())
+    }
+}
+
+fn open_private(path: &Path, create: bool) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(create)
+        .create(create)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file()
+        || metadata.uid() != nix::unistd::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "Expected a private regular file owned by the agent",
+        ));
+    }
+    Ok(file)
+}
+
+pub fn now() -> i64 {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    i64::try_from(millis).unwrap_or(i64::MAX)
+}

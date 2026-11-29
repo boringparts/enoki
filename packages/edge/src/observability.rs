@@ -10,6 +10,16 @@ pub fn record(
     started: Instant,
     error_code: Option<&'static str>,
 ) {
+    record_detail(event, operation, started, error_code, None);
+}
+
+pub fn record_detail(
+    event: &'static str,
+    operation: &str,
+    started: Instant,
+    error_code: Option<&'static str>,
+    detail: Option<&str>,
+) {
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -26,6 +36,7 @@ pub fn record(
         "operation": operation,
         "durationMs": started.elapsed().as_secs_f64() * 1000.0,
         "errorCode": error_code,
+        "detail": detail,
     });
     let _ = writeln!(stderr().lock(), "{log}");
 }

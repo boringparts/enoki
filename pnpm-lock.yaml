@@ -508,6 +508,12 @@ importers:
       '@enoki/api':
         specifier: workspace:*
         version: link:../../apps/api
+      '@enoki/core':
+        specifier: workspace:*
+        version: link:../core
+      '@enoki/enoki-edge':
+        specifier: workspace:*
+        version: link:../edge
       '@enoki/test-scenarios':
         specifier: workspace:*
         version: link:../test-scenarios

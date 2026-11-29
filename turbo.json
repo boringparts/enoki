@@ -68,6 +68,11 @@
           "allow": ["app", "library"]
         }
       },
+      "e2e": {
+        "dependencies": {
+          "allow": ["app", "library", "native"]
+        }
+      },
       "library": {
         "dependencies": {
           "allow": ["library"]

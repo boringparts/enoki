@@ -31,6 +31,11 @@
       "passThroughEnv": ["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
       "tags": ["quality:light"]
     },
+    "typecheck": {
+      "dependsOn": ["lint"],
+      "outputs": [],
+      "tags": []
+    },
     "test": {
       "dependsOn": [],
       "inputs": ["$TURBO_DEFAULT$"],
