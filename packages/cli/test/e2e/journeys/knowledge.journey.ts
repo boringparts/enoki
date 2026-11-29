@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import { workspacePullSchema } from "@enoki/core";
 import { loadNetworkScenario } from "@enoki/test-scenarios";
 
 import type { CliJourney } from "../journey.ts";
@@ -129,6 +130,33 @@ const journey: CliJourney = {
       },
     });
 
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const { state, files } = workspacePullSchema.parse(
+      await (
+        await fetch(new URL("/api/workspace/pull", world.url), { headers })
+      ).json(),
+    );
+    const checkDetail = "The gateway route flaps.\nThe link remains up.";
+    const source = `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Gateway path",
+  source: "${id}",
+  ttlSeconds: 60,
+  evaluate(ctx) { return ctx.degraded(${JSON.stringify(checkDetail)}); }
+} satisfies CheckDefinition;`;
+    const publish = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        state,
+        files: { ...files, "checks/gateway-path.ts": source },
+      }),
+    });
+    assert.equal(publish.status, 200, await publish.text());
+
     world.clock.advance(61_000);
     const brief = await command(["brief"]);
     assert.equal(brief.exitCode, 0, brief.stderr);
@@ -137,6 +165,8 @@ const journey: CliJourney = {
       ...guardrail.taboo,
       "Intermittent upstream route",
       "Past incident",
+      "The gateway route flaps.",
+      "The link remains up.",
     ]) {
       assert.ok(brief.stdout.includes(item), item);
     }
@@ -154,7 +184,16 @@ const journey: CliJourney = {
       JSON.parse(structured.stdout).data.nodes.find(
         ({ nodeId }: { nodeId: string }) => nodeId === id,
       ),
-      { guardrail, openCases: [{ caseId: "nat-loss" }] },
+      {
+        guardrail,
+        checks: [
+          {
+            checkId: "gateway-path",
+            verdict: { state: "degraded", detail: checkDetail },
+          },
+        ],
+        openCases: [{ caseId: "nat-loss" }],
+      },
     );
     world.clock.advance(1_000_000);
     const offline = await command(["brief", "--output=structured"]);

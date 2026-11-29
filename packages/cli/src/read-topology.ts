@@ -245,7 +245,9 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
               description: "Nodes grouped by LAN domain",
               success: {
                 brief: (value) => {
-                  const [first, ...rest] = briefLines(value);
+                  const [first, ...rest] = briefLines(value).map((line) =>
+                    line.replace(/\r\n?|\n/gu, " ↵ ").replaceAll("\0", "\\0"),
+                  );
                   return first === undefined
                     ? text.line("No nodes observed")
                     : text.lines([first, ...rest]);
