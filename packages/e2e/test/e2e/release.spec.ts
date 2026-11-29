@@ -229,9 +229,13 @@ path = "collect.js"
     await page.getByRole("button", { name: "时间线" }).click();
     const dialog = page.getByRole("dialog", { name: "观察时间线" });
     await expect(dialog.getByText("降级 → 通过 · 检查修订")).toBeVisible();
-    await dialog
-      .getByLabel(/观察时刻/u)
-      .fill(new Date(before).toISOString().slice(0, -1));
+    // datetime-local normalizes away trailing fractional zeroes before Playwright compares the value.
+    const observationInput = new Date(before)
+      .toISOString()
+      .slice(0, -1)
+      .replace(/0+$/u, "")
+      .replace(/\.$/u, "");
+    await dialog.getByLabel(/观察时刻/u).fill(observationInput);
     await dialog.getByRole("button", { name: "应用" }).click();
     await expect(
       page.getByText("响应超过 45 ms", { exact: true }),
