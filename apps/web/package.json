@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@enoki/core": "workspace:*",
+    "@lucide/vue": "catalog:",
     "elkjs": "catalog:",
     "reka-ui": "catalog:",
     "uplot": "catalog:",

@@ -1,12 +1,13 @@
 <script setup lang="ts">
+import { LockKeyhole } from "@lucide/vue";
 import {
   NavigationMenuItem,
   NavigationMenuLink,
   NavigationMenuList,
   NavigationMenuRoot,
 } from "reka-ui";
-import { onMounted, ref } from "vue";
-import { RouterLink, RouterView } from "vue-router";
+import { computed, onMounted, ref } from "vue";
+import { RouterLink, RouterView, useRoute } from "vue-router";
 
 import {
   checkSession,
@@ -23,6 +24,10 @@ import UnlockDialog from "./UnlockDialog.vue";
 const pending = ref(false);
 const unlockError = ref("");
 const { replayLink } = useObservationTime();
+const route = useRoute();
+const fullCanvas = computed(
+  () => route.name === "topology" && sessionStatus.value === "unlocked",
+);
 
 onMounted(checkSession);
 
@@ -47,14 +52,17 @@ async function unlock(token: string): Promise<void> {
 </script>
 
 <template>
-  <div class="min-h-dvh bg-paper text-ink antialiased">
-    <header class="sticky top-0 z-5 border-b border-line bg-panel">
+  <div
+    class="flex min-h-dvh flex-col bg-paper text-ink antialiased"
+    :class="{ 'h-dvh': fullCanvas }"
+  >
+    <header class="sticky top-0 z-5 shrink-0 border-b border-line bg-panel">
       <div
-        class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-5 px-4 sm:gap-x-8 sm:px-8"
+        class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 px-4 sm:gap-x-8 sm:px-8"
       >
         <RouterLink
           :to="replayLink({ path: '/' })"
-          class="flex h-14 shrink-0 items-center gap-2.5 rounded-sm text-lg font-semibold tracking-tight text-forest outline-none focus-visible:ring-2 focus-visible:ring-forest/50"
+          class="flex h-14 shrink-0 items-center gap-2.5 rounded-sm text-lg font-semibold tracking-tight text-action outline-none focus-visible:ring-2 focus-visible:ring-action/50"
         >
           <BrandMark class="size-8" />
           Enoki
@@ -79,7 +87,7 @@ async function unlock(token: string): Promise<void> {
                 <NavigationMenuLink
                   :href="href"
                   :active="isExactActive"
-                  class="inline-flex items-center border-b-2 border-transparent px-1.5 text-sm font-medium whitespace-nowrap text-muted outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50 data-active:border-forest data-active:text-forest"
+                  class="inline-flex items-center border-b-2 border-transparent px-1.5 text-sm font-medium whitespace-nowrap text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-active:border-action data-active:text-action"
                   @click="navigate"
                   >{{ view.title }}</NavigationMenuLink
                 >
@@ -89,20 +97,28 @@ async function unlock(token: string): Promise<void> {
         </NavigationMenuRoot>
         <div
           v-if="sessionStatus === 'unlocked'"
-          class="flex items-center gap-2 sm:gap-3"
+          class="ml-auto flex items-center gap-2 sm:gap-3"
         >
           <TimelineControl />
           <button
             type="button"
-            class="shrink-0 rounded-lg border border-line px-3 py-1.5 text-sm text-muted outline-none hover:border-forest/40 hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+            aria-label="清除密钥"
+            title="清除密钥"
+            class="icon-button"
             @click="clearToken"
           >
-            清除密钥
+            <LockKeyhole :size="18" />
           </button>
         </div>
       </div>
     </header>
-    <main class="mx-auto max-w-7xl px-4 py-9 sm:px-8 sm:py-12">
+    <main
+      :class="
+        fullCanvas
+          ? 'relative min-h-0 flex-1'
+          : 'mx-auto w-full max-w-7xl px-4 py-6 sm:px-8 sm:py-8'
+      "
+    >
       <RouterView v-if="sessionStatus === 'unlocked'" />
       <div
         v-else-if="sessionStatus === 'unavailable'"
@@ -112,7 +128,7 @@ async function unlock(token: string): Promise<void> {
         <p>暂时无法连接中心。</p>
         <button
           type="button"
-          class="font-medium text-forest underline underline-offset-4"
+          class="font-medium text-action underline underline-offset-4"
           @click="checkSession"
         >
           重试

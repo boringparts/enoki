@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nodeSurfaceSchema } from "@enoki/core";
+import { ArrowLeft } from "@lucide/vue";
 import { RouterLink } from "vue-router";
 
 import NodeOverview from "./NodeOverview.vue";
@@ -22,9 +23,12 @@ const {
 <template>
   <RouterLink
     :to="replayLink({ path: '/nodes' })"
-    class="text-sm font-medium text-forest hover:underline"
-    >返回节点</RouterLink
+    aria-label="返回节点"
+    title="返回节点"
+    class="icon-button"
   >
+    <ArrowLeft :size="18" />
+  </RouterLink>
   <SurfaceStatus :failed="failed" :loading="node === undefined" @retry="reload">
     <NodeOverview v-if="node" :node="node" class="mt-4 max-w-5xl" />
   </SurfaceStatus>

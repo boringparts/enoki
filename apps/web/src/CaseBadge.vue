@@ -15,7 +15,7 @@ const { replayLink } = useObservationTime();
         nodeId === undefined ? {} : { node: nodeId },
       )
     "
-    class="shrink-0 rounded-md border border-forest/25 bg-forest/5 px-2.5 py-1 text-sm font-medium text-forest outline-none hover:bg-forest/10 focus-visible:ring-2 focus-visible:ring-forest/50"
+    class="shrink-0 rounded-md border border-action/25 bg-action/5 px-2.5 py-1 text-sm font-medium text-action outline-none hover:bg-action/10 focus-visible:ring-2 focus-visible:ring-action/50"
     >{{ count }} 件在查案卷</RouterLink
   >
 </template>

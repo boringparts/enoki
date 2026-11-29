@@ -35,6 +35,7 @@ function draw(): void {
   plot = undefined;
   if (!target.value || !hasData.value) return;
   const { lines, mode, unit, stale } = props.block;
+  const axisColor = getComputedStyle(target.value).color;
   const values = lines.map(({ points }) => new Map(points));
   const timestamps = [
     ...new Set(lines.flatMap(({ points }) => points.map(([at]) => at))),
@@ -56,16 +57,16 @@ function draw(): void {
       tzDate: (timestamp) => uPlot.tzDate(new Date(timestamp * 1000), "UTC"),
       axes: [
         {
-          stroke: "#505e56",
+          stroke: axisColor,
           grid: { show: false },
           // Leave enough room for the date when ticks cross midnight.
           space: 88,
           values: timeTicks,
         },
         {
-          stroke: "#505e56",
+          stroke: axisColor,
           size: 64,
-          grid: { stroke: "#e7ede6" },
+          grid: { stroke: "#e5e5e5" },
           values: (_plot, ticks) =>
             ticks.map((tick) => metricValue(tick, unit)),
         },

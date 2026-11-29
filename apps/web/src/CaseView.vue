@@ -8,7 +8,6 @@ import {
   displayObservationTime,
   useObservationTime,
 } from "./observation-time.ts";
-import SectionView from "./SectionView.vue";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useSurface } from "./use-surface.ts";
 
@@ -46,16 +45,14 @@ const entryLabels = {
 </script>
 
 <template>
-  <SectionView title="案卷">
-    <RouterLink
-      v-if="typeof route.query.node === 'string'"
-      :to="replayLink({ path: '/cases' })"
-      class="text-sm font-medium text-forest hover:underline"
-      >查看全部案卷</RouterLink
-    >
-  </SectionView>
+  <RouterLink
+    v-if="typeof route.query.node === 'string'"
+    :to="replayLink({ path: '/cases' })"
+    class="mb-4 inline-block text-sm font-medium text-action hover:underline"
+    >查看全部案卷</RouterLink
+  >
   <SurfaceStatus :failed="failed" :loading="data === undefined" @retry="reload">
-    <div v-if="data" class="mt-5 max-w-4xl space-y-6">
+    <div v-if="data" class="max-w-4xl space-y-6">
       <section
         v-for="group in groups"
         v-show="group.cases.length"
@@ -97,7 +94,7 @@ const entryLabels = {
                 <RouterLink
                   v-if="nodes.get(nodeId)"
                   :to="replayLink({ path: nodes.get(nodeId)!.href })"
-                  class="font-medium text-forest hover:underline"
+                  class="font-medium text-action hover:underline"
                 >
                   {{ nodes.get(nodeId)!.title }}
                 </RouterLink>

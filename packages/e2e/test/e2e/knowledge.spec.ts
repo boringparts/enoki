@@ -83,7 +83,10 @@ test("opens cases from either whiteboard and shows observation provenance in the
   await unlock.getByRole("button", { name: "解锁" }).click();
   await page.getByRole("link", { name: "1 件在查案卷" }).click();
   await expect(
-    page.getByRole("heading", { name: "案卷", exact: true }),
+    page.getByRole("heading", { name: "在查", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "已归档", exact: true }),
   ).toBeVisible();
   await expect(page.getByRole("heading", { name: "外网掉线" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "迁移复盘" })).toBeVisible();

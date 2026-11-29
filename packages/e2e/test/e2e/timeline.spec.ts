@@ -70,6 +70,8 @@ test("replays a frozen outage and the same metric window across the site's views
   await expect(
     page.getByRole("link", { name: /Current router/u }),
   ).toBeVisible();
+  const header = page.getByRole("banner");
+  await expect(header.getByText("实时", { exact: true })).toBeHidden();
 
   await page.getByRole("button", { name: "时间线" }).click();
   const drawer = page.getByRole("dialog", { name: "观察时间线" });
@@ -82,6 +84,11 @@ test("replays a frozen outage and the same metric window across the site's views
     .click();
   await expect(drawer).toBeHidden();
   await expect(page.getByRole("link", { name: /Old router/u })).toBeVisible();
+  await expect(header.getByRole("time")).toBeVisible();
+  await expect(header.getByRole("time")).toHaveAttribute(
+    "datetime",
+    new Date(start).toISOString(),
+  );
 
   const nav = page.getByRole("navigation", { name: "主导航" });
   await nav.getByRole("link", { name: "拓扑" }).click();
@@ -113,4 +120,5 @@ test("replays a frozen outage and the same metric window across the site's views
   await drawer.getByRole("button", { name: "返回实时" }).click();
   await expect(drawer).toBeHidden();
   await expect(page).toHaveURL(/\/nodes\/n\d+$/u);
+  await expect(header.getByRole("time")).toBeHidden();
 });

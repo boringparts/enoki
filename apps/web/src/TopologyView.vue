@@ -4,19 +4,30 @@ import {
   topologySurfaceSchema,
   type NodeSurface,
 } from "@enoki/core";
+import { Maximize2, X } from "@lucide/vue";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "reka-ui";
-import { ref } from "vue";
+import { shallowRef } from "vue";
 import { RouterLink } from "vue-router";
 
 import NodeOverview from "./NodeOverview.vue";
 import { useObservationTime } from "./observation-time.ts";
-import SectionView from "./SectionView.vue";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import TopologyCanvas from "./TopologyCanvas.vue";
 import { useSurface } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
-const selection = ref<NodeSurface>();
+const selection = shallowRef<NodeSurface>();
+// The open drawer can switch nodes, so restore focus to the latest trigger.
+let selectionTrigger: HTMLAnchorElement | undefined;
+
+function selectNode(node: NodeSurface, trigger: HTMLAnchorElement): void {
+  selection.value = node;
+  selectionTrigger = trigger;
+}
+
+function restoreSelectionFocus(): void {
+  selectionTrigger?.focus();
+}
 const {
   data: topology,
   failed,
@@ -39,63 +50,66 @@ const {
 </script>
 
 <template>
-  <SectionView title="拓扑" />
-  <SurfaceStatus
-    :failed="failed"
-    :loading="topology === undefined"
-    @retry="reload"
-  >
-    <DialogRoot
-      :open="selection !== undefined"
-      :modal="false"
-      @update:open="
-        (open) => {
-          if (!open) selection = undefined;
-        }
-      "
+  <div class="px-4 sm:px-8">
+    <SurfaceStatus
+      :failed="failed"
+      :loading="topology === undefined"
+      @retry="reload"
     >
-      <div
-        class="mt-6 grid items-start gap-4"
-        :class="
-          selection ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1.16fr)]' : ''
+      <DialogRoot
+        :open="selection !== undefined"
+        :modal="false"
+        @update:open="
+          (open) => {
+            if (!open) selection = undefined;
+          }
         "
       >
         <TopologyCanvas
           v-if="topology?.nodes.length"
           :topology="topology"
           :selected="selection?.nodeId"
-          @select="selection = $event"
+          @select="selectNode"
         />
         <p v-else class="py-8 text-sm text-muted">暂无节点。</p>
+        <!-- Leave the upper canvas available for touch selection. -->
         <DialogContent
           v-if="selection"
           :aria-describedby="undefined"
-          class="fixed inset-0 z-10 overflow-y-auto border-line bg-paper p-4 shadow-xl shadow-forest/10 outline-none motion-safe:animate-drawer-in sm:p-5 lg:sticky lg:inset-auto lg:top-18 lg:max-h-[calc(100dvh-5.5rem)] lg:min-w-0 lg:rounded-xl lg:border lg:bg-panel"
+          class="absolute top-1/2 right-3 bottom-3 z-2 flex w-[min(22rem,calc(100%-3.5rem))] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-xl shadow-ink/15 outline-none motion-safe:animate-drawer-in sm:top-3 sm:w-[min(33rem,48%)]"
           @interact-outside.prevent
+          @close-auto-focus.prevent="restoreSelectionFocus"
         >
           <DialogTitle as="span" class="sr-only">{{
             selection.title
           }}</DialogTitle>
-          <div class="mb-4 flex items-center justify-end gap-3">
+          <div class="flex shrink-0 items-center justify-end gap-2 px-3 pt-3">
             <RouterLink
               :to="replayLink({ path: selection.href })"
-              class="rounded-md px-2 py-1 text-sm font-medium text-forest outline-none hover:underline focus-visible:ring-2 focus-visible:ring-forest/50"
-              >打开完整白板</RouterLink
+              aria-label="打开完整白板"
+              title="打开完整白板"
+              class="icon-button"
             >
-            <DialogClose
-              class="rounded-md border border-line px-2.5 py-1 text-sm text-muted outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
-              >关闭</DialogClose
-            >
+              <Maximize2 :size="18" />
+            </RouterLink>
+            <DialogClose aria-label="关闭" title="关闭" class="icon-button">
+              <X :size="18" />
+            </DialogClose>
           </div>
-          <SurfaceStatus
-            :failed="nodeFailed"
-            :loading="node === undefined"
-            @retry="reloadNode"
+          <div
+            :key="selection.nodeId"
+            class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-4 sm:px-5 sm:pb-5"
           >
-            <NodeOverview v-if="node" :node="node" />
-          </SurfaceStatus>
+            <SurfaceStatus
+              :failed="nodeFailed"
+              :loading="node === undefined"
+              @retry="reloadNode"
+            >
+              <NodeOverview v-if="node" :node="node" />
+            </SurfaceStatus>
+          </div>
         </DialogContent>
-      </div>
-    </DialogRoot>
-  </SurfaceStatus>
+      </DialogRoot>
+    </SurfaceStatus>
+  </div>
 </template>

@@ -40,7 +40,7 @@ const stats = computed(() =>
         >
           <div
             class="h-full rounded-full"
-            :class="block.stale ? 'bg-slate-400' : 'bg-forest'"
+            :class="block.stale ? 'bg-slate-400' : 'bg-action'"
             :style="{ width: `${block.ratio * 100}%` }"
           />
         </div>

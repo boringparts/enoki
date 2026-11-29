@@ -24,19 +24,28 @@ test("unlocks the four views with the admin token and clears it on demand", asyn
   await key.fill(world.adminToken);
   await dialog.getByRole("button", { name: "解锁" }).click();
   await expect(dialog).toBeHidden();
-  await expect(
-    page.getByRole("heading", { name: "拓扑", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("暂无节点。", { exact: true })).toBeVisible();
   const navigation = page.getByRole("navigation", { name: "主导航" });
-  for (const view of ["全局", "拓扑", "节点", "案卷"]) {
-    await navigation.getByRole("link", { name: view, exact: true }).click();
+  for (const [view, path] of [
+    ["全局", "/"],
+    ["拓扑", "/topology"],
+    ["节点", "/nodes"],
+    ["案卷", "/cases"],
+  ] as const) {
+    const link = navigation.getByRole("link", { name: view, exact: true });
+    await link.click();
+    await expect(page).toHaveURL(new URL(path, world.url).href);
+    await expect(link).toHaveAttribute("aria-current", "page");
     await expect(
       page.getByRole("heading", { name: view, exact: true }),
-    ).toBeVisible();
+    ).toHaveCount(0);
   }
 
   await page.reload();
-  await expect(page.getByRole("heading", { name: "案卷" })).toBeVisible();
+  await expect(navigation.getByRole("link", { name: "案卷" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   await expect(dialog).toBeHidden();
   await page.getByRole("button", { name: "清除密钥" }).click();
   await expect(dialog).toBeVisible();

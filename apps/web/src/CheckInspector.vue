@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { checkHistorySchema } from "@enoki/core";
+import { X } from "@lucide/vue";
 import {
   DialogClose,
   DialogContent,
@@ -73,24 +74,23 @@ const difference = computed(() => {
 <template>
   <DialogRoot v-model:open="open">
     <DialogTrigger
-      class="min-w-0 text-left font-medium wrap-anywhere hover:text-forest hover:underline focus-visible:outline-2 focus-visible:outline-forest"
+      class="min-w-0 text-left font-medium wrap-anywhere hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
     >
       {{ name }}
     </DialogTrigger>
     <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-20 bg-forest/25 backdrop-blur-sm" />
+      <DialogOverlay class="fixed inset-0 z-20 bg-action/25 backdrop-blur-sm" />
       <DialogContent
         :aria-describedby="undefined"
-        class="fixed inset-x-3 top-[8dvh] z-30 mx-auto max-w-4xl rounded-xl border border-line bg-panel p-4 shadow-xl shadow-forest/15 outline-none sm:p-6"
+        class="fixed inset-x-3 top-[8dvh] z-30 mx-auto max-w-4xl rounded-xl border border-line bg-panel p-4 shadow-xl shadow-action/15 outline-none sm:p-6"
       >
         <div class="flex items-start justify-between gap-4">
           <DialogTitle class="text-xl font-semibold wrap-anywhere">{{
             name
           }}</DialogTitle>
-          <DialogClose
-            class="rounded-md px-2 py-1 text-sm text-muted hover:text-forest focus-visible:outline-2 focus-visible:outline-forest"
-            >关闭</DialogClose
-          >
+          <DialogClose aria-label="关闭" title="关闭" class="icon-button">
+            <X :size="18" />
+          </DialogClose>
         </div>
         <SurfaceStatus
           :failed="failed"
@@ -118,7 +118,7 @@ const difference = computed(() => {
               <button
                 type="button"
                 :aria-pressed="mode === 'source'"
-                class="rounded-md border border-line px-2 py-1 aria-pressed:border-forest aria-pressed:text-forest"
+                class="rounded-md border border-line px-2 py-1 aria-pressed:border-action aria-pressed:text-action"
                 @click="mode = 'source'"
               >
                 源码
@@ -127,7 +127,7 @@ const difference = computed(() => {
                 v-if="previous"
                 type="button"
                 :aria-pressed="mode === 'diff'"
-                class="rounded-md border border-line px-2 py-1 aria-pressed:border-forest aria-pressed:text-forest"
+                class="rounded-md border border-line px-2 py-1 aria-pressed:border-action aria-pressed:text-action"
                 @click="mode = 'diff'"
               >
                 修订差异

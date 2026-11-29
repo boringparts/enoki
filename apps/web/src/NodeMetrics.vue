@@ -55,7 +55,7 @@ function selectBilling(): void {
     class="rounded-xl border border-line bg-panel px-4 py-3"
     @toggle="expanded = ($event.currentTarget as HTMLDetailsElement).open"
   >
-    <summary class="cursor-pointer text-sm font-medium text-forest">
+    <summary class="cursor-pointer text-sm font-medium text-action">
       查询指标窗口
     </summary>
     <form class="mt-3 flex flex-wrap items-end gap-2" @submit.prevent="apply">
@@ -63,7 +63,7 @@ function selectBilling(): void {
         指标
         <select
           v-model="metricKey"
-          class="max-w-full rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-forest"
+          class="max-w-full rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-action"
         >
           <option
             v-for="metric in metrics"
@@ -80,19 +80,19 @@ function selectBilling(): void {
           v-model="input"
           type="datetime-local"
           step="0.001"
-          class="min-w-0 rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-forest"
+          class="min-w-0 rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-action"
         />
       </label>
       <button
         type="submit"
-        class="rounded-md bg-forest px-3 py-1.5 text-sm font-semibold text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-forest/50"
+        class="rounded-md bg-action px-3 py-1.5 text-sm font-semibold text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
       >
         查询
       </button>
       <button
         v-if="canUseBilling"
         type="button"
-        class="rounded-md border border-line px-3 py-1.5 text-sm text-forest outline-none hover:border-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+        class="rounded-md border border-line px-3 py-1.5 text-sm text-action outline-none hover:border-action focus-visible:ring-2 focus-visible:ring-action/50"
         @click="selectBilling"
       >
         本月账期

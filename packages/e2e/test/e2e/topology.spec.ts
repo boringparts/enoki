@@ -21,6 +21,9 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   expect(href).toMatch(/^\/nodes\//u);
   await homeCard.click();
   await expect(page.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "节点在线态" })).toHaveText(
+    "在线",
+  );
   await expect(page.getByText("192.168.10.20", { exact: true })).toBeVisible();
   await page
     .getByRole("navigation", { name: "主导航" })
@@ -64,6 +67,12 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   const viewport = await canvas.boundingBox();
   expect(viewport).not.toBeNull();
   if (viewport === null) return;
+  const header = await page.getByRole("banner").boundingBox();
+  expect(header).not.toBeNull();
+  expect(viewport.x).toBe(0);
+  expect(viewport.y).toBeCloseTo((header?.y ?? 0) + (header?.height ?? 0), 0);
+  expect(viewport.width).toBe(1100);
+  expect(viewport.y + viewport.height).toBe(820);
   await page.mouse.move(viewport.x + 12, viewport.y + 12);
   await page.mouse.wheel(0, -240);
   await expect(canvas).not.toHaveAttribute("viewBox", fitted ?? "");
@@ -75,10 +84,51 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await expect(canvas).not.toHaveAttribute("viewBox", zoomed ?? "");
   await fit.click();
   await expect(canvas).toHaveAttribute("viewBox", fitted ?? "");
+
+  await page.mouse.move(viewport.x + 500, viewport.y + 350);
+  await page.mouse.wheel(0, -90);
+  await expect(canvas).not.toHaveAttribute("viewBox", fitted ?? "");
+  const camera = await canvas.getAttribute("viewBox");
   await nas.click();
   const drawer = page.getByRole("dialog", { name: "Home NAS" });
   await expect(drawer.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await expect(drawer.getByRole("group", { name: "节点在线态" })).toHaveText(
+    "在线",
+  );
   await expect(page).toHaveURL(/\/topology$/u);
+  expect(await canvas.boundingBox()).toEqual(viewport);
+  await expect(canvas).toHaveAttribute("viewBox", camera ?? "");
+
+  await guest.click();
+  const guestDrawer = page.getByRole("dialog", { name: "Home guest" });
+  await expect(
+    guestDrawer.getByRole("heading", { name: "Home guest" }),
+  ).toBeVisible();
+  await expect(drawer).toBeHidden();
+  await expect(guest).toHaveAttribute("aria-expanded", "true");
+  await expect(nas).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Escape");
+  await expect(guestDrawer).toBeHidden();
+  await expect(guest).toBeFocused();
+  expect(await canvas.boundingBox()).toEqual(viewport);
+  await expect(canvas).toHaveAttribute("viewBox", camera ?? "");
+
+  await page.setViewportSize({ width: 390, height: 820 });
+  await expect(nas).toBeInViewport();
+  await expect(guest).toBeInViewport();
+  await fit.click();
+  const narrowViewport = await canvas.boundingBox();
+  const narrowCamera = await canvas.getAttribute("viewBox");
+  await nas.click();
+  await expect(drawer.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await guest.click();
+  await expect(
+    guestDrawer.getByRole("heading", { name: "Home guest" }),
+  ).toBeVisible();
+  await guestDrawer.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(guestDrawer).toBeHidden();
+  expect(await canvas.boundingBox()).toEqual(narrowViewport);
+  await expect(canvas).toHaveAttribute("viewBox", narrowCamera ?? "");
 });
 
 for (const [scenario, domain, expectedRoute] of [

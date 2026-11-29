@@ -2,12 +2,12 @@
 @source "./";
 
 @theme {
-  --color-paper: #f8faf6;
+  --color-paper: #f7f7f7;
   --color-panel: #ffffff;
-  --color-line: #dce4da;
-  --color-ink: #15231c;
-  --color-muted: #505e56;
-  --color-forest: #26633f;
+  --color-line: #dedede;
+  --color-ink: #171717;
+  --color-muted: #555555;
+  --color-action: #262626;
   --animate-drawer-in: drawer-in 200ms ease-out;
   @keyframes drawer-in {
     from {
@@ -19,4 +19,8 @@
       transform: translateX(0);
     }
   }
+}
+
+@utility icon-button {
+  @apply inline-grid size-10 shrink-0 place-items-center rounded-lg border border-line text-ink outline-none hover:border-ink/40 hover:bg-paper focus-visible:ring-2 focus-visible:ring-ink/70;
 }

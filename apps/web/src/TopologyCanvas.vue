@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { NodeSurface, TopologySurface } from "@enoki/core";
+import { Scan } from "@lucide/vue";
 import {
   computed,
   onMounted,
@@ -24,9 +25,12 @@ const props = defineProps<{
   topology: TopologySurface;
   selected: string | undefined;
 }>();
-const emit = defineEmits<{ select: [node: NodeSurface] }>();
+const emit = defineEmits<{
+  select: [node: NodeSurface, trigger: HTMLAnchorElement];
+}>();
 function openNode(event: MouseEvent, node: NodeSurface): void {
   if (
+    !(event.currentTarget instanceof HTMLAnchorElement) ||
     event.button !== 0 ||
     event.metaKey ||
     event.ctrlKey ||
@@ -35,7 +39,7 @@ function openNode(event: MouseEvent, node: NodeSurface): void {
   )
     return;
   event.preventDefault();
-  emit("select", node);
+  emit("select", node, event.currentTarget);
 }
 const { replayLink } = useObservationTime();
 const viewport = useTemplateRef<SVGSVGElement>("viewport");
@@ -77,7 +81,7 @@ function fit(): void {
   const { width, height } = size.value;
   const content = layout.value;
   // Keep the fitted graph below the controls that overlay the SVG.
-  const toolbarInset = 48;
+  const toolbarInset = 56;
   const gutter = 12;
   const scale = Math.min(
     1.25,
@@ -205,15 +209,15 @@ function tileOpacity(nodeId: string): number {
 </script>
 
 <template>
-  <div class="relative overflow-hidden rounded-xl border border-line bg-panel">
+  <div class="absolute inset-0 overflow-hidden bg-panel">
     <label
       v-if="layout && topology.checkLinks.length"
-      class="absolute top-3 left-3 z-1 flex items-center gap-2 rounded-md border border-line bg-panel px-3 py-1.5 text-sm shadow-sm"
+      class="absolute top-3 left-15 z-1 flex h-10 items-center gap-2 rounded-lg border border-line bg-panel px-3 text-sm shadow-sm"
     >
       <input
         v-model="showChecks"
         type="checkbox"
-        class="size-4 accent-forest"
+        class="size-4 accent-action"
       />
       显示检查连线
     </label>
@@ -221,10 +225,11 @@ function tileOpacity(nodeId: string): number {
       v-if="layout"
       type="button"
       title="适应画布"
-      class="absolute top-3 right-3 z-1 rounded-md border border-line bg-panel px-3 py-1.5 text-sm font-medium shadow-sm hover:border-forest focus-visible:outline-2 focus-visible:outline-forest"
+      aria-label="适应画布"
+      class="icon-button absolute top-3 left-3 z-1 bg-panel shadow-sm"
       @click="fit"
     >
-      适应画布
+      <Scan :size="18" />
     </button>
     <p
       v-if="layoutError"
@@ -237,7 +242,7 @@ function tileOpacity(nodeId: string): number {
       ref="viewport"
       role="group"
       aria-label="网络拓扑"
-      class="block h-[min(68dvh,42rem)] min-h-80 w-full touch-none select-none"
+      class="block size-full touch-none select-none"
       :class="drag ? 'cursor-grabbing' : 'cursor-grab'"
       :viewBox="viewBox"
       @wheel.prevent="zoom"
@@ -309,7 +314,7 @@ function tileOpacity(nodeId: string): number {
                 ? 'stroke-amber-700'
                 : hoveredLink?.linkId === link.linkId ||
                     (hoveredNode !== undefined && linkOpacity(link) === 1)
-                  ? 'stroke-forest stroke-2'
+                  ? 'stroke-action stroke-2'
                   : 'stroke-muted/75',
           ]"
         />
@@ -337,9 +342,9 @@ function tileOpacity(nodeId: string): number {
             :href="href"
             :aria-label="tile.node.title"
             :aria-expanded="selected === tile.node.nodeId"
-            class="flex h-full w-full flex-col justify-center gap-0.5 rounded-lg border bg-panel px-3 text-ink outline-none hover:border-forest focus-visible:border-forest focus-visible:ring-2 focus-visible:ring-forest/50 focus-visible:ring-inset"
+            class="flex h-full w-full flex-col justify-center gap-0.5 rounded-lg border bg-panel px-3 text-ink outline-none hover:border-action focus-visible:border-action focus-visible:ring-2 focus-visible:ring-action/50 focus-visible:ring-inset"
             :class="
-              selected === tile.node.nodeId ? 'border-forest' : 'border-line'
+              selected === tile.node.nodeId ? 'border-action' : 'border-line'
             "
             @click="openNode($event, tile.node)"
             @pointerenter="hoveredNode = tile.node.nodeId"

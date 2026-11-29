@@ -81,7 +81,9 @@ export default {
   await nav.getByRole("link", { name: "节点" }).click();
   await expect(phone.getByText("预期休眠")).toBeVisible();
   await phone.click();
-  await expect(page.getByText("在线状态 预期休眠")).toBeVisible();
+  await expect(page.getByRole("group", { name: "节点在线态" })).toHaveText(
+    "预期休眠",
+  );
   await expect(
     page
       .getByRole("listitem")
@@ -91,7 +93,9 @@ export default {
 
   await scenario.advance();
   await page.reload();
-  await expect(page.getByText("在线状态 预期休眠")).toBeVisible();
+  await expect(page.getByRole("group", { name: "节点在线态" })).toHaveText(
+    "预期休眠",
+  );
   await expect(page.getByText("故障", { exact: true }).first()).toBeVisible();
   await expect(
     page

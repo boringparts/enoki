@@ -5,7 +5,6 @@ import { RouterLink } from "vue-router";
 import CompactBlocks from "./CompactBlocks.vue";
 import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
 import { useObservationTime } from "./observation-time.ts";
-import SectionView from "./SectionView.vue";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useSurface } from "./use-surface.ts";
 
@@ -22,23 +21,22 @@ const {
 </script>
 
 <template>
-  <SectionView title="节点" />
   <SurfaceStatus
     :failed="failed"
     :loading="fleet === undefined"
     @retry="reload"
   >
-    <p v-if="fleet?.nodes.length === 0" class="py-8 text-sm text-muted">
+    <p v-if="fleet?.nodes.length === 0" class="text-sm text-muted">
       暂无节点。
     </p>
     <ul
       v-else
-      class="grid grid-cols-1 gap-4 py-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+      class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
     >
       <li v-for="node in fleet?.nodes" :key="node.nodeId">
         <RouterLink
           :to="replayLink({ path: node.href })"
-          class="flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel outline-none transition-colors hover:border-forest/60 focus-visible:ring-2 focus-visible:ring-forest/50"
+          class="flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel outline-none transition-colors hover:border-action/60 focus-visible:ring-2 focus-visible:ring-action/50"
         >
           <div class="grow space-y-3 px-4 py-4">
             <div>

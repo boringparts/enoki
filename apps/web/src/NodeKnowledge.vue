@@ -85,7 +85,7 @@ const guardrailLabels = { pointer: "连接与配置", taboo: "操作禁忌" };
           </dd>
           <dd v-if="node.attributeHistory?.[key]?.length">
             <details>
-              <summary class="cursor-pointer text-sm text-forest">
+              <summary class="cursor-pointer text-sm text-action">
                 历史修订
               </summary>
               <ol class="mt-2 space-y-2 border-l border-line pl-3">

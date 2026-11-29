@@ -19,7 +19,32 @@ const showKnowledge = computed(() =>
     Object.keys(node.attributes).length,
   ),
 );
-const onlineLabels = { up: "在线", asleep: "预期休眠", unknown: "未知" };
+const onlineStates = {
+  up: {
+    label: "在线",
+    tone: "border-emerald-200 bg-emerald-50 text-emerald-800",
+    dot: "bg-emerald-700",
+  },
+  asleep: {
+    label: "预期休眠",
+    tone: "border-sky-200 bg-sky-50 text-sky-800",
+    dot: "bg-sky-700",
+  },
+  unknown: {
+    label: "失联未知",
+    tone: "border-line bg-paper text-muted",
+    dot: "bg-slate-500",
+  },
+  retired: {
+    label: "已退役",
+    tone: "border-line bg-paper text-muted",
+    dot: "bg-slate-500",
+  },
+};
+const online = computed(
+  () =>
+    onlineStates[node.lifecycle === "retired" ? "retired" : node.healthState],
+);
 const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" };
 </script>
 
@@ -42,15 +67,24 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         </div>
       </div>
       <p v-if="node.role" class="text-sm text-muted">{{ node.role }}</p>
-      <div class="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
-        <p>
-          {{
-            node.lifecycle === "retired"
-              ? "已退役"
-              : `在线状态 ${onlineLabels[node.healthState]}`
-          }}
-        </p>
-        <p class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+        <span
+          role="group"
+          aria-label="节点在线态"
+          class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-semibold"
+          :class="online.tone"
+        >
+          <span
+            class="size-1.5 rounded-full"
+            :class="online.dot"
+            aria-hidden="true"
+          />
+          {{ online.label }}
+        </span>
+        <p
+          v-if="online.label !== indicatorLabels[node.nodeIndicator]"
+          class="flex items-center gap-1.5 text-xs text-muted"
+        >
           <span
             class="size-2 rounded-full"
             :class="indicatorClasses[node.nodeIndicator]"
@@ -89,12 +123,12 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
       >
         <TabsTrigger
           value="overview"
-          class="border-b-2 border-transparent px-1.5 pb-2 text-muted outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50 data-[state=active]:border-forest data-[state=active]:font-semibold data-[state=active]:text-forest"
+          class="border-b-2 border-transparent px-1.5 pb-2 text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-[state=active]:border-action data-[state=active]:font-semibold data-[state=active]:text-action"
           >概览</TabsTrigger
         >
         <TabsTrigger
           value="knowledge"
-          class="border-b-2 border-transparent px-1.5 pb-2 text-muted outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50 data-[state=active]:border-forest data-[state=active]:font-semibold data-[state=active]:text-forest"
+          class="border-b-2 border-transparent px-1.5 pb-2 text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-[state=active]:border-action data-[state=active]:font-semibold data-[state=active]:text-action"
           >护栏与属性</TabsTrigger
         >
       </TabsList>

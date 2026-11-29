@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { timelineSurfaceSchema } from "@enoki/core";
+import { Clock3, FastForward, X } from "@lucide/vue";
 import {
   DialogClose,
   DialogContent,
@@ -55,29 +56,38 @@ function apply(): void {
 
 <template>
   <DialogRoot v-model:open="open">
-    <div class="flex shrink-0 items-center gap-2 sm:gap-3">
-      <span class="hidden text-xs tabular-nums text-muted md:inline">
-        {{ at === undefined ? "实时" : displayObservationTime(at) }}
-      </span>
-      <DialogTrigger
-        class="rounded-lg border border-line px-3 py-1.5 text-sm text-muted outline-none hover:border-forest/40 hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
-        >时间线</DialogTrigger
+    <DialogTrigger
+      aria-label="时间线"
+      :aria-describedby="at === undefined ? undefined : 'observation-time'"
+      :title="at === undefined ? '时间线' : '观察时刻（UTC）'"
+      class="icon-button"
+      :class="{
+        'flex w-auto items-center gap-1.5 bg-paper px-2': at !== undefined,
+      }"
+    >
+      <Clock3 :size="18" />
+      <time
+        v-if="at !== undefined"
+        id="observation-time"
+        :datetime="new Date(at).toISOString()"
+        class="text-xs font-medium whitespace-nowrap tabular-nums"
       >
-    </div>
+        {{ displayObservationTime(at) }}
+      </time>
+    </DialogTrigger>
     <DialogPortal>
-      <DialogOverlay class="fixed inset-0 z-10 bg-forest/20 backdrop-blur-sm" />
+      <DialogOverlay class="fixed inset-0 z-10 bg-action/20 backdrop-blur-sm" />
       <DialogContent
         :aria-describedby="undefined"
-        class="fixed inset-y-0 right-0 z-20 w-full max-w-lg overflow-y-auto border-l border-line bg-panel p-5 shadow-xl shadow-forest/15 outline-none sm:p-7"
+        class="fixed inset-y-0 right-0 z-20 w-full max-w-lg overflow-y-auto border-l border-line bg-panel p-5 shadow-xl shadow-action/15 outline-none sm:p-7"
       >
         <div class="flex items-center justify-between gap-4">
           <DialogTitle class="text-xl font-semibold tracking-tight"
             >观察时间线</DialogTitle
           >
-          <DialogClose
-            class="rounded-md px-2 py-1 text-sm text-muted outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
-            >关闭</DialogClose
-          >
+          <DialogClose aria-label="关闭" title="关闭" class="icon-button">
+            <X :size="18" />
+          </DialogClose>
         </div>
         <form
           class="mt-5 flex flex-wrap items-end gap-2 border-b border-line pb-5"
@@ -90,22 +100,24 @@ function apply(): void {
               type="datetime-local"
               step="0.001"
               required
-              class="min-w-0 rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-forest"
+              class="min-w-0 rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-action"
             />
           </label>
           <button
             type="submit"
-            class="rounded-md bg-forest px-3 py-1.5 text-sm font-semibold text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-forest/50"
+            class="h-10 rounded-lg bg-action px-3 text-sm font-semibold text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
           >
             应用
           </button>
           <button
             v-if="at !== undefined"
             type="button"
-            class="rounded-md border border-line px-3 py-1.5 text-sm text-forest outline-none hover:border-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+            aria-label="返回实时"
+            title="返回实时"
+            class="icon-button"
             @click="show()"
           >
-            返回实时
+            <FastForward :size="18" />
           </button>
         </form>
         <SurfaceStatus
@@ -124,7 +136,7 @@ function apply(): void {
             >
               <button
                 type="button"
-                class="block w-full rounded-md text-left outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+                class="block w-full rounded-md text-left outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50"
                 @click="show(event.observedAt)"
               >
                 <time
@@ -191,7 +203,7 @@ function apply(): void {
                     path: `/nodes/${encodeURIComponent(event.nodeId)}`,
                   })
                 "
-                class="mt-2 inline-block text-sm font-medium text-forest hover:underline"
+                class="mt-2 inline-block text-sm font-medium text-action hover:underline"
                 @click="open = false"
                 >打开白板</RouterLink
               >

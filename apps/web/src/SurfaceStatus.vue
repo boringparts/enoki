@@ -12,7 +12,7 @@ defineEmits<{ retry: [] }>();
     <p>暂时无法加载，请重试。</p>
     <button
       type="button"
-      class="font-medium text-forest underline underline-offset-4"
+      class="font-medium text-action underline underline-offset-4"
       @click="$emit('retry')"
     >
       重试
