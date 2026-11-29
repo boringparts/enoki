@@ -35,6 +35,7 @@ function createCliContract(identity: CliCommandIdentity) {
         commands: "Commands",
         arguments: "Arguments",
         options: "Options",
+        constraints: "Option Constraints",
         schema: "Contract Discovery",
         examples: "Examples",
       },
@@ -43,6 +44,10 @@ function createCliContract(identity: CliCommandIdentity) {
         outputModePlaceholder: "mode",
         choicesAndDefault: "{usage} (choices: {choices}, default: {value})",
         list: "{left}, {right}",
+        countAtMost: "Use at most {max} of {fields}.",
+        whenOtherwise: "Without {facts}, {otherwise}.",
+        present: "{field}",
+        forbid: "omit {fields}",
       },
     }),
     version: versionCapability({

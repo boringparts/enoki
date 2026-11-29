@@ -3,10 +3,13 @@ import { nodeSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
 import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
+import NodeMetrics from "./NodeMetrics.vue";
+import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useSurface } from "./use-surface.ts";
 
 const props = defineProps<{ nodeId: string }>();
+const { replayLink } = useObservationTime();
 const {
   data: node,
   failed,
@@ -21,7 +24,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
 
 <template>
   <RouterLink
-    to="/nodes"
+    :to="replayLink({ path: '/nodes' })"
     class="text-sm font-medium text-forest hover:underline"
     >返回节点</RouterLink
   >
@@ -63,6 +66,13 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           </li>
         </ul>
       </section>
+      <NodeMetrics
+        v-if="node.metrics?.length"
+        :key="node.nodeId"
+        :node-id="node.nodeId"
+        :metrics="node.metrics"
+        :reset-day="node.attributes['billing.reset_day']"
+      />
     </article>
   </SurfaceStatus>
 </template>

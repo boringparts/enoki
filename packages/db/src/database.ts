@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { ObservationEnvelope } from "@enoki/core";
+import type { DisconnectionReport, ObservationEnvelope } from "@enoki/core";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-sqlite";
 import {
@@ -12,6 +12,7 @@ import {
   text,
 } from "drizzle-orm/sqlite-core";
 
+import { createMetricStore } from "./metric-store.ts";
 import { createObservationStore } from "./observation-store.ts";
 
 const edgeTokens = sqliteTable("edge_tokens", {
@@ -26,7 +27,6 @@ const observations = sqliteTable(
     observerId: text("observer_id").notNull(),
     envelopeId: text("envelope_id").notNull(),
     observedAt: integer("observed_at").notNull(),
-    payload: text().notNull(),
   },
   (table) => [primaryKey({ columns: [table.observerId, table.envelopeId] })],
 );
@@ -38,7 +38,7 @@ type EdgeTokenHash = {
 };
 
 /** Opens the center's SQLite datastore and initializes its schema before use. */
-export function openDatabase(path: string) {
+export function openDatabase(path: string, now: () => number = Date.now) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const sqlite = new DatabaseSync(path);
   try {
@@ -54,16 +54,89 @@ export function openDatabase(path: string) {
         observer_id TEXT NOT NULL,
         envelope_id TEXT NOT NULL,
         observed_at INTEGER NOT NULL,
-        payload TEXT NOT NULL,
         PRIMARY KEY (observer_id, envelope_id)
       ) STRICT;
       COMMIT;
     `);
     const observationsStore = createObservationStore(sqlite);
+    const metrics = createMetricStore(sqlite);
+    function transact<T>(write: () => T): T {
+      sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        const result = write();
+        sqlite.exec("COMMIT");
+        return result;
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    }
+    const maintainMetrics = (at: number): void => {
+      if (metrics.needsMaintenance(at)) transact(() => metrics.maintain(at));
+    };
+    if (
+      sqlite
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('observations') WHERE name = 'payload'",
+        )
+        .get() !== undefined
+    ) {
+      transact(() => {
+        // Import chronologically before compaction so even the oldest retained increments have a baseline.
+        for (const { payload } of sqlite
+          .prepare(
+            "SELECT payload FROM observations ORDER BY observed_at, observer_id, envelope_id",
+          )
+          .iterate()) {
+          metrics.record(
+            JSON.parse(String(payload)) as ObservationEnvelope,
+            Number.MIN_SAFE_INTEGER,
+          );
+        }
+        metrics.maintain(now());
+        sqlite.exec("ALTER TABLE observations DROP COLUMN payload");
+      });
+    }
     const db = drizzle({ client: sqlite });
     const health = sqlite.prepare(
       "SELECT observer_id FROM edge_tokens LIMIT 1",
     );
+    function appendObservations(
+      envelopes: readonly ObservationEnvelope[],
+      at = now(),
+      recovery?: { observerId: string; report: DisconnectionReport },
+    ): ObservationEnvelope[] {
+      return transact(() => {
+        if (metrics.needsMaintenance(at)) metrics.maintain(at);
+        const accepted = envelopes
+          .filter(
+            ({ observerId, envelopeId, observedAt }) =>
+              db
+                .insert(observations)
+                .values({ observerId, envelopeId, observedAt })
+                .onConflictDoNothing()
+                .run().changes === 1,
+          )
+          .sort(
+            (left, right) =>
+              left.observedAt - right.observedAt ||
+              Buffer.compare(
+                Buffer.from(left.envelopeId),
+                Buffer.from(right.envelopeId),
+              ),
+          );
+        for (const observation of accepted) {
+          observationsStore.record(observation);
+          metrics.record(observation, at);
+        }
+        if (recovery !== undefined)
+          observationsStore.recordDisconnection(
+            recovery.observerId,
+            recovery.report,
+          );
+        return accepted;
+      });
+    }
     return {
       sqlite,
       /** Throws if the SQLite store cannot serve a query. */
@@ -103,29 +176,41 @@ export function openDatabase(path: string) {
           .where(eq(edgeTokens.hash, hash))
           .get()?.observerId;
       },
-      /** Commits the immutable envelope and its derived observations together. */
-      appendObservation(observation: ObservationEnvelope): void {
-        sqlite.exec("BEGIN IMMEDIATE");
-        try {
-          const inserted =
-            db
-              .insert(observations)
-              .values({
-                observerId: observation.observerId,
-                envelopeId: observation.envelopeId,
-                observedAt: observation.observedAt,
-                payload: JSON.stringify(observation),
-              })
-              .onConflictDoNothing()
-              .run().changes === 1;
-          if (inserted) observationsStore.record(observation);
-          sqlite.exec("COMMIT");
-        } catch (error) {
-          sqlite.exec("ROLLBACK");
-          throw error;
-        }
+      /** Commits an envelope's idempotency key and derived observations together. */
+      appendObservation(observation: ObservationEnvelope, at = now()): boolean {
+        return appendObservations([observation], at).length === 1;
       },
+      /** Returns the newly accepted envelopes in observation order after commit. */
+      appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
+      readTimeline: (from: number, at: number, limit: number) =>
+        observationsStore.readTimeline(from, at, limit),
+      maintainMetrics,
+      readLatestMetric(
+        nodeId: string,
+        key: string,
+        at: number,
+        current = now(),
+      ) {
+        maintainMetrics(current);
+        return metrics.readLatestMetric(nodeId, key, at, current);
+      },
+      readLatestMetrics(nodeId: string, at: number, current = now()) {
+        maintainMetrics(current);
+        return metrics.readLatestMetrics(nodeId, at, current);
+      },
+      listMetricDescriptors(nodeId: string, at: number, current = now()) {
+        maintainMetrics(current);
+        return metrics.listMetricDescriptors(nodeId, at, current);
+      },
+      readMetricWindow(
+        nodeId: string,
+        key: string,
+        window: { from: number; at: number; now: number },
+      ) {
+        maintainMetrics(window.now);
+        return metrics.readMetricWindow(nodeId, key, window);
+      },
       nodeIdForObserver: observationsStore.nodeIdForObserver,
       resolveNodeId: (nodeId: string) =>
         observationsStore.resolveNodeId(nodeId),

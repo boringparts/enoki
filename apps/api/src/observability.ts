@@ -1,4 +1,20 @@
-export type Clock = { readonly now: () => number };
+export type Clock = {
+  readonly now: () => number;
+  /** A manually driven clock calls listeners after advancing to a new time. */
+  readonly subscribe?: (listener: () => void) => () => void;
+};
+
+const sweepIntervalMs = 30_000;
+
+export function scheduleCenterSweep(
+  clock: Clock,
+  sweep: () => void,
+): () => void {
+  if (clock.subscribe !== undefined) return clock.subscribe(sweep);
+  const interval = setInterval(sweep, sweepIntervalMs);
+  interval.unref();
+  return () => clearInterval(interval);
+}
 
 type InternalError = {
   readonly at: number;

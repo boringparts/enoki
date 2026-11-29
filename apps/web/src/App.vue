@@ -15,11 +15,14 @@ import {
   unlockSession,
 } from "./api.ts";
 import BrandMark from "./BrandMark.vue";
+import { useObservationTime } from "./observation-time.ts";
 import { views } from "./router.ts";
+import TimelineControl from "./TimelineControl.vue";
 import UnlockDialog from "./UnlockDialog.vue";
 
 const pending = ref(false);
 const unlockError = ref("");
+const { replayLink } = useObservationTime();
 
 onMounted(checkSession);
 
@@ -50,7 +53,7 @@ async function unlock(token: string): Promise<void> {
         class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-5 px-4 sm:gap-x-8 sm:px-8"
       >
         <RouterLink
-          to="/"
+          :to="replayLink({ path: '/' })"
           class="flex h-14 shrink-0 items-center gap-2.5 rounded-sm text-lg font-semibold tracking-tight text-forest outline-none focus-visible:ring-2 focus-visible:ring-forest/50"
         >
           <BrandMark class="size-8" />
@@ -70,7 +73,7 @@ async function unlock(token: string): Promise<void> {
             >
               <RouterLink
                 v-slot="{ href, navigate, isExactActive }"
-                :to="{ name: view.name }"
+                :to="replayLink({ name: view.name })"
                 custom
               >
                 <NavigationMenuLink
@@ -84,14 +87,19 @@ async function unlock(token: string): Promise<void> {
             </NavigationMenuItem>
           </NavigationMenuList>
         </NavigationMenuRoot>
-        <button
+        <div
           v-if="sessionStatus === 'unlocked'"
-          type="button"
-          class="shrink-0 rounded-lg border border-line px-3 py-1.5 text-sm text-muted outline-none hover:border-forest/40 hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
-          @click="clearToken"
+          class="flex items-center gap-2 sm:gap-3"
         >
-          清除密钥
-        </button>
+          <TimelineControl />
+          <button
+            type="button"
+            class="shrink-0 rounded-lg border border-line px-3 py-1.5 text-sm text-muted outline-none hover:border-forest/40 hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+            @click="clearToken"
+          >
+            清除密钥
+          </button>
+        </div>
       </div>
     </header>
     <main class="mx-auto max-w-7xl px-4 py-9 sm:px-8 sm:py-12">

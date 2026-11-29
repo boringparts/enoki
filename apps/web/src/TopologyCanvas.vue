@@ -12,9 +12,11 @@ import {
 import { RouterLink } from "vue-router";
 
 import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
+import { useObservationTime } from "./observation-time.ts";
 import { layoutTopology } from "./topology-layout.ts";
 
 const props = defineProps<{ topology: TopologySurface }>();
+const { replayLink } = useObservationTime();
 const viewport = useTemplateRef<SVGSVGElement>("viewport");
 const layout = shallowRef<Awaited<ReturnType<typeof layoutTopology>>>();
 const layoutError = ref(false);
@@ -266,7 +268,7 @@ function tileOpacity(nodeId: string): number {
         :opacity="tileOpacity(tile.node.nodeId)"
       >
         <RouterLink
-          :to="tile.node.href"
+          :to="replayLink({ path: tile.node.href })"
           :aria-label="tile.node.title"
           class="flex h-full w-full items-center gap-2.5 rounded-lg border border-line bg-panel px-3 outline-none hover:border-forest focus-visible:border-forest focus-visible:ring-2 focus-visible:ring-forest/50 focus-visible:ring-inset"
           @pointerenter="hoveredNode = tile.node.nodeId"

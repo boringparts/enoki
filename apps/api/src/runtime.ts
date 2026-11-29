@@ -3,6 +3,8 @@ import { posix } from "node:path";
 
 import {
   buildObservationGraph,
+  counterWindowStart,
+  observationBatchSchema,
   observationEnvelopeSchema,
   observedAtSchema,
   observerIdSchema,
@@ -52,19 +54,44 @@ export function createApp(
   telemetry: Observability,
   webRoot?: string,
 ) {
+  function observedTime(input: string | undefined) {
+    if (input === undefined || !/^-?\d+$/u.test(input)) return undefined;
+    const result = observedAtSchema.safeParse(Number(input));
+    return result.success ? result.data : undefined;
+  }
+
+  function atFor(context: Context<Env>) {
+    const query = context.req.query("at");
+    return query === undefined ? telemetry.clock.now() : observedTime(query);
+  }
+
   function topologyFor(context: Context<Env>) {
     if (database === undefined)
       return failure(context, 503, "database_unavailable");
-    const query = context.req.query("at");
-    const at = query === undefined ? telemetry.clock.now() : Number(query);
-    if (
-      (query !== undefined && !/^-?\d+$/u.test(query)) ||
-      !observedAtSchema.safeParse(at).success
-    )
+    const at = atFor(context);
+    if (at === undefined)
       return failure(context, 400, "invalid_observation_time");
     return projectTopologySurface(
       buildObservationGraph(at, database.readObservations(at)),
     );
+  }
+
+  function findNode(context: Context<Env>) {
+    const topology = topologyFor(context);
+    if (topology instanceof Response) return topology;
+    const requestedId = context.req.param("nodeId") ?? "";
+    const nodeId = database?.resolveNodeId(requestedId) ?? requestedId;
+    const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
+    return node === undefined
+      ? failure(context, 404, "node_not_found")
+      : { node, at: topology.at };
+  }
+
+  function fleetFor(context: Context<Env>) {
+    const topology = topologyFor(context);
+    return topology instanceof Response
+      ? topology
+      : context.json({ at: topology.at, nodes: topology.nodes });
   }
 
   const app = new Hono<Env>()
@@ -172,34 +199,108 @@ export function createApp(
       const topology = topologyFor(context);
       return topology instanceof Response ? topology : context.json(topology);
     })
-    .get("/api/nodes", (context) => {
-      const topology = topologyFor(context);
-      return topology instanceof Response
-        ? topology
-        : context.json({ at: topology.at, nodes: topology.nodes });
-    })
+    .get("/api/global", fleetFor)
+    .get("/api/nodes", fleetFor)
     .get("/api/nodes/:nodeId", (context) => {
-      const topology = topologyFor(context);
-      if (topology instanceof Response) return topology;
-      const requestedId = context.req.param("nodeId");
-      const nodeId = database?.resolveNodeId(requestedId) ?? requestedId;
-      const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
-      return node === undefined
-        ? failure(context, 404, "node_not_found")
-        : context.json(node);
+      const found = findNode(context);
+      if (found instanceof Response) return found;
+      const { node, at } = found;
+      const metrics = database?.listMetricDescriptors(node.nodeId, at);
+      return context.json({ ...node, ...(metrics?.length ? { metrics } : {}) });
+    })
+    .get("/api/nodes/:nodeId/metrics/:key", (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const found = findNode(context);
+      if (found instanceof Response) return found;
+      const { node, at } = found;
+      const {
+        from: fromQuery,
+        windowSeconds,
+        monthlyResetDayAttr,
+      } = context.req.query();
+      if (
+        [fromQuery, windowSeconds, monthlyResetDayAttr].filter(
+          (value) => value !== undefined,
+        ).length > 1
+      )
+        return failure(context, 400, "invalid_metric_window");
+      const from =
+        fromQuery !== undefined
+          ? observedTime(fromQuery)
+          : monthlyResetDayAttr !== undefined
+            ? counterWindowStart(
+                at,
+                { monthlyResetDayAttr },
+                node.attributes[monthlyResetDayAttr],
+              )
+            : counterWindowStart(at, {
+                windowSeconds:
+                  windowSeconds === undefined ? 86_400 : Number(windowSeconds),
+              });
+      if (
+        from === undefined ||
+        from > at ||
+        !observedAtSchema.safeParse(from).success
+      )
+        return failure(context, 400, "invalid_metric_window");
+      const result = database.readMetricWindow(
+        node.nodeId,
+        context.req.param("key"),
+        {
+          from,
+          at,
+          now: telemetry.clock.now(),
+        },
+      );
+      return result === undefined
+        ? failure(context, 404, "metric_not_found")
+        : context.json(result);
+    })
+    .get("/api/timeline", (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const at = atFor(context);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      const { from: fromQuery, limit: limitQuery } = context.req.query();
+      const from =
+        fromQuery === undefined
+          ? -8_640_000_000_000_000
+          : observedTime(fromQuery);
+      const limit = limitQuery === undefined ? 100 : Number(limitQuery);
+      if (
+        from === undefined ||
+        from > at ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 1000
+      )
+        return failure(context, 400, "invalid_timeline_window");
+      return context.json({
+        at,
+        events: database.readTimeline(from, at, limit),
+      });
     })
     .post("/api/ingest", async (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
-      const parsed = observationEnvelopeSchema.safeParse(
-        await readJson(context.req.raw),
-      );
-      if (!parsed.success) return failure(context, 400, "invalid_envelope");
-      const observation = parsed.data;
-      if (context.get("observerId") !== observation.observerId) {
+      const body = await readJson(context.req.raw);
+      const single = observationEnvelopeSchema.safeParse(body);
+      const batch = single.success
+        ? { envelopes: [single.data], disconnectionRecord: undefined }
+        : observationBatchSchema.safeParse(body).data;
+      if (batch === undefined) return failure(context, 400, "invalid_envelope");
+      const observerId = context.get("observerId");
+      if (batch.envelopes.some((entry) => entry.observerId !== observerId))
         return failure(context, 403, "observer_mismatch");
-      }
-      database.appendObservation(observation);
+      database.appendObservations(
+        batch.envelopes,
+        telemetry.clock.now(),
+        batch.disconnectionRecord === undefined
+          ? undefined
+          : { observerId, report: batch.disconnectionRecord },
+      );
       return context.json({ ok: true }, 202);
     });
   if (webRoot !== undefined) {

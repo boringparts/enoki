@@ -15,9 +15,29 @@ export const centerErrorMessages = {
   conflict: "The observer already has a credential.",
   center_unavailable: "The center could not complete the request.",
   invalid_response: "The center returned an unexpected response.",
+  metric_not_found: "The requested node has no matching metric.",
+  invalid_metric_window: "The center rejected the metric window.",
+  invalid_observation_time: "The center rejected the observation time.",
+  invalid_timeline_window: "The center rejected the timeline window.",
 } as const;
 
-function responseError(status: number): CenterErrorCode {
+async function responseError(response: Response): Promise<CenterErrorCode> {
+  const { status } = response;
+  if (status === 400 || status === 404) {
+    const body: unknown = await response.json().catch(() => undefined);
+    if (typeof body === "object" && body !== null && "code" in body) {
+      const { code } = body;
+      if (
+        code === "invalid_metric_window" ||
+        code === "invalid_observation_time" ||
+        code === "invalid_timeline_window" ||
+        code === "metric_not_found"
+      )
+        return code;
+    }
+  } else {
+    await response.body?.cancel().catch(() => {});
+  }
   switch (status) {
     case 400:
       return "invalid_observer";
@@ -78,8 +98,7 @@ export function createCenterClient(configuration: CenterConfiguration) {
       return { ok: false, code: "unreachable" };
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      return { ok: false, code: responseError(response.status) };
+      return { ok: false, code: await responseError(response) };
     }
     try {
       return { ok: true, value: await options.decode(response) };

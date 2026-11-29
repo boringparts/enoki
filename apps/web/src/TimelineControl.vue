@@ -1,0 +1,172 @@
+<script setup lang="ts">
+import { timelineSurfaceSchema } from "@enoki/core";
+import {
+  DialogClose,
+  DialogContent,
+  DialogOverlay,
+  DialogPortal,
+  DialogRoot,
+  DialogTitle,
+  DialogTrigger,
+} from "reka-ui";
+import { ref, watch } from "vue";
+
+import {
+  dateTimeInput,
+  displayObservationTime,
+  parseDateTimeInput,
+  useObservationTime,
+} from "./observation-time.ts";
+import SurfaceStatus from "./SurfaceStatus.vue";
+import { useSurface } from "./use-surface.ts";
+
+const open = ref(false);
+const selection = ref("");
+const { at, changeObservationTime } = useObservationTime();
+const { data, failed, reload } = useSurface(
+  () => (open.value ? "/api/timeline" : undefined),
+  (value) => timelineSurfaceSchema.parse(value),
+);
+watch(
+  () => at.value ?? data.value?.at,
+  (time) => {
+    if (time !== undefined) selection.value = dateTimeInput(time);
+  },
+  { immediate: true },
+);
+
+async function show(time?: number): Promise<void> {
+  await changeObservationTime(time);
+  open.value = false;
+}
+
+function apply(): void {
+  const time = parseDateTimeInput(selection.value);
+  if (time !== undefined) void show(time);
+}
+</script>
+
+<template>
+  <DialogRoot v-model:open="open">
+    <div class="flex shrink-0 items-center gap-2 sm:gap-3">
+      <span class="hidden text-xs tabular-nums text-muted md:inline">
+        {{ at === undefined ? "实时" : displayObservationTime(at) }}
+      </span>
+      <DialogTrigger
+        class="rounded-lg border border-line px-3 py-1.5 text-sm text-muted outline-none hover:border-forest/40 hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+        >时间线</DialogTrigger
+      >
+    </div>
+    <DialogPortal>
+      <DialogOverlay class="fixed inset-0 z-10 bg-forest/20 backdrop-blur-sm" />
+      <DialogContent
+        :aria-describedby="undefined"
+        class="fixed inset-y-0 right-0 z-20 w-full max-w-lg overflow-y-auto border-l border-line bg-panel p-5 shadow-xl shadow-forest/15 outline-none sm:p-7"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <DialogTitle class="text-xl font-semibold tracking-tight"
+            >观察时间线</DialogTitle
+          >
+          <DialogClose
+            class="rounded-md px-2 py-1 text-sm text-muted outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+            >关闭</DialogClose
+          >
+        </div>
+        <form
+          class="mt-5 flex flex-wrap items-end gap-2 border-b border-line pb-5"
+          @submit.prevent="apply"
+        >
+          <label class="grid grow gap-1.5 text-sm text-muted">
+            观察时刻（UTC）
+            <input
+              v-model="selection"
+              type="datetime-local"
+              step="0.001"
+              required
+              class="min-w-0 rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-forest"
+            />
+          </label>
+          <button
+            type="submit"
+            class="rounded-md bg-forest px-3 py-1.5 text-sm font-semibold text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-forest/50"
+          >
+            应用
+          </button>
+          <button
+            v-if="at !== undefined"
+            type="button"
+            class="rounded-md border border-line px-3 py-1.5 text-sm text-forest outline-none hover:border-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+            @click="show()"
+          >
+            返回实时
+          </button>
+        </form>
+        <SurfaceStatus
+          :failed="failed"
+          :loading="data === undefined"
+          @retry="reload"
+        >
+          <p v-if="data?.events.length === 0" class="py-6 text-sm text-muted">
+            这个时段暂无事件。
+          </p>
+          <ol v-else class="divide-y divide-line">
+            <li
+              v-for="(event, index) in data?.events"
+              :key="index"
+              class="py-4"
+            >
+              <button
+                type="button"
+                class="block w-full rounded-md text-left outline-none hover:text-forest focus-visible:ring-2 focus-visible:ring-forest/50"
+                @click="show(event.observedAt)"
+              >
+                <time
+                  :datetime="new Date(event.observedAt).toISOString()"
+                  class="text-xs tabular-nums text-muted"
+                >
+                  {{ displayObservationTime(event.observedAt) }}
+                </time>
+                <template v-if="event.kind === 'attributeRevision'">
+                  <span class="mt-1 block text-sm font-medium wrap-anywhere">{{
+                    event.key
+                  }}</span>
+                  <span class="block text-sm wrap-anywhere">
+                    <template v-if="event.revision.previousValue !== undefined"
+                      >{{
+                        event.revision.previousValue === null
+                          ? "空"
+                          : event.revision.previousValue
+                      }}
+                      →
+                    </template>
+                    {{
+                      event.revision.value === null
+                        ? "空"
+                        : event.revision.value
+                    }}
+                  </span>
+                </template>
+                <template v-else>
+                  <span class="mt-1 block text-sm font-medium">断联恢复</span>
+                  <span class="block text-sm wrap-anywhere"
+                    >{{ event.observerId }} ·
+                    {{ displayObservationTime(event.startedAt) }} 起</span
+                  >
+                </template>
+              </button>
+              <details
+                v-if="event.kind === 'disconnectionRecord'"
+                class="mt-2 text-sm text-muted"
+              >
+                <summary class="cursor-pointer">冻存快照</summary>
+                <pre
+                  class="mt-2 overflow-x-auto rounded-md border border-line bg-paper p-3 text-xs text-ink"
+                  >{{ JSON.stringify(event.frozenSnapshot, null, 2) }}</pre>
+              </details>
+            </li>
+          </ol>
+        </SurfaceStatus>
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>

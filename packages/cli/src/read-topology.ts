@@ -1,7 +1,10 @@
 import { text, type DefineCli } from "@boringparts/cli-contract";
 import {
+  metricWindowSchema,
   nodeSurfaceSchema,
+  timelineSurfaceSchema,
   topologySurfaceSchema,
+  type MetricWindow,
   type NodeSurface,
 } from "@enoki/core";
 import { z } from "zod";
@@ -24,7 +27,11 @@ const briefSchema = topologySurfaceSchema
   .extend({
     nodes: z.array(briefNodeSchema),
   });
-const batchSchema = z.object({ nodes: z.array(nodeSurfaceSchema) });
+const batchSchema = z.object({
+  nodes: z.array(
+    nodeSurfaceSchema.extend({ metricWindow: metricWindowSchema.optional() }),
+  ),
+});
 
 const errorMessages = {
   ...centerErrorMessages,
@@ -45,6 +52,61 @@ const failures = {
   },
 };
 const structured = { description: "Machine-readable JSON" };
+const isoTime = z.iso.datetime({ offset: true });
+const timeFields = {
+  at: {
+    kind: "valueOption",
+    longOption: "--at",
+    placeholder: "iso",
+    description: "Observation time in ISO 8601",
+  },
+  from: {
+    kind: "valueOption",
+    longOption: "--from",
+    placeholder: "iso",
+    description: "Window start in ISO 8601",
+  },
+} as const;
+const formatTime = (at: number): string => new Date(at).toISOString();
+
+function queryPath(
+  path: string,
+  options: {
+    at?: string | undefined;
+    from?: string | undefined;
+    windowSeconds?: string | undefined;
+    monthlyResetDayAttr?: string | undefined;
+  },
+): string {
+  const query = new URLSearchParams();
+  const { at, from, windowSeconds, monthlyResetDayAttr } = options;
+  if (at !== undefined) query.set("at", String(Date.parse(at)));
+  if (from !== undefined) query.set("from", String(Date.parse(from)));
+  if (windowSeconds !== undefined) query.set("windowSeconds", windowSeconds);
+  if (monthlyResetDayAttr !== undefined)
+    query.set("monthlyResetDayAttr", monthlyResetDayAttr);
+  return query.size === 0 ? path : `${path}?${query.toString()}`;
+}
+
+function metricLines(window: MetricWindow): string[] {
+  const value =
+    window.status === "insufficient"
+      ? "Insufficient data"
+      : window.delta === undefined
+        ? window.unit
+        : `${window.delta} ${window.unit}`;
+  return [
+    `  ${window.key}: ${value}`,
+    ...window.segments.map(
+      ({ granularity, from, to, points }) =>
+        `    ${granularity === "raw" ? "Raw samples" : "Hourly summaries"} ${formatTime(from)} to ${formatTime(to)} (${points.length})`,
+    ),
+    ...window.gaps.map(
+      ({ from, to }) =>
+        `    No coverage ${formatTime(from)} to ${formatTime(to)}`,
+    ),
+  ];
+}
 const renderFailure = ({ code, nodeId }: ReadError) =>
   text.line(
     nodeId === undefined
@@ -88,7 +150,8 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
       parent: "cli",
       name: "brief",
       description: "Summarize LAN domains, nodes and reachable addresses.",
-      input: z.object({}),
+      fields: { at: timeFields.at },
+      input: z.object({ at: isoTime.optional() }),
       examples: [{ input: {} }, { input: {}, outputMode: "structured" }],
       outputs: (mode) => {
         const execution = mode.atomic({
@@ -103,9 +166,9 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
             },
           },
           failures,
-          async handler({ dependencies, outcome }) {
+          async handler({ input, dependencies, outcome }) {
             const result = await dependencies.request({
-              path: "/api/topology",
+              path: queryPath("/api/topology", input),
               method: "GET",
               async decode(response) {
                 const topology = topologySurfaceSchema.parse(
@@ -153,13 +216,56 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
       name: "node",
       description: "Read observed details for one or more nodes.",
       fields: {
+        ...timeFields,
+        metric: {
+          kind: "valueOption",
+          longOption: "--metric",
+          placeholder: "key",
+          description: "Include a metric window",
+        },
+        windowSeconds: {
+          kind: "valueOption",
+          longOption: "--window-seconds",
+          placeholder: "seconds",
+          description: "Rolling metric window duration",
+        },
+        monthlyResetDayAttr: {
+          kind: "valueOption",
+          longOption: "--monthly-reset-day-attr",
+          placeholder: "key",
+          description: "Attribute giving the monthly reset day",
+        },
         nodeIds: {
           kind: "variadicPositional",
           placeholder: "node-id",
           description: "Node IDs reported by enoki brief",
         },
       },
-      input: z.object({ nodeIds: z.array(z.string().min(1)).min(1) }),
+      input: z.object({
+        nodeIds: z.array(z.string().min(1)).min(1),
+        at: isoTime.optional(),
+        from: isoTime.optional(),
+        metric: z.string().min(1).optional(),
+        windowSeconds: z
+          .string()
+          .regex(/^[1-9]\d*$/u)
+          .optional(),
+        monthlyResetDayAttr: z.string().min(1).optional(),
+      }),
+      usageConstraints: [
+        {
+          kind: "count",
+          fields: ["from", "windowSeconds", "monthlyResetDayAttr"],
+          max: 1,
+        },
+        {
+          kind: "when",
+          all: [{ kind: "present", field: "metric" }],
+          otherwise: {
+            forbid: ["from", "windowSeconds", "monthlyResetDayAttr"],
+          },
+        },
+      ],
       examples: [{ input: { nodeIds: ["n00000001", "n00000002"] } }],
       outputs: (mode) => {
         const execution = mode.atomic({
@@ -175,10 +281,11 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
           },
           failures,
           async handler({ input, dependencies, outcome }) {
-            const nodes: NodeSurface[] = [];
+            const nodes: (NodeSurface & { metricWindow?: MetricWindow })[] = [];
             for (const nodeId of input.nodeIds) {
+              const path = `/api/nodes/${encodeURIComponent(nodeId)}`;
               const result = await dependencies.request({
-                path: `/api/nodes/${encodeURIComponent(nodeId)}`,
+                path: queryPath(path, { at: input.at }),
                 method: "GET",
                 decode: async (response) =>
                   nodeSurfaceSchema.parse(await response.json()),
@@ -191,7 +298,25 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                       : result.code,
                   nodeId,
                 });
-              nodes.push(result.value);
+              if (input.metric === undefined) {
+                nodes.push(result.value);
+                continue;
+              }
+              const metric = await dependencies.request({
+                path: queryPath(
+                  `${path}/metrics/${encodeURIComponent(input.metric)}`,
+                  input,
+                ),
+                method: "GET",
+                decode: async (response) =>
+                  metricWindowSchema.parse(await response.json()),
+              });
+              if (!metric.ok)
+                return outcome.failure.centerError({
+                  code: metric.code,
+                  nodeId,
+                });
+              nodes.push({ ...result.value, metricWindow: metric.value });
             }
             return outcome.data.nodes({ nodes });
           },
@@ -209,9 +334,72 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                     ...Object.entries(node.attributes).map(
                       ([key, value]) => `  ${key}: ${String(value)}`,
                     ),
+                    ...(node.metricWindow === undefined
+                      ? []
+                      : metricLines(node.metricWindow)),
                   ]);
                   return first === undefined
                     ? text.line("No nodes requested")
+                    : text.lines([first, ...rest]);
+                },
+              },
+              failures: { centerError: renderFailure },
+            }),
+          },
+        };
+      },
+    }),
+    ...define.command("timeline")({
+      kind: "command",
+      parent: "cli",
+      name: "timeline",
+      description:
+        "Read attribute changes and recovered outages in observation order.",
+      fields: timeFields,
+      input: z.object({ at: isoTime.optional(), from: isoTime.optional() }),
+      examples: [{ input: {} }],
+      outputs: (mode) => {
+        const execution = mode.atomic({
+          success: {
+            kind: "data",
+            variants: {
+              timeline: {
+                description: "Observation timeline",
+                exitCode: 0,
+                schema: timelineSurfaceSchema,
+              },
+            },
+          },
+          failures,
+          async handler({ input, dependencies, outcome }) {
+            const result = await dependencies.request({
+              path: queryPath("/api/timeline", input),
+              method: "GET",
+              decode: async (response) =>
+                timelineSurfaceSchema.parse(await response.json()),
+            });
+            return result.ok
+              ? outcome.data.timeline(result.value)
+              : outcome.failure.centerError({ code: result.code });
+          },
+        });
+        return {
+          default: "text",
+          modes: {
+            structured: execution.structured(structured),
+            text: execution.text({
+              description: "Timeline events in observation order",
+              success: {
+                timeline: ({ events }) => {
+                  const [first, ...rest] = events.map((event) => {
+                    const time = formatTime(event.observedAt);
+                    if (event.kind === "disconnectionRecord")
+                      return `${time}\t${event.observerId}\tConnection recovered (since ${formatTime(event.startedAt)})\t${JSON.stringify(event.frozenSnapshot)}`;
+                    const previous = event.revision.previousValue;
+                    return `${time}\t${event.nodeId}\t${event.key}\t${previous === undefined ? "" : `${JSON.stringify(previous)} → `}${JSON.stringify(event.revision.value)}`;
+                  });
+                  return first === undefined
+                    ? text.line("No timeline events")
                     : text.lines([first, ...rest]);
                 },
               },

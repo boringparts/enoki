@@ -3,7 +3,10 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   hasTopology,
   type AttributeRevision,
+  type AttributeTimelineEvent,
   type AttributeValue,
+  type DisconnectionRecord,
+  type DisconnectionReport,
   type ObservationEnvelope,
   type TopologyOutput,
 } from "@enoki/core";
@@ -24,6 +27,24 @@ type RevisionRow = Confirmation & {
   firstMs: number;
 };
 
+function attributeRevision(row: RevisionRow): AttributeRevision {
+  return {
+    value: JSON.parse(row.value) as AttributeValue,
+    ...(row.previousValue === null
+      ? {}
+      : { previousValue: JSON.parse(row.previousValue) as AttributeValue }),
+    firstMs: row.firstMs,
+    lastConfirmedMs: row.observedAt,
+    authority: row.authority,
+    provenance: {
+      observerId: row.observerId,
+      collectorId: row.collectorId,
+      collectorVersion: row.collectorVersion,
+      observedAt: row.observedAt,
+    },
+  };
+}
+
 function nodeSelect(sql: string, sqlite: DatabaseSync) {
   const statement = sqlite.prepare(sql);
   return (id: string) => (statement.get(id) as IdentityRow | undefined)?.nodeId;
@@ -40,6 +61,15 @@ export function createObservationStore(sqlite: DatabaseSync) {
       identity TEXT PRIMARY KEY NOT NULL,
       node_id INTEGER NOT NULL REFERENCES topology_nodes(id)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS topology_identities_by_node ON topology_identities(node_id);
+    CREATE TABLE IF NOT EXISTS disconnection_records (
+      observer_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL,
+      recovered_at INTEGER NOT NULL,
+      snapshot TEXT NOT NULL,
+      PRIMARY KEY (observer_id, started_at, recovered_at)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS disconnections_by_time ON disconnection_records(recovered_at);
     CREATE TABLE IF NOT EXISTS topology_intervals (
       observer_id TEXT NOT NULL,
       collector_id TEXT NOT NULL,
@@ -295,6 +325,32 @@ export function createObservationStore(sqlite: DatabaseSync) {
     )
     WHERE precedence = 1 ORDER BY rev.node_id, rev.key
   `);
+  const readAttributeEvents = sqlite.prepare(`
+    WITH visible AS (
+      SELECT * FROM attribute_revisions WHERE first_ms BETWEEN ? AND ?
+      ORDER BY first_ms DESC, node_id, key, authority LIMIT ?
+    )
+    SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
+      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+    FROM visible rev
+    JOIN attribute_confirmations c ON c.rowid = (
+      SELECT f.rowid FROM attribute_confirmations f
+      WHERE f.node_id = rev.node_id AND f.key = rev.key AND f.authority = rev.authority
+        AND f.observed_at BETWEEN rev.first_ms AND min(rev.last_confirmed_ms, ?)
+      ORDER BY f.observed_at DESC, f.observer_id DESC, f.collector_id DESC, f.envelope_id DESC
+      LIMIT 1
+    )
+    ORDER BY firstMs DESC, rev.node_id, rev.key, rev.authority
+  `);
+  const recordDisconnection = sqlite.prepare(`
+    INSERT INTO disconnection_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+  `);
+  const readDisconnections = sqlite.prepare(`
+    SELECT observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt, snapshot
+    FROM disconnection_records WHERE recovered_at BETWEEN ? AND ?
+    ORDER BY recovered_at DESC, observer_id, started_at LIMIT ?
+  `);
   const findAlias = nodeSelect(
     `
     SELECT printf('n%08d', coalesce(alias_of, id)) AS nodeId
@@ -367,6 +423,56 @@ export function createObservationStore(sqlite: DatabaseSync) {
     },
     nodeIdForObserver: (observerId: string): string | undefined =>
       findObserver(`observer:${observerId}`),
+    recordDisconnection(
+      observerId: string,
+      { startedAt, recoveredAt, frozenSnapshot }: DisconnectionReport,
+    ): void {
+      recordDisconnection.run(
+        observerId,
+        startedAt,
+        recoveredAt,
+        JSON.stringify(frozenSnapshot),
+      );
+    },
+    readTimeline(from: number, at: number, limit: number) {
+      const revisions = (
+        readAttributeEvents.all(from, at, limit, at) as RevisionRow[]
+      ).map(
+        (row) =>
+          ({
+            kind: "attributeRevision",
+            observedAt: row.firstMs,
+            nodeId: row.nodeId,
+            key: row.key,
+            revision: attributeRevision(row),
+          }) satisfies AttributeTimelineEvent,
+      );
+      const disconnections = (
+        readDisconnections.all(from, at, limit) as (Omit<
+          DisconnectionReport,
+          "frozenSnapshot"
+        > & {
+          observerId: string;
+          snapshot: string;
+        })[]
+      ).map(({ observerId, startedAt, recoveredAt, snapshot }) => {
+        const nodeId = findObserver(`observer:${observerId}`);
+        return {
+          kind: "disconnectionRecord",
+          observedAt: recoveredAt,
+          observerId,
+          startedAt,
+          recoveredAt,
+          ...(nodeId === undefined ? {} : { nodeId }),
+          frozenSnapshot: JSON.parse(
+            snapshot,
+          ) as DisconnectionReport["frozenSnapshot"],
+        } satisfies DisconnectionRecord;
+      });
+      return [...disconnections, ...revisions]
+        .sort((left, right) => right.observedAt - left.observedAt)
+        .slice(0, limit);
+    },
     resolveNodeId(nodeId: string): string {
       return /^n[0-9]{8,}$/u.test(nodeId)
         ? (findAlias(nodeId.slice(1)) ?? nodeId)
@@ -399,23 +505,7 @@ export function createObservationStore(sqlite: DatabaseSync) {
       ).map((row) => ({
         nodeId: row.nodeId,
         key: row.key,
-        revision: {
-          value: JSON.parse(row.value) as AttributeValue,
-          ...(row.previousValue === null
-            ? {}
-            : {
-                previousValue: JSON.parse(row.previousValue) as AttributeValue,
-              }),
-          firstMs: row.firstMs,
-          lastConfirmedMs: row.observedAt,
-          authority: row.authority,
-          provenance: {
-            observerId: row.observerId,
-            collectorId: row.collectorId,
-            collectorVersion: row.collectorVersion,
-            observedAt: row.observedAt,
-          },
-        } satisfies AttributeRevision,
+        revision: attributeRevision(row),
       }));
       return { identities, observations, intervals, attributeRevisions };
     },

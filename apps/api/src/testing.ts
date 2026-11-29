@@ -20,8 +20,13 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
   const directory = await mkdtemp(join(tmpdir(), "enoki-world-"));
   const adminToken = randomBytes(32).toString("base64url");
   let now = options.now ?? Date.UTC(2025, 0, 1);
+  const clockListeners = new Set<() => void>();
   const clock = {
     now: () => now,
+    subscribe(listener: () => void): () => void {
+      clockListeners.add(listener);
+      return () => void clockListeners.delete(listener);
+    },
     advance(milliseconds: number): number {
       if (
         !Number.isSafeInteger(milliseconds) ||
@@ -31,6 +36,7 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
         throw new RangeError("Invalid clock advance in milliseconds");
       }
       now += milliseconds;
+      if (milliseconds > 0) for (const listener of clockListeners) listener();
       return now;
     },
   };

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { metricDescriptorSchema } from "./metrics.ts";
 import { attributeValueSchema } from "./observation-envelope.ts";
 import {
   stringAttribute,
@@ -65,6 +66,7 @@ export const nodeSurfaceSchema = z.object({
   attributeRevisions: z.record(z.string(), attributeRevisionSchema),
   addressConflicts: z.array(addressConflictSchema),
   lastSelfAt: z.number().optional(),
+  metrics: z.array(metricDescriptorSchema).optional(),
 });
 export type NodeSurface = z.infer<typeof nodeSurfaceSchema>;
 

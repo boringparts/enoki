@@ -219,6 +219,29 @@ export const observationEnvelopeSchema = z
 /** An immutable collector output. Times and lease durations are in milliseconds. */
 export type ObservationEnvelope = z.infer<typeof observationEnvelopeSchema>;
 
+export const disconnectionReportSchema = z
+  .strictObject({
+    startedAt: observedAtSchema,
+    recoveredAt: observedAtSchema,
+    frozenSnapshot: z.record(z.string(), z.json()),
+  })
+  .refine(({ startedAt, recoveredAt }) => startedAt <= recoveredAt, {
+    path: ["recoveredAt"],
+    message: "Recovery cannot precede disconnection",
+  });
+export type DisconnectionReport = z.infer<typeof disconnectionReportSchema>;
+
+/** A reconnect upload preserves individual envelope IDs and observation times. */
+export const observationBatchSchema = z
+  .strictObject({
+    envelopes: z.array(observationEnvelopeSchema),
+    disconnectionRecord: disconnectionReportSchema.optional(),
+  })
+  .refine(
+    ({ envelopes, disconnectionRecord }) =>
+      envelopes.length > 0 || disconnectionRecord !== undefined,
+  );
+
 export function hasTopology(output: TopologyOutput): boolean {
   return Object.values(output).some((entries) => (entries?.length ?? 0) > 0);
 }

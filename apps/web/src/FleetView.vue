@@ -3,9 +3,12 @@ import { fleetSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
 import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
+import { useObservationTime } from "./observation-time.ts";
 import SectionView from "./SectionView.vue";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useSurface } from "./use-surface.ts";
+
+const { replayLink } = useObservationTime();
 
 const {
   data: fleet,
@@ -33,7 +36,7 @@ const {
     >
       <li v-for="node in fleet?.nodes" :key="node.nodeId">
         <RouterLink
-          :to="node.href"
+          :to="replayLink({ path: node.href })"
           class="flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel outline-none transition-colors hover:border-forest/60 focus-visible:ring-2 focus-visible:ring-forest/50"
         >
           <div class="grow px-4 py-4">

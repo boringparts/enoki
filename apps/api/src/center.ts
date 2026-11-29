@@ -10,6 +10,7 @@ import { getRequestListener, RequestError } from "@hono/node-server";
 import { tokenHash, tokenPattern } from "./auth.ts";
 import {
   createObservability,
+  scheduleCenterSweep,
   type CenterLogWriter,
   type Clock,
   writeCenterLog,
@@ -76,7 +77,7 @@ export async function startCenter(options: CenterOptions) {
   }
   let database: CenterDatabase | undefined;
   try {
-    database = openDatabase(options.databasePath);
+    database = openDatabase(options.databasePath, () => telemetry.clock.now());
   } catch {
     telemetry.internalError("database_open_failed", startedAt);
   }
@@ -100,7 +101,17 @@ export async function startCenter(options: CenterOptions) {
   const unix =
     options.socketPath === undefined ? undefined : createServer(listener);
   let closing: Promise<void> | undefined;
+  function sweep(): void {
+    const started = performance.now();
+    try {
+      database?.maintainMetrics(telemetry.clock.now());
+    } catch {
+      telemetry.internalError("metric_maintenance_failed", started);
+    }
+  }
+  let stopSweep: (() => void) | undefined;
   async function dispose(): Promise<void> {
+    stopSweep?.();
     try {
       const results = await Promise.allSettled([
         closeServer(tcp),
@@ -127,6 +138,8 @@ export async function startCenter(options: CenterOptions) {
     const host =
       address.family === "IPv6" ? `[${address.address}]` : address.address;
     const url = new URL(`http://${host}:${address.port}`);
+    sweep();
+    stopSweep = scheduleCenterSweep(telemetry.clock, sweep);
     for (const server of [tcp, unix]) {
       server?.on("error", () =>
         telemetry.internalError("listener_failed", performance.now()),

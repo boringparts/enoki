@@ -1,0 +1,87 @@
+import { z } from "zod";
+
+import { metricSampleSchema } from "./observation-envelope.ts";
+
+export const metricDescriptorSchema = metricSampleSchema.omit({ value: true });
+export type MetricDescriptor = z.infer<typeof metricDescriptorSchema>;
+
+export const metricReadingSchema = metricSampleSchema.extend({
+  observedAt: z.number(),
+  observerId: z.string(),
+  collectorId: z.string(),
+  granularity: z.enum(["raw", "hour"]),
+});
+export type MetricReading = z.infer<typeof metricReadingSchema>;
+
+const coverageSchema = z.object({ from: z.number(), to: z.number() });
+const rawSegmentSchema = coverageSchema.extend({
+  granularity: z.literal("raw"),
+  points: z.array(
+    z.object({
+      observedAt: z.number(),
+      value: z.number(),
+      delta: z.number().optional(),
+    }),
+  ),
+});
+const hourSegmentSchema = coverageSchema.extend({
+  granularity: z.literal("hour"),
+  points: z.array(
+    z.object({
+      from: z.number(),
+      min: z.number().optional(),
+      avg: z.number().optional(),
+      max: z.number().optional(),
+      delta: z.number().optional(),
+    }),
+  ),
+});
+
+export const metricWindowSchema = metricDescriptorSchema.extend({
+  ...coverageSchema.shape,
+  status: z.enum(["available", "insufficient"]),
+  latestAt: z.number().optional(),
+  delta: z.number().optional(),
+  segments: z.array(
+    z.discriminatedUnion("granularity", [rawSegmentSchema, hourSegmentSchema]),
+  ),
+  gaps: z.array(coverageSchema),
+});
+/** Raw coverage is inclusive and historical coverage includes only whole hours. */
+export type MetricWindow = z.infer<typeof metricWindowSchema>;
+
+const dayMs = 86_400_000;
+
+/** Starts a monthly counter window at UTC midnight. Short months use their final day. */
+export function counterWindowStart(
+  at: number,
+  window: { windowSeconds: number } | { monthlyResetDayAttr: string },
+  resetDay?: unknown,
+): number | undefined {
+  if ("windowSeconds" in window) {
+    const from = at - window.windowSeconds * 1000;
+    return Number.isSafeInteger(from) && window.windowSeconds > 0
+      ? from
+      : undefined;
+  }
+  if (
+    typeof resetDay !== "number" ||
+    !Number.isInteger(resetDay) ||
+    resetDay < 1 ||
+    resetDay > 31
+  )
+    return undefined;
+  const date = new Date(at);
+  const reset = resetDay;
+  function start(monthOffset: number): number {
+    const result = new Date(0);
+    const year = date.getUTCFullYear();
+    const month = date.getUTCMonth() + monthOffset;
+    const lastDay = new Date(0);
+    lastDay.setUTCFullYear(year, month + 1, 1);
+    const days = new Date(lastDay.getTime() - dayMs).getUTCDate();
+    return result.setUTCFullYear(year, month, Math.min(reset, days));
+  }
+  const current = start(0);
+  return current <= at ? current : start(-1);
+}
