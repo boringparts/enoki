@@ -229,12 +229,11 @@ path = "collect.js"
     await page.getByRole("button", { name: "时间线" }).click();
     const dialog = page.getByRole("dialog", { name: "观察时间线" });
     await expect(dialog.getByText("降级 → 通过 · 检查修订")).toBeVisible();
-    // datetime-local normalizes away trailing fractional zeroes before Playwright compares the value.
-    const observationInput = new Date(before)
-      .toISOString()
-      .slice(0, -1)
-      .replace(/0+$/u, "")
-      .replace(/\.$/u, "");
+    // Playwright compares the input string to the browser's normalized datetime-local value.
+    const observationTime = new Date(before).toISOString().slice(0, -1);
+    const observationInput = observationTime.endsWith(":00.000")
+      ? observationTime.slice(0, -":00.000".length)
+      : observationTime.replace(/0+$/u, "").replace(/\.$/u, "");
     await dialog.getByLabel(/观察时刻/u).fill(observationInput);
     await dialog.getByRole("button", { name: "应用" }).click();
     await expect(
