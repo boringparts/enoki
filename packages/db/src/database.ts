@@ -204,8 +204,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         ]
           .sort((left, right) => right.observedAt - left.observedAt)
           .slice(0, limit),
-      listAttributeKeys: observationsStore.listAttributeKeys,
-      listMetricKeys: metrics.listMetricKeys,
+      listAttributeKeys: (nodeId: string) =>
+        observationsStore.listAttributeKeys(nodeId),
+      listMetricKeys: (nodeId: string, at?: number) =>
+        metrics.listMetricKeys(nodeId, at),
       maintainMetrics,
       readLatestMetric(
         nodeId: string,

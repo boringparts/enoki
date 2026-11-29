@@ -397,20 +397,18 @@ export function createCheckService(
       advance(revision, frame, now, result);
     },
     sweep(now: number): void {
-      if (lastSweep === undefined) {
-        lastSweep = now;
-        return;
-      }
-      if (now - lastSweep < sweepInterval) return;
+      if (lastSweep !== undefined && now - lastSweep < sweepInterval) return;
       const rules = database.readRules();
       database.transact(() => {
         database.maintainEvaluations(now);
         if (rules.length === 0) return;
         const frame = observationFrame(database, now);
         const tick = Math.floor(now / sweepInterval) * sweepInterval;
+        const trigger = `sweep:${tick}`;
         for (const rule of rules) {
+          if (database.hasCheckEvaluation(rule.path, trigger)) continue;
           const result = run(rule, frame, now);
-          record(rule, `sweep:${tick}`, now, result);
+          record(rule, trigger, now, result);
           advance(rule, frame, now, result);
         }
       });

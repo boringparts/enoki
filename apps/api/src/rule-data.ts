@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import {
   buildObservationGraph,
   counterWindowStart,
-  ipAddressSchema,
+  networkAddressSchema,
   projectTopologySurface,
   type CheckHeader,
   type NodeSurface,
@@ -82,7 +82,7 @@ export function resolveCheckBinding(
     previous?.header.source === header.source
       ? previous.sourceId
       : resolve(header.source);
-  const refs = { ...frame.refs, ...(previous?.refs ?? {}) };
+  const refs = { ...frame.refs, ...previous?.refs };
   refs[header.source] = sourceId;
   const binding: CheckBinding = { kind: "check", header, sourceId, refs };
   if (header.target === undefined) return binding;
@@ -97,7 +97,7 @@ export function resolveCheckBinding(
     return { ...binding, targetId };
   }
 
-  const address = ipAddressSchema.parse(header.target.address);
+  const address = networkAddressSchema.parse(header.target.address);
   const source = frame.nodes.get(sourceId);
   const scope = header.target.scope;
   const matches = (scopeKey: string, kind: string) =>

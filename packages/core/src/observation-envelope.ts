@@ -18,6 +18,8 @@ const hostname = z
   )
   .transform((value) => value.toLowerCase().replace(/\.$/u, ""));
 
+export const networkAddressSchema = z.union([ipAddressSchema, hostname]);
+
 const mac = z
   .string()
   .regex(/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/iu)
@@ -125,7 +127,7 @@ export const topologyOutputSchema = z.strictObject({
   globalAddresses: z
     .array(
       z.strictObject({
-        address: z.union([ipAddressSchema, hostname]),
+        address: networkAddressSchema,
         role: z.enum(["owned", "egress"]),
         interface: interfaceName.optional(),
       }),

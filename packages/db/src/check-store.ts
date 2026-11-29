@@ -138,6 +138,9 @@ export function createCheckStore(sqlite: DatabaseSync) {
     INSERT INTO check_evaluations VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(path, trigger) DO UPDATE SET state = excluded.state, detail = excluded.detail, signals = excluded.signals
   `);
+  const findEvaluation = sqlite.prepare(
+    "SELECT 1 FROM check_evaluations WHERE path = ? AND trigger = ?",
+  );
   const rawAfter =
     sqlite.prepare(`SELECT ${evaluationColumns} FROM check_evaluations
     WHERE observed_at >= ? ORDER BY observed_at, path, trigger`);
@@ -238,6 +241,9 @@ export function createCheckStore(sqlite: DatabaseSync) {
         verdict.detail,
         JSON.stringify(signals),
       );
+    },
+    hasCheckEvaluation(path: string, trigger: string): boolean {
+      return findEvaluation.get(path, trigger) !== undefined;
     },
     readCheckEvaluationsSince(at: number): CheckEvaluation[] {
       return (rawAfter.all(at) as EvaluationRow[]).map(decodeEvaluation);

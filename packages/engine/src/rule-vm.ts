@@ -44,20 +44,21 @@ function freezeRealm(at: number): void {
     )
       return;
     seen.add(value);
-    for (const key of Reflect.ownKeys(value)) {
-      const entry = Object.getOwnPropertyDescriptor(value, key);
-      freeze(entry?.value);
-      freeze(entry?.get);
-      freeze(entry?.set);
-    }
+    for (const key of Reflect.ownKeys(value))
+      freezeDescriptor(Object.getOwnPropertyDescriptor(value, key));
     freeze(Object.getPrototypeOf(value));
     Object.freeze(value);
   }
-  for (const key of Reflect.ownKeys(globalThis)) {
-    const entry = Object.getOwnPropertyDescriptor(globalThis, key);
+  function freezeDescriptor(
+    entry: { value?: unknown; get?: unknown; set?: unknown } | undefined,
+  ): void {
     freeze(entry?.value);
     freeze(entry?.get);
     freeze(entry?.set);
+  }
+  for (const key of Reflect.ownKeys(globalThis)) {
+    const entry = Object.getOwnPropertyDescriptor(globalThis, key);
+    freezeDescriptor(entry);
     if (key !== "globalThis" && entry?.configurable && "value" in entry)
       Object.defineProperty(globalThis, key, {
         value: entry.value,
