@@ -13,7 +13,8 @@
     ".": {
       "types": "./src/main.ts",
       "default": "./src/main.ts"
-    }
+    },
+    "./index.html": "./dist/index.html"
   },
   "scripts": {
     "format:check": "oxfmt --list-different .",
@@ -28,9 +29,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@enoki/api": "workspace:*",
     "@enoki/core": "workspace:*",
-    "vue": "catalog:"
+    "reka-ui": "catalog:",
+    "vue": "catalog:",
+    "vue-router": "catalog:"
   },
   "devDependencies": {
     "@enoki/tooling-config": "workspace:*",

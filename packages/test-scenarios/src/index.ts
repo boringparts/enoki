@@ -20,3 +20,9 @@ export function createArtifactKey(input: ArtifactInput): ArtifactKey {
   const digest = createHash("sha256").update(fileName).digest("hex");
   return { fileName, digest };
 }
+
+export {
+  createScenarioClient,
+  type ScenarioContext,
+  type ScenarioObservation,
+} from "./scenario-client.ts";

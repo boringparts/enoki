@@ -1,27 +1,20 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { render } from "vitest-browser-vue";
+import { page, userEvent } from "vitest/browser";
 
-import { getHealth } from "../src/api.ts";
-import App from "../src/App.vue";
+import UnlockDialog from "../src/UnlockDialog.vue";
 
-it("displays the API health status", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    Response.json({ status: "ok" }),
-  );
-  const screen = await render(App);
-  await expect.element(screen.getByText("API 状态：正常")).toBeVisible();
-  vi.restoreAllMocks();
-});
-
-it("validates health response status at runtime", async () => {
-  const fetchSpy = vi.spyOn(globalThis, "fetch");
-  fetchSpy.mockResolvedValueOnce(Response.json({ status: "degraded" }));
-  await expect(getHealth()).resolves.toEqual({ status: "degraded" });
-
-  fetchSpy.mockResolvedValueOnce(Response.json({}));
-  await expect(getHealth()).rejects.toThrow(/string status/u);
-
-  fetchSpy.mockResolvedValueOnce(Response.json("bad"));
-  await expect(getHealth()).rejects.toThrow(/string status/u);
-  vi.restoreAllMocks();
+it("focuses the key field and keeps a locked application modal", async () => {
+  await render(UnlockDialog, {
+    props: { open: true, pending: false, error: "" },
+  });
+  const dialog = page.getByRole("dialog", { name: "解锁 Enoki" });
+  const key = dialog.getByLabelText("访问密钥");
+  const unlock = dialog.getByRole("button", { name: "解锁" });
+  await expect.element(key).toHaveFocus();
+  await expect.element(unlock).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).toBeVisible();
+  await key.fill("candidate-token");
+  await expect.element(unlock).toBeEnabled();
 });

@@ -10,81 +10,20 @@ import {
   type WriteCliOutput,
 } from "@boringparts/cli-contract";
 import { isNodeBrokenPipe } from "@boringparts/cli-contract/node";
-import { z } from "zod";
 
+import { createCenterClient, type CenterConfiguration } from "./center.ts";
 import type { CliCommandIdentity } from "./cli-command-identity.ts";
+import { edgeCommands, type CliDependencies } from "./edge.ts";
 
 export type CliRuntime = {
   readonly argv: readonly string[];
   readonly write: WriteCliOutput;
   readonly identity: CliCommandIdentity;
+  readonly center?: CenterConfiguration;
 };
 
-const records = [
-  { name: "ada", title: "Ada Lovelace" },
-  { name: "grace", title: "Grace Hopper" },
-];
-
-const lookupInput = z.object({
-  name: z
-    .string()
-    .regex(/^[a-z]+$/, "Name must contain only lowercase ASCII letters."),
-});
-
-const foundRecordSchema = z.object({
-  name: z.string(),
-  title: z.string(),
-});
-
-const missingRecordSchema = z.object({
-  name: z.string(),
-});
-
-function findRecord(name: string) {
-  return records.find((candidate) => candidate.name === name);
-}
-
-function handleLookup<Found, NotFound>({
-  input,
-  outcome,
-}: {
-  readonly input: z.output<typeof lookupInput>;
-  readonly outcome: {
-    readonly data: {
-      readonly found: (data: z.input<typeof foundRecordSchema>) => Found;
-    };
-    readonly failure: {
-      readonly notFound: (
-        data: z.input<typeof missingRecordSchema>,
-      ) => NotFound;
-    };
-  };
-}): Found | NotFound {
-  const record = findRecord(input.name);
-  return record === undefined
-    ? outcome.failure.notFound({ name: input.name })
-    : outcome.data.found(record);
-}
-
 function createCliContract(identity: CliCommandIdentity) {
-  const define = defineCli();
-  const lookupSuccess = {
-    kind: "data" as const,
-    variants: {
-      found: {
-        description: "Matching record found",
-        exitCode: 0,
-        schema: foundRecordSchema,
-      },
-    },
-  };
-  const lookupFailures = {
-    notFound: {
-      description: "Record not found",
-      exitCode: 1,
-      schema: missingRecordSchema,
-    },
-  };
+  const define = defineCli<CliDependencies>();
 
   return define({
     root: "cli",
@@ -118,51 +57,9 @@ function createCliContract(identity: CliCommandIdentity) {
       cli: {
         kind: "rootGroup",
         name: identity.commandName,
-        description: "Look up built-in example records.",
+        description: "Query and maintain Enoki.",
       },
-      ...define.command("lookup")({
-        kind: "command",
-        parent: "cli",
-        name: "lookup",
-        description: "Look up an in-memory record by name.",
-        fields: {
-          name: {
-            kind: "positional",
-            description: "Lowercase ASCII record name",
-          },
-        },
-        input: lookupInput,
-        examples: [
-          { input: { name: "ada" } },
-          { input: { name: "ada" }, outputMode: "text" },
-        ],
-        outputs: (mode) => {
-          const execution = mode.atomic({
-            success: lookupSuccess,
-            failures: lookupFailures,
-            handler: handleLookup,
-          });
-          return {
-            default: "structured",
-            modes: {
-              structured: execution.structured({
-                description: "Machine-readable structured result",
-              }),
-              text: execution.text({
-                description: "Human-readable English text",
-                success: {
-                  found: ({ name, title }) =>
-                    text.line(`Found record: ${title} (${name})`),
-                },
-                failures: {
-                  notFound: ({ name }) =>
-                    text.line(`Record not found: ${name}.`),
-                },
-              }),
-            },
-          };
-        },
-      }),
+      ...edgeCommands(define),
     },
   });
 }
@@ -181,7 +78,7 @@ export async function runCli(runtime: CliRuntime): Promise<number> {
       invocation.kind === "parsed"
         ? await executeCli(contract, {
             invocation,
-            dependencies: undefined,
+            dependencies: { request: createCenterClient(runtime.center ?? {}) },
             write: runtime.write,
           })
         : await executeCli(contract, {

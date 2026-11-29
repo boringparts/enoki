@@ -1,14 +1,37 @@
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { createTestWorld, type TestWorld } from "@enoki/api/testing";
 import { test as base } from "@playwright/test";
 
-export const test = base.extend<{ readonly webUrl: string }>({
-  webUrl: async ({ browserName: _browserName }, use) => {
-    const webUrl = process.env.PLAYWRIGHT_WEB_URL;
-    if (webUrl === undefined) {
-      throw new Error(
-        "PLAYWRIGHT_WEB_URL was not captured from the web server",
-      );
+const webRoot = dirname(
+  fileURLToPath(import.meta.resolve("@enoki/web/index.html")),
+);
+
+export const test = base.extend<{ readonly world: TestWorld }>({
+  world: async ({ browserName: _browserName }, use, testInfo) => {
+    const logs: string[] = [];
+    const world = await createTestWorld({
+      webRoot,
+      writeFailureLog: (event) => logs.push(JSON.stringify(event)),
+    });
+    try {
+      await use(world);
+    } finally {
+      try {
+        if (testInfo.status !== testInfo.expectedStatus) {
+          world.dumpLogs();
+          const body = `${logs.join("\n")}\n`;
+          process.stderr.write(body);
+          await testInfo.attach("center-logs", {
+            body,
+            contentType: "application/x-ndjson",
+          });
+        }
+      } finally {
+        await world.close();
+      }
     }
-    await use(webUrl);
   },
 });
 

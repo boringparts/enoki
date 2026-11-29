@@ -20,3 +20,9 @@ export function createArtifactKey(input: ArtifactInput): ArtifactKey {
   const digest = createHash("sha256").update(fileName).digest("hex");
   return { fileName, digest };
 }
+
+export {
+  openDatabase,
+  type CenterDatabase,
+  type Observation,
+} from "./database.ts";

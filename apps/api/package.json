@@ -3,17 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "imports": {
-    "#/*": {
-      "source": "./src/*.ts",
-      "types": "./src/*.ts",
-      "default": "./dist/*.js"
-    }
-  },
   "exports": {
     ".": {
-      "default": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "source": "./src/testing.ts",
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
     }
   },
   "scripts": {
@@ -35,6 +34,7 @@
     "hono": "catalog:"
   },
   "devDependencies": {
+    "@enoki/test-scenarios": "workspace:*",
     "@enoki/tooling-config": "workspace:*",
     "@types/node": "catalog:",
     "oxfmt": "catalog:",

@@ -2,7 +2,6 @@
   "extends": "@enoki/tooling-config/base.json",
   "compilerOptions": {
     "composite": true,
-    "customConditions": ["source"],
     "erasableSyntaxOnly": false,
     "module": "esnext",
     "moduleResolution": "bundler",
@@ -12,7 +11,8 @@
     "types": ["node"],
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "allowImportingTsExtensions": true,
-    "noEmit": true
+    "noEmit": true,
+    "skipLibCheck": true
   },
   "include": [
     "*.config.ts",

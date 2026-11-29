@@ -42,7 +42,7 @@
     },
     "typecheck": {
       "cache": true,
-      "dependsOn": ["^typecheck"],
+      "dependsOn": ["@enoki/api#build", "^typecheck"],
       "outputs": [],
       "tags": ["quality:light"]
     }

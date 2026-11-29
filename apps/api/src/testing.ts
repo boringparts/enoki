@@ -1,0 +1,115 @@
+import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { startCenter, type CenterOptions } from "./center.ts";
+import type { CenterLogEvent, CenterLogWriter } from "./observability.ts";
+
+export type TestWorldOptions = Pick<CenterOptions, "webRoot"> & {
+  /** Starting time in epoch milliseconds. */
+  readonly now?: number;
+  readonly writeFailureLog?: CenterLogWriter;
+};
+
+/** Starts an isolated center on an OS-assigned loopback port. Use `run()` to scope ownership. */
+export async function createTestWorld(options: TestWorldOptions = {}) {
+  const logs: CenterLogEvent[] = [];
+  const children = new Map<ChildProcess, Promise<void>>();
+  const directory = await mkdtemp(join(tmpdir(), "enoki-world-"));
+  const adminToken = randomBytes(32).toString("base64url");
+  let now = options.now ?? Date.UTC(2025, 0, 1);
+  const clock = {
+    now: () => now,
+    advance(milliseconds: number): number {
+      if (
+        !Number.isSafeInteger(milliseconds) ||
+        milliseconds < 0 ||
+        !Number.isSafeInteger(now + milliseconds)
+      ) {
+        throw new RangeError("Invalid clock advance in milliseconds");
+      }
+      now += milliseconds;
+      return now;
+    },
+  };
+  function dumpLogs(): void {
+    for (const event of logs) {
+      if (options.writeFailureLog !== undefined) options.writeFailureLog(event);
+      else process.stderr.write(`${JSON.stringify(event)}\n`);
+    }
+  }
+  try {
+    const center = await startCenter({
+      adminToken,
+      clock,
+      databasePath: join(directory, "enoki.db"),
+      port: 0,
+      ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
+      log(event) {
+        logs.push(event);
+        if (logs.length > 100) logs.shift();
+      },
+    });
+    let closing: Promise<void> | undefined;
+    async function dispose(): Promise<void> {
+      try {
+        for (const child of children.keys()) child.kill("SIGKILL");
+        const [result] = await Promise.allSettled([
+          center.close(),
+          ...children.values(),
+        ]);
+        if (result.status === "rejected") throw result.reason;
+      } finally {
+        await rm(directory, { recursive: true, force: true });
+      }
+    }
+    const world = {
+      url: center.url,
+      adminToken,
+      clock,
+      dumpLogs,
+      /** Registers a freshly spawned test child for cleanup on scope exit. */
+      track<T extends ChildProcess>(this: void, child: T): T {
+        if (closing !== undefined)
+          throw new Error("Cannot track a child in a closed test world");
+        if (!children.has(child)) {
+          children.set(
+            child,
+            new Promise((resolve) => {
+              child.once("close", () => {
+                children.delete(child);
+                resolve();
+              });
+            }),
+          );
+        }
+        return child;
+      },
+      close(): Promise<void> {
+        closing ??= dispose();
+        return closing;
+      },
+    };
+    return {
+      ...world,
+      async run<T>(test: (scope: typeof world) => Promise<T>): Promise<T> {
+        try {
+          return await test(world);
+        } catch (error) {
+          dumpLogs();
+          throw error;
+        } finally {
+          await world.close();
+        }
+      },
+    };
+  } catch (error) {
+    dumpLogs();
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export type TestWorld = Awaited<ReturnType<typeof createTestWorld>>;

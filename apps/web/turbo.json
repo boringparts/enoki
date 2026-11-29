@@ -9,7 +9,7 @@
     },
     "build": {
       "cache": true,
-      "dependsOn": ["@enoki/api#build", "^build"],
+      "dependsOn": ["^build"],
       "outputs": ["dist/**"],
       "tags": ["quality:light"]
     },
@@ -33,13 +33,12 @@
     },
     "lint": {
       "cache": true,
-      "dependsOn": ["@enoki/api#build", "^lint"],
+      "dependsOn": ["^lint"],
       "outputs": [],
       "tags": ["quality:light"]
     },
     "lint:fix": {
       "cache": false,
-      "dependsOn": ["@enoki/api#build"],
       "outputs": [],
       "tags": ["work:repair"]
     },
@@ -56,7 +55,7 @@
     },
     "typecheck": {
       "cache": true,
-      "dependsOn": ["@enoki/api#build", "^typecheck"],
+      "dependsOn": ["^typecheck", "^build"],
       "outputs": [],
       "tags": ["quality:light"]
     }

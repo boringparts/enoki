@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { createTestWorld } from "@enoki/api/testing";
+
 import type {
   CliJourney,
-  CliJourneyCommand,
+  CliJourneyContext,
   CliJourneyMode,
   CliJourneyResult,
 } from "./journey.ts";
@@ -69,19 +71,19 @@ function invocation(
 async function runCommand(options: {
   readonly mode: CliJourneyMode;
   readonly packedBin: string | undefined;
-  readonly command: CliJourneyCommand;
+  readonly args: readonly string[];
+  readonly env: NodeJS.ProcessEnv;
   readonly cwd: string;
+  readonly world: CliJourneyContext["world"];
 }): Promise<CliJourneyResult> {
   const target = invocation(options.mode, options.packedBin);
   return await new Promise((resolve, reject) => {
-    const child = spawn(
-      target.executable,
-      [...target.prefix, ...options.command.args],
-      {
+    const child = options.world.track(
+      spawn(target.executable, [...target.prefix, ...options.args], {
         cwd: options.cwd,
-        env: { ...process.env, ...options.command.env },
+        env: options.env,
         stdio: ["ignore", "pipe", "pipe"],
-      },
+      }),
     );
     let stdout = "";
     let stderr = "";
@@ -96,7 +98,6 @@ async function runCommand(options: {
     child.once("error", reject);
     child.once("close", (exitCode) => {
       resolve({
-        commandName: options.command.name,
         exitCode: exitCode ?? 1,
         stdout,
         stderr,
@@ -116,21 +117,29 @@ export async function runJourneys(options: {
     const workDir = await mkdtemp(
       path.join(tmpdir(), `cli-${journey.name}-${options.mode}-`),
     );
-    const context = { mode: options.mode, packageRoot, workDir };
     try {
-      await journey.setup(context);
-      const results: CliJourneyResult[] = [];
-      for (const command of journey.commands(context)) {
-        results.push(
-          await runCommand({
-            mode: options.mode,
-            packedBin: options.packedBin,
-            command,
-            cwd: workDir,
-          }),
-        );
-      }
-      await journey.assertions({ context, results });
+      const world = await createTestWorld();
+      await world.run(async (scope) => {
+        await journey.run({
+          mode: options.mode,
+          workDir,
+          world: scope,
+          command: (args, env) =>
+            runCommand({
+              mode: options.mode,
+              packedBin: options.packedBin,
+              cwd: workDir,
+              world: scope,
+              args,
+              env: {
+                ...process.env,
+                ENOKI_URL: world.url.href,
+                ENOKI_ADMIN_TOKEN: world.adminToken,
+                ...env,
+              },
+            }),
+        });
+      });
       passed.push(`${options.mode}:${journey.name}:passed`);
     } finally {
       await rm(workDir, { recursive: true, force: true });

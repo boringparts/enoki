@@ -7,7 +7,7 @@ export default defineConfig(({ mode }) => {
   const apiBaseUrl =
     process.env.VITE_API_BASE_URL ??
     env.VITE_API_BASE_URL ??
-    "http://localhost:3000";
+    "http://127.0.0.1:3000";
   const previewPort = process.env.PLAYWRIGHT_WEB_PORT;
 
   return {
