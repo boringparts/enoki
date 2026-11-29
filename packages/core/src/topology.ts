@@ -3,6 +3,7 @@ import {
   type LanInterface,
   type TopologyOutput,
 } from "./observation-envelope.ts";
+import { topologyLeaseContains } from "./observation-state.ts";
 import type {
   AddressConflict,
   AttributeRevision,
@@ -18,6 +19,7 @@ export type ObservedTopology = {
   readonly intervals: readonly {
     observerId: string;
     observedAt: number;
+    validTo: number;
     topology: TopologyOutput;
   }[];
   readonly attributeRevisions: readonly {
@@ -167,13 +169,23 @@ function observeNode(
     id,
     active,
     lastSelfAt,
-    lastSeenAt,
+    lastSeenAt: lastObservationAt,
     addresses,
     revisions,
     observerId,
     anchor,
     parentId,
   } = draft;
+  const tailnetStatus = revisions["overlay.tailnet.online"]?.value;
+  const tailnetContact = revisions["overlay.tailnet.last_seen_at"];
+  // An offline peer can be listed in every poll without being seen online again.
+  const lastSeenAt =
+    tailnetStatus === false &&
+    typeof tailnetContact?.value === "number" &&
+    tailnetContact.value >= 0 &&
+    tailnetContact.value <= tailnetContact.lastConfirmedMs
+      ? Math.max(lastSelfAt ?? -Infinity, tailnetContact.value)
+      : lastObservationAt;
   const declaredLifecycle = stringAttribute(revisions, "sys.lifecycle", "self");
   const lifecycle =
     declaredLifecycle === "ephemeral" || declaredLifecycle === "retired"
@@ -314,14 +326,15 @@ export function buildObservationGraph(
     const linkId = JSON.stringify([kind, sourceId, targetId]);
     links.set(linkId, { linkId, sourceId, targetId, kind });
   }
-  const active = observed.intervals.flatMap(
-    ({ observerId, topology, observedAt }) => {
-      const id = observed.identities.get(`observer:${observerId}`);
-      return id === undefined || retired.has(id)
-        ? []
-        : [{ draft: node(id), topology, observedAt }];
-    },
-  );
+  const active = observed.intervals.flatMap((interval) => {
+    const { observerId, topology, observedAt } = interval;
+    const id = observed.identities.get(`observer:${observerId}`);
+    return id === undefined ||
+      retired.has(id) ||
+      !topologyLeaseContains(interval, at)
+      ? []
+      : [{ draft: node(id), topology, observedAt }];
+  });
   const ports: LanPort[] = [];
   const hostClaims: { host: string; mac: string }[] = [];
   const macOwners = new Map<string, Set<string>>();

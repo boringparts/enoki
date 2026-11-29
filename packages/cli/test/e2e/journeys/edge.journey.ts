@@ -6,6 +6,37 @@ const journey: CliJourney = {
   name: "edge",
   modes: ["source", "packed"],
   async run({ command, world }) {
+    const help = await command(["edge", "--help"]);
+    assert.equal(help.exitCode, 0);
+    assert.equal(help.stderr, "");
+    assert.match(help.stdout, /enoki edge <command>/u);
+    for (const operation of ["issue", "list", "revoke"])
+      assert.match(help.stdout, new RegExp(`\\b${operation}\\b`, "u"));
+
+    const schema = await command(["edge", "issue", "--schema"]);
+    assert.equal(schema.exitCode, 0);
+    assert.equal(schema.stderr, "");
+    assert.partialDeepStrictEqual(JSON.parse(schema.stdout), {
+      kind: "summary",
+      schemaVersion: "6",
+      command: "edgeIssue",
+      outputs: {
+        default: "structured",
+        modes: {
+          structured: { delivery: "atomic", format: "structured" },
+          text: { delivery: "atomic", format: "text" },
+        },
+      },
+    });
+
+    const invalid = await command(["edge", "issue", "wrong/observer"]);
+    assert.equal(invalid.exitCode, 2);
+    assert.equal(invalid.stdout, "");
+    assert.partialDeepStrictEqual(JSON.parse(invalid.stderr), {
+      schemaVersion: "3",
+      kind: "usageFailure",
+    });
+
     const denied = await command(["edge", "list", "--output=structured"], {
       ENOKI_ADMIN_TOKEN: "invalid-journey-key",
     });

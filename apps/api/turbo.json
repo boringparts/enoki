@@ -11,6 +11,14 @@
     "dev": {
       "cache": false,
       "outputs": [],
+      "passThroughEnv": [
+        "ENOKI_ADMIN_TOKEN",
+        "ENOKI_DB_PATH",
+        "ENOKI_SOCKET_PATH",
+        "ENOKI_WEB_ROOT",
+        "HOST",
+        "PORT"
+      ],
       "persistent": true,
       "tags": ["work:development"]
     },
@@ -39,6 +47,14 @@
     "start": {
       "cache": false,
       "outputs": [],
+      "passThroughEnv": [
+        "ENOKI_ADMIN_TOKEN",
+        "ENOKI_DB_PATH",
+        "ENOKI_SOCKET_PATH",
+        "ENOKI_WEB_ROOT",
+        "HOST",
+        "PORT"
+      ],
       "tags": ["work:development"]
     },
     "test": {

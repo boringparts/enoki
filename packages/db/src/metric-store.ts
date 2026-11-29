@@ -483,8 +483,15 @@ export function createMetricStore(sqlite: DatabaseSync) {
           };
         },
       );
-      if (points.length > 0)
-        segments.push({ granularity: "raw", from: rawFrom, to: at, points });
+      const first = points[0];
+      const last = points.at(-1);
+      if (first !== undefined && last !== undefined)
+        segments.push({
+          granularity: "raw",
+          from: first.observedAt,
+          to: last.observedAt,
+          points,
+        });
       const sufficient =
         kind === "gauge"
           ? segments.length > 0

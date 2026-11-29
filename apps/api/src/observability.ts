@@ -28,6 +28,13 @@ export type CenterLogEvent =
       readonly level: "error";
     })
   | {
+      readonly event: "check_evaluation";
+      readonly level: "info" | "error";
+      readonly at: number;
+      readonly errorCode: "check_evaluation_failed" | null;
+      readonly durationMs: number;
+    }
+  | {
       readonly event: "request";
       readonly level: "info" | "warn" | "error";
       readonly at: number;
@@ -75,6 +82,10 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
       recentInternalErrors: [...recentInternalErrors],
     });
   }
+  function rememberError(error: InternalError): void {
+    recentInternalErrors.push(error);
+    if (recentInternalErrors.length > 10) recentInternalErrors.shift();
+  }
 
   return {
     clock,
@@ -95,10 +106,28 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
         errorCode,
         durationMs: performance.now() - startedAt,
       };
-      recentInternalErrors.push(error);
-      if (recentInternalErrors.length > 10) recentInternalErrors.shift();
+      rememberError(error);
       write({ event: "internal_error", level: "error", ...error });
       diagnostics();
+    },
+    checkEvaluationFinished(
+      this: void,
+      startedAt: number,
+      errorCode: "check_evaluation_failed" | null,
+    ): void {
+      const at = clock.now();
+      const durationMs = performance.now() - startedAt;
+      write({
+        event: "check_evaluation",
+        level: errorCode === null ? "info" : "error",
+        at,
+        errorCode,
+        durationMs,
+      });
+      if (errorCode !== null) {
+        rememberError({ at, durationMs, errorCode });
+        diagnostics();
+      }
     },
     requestStarted(method: string) {
       const startedAt = performance.now();

@@ -7,6 +7,30 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   world,
 }) => {
   await loadNetworkScenario(world, "standard-home");
+  const headers = {
+    Authorization: `Bearer ${world.adminToken}`,
+    "Content-Type": "application/json",
+  };
+  const { state, files } = await (
+    await fetch(new URL("/api/workspace/pull", world.url), { headers })
+  ).json();
+  const check = await fetch(new URL("/api/workspace/push", world.url), {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      state,
+      files: {
+        ...files,
+        "checks/nas-path.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "NAS access", source: "Home router", target: { node: "Home NAS" }, ttlSeconds: 90,
+  evaluate(ctx) { return ctx.down("NAS probe failed"); }
+} satisfies CheckDefinition;`,
+      },
+    }),
+  });
+  expect(check.status, await check.text()).toBe(200);
+
   await page.setViewportSize({ width: 1100, height: 820 });
   await page.goto(new URL("/nodes", world.url).href);
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
@@ -57,13 +81,80 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await expect(nas).toHaveAttribute("href", href ?? "");
   const route = canvas.getByRole("img", { name: "Home NAS → Home router" });
   const other = canvas.getByRole("img", { name: "Home guest → Home router" });
-  await expect(route.locator("path").first()).toHaveAttribute("d", /^M.+Q/u);
+  await expect(route).toBeVisible();
+  const trajectory = await route
+    .locator("path")
+    .first()
+    .evaluate((element) => {
+      const path = element as SVGPathElement;
+      const matrix = path.getScreenCTM()!;
+      const length = path.getTotalLength();
+      return Array.from({ length: 129 }, (_, index) => {
+        const { x, y } = path
+          .getPointAtLength((length * index) / 128)
+          .matrixTransform(matrix);
+        return { x, y };
+      });
+    });
+  const directions = trajectory.slice(1).map(({ x, y }, index) => {
+    const previous = trajectory[index]!;
+    return Math.atan2(y - previous.y, x - previous.x);
+  });
+  expect(directions.some((angle) => Math.abs(Math.sin(angle)) < 0.01)).toBe(
+    true,
+  );
+  expect(directions.some((angle) => Math.abs(Math.cos(angle)) < 0.01)).toBe(
+    true,
+  );
+  expect(
+    directions.filter(
+      (angle) =>
+        Math.min(Math.abs(Math.sin(angle)), Math.abs(Math.cos(angle))) > 0.05,
+    ).length,
+  ).toBeGreaterThan(1);
+  for (const tile of await canvas.getByRole("link").all()) {
+    const card = await tile.boundingBox();
+    expect(card).not.toBeNull();
+    expect(
+      trajectory.some(
+        ({ x, y }) =>
+          x > card!.x + 1 &&
+          x < card!.x + card!.width - 1 &&
+          y > card!.y + 1 &&
+          y < card!.y + card!.height - 1,
+      ),
+    ).toBe(false);
+  }
   await nas.hover();
-  await expect(route).toHaveAttribute("opacity", "1");
-  await expect(other).toHaveAttribute("opacity", "0.2");
+  await expect
+    .poll(
+      async () =>
+        (await route.evaluate((element) =>
+          Number(getComputedStyle(element).opacity),
+        )) -
+        (await other.evaluate((element) =>
+          Number(getComputedStyle(element).opacity),
+        )),
+    )
+    .toBeGreaterThan(0);
+
+  const toggle = page.getByRole("checkbox", { name: "显示检查连线" });
+  const probe = canvas.getByRole("img", { name: /NAS access/u });
+  const nodePositions = () =>
+    Promise.all([nas.boundingBox(), guest.boundingBox()]);
+  const beforeToggle = await nodePositions();
+  await expect(probe).toBeHidden();
+  await toggle.check();
+  await expect(probe).toBeVisible();
+  await expect(route).toBeVisible();
+  await expect.poll(nodePositions).toEqual(beforeToggle);
+  await toggle.uncheck();
+  await expect(probe).toBeHidden();
+  await expect(route).toBeVisible();
+  await expect.poll(nodePositions).toEqual(beforeToggle);
 
   await fit.click();
-  const fitted = await canvas.getAttribute("viewBox");
+  const fitted = await nodePositions();
   const viewport = await canvas.boundingBox();
   expect(viewport).not.toBeNull();
   if (viewport === null) return;
@@ -75,20 +166,27 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   expect(viewport.y + viewport.height).toBe(820);
   await page.mouse.move(viewport.x + 12, viewport.y + 12);
   await page.mouse.wheel(0, -240);
-  await expect(canvas).not.toHaveAttribute("viewBox", fitted ?? "");
-  const zoomed = await canvas.getAttribute("viewBox");
+  await expect
+    .poll(async () => (await nas.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(fitted[0]!.width);
+  const zoomed = (await nas.boundingBox())!;
   await page.mouse.move(viewport.x + 12, viewport.y + 12);
   await page.mouse.down();
   await page.mouse.move(viewport.x + 75, viewport.y + 68, { steps: 4 });
   await page.mouse.up();
-  await expect(canvas).not.toHaveAttribute("viewBox", zoomed ?? "");
+  await expect
+    .poll(async () => (await nas.boundingBox())?.x ?? 0)
+    .toBeGreaterThan(zoomed.x + 10);
+  expect((await nas.boundingBox())?.width).toBeCloseTo(zoomed.width);
   await fit.click();
-  await expect(canvas).toHaveAttribute("viewBox", fitted ?? "");
+  await expect.poll(nodePositions).toEqual(fitted);
 
   await page.mouse.move(viewport.x + 500, viewport.y + 350);
   await page.mouse.wheel(0, -90);
-  await expect(canvas).not.toHaveAttribute("viewBox", fitted ?? "");
-  const camera = await canvas.getAttribute("viewBox");
+  await expect
+    .poll(async () => (await nas.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(fitted[0]!.width);
+  const camera = await nodePositions();
   await nas.click();
   const drawer = page.getByRole("dialog", { name: "Home NAS" });
   await expect(drawer.getByRole("heading", { name: "Home NAS" })).toBeVisible();
@@ -97,7 +195,7 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   );
   await expect(page).toHaveURL(/\/topology$/u);
   expect(await canvas.boundingBox()).toEqual(viewport);
-  await expect(canvas).toHaveAttribute("viewBox", camera ?? "");
+  await expect.poll(nodePositions).toEqual(camera);
 
   await guest.click();
   const guestDrawer = page.getByRole("dialog", { name: "Home guest" });
@@ -111,14 +209,14 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await expect(guestDrawer).toBeHidden();
   await expect(guest).toBeFocused();
   expect(await canvas.boundingBox()).toEqual(viewport);
-  await expect(canvas).toHaveAttribute("viewBox", camera ?? "");
+  await expect.poll(nodePositions).toEqual(camera);
 
   await page.setViewportSize({ width: 390, height: 820 });
   await expect(nas).toBeInViewport();
   await expect(guest).toBeInViewport();
   await fit.click();
   const narrowViewport = await canvas.boundingBox();
-  const narrowCamera = await canvas.getAttribute("viewBox");
+  const narrowCamera = await nodePositions();
   await nas.click();
   await expect(drawer.getByRole("heading", { name: "Home NAS" })).toBeVisible();
   await guest.click();
@@ -128,7 +226,7 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await guestDrawer.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(guestDrawer).toBeHidden();
   expect(await canvas.boundingBox()).toEqual(narrowViewport);
-  await expect(canvas).toHaveAttribute("viewBox", narrowCamera ?? "");
+  await expect.poll(nodePositions).toEqual(narrowCamera);
 });
 
 for (const [scenario, domain, expectedRoute] of [
@@ -155,12 +253,24 @@ for (const [scenario, domain, expectedRoute] of [
     await expect(
       canvas.getByRole("group", { name: domain, exact: true }).first(),
     ).toBeVisible();
-    await expect(
-      canvas
-        .getByRole("img", { name: expectedRoute, exact: true })
-        .locator("path")
-        .first(),
-    ).toHaveAttribute("d", /^M.+L/u);
+    const route = canvas.getByRole("img", { name: expectedRoute, exact: true });
+    const stroke = await route
+      .locator("path")
+      .first()
+      .evaluate((element) => {
+        const path = element as SVGPathElement;
+        const style = getComputedStyle(path);
+        return {
+          length: path.getTotalLength(),
+          visible:
+            style.visibility === "visible" &&
+            style.stroke !== "none" &&
+            style.stroke !== "rgba(0, 0, 0, 0)" &&
+            Number.parseFloat(style.strokeWidth) > 0,
+        };
+      });
+    expect(stroke.visible).toBe(true);
+    expect(stroke.length).toBeGreaterThan(0);
     if (scenario === "vps-fleet") {
       const gateway = canvas.getByRole("link", {
         name: "10.12.0.1",

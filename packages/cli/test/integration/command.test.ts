@@ -24,37 +24,6 @@ function testRuntime(args: readonly string[]) {
 }
 
 void describe("CLI contract", () => {
-  void it("exposes the edge group and usage through help and contract discovery", async () => {
-    const help = testRuntime(["edge", "--help"]);
-    assert.equal(await runCli(help.runtime), 0);
-    assert.match(help.stdout(), /enoki edge <command>/u);
-    assert.match(help.stdout(), /issue[\s\S]*list[\s\S]*revoke/u);
-
-    const schema = testRuntime(["edge", "issue", "--schema"]);
-    assert.equal(await runCli(schema.runtime), 0);
-    assert.equal(schema.stderr(), "");
-    assert.partialDeepStrictEqual(JSON.parse(schema.stdout()), {
-      kind: "summary",
-      schemaVersion: "6",
-      command: "edgeIssue",
-      outputs: {
-        default: "structured",
-        modes: {
-          structured: { delivery: "atomic", format: "structured" },
-          text: { delivery: "atomic", format: "text" },
-        },
-      },
-    });
-
-    const invalid = testRuntime(["edge", "issue", "wrong/observer"]);
-    assert.equal(await runCli(invalid.runtime), 2);
-    assert.equal(invalid.stdout(), "");
-    assert.partialDeepStrictEqual(JSON.parse(invalid.stderr()), {
-      schemaVersion: "3",
-      kind: "usageFailure",
-    });
-  });
-
   void it("awaits output completion and exits 0 only on stdout EPIPE", async () => {
     const output = testRuntime(["--version"]);
     assert.equal(await runCli(output.runtime), 0);
@@ -81,7 +50,7 @@ void describe("CLI contract", () => {
       70,
     );
 
-    const failure = testRuntime(["edge", "list"]);
+    const failure = testRuntime(["unknown-command"]);
     assert.equal(
       await runCli({
         ...failure.runtime,

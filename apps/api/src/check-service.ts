@@ -19,6 +19,7 @@ import {
 } from "@enoki/db";
 import { createCheckRunner, type CheckRead } from "@enoki/engine";
 
+import type { Observability } from "./observability.ts";
 import {
   checkTarget,
   evaluateCheck,
@@ -49,7 +50,7 @@ function checkId(path: string): string {
 /** Owns check triggering and assembles the shared L2/L4 presentation frame. */
 export function createCheckService(
   database: CenterDatabase,
-  logFailure: () => void,
+  reportEvaluation: Observability["checkEvaluationFinished"],
 ) {
   const compiled = new Map<number, ReturnType<typeof createCheckRunner>>();
   let lastSweep: number | undefined;
@@ -64,14 +65,7 @@ export function createCheckService(
     let verdict: CheckVerdict;
     let complete = true;
     try {
-      let runner = compiled.get(rule.revisionId);
-      if (runner === undefined) {
-        runner = createCheckRunner(rule.javascript);
-        if (compiled.size >= 512)
-          compiled.delete(compiled.keys().next().value!);
-        compiled.set(rule.revisionId, runner);
-      }
-      verdict = evaluateCheck(database, frame, rule, now, {
+      verdict = evaluateCheck(database, frame, rule, now, reportEvaluation, {
         onRead(read) {
           for (const signal of readSignals(read))
             dependencies.set(signalKey(signal), signal);
@@ -83,10 +77,18 @@ export function createCheckService(
               },
             }
           : {}),
-        runner,
+        getRunner() {
+          let runner = compiled.get(rule.revisionId);
+          if (runner === undefined) {
+            runner = createCheckRunner(rule.javascript);
+            if (compiled.size >= 512)
+              compiled.delete(compiled.keys().next().value!);
+            compiled.set(rule.revisionId, runner);
+          }
+          return runner;
+        },
       });
     } catch {
-      logFailure();
       complete = false;
       verdict = {
         state: "unknown",

@@ -22,6 +22,177 @@ function centerRequest(world: TestWorld) {
     });
 }
 
+void it("reports Tailnet peer downtime from its last online contact across polls", async () => {
+  const world = await createTestWorld({ now: 1735804800000 });
+  await world.run(async ({ clock }) => {
+    const scenario = createScenarioClient(world);
+    const observerId = "tailnet-router";
+    const { edgeToken } = await scenario.issueEdgeToken(observerId);
+    const request = centerRequest(world);
+    for (const [envelopeId, offlineForMs] of [
+      ["first", 172800000],
+      ["next", 172845000],
+    ] as const) {
+      await scenario.ingest(edgeToken, {
+        observerId,
+        collectorId: "builtin:tailscale",
+        collectorVersion: "v1",
+        envelopeId,
+        leaseMs: 90_000,
+        output: {
+          topology: {
+            neighbors: [
+              {
+                anchors: ["tailnet:mobile"],
+                attributes: {
+                  "overlay.dns_name": "mobile.example",
+                  "overlay.tailnet.online": false,
+                  "overlay.tailnet.last_seen_at": 1735632000000,
+                },
+              },
+            ],
+          },
+        },
+      });
+      const brief = await request("/api/brief");
+      assert.equal(brief.status, 200);
+      const { nodes } = await brief.json();
+      assert.partialDeepStrictEqual(
+        nodes.find(({ title }: { title: string }) => title === "mobile"),
+        { lastSeenAt: 1735632000000, offlineForMs },
+      );
+      clock.advance(45_000);
+    }
+  });
+});
+
+void it("keeps referenced peers and their knowledge available after the discovery lease expires", async () => {
+  const world = await createTestWorld();
+  await world.run(async () => {
+    const scenario = createScenarioClient(world);
+    const observerId = "router";
+    const { edgeToken } = await scenario.issueEdgeToken(observerId);
+    await scenario.ingest(edgeToken, {
+      observerId,
+      collectorId: "builtin:tailscale",
+      collectorVersion: "v1",
+      envelopeId: "discovery",
+      leaseMs: 1000,
+      output: {
+        topology: {
+          neighbors: ["manual", "case-peer", "check-peer", "unreferenced"].map(
+            (name, index) => ({
+              anchors: [`tailnet:${name}`],
+              globalAddresses: [`100.64.0.${index + 1}`],
+              attributes: { "overlay.dns_name": `${name}.example` },
+            }),
+          ),
+        },
+      },
+    });
+    const request = centerRequest(world);
+    const first = await (await request("/api/brief")).json();
+    const peerId = (name: string): string =>
+      first.nodes.find(({ title }: { title: string }) => title === name).nodeId;
+    const manual = peerId("manual");
+    const noted = peerId("case-peer");
+    const checked = peerId("check-peer");
+    const unreferenced = peerId("unreferenced");
+    const guardrail = {
+      pointer: ["SSH via router"],
+      taboo: ["Preserve boot options"],
+    };
+    assert.equal(
+      (await request(`/api/nodes/${manual}/guardrail`, "PUT", guardrail))
+        .status,
+      200,
+    );
+    assert.equal(
+      (
+        await request("/api/cases", "POST", {
+          caseId: "peer-finding",
+          title: "Peer finding",
+          verdict: "Use its Tailnet address",
+          nodeIds: [noted],
+        })
+      ).status,
+      201,
+    );
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const pushed = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/peer.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Check peer", source: "router", target: { node: "check-peer" }, ttlSeconds: 90,
+  evaluate(ctx) { return ctx.down("Peer unavailable"); }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+
+    world.clock.advance(1001);
+    await world.restart();
+    const response = await request("/api/brief");
+    assert.equal(response.status, 200);
+    const brief = await response.json();
+    assert.partialDeepStrictEqual(
+      [manual, noted, checked].map((id) =>
+        brief.nodes.find(({ nodeId }: { nodeId: string }) => nodeId === id),
+      ),
+      [
+        {
+          nodeId: manual,
+          title: "manual",
+          healthState: "unknown",
+          guardrail,
+          addresses: [{ address: "100.64.0.1" }],
+        },
+        {
+          nodeId: noted,
+          title: "case-peer",
+          openCases: [
+            { caseId: "peer-finding", verdict: "Use its Tailnet address" },
+          ],
+        },
+        {
+          nodeId: checked,
+          title: "check-peer",
+          checks: [{ checkId: "peer", verdict: { state: "down" } }],
+        },
+      ],
+    );
+    for (const id of [manual, noted, checked]) {
+      const node = await request(`/api/nodes/${id}`);
+      assert.equal(node.status, 200);
+      assert.equal((await node.json()).nodeId, id);
+    }
+    assert.equal((await request(`/api/nodes/${unreferenced}`)).status, 404);
+    assert.ok(
+      !brief.nodes.some(
+        ({ nodeId }: { nodeId: string }) => nodeId === unreferenced,
+      ),
+    );
+
+    assert.equal(
+      (await request(`/api/nodes/${manual}/retire`, "POST", {})).status,
+      200,
+    );
+    assert.ok(
+      !(await (await request("/api/brief")).json()).nodes.some(
+        ({ nodeId }: { nodeId: string }) => nodeId === manual,
+      ),
+    );
+    assert.partialDeepStrictEqual(
+      await (await request(`/api/nodes/${manual}`)).json(),
+      { nodeId: manual, lifecycle: "retired", guardrail },
+    );
+  });
+});
+
 void it("keeps the latest bounded guardrail and uses manual naming for a discovered node", async () => {
   const world = await createTestWorld();
   await world.run(async () => {

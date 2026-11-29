@@ -90,9 +90,7 @@ export async function startCenter(options: CenterOptions) {
   const checks =
     database === undefined
       ? undefined
-      : createCheckService(database, () =>
-          telemetry.internalError("check_evaluation_failed", performance.now()),
-        );
+      : createCheckService(database, telemetry.checkEvaluationFinished);
   const notifications =
     database === undefined
       ? undefined

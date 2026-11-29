@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const targets = [
@@ -9,6 +9,9 @@ const targets = [
   ["aarch64-unknown-linux-musl", "AArch64"],
 ] as const;
 const targetDir = "target";
+const archiveDir =
+  process.env.ENOKI_EDGE_RELEASE_ARCHIVE_DIR ??
+  join(targetDir, "release-archives");
 const build = spawnSync(
   "cargo",
   [
@@ -24,8 +27,10 @@ const build = spawnSync(
 if (build.error !== undefined) throw build.error;
 if (build.status !== 0) process.exit(build.status ?? 1);
 
+mkdirSync(archiveDir, { recursive: true });
 for (const [target, machine] of targets) {
-  const binary = join(targetDir, target, "release", "enoki-edge");
+  const releaseDir = join(targetDir, target, "release");
+  const binary = join(releaseDir, "enoki-edge");
   const headers = execFileSync(
     "readelf",
     [
@@ -45,4 +50,12 @@ for (const [target, machine] of targets) {
   const artifact = readFileSync(binary);
   const sha256 = createHash("sha256").update(artifact).digest("hex");
   console.log(`${sha256}  ${binary} (${artifact.length} bytes)`);
+  const archive = join(
+    archiveDir,
+    `enoki-edge-${target.replace("-unknown", "")}.tar.gz`,
+  );
+  execFileSync("tar", ["-C", releaseDir, "-czf", archive, "enoki-edge"], {
+    stdio: "inherit",
+  });
+  console.log(archive);
 }

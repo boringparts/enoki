@@ -12,6 +12,7 @@ export {
   issuedEdgeTokenSchema,
 } from "./edge-credentials.ts";
 export * from "./observation-envelope.ts";
+export * from "./observation-state.ts";
 export * from "./metrics.ts";
 export * from "./surfaces.ts";
 export * from "./timeline.ts";

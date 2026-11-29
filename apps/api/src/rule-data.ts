@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import {
   buildObservationGraph,
   counterWindowStart,
+  isAddressInCidr,
   networkAddressSchema,
   projectTopologySurface,
   type CheckHeader,
   type NodeSurface,
+  type ObservedNode,
 } from "@enoki/core";
 import type { CenterDatabase, CheckBinding, RuleActivation } from "@enoki/db";
 import {
@@ -17,6 +19,8 @@ import {
   type RuleCatalog,
 } from "@enoki/engine";
 
+import type { Observability } from "./observability.ts";
+
 export function observationFrame(
   database: CenterDatabase,
   at: number,
@@ -24,16 +28,47 @@ export function observationFrame(
 ) {
   const retired = database.readRetiredNodeIds(at);
   if (includeRetiredNode !== undefined) retired.delete(includeRetiredNode);
-  const graph = buildObservationGraph(
-    at,
-    database.readObservations(at),
-    retired,
-  );
-  const topology = projectTopologySurface(
-    graph,
-    undefined,
-    database.readGuardrails(),
-  );
+  const observations = database.readObservations(at);
+  const graph = buildObservationGraph(at, observations, retired);
+  const current = new Set(graph.nodes.map(({ nodeId }) => nodeId));
+  const guardrails = database.readGuardrails();
+  const referenced = new Set(guardrails.keys());
+  for (const file of database.readCaseIndex()) {
+    if (file.createdAt <= at) for (const id of file.nodeIds) referenced.add(id);
+  }
+  for (const { binding } of database.readRules(at)) {
+    referenced.add(binding.sourceId);
+    if (binding.targetId !== undefined && binding.targetAddress === undefined)
+      referenced.add(binding.targetId);
+  }
+  const retained = new Set<string>();
+  const snapshots = new Map<number, Map<string, ObservedNode>>();
+  for (const id of referenced) {
+    const nodeId = database.resolveNodeId(id);
+    if (current.has(nodeId) || retained.has(nodeId) || retired.has(nodeId))
+      continue;
+    const lastAt = database.lastObservedAt(nodeId, at);
+    if (lastAt === undefined || lastAt === at) continue;
+    let snapshot = snapshots.get(lastAt);
+    if (snapshot === undefined) {
+      snapshot = new Map(
+        buildObservationGraph(
+          lastAt,
+          database.readObservations(lastAt),
+          retired,
+        ).nodes.map((node) => [node.nodeId, node]),
+      );
+      snapshots.set(lastAt, snapshot);
+    }
+    const peer = snapshot.get(nodeId);
+    if (peer?.authority !== "neighbor") continue;
+    // Keep the last known route and identity without asserting a live topology link or ownership.
+    const { parentId: _parentId, ...node } = peer;
+    graph.nodes.push({ ...node, healthState: "unknown", addressConflicts: [] });
+    retained.add(nodeId);
+  }
+  graph.nodes.sort((left, right) => left.nodeId.localeCompare(right.nodeId));
+  const topology = projectTopologySurface(graph, undefined, guardrails);
   const references = new Map<string, Set<string>>();
   for (const { nodeId, title } of topology.nodes) {
     const observed = graph.nodes.find((node) => node.nodeId === nodeId);
@@ -54,6 +89,7 @@ export function observationFrame(
   return {
     topology,
     retired,
+    retained,
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
   };
@@ -123,28 +159,39 @@ export function resolveCheckBinding(
       : scopeKey === scope ||
         (kind === scope && (source?.lanScopes.includes(scopeKey) ?? false)) ||
         (scope === "host" && scopeKey === `host:${sourceId}`);
-  const matched = [...frame.nodes.values()].flatMap((node) =>
-    node.addresses.filter(
-      (entry) =>
-        entry.addressRole === "owned" &&
-        entry.address === address &&
-        matches(entry.scopeKey, entry.scope),
-    ),
-  );
+  const matched = [...frame.nodes.values()]
+    .filter(({ nodeId }) => !frame.retained.has(nodeId))
+    .flatMap((node) =>
+      node.addresses.filter(
+        (entry) =>
+          entry.addressRole === "owned" &&
+          entry.address === address &&
+          matches(entry.scopeKey, entry.scope),
+      ),
+    );
   const knownScopes = [...new Set(matched.map(({ scopeKey }) => scopeKey))];
   if (knownScopes.length > 1)
     throw new Error(
       `Ambiguous check target address: ${address}. Specify its scope.`,
     );
 
+  const sourceScopes = source?.lanScopes ?? [];
+  const localScope =
+    sourceScopes.length === 1
+      ? frame.topology.lanScopes.find(
+          ({ scopeKey }) => scopeKey === sourceScopes[0],
+        )
+      : undefined;
   const scopeKey =
     knownScopes[0] ??
     (scope === "host"
       ? `host:${sourceId}`
-      : scope === "lan" ||
-          (scope === undefined && source?.lanScopes.length === 1)
-        ? (source?.lanScopes[0] ?? `lan:${sourceId}`)
-        : (scope ?? "global"));
+      : scope === "lan"
+        ? (sourceScopes[0] ?? `lan:${sourceId}`)
+        : scope === undefined &&
+            localScope?.cidrs.some((cidr) => isAddressInCidr(address, cidr))
+          ? localScope.scopeKey
+          : (scope ?? "global"));
   const targetId = `address-${createHash("sha256")
     .update(JSON.stringify([scopeKey, address]))
     .digest("hex")
@@ -159,13 +206,15 @@ export function checkTarget(
 ): string | undefined {
   const { targetId, targetAddress } = binding;
   if (targetAddress !== undefined) {
-    const matched = [...frame.nodes.values()].filter(({ addresses }) =>
-      addresses.some(
-        ({ address, scopeKey, addressRole }) =>
-          addressRole === "owned" &&
-          address === targetAddress.address &&
-          scopeKey === targetAddress.scopeKey,
-      ),
+    const matched = [...frame.nodes.values()].filter(
+      ({ nodeId, addresses }) =>
+        !frame.retained.has(nodeId) &&
+        addresses.some(
+          ({ address, scopeKey, addressRole }) =>
+            addressRole === "owned" &&
+            address === targetAddress.address &&
+            scopeKey === targetAddress.scopeKey,
+        ),
     );
     if (matched.length === 1) return matched[0]?.nodeId;
   }
@@ -177,47 +226,59 @@ export function evaluateCheck(
   frame: ObservationFrame,
   rule: RuleActivation,
   now: number,
+  report: Observability["checkEvaluationFinished"],
   {
     onRead,
     onIncompleteHistory,
-    runner = createCheckRunner(rule.javascript),
+    getRunner = () => createCheckRunner(rule.javascript),
   }: {
     onRead?: (request: CheckRead) => void;
     onIncompleteHistory?: () => void;
-    runner?: ReturnType<typeof createCheckRunner>;
+    getRunner?: () => ReturnType<typeof createCheckRunner>;
   } = {},
 ) {
-  const at = frame.topology.at;
-  const { binding } = rule;
-  const target = checkTarget(binding, frame, database);
-  const reader = (id: string) => {
-    const nodeId = database.resolveNodeId(id);
-    return {
-      id: nodeId,
-      healthState: frame.nodes.get(nodeId)?.healthState ?? ("unknown" as const),
+  const startedAt = performance.now();
+  let errorCode: "check_evaluation_failed" | null = null;
+  try {
+    const runner = getRunner();
+    const at = frame.topology.at;
+    const { binding } = rule;
+    const target = checkTarget(binding, frame, database);
+    const reader = (id: string) => {
+      const nodeId = database.resolveNodeId(id);
+      return {
+        id: nodeId,
+        healthState:
+          frame.nodes.get(nodeId)?.healthState ?? ("unknown" as const),
+      };
     };
-  };
-  return runner.evaluate(
-    {
-      at,
-      self: reader(binding.sourceId),
-      target: target === undefined ? null : reader(target),
-      nodes: Object.fromEntries(
-        Object.entries(binding.refs).map(([ref, id]) => [ref, reader(id)]),
-      ),
-      ttlSeconds: binding.header.ttlSeconds,
-    },
-    (request) => {
-      onRead?.(request);
-      return readObservedValue(
-        database,
-        frame,
-        now,
-        request,
-        onIncompleteHistory,
-      );
-    },
-  );
+    return runner.evaluate(
+      {
+        at,
+        self: reader(binding.sourceId),
+        target: target === undefined ? null : reader(target),
+        nodes: Object.fromEntries(
+          Object.entries(binding.refs).map(([ref, id]) => [ref, reader(id)]),
+        ),
+        ttlSeconds: binding.header.ttlSeconds,
+      },
+      (request) => {
+        onRead?.(request);
+        return readObservedValue(
+          database,
+          frame,
+          now,
+          request,
+          onIncompleteHistory,
+        );
+      },
+    );
+  } catch (error) {
+    errorCode = "check_evaluation_failed";
+    throw error;
+  } finally {
+    report(startedAt, errorCode);
+  }
 }
 
 export function readObservedValue(

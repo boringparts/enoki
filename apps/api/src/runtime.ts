@@ -271,6 +271,7 @@ export function createApp(
         database,
         request.data,
         now,
+        telemetry.checkEvaluationFinished,
         (path, revision) => checks?.activate(path, revision, now),
         checks === undefined
           ? undefined

@@ -7,6 +7,88 @@ import {
   loadNetworkScenario,
 } from "@enoki/test-scenarios";
 
+void it("reports the observed boundaries and gaps of raw metric windows", async () => {
+  const start = Date.UTC(2025, 0, 2, 8);
+  const world = await createTestWorld({ now: start });
+  await world.run(async ({ clock }) => {
+    const scenario = createScenarioClient(world);
+    const observerId = "meter";
+    const { edgeToken } = await scenario.issueEdgeToken(observerId);
+    async function sample(envelopeId: string, value: number) {
+      await scenario.ingest(edgeToken, {
+        observerId,
+        collectorId: "fixture:system",
+        collectorVersion: "v1",
+        envelopeId,
+        output: {
+          metrics: [
+            { key: "sys.load", kind: "gauge", unit: "count", value },
+            { key: "net.rx_bytes", kind: "counter", unit: "bytes", value },
+          ],
+        },
+      });
+    }
+    const headers = { Authorization: `Bearer ${world.adminToken}` };
+    clock.advance(45_000);
+    await sample("first", 7);
+    clock.advance(15_000);
+    const fleet = await fetch(new URL("/api/nodes", world.url), { headers });
+    assert.equal(fleet.status, 200);
+    const {
+      nodes: [{ nodeId }],
+    } = await fleet.json();
+    async function read(key: string) {
+      const response = await fetch(
+        new URL(
+          `/api/nodes/${nodeId}/metrics/${key}?from=${start - 3_600_000}&at=${clock.now()}`,
+          world.url,
+        ),
+        { headers },
+      );
+      assert.equal(response.status, 200);
+      return await response.json();
+    }
+    const first = start + 45_000;
+    assert.partialDeepStrictEqual(await read("sys.load"), {
+      status: "available",
+      segments: [
+        {
+          granularity: "raw",
+          from: first,
+          to: first,
+          points: [{ observedAt: first, value: 7 }],
+        },
+      ],
+      gaps: [
+        { from: start - 3_600_000, to: first },
+        { from: first, to: start + 60_000 },
+      ],
+    });
+    await sample("second", 11);
+    const last = start + 60_000;
+    clock.advance(15_000);
+    assert.partialDeepStrictEqual(await read("net.rx_bytes"), {
+      status: "available",
+      delta: 4,
+      segments: [
+        {
+          granularity: "raw",
+          from: first,
+          to: last,
+          points: [
+            { observedAt: first, value: 7 },
+            { observedAt: last, value: 11, delta: 4 },
+          ],
+        },
+      ],
+      gaps: [
+        { from: start - 3_600_000, to: first },
+        { from: last, to: start + 75_000 },
+      ],
+    });
+  });
+});
+
 void it("replays VPS counters and the billing reset day by observation time", async () => {
   const start = Date.UTC(2025, 0, 8, 12);
   const world = await createTestWorld({ now: start });

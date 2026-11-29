@@ -2,12 +2,17 @@ import type { DatabaseSync } from "node:sqlite";
 
 import {
   hasTopology,
+  planAttributeConfirmation,
+  planTopologyLease,
+  replayAttributeConfirmations,
+  type AttributeConfirmation,
   type AttributeRevision,
   type AttributeTimelineEvent,
   type AttributeValue,
   type DisconnectionRecord,
   type DisconnectionReport,
   type ObservationEnvelope,
+  type StampedAttribute,
   type TopologyOutput,
 } from "@enoki/core";
 
@@ -30,6 +35,21 @@ type RevisionRow = Confirmation & {
   authority: AttributeRevision["authority"];
   firstMs: number;
 };
+type StampedAttributeRow = Omit<StampedAttribute, "value" | "previousValue"> & {
+  value: string;
+  previousValue: string | null;
+};
+
+function stampedAttribute(row: StampedAttributeRow): StampedAttribute {
+  return {
+    firstMs: row.firstMs,
+    lastConfirmedMs: row.lastConfirmedMs,
+    value: JSON.parse(row.value) as AttributeValue,
+    ...(row.previousValue === null
+      ? {}
+      : { previousValue: JSON.parse(row.previousValue) as AttributeValue }),
+  };
+}
 
 function attributeRevision(row: RevisionRow): AttributeRevision {
   return {
@@ -154,7 +174,7 @@ export function createObservationStore(
     ORDER BY observed_at ASC, observer_id ASC, collector_id ASC, envelope_id ASC
   `);
   const latestRevision = sqlite.prepare(`
-    SELECT value, first_ms AS firstMs, last_confirmed_ms AS lastConfirmedMs
+    SELECT value, previous_value AS previousValue, first_ms AS firstMs, last_confirmed_ms AS lastConfirmedMs
     FROM attribute_revisions WHERE node_id = ? AND key = ? AND authority = ?
     ORDER BY first_ms DESC LIMIT 1
   `);
@@ -166,41 +186,40 @@ export function createObservationStore(
     INSERT INTO attribute_revisions(node_id, key, authority, value, previous_value, first_ms, last_confirmed_ms)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
+  function insertRevision(
+    nodeId: number,
+    key: string,
+    authority: string,
+    { value, previousValue, firstMs, lastConfirmedMs }: StampedAttribute,
+  ): void {
+    addRevision.run(
+      nodeId,
+      key,
+      authority,
+      JSON.stringify(value),
+      previousValue === undefined ? null : JSON.stringify(previousValue),
+      firstMs,
+      lastConfirmedMs,
+    );
+  }
   function rebuildRevisions(
     nodeId: number,
     key: string,
     authority: string,
   ): void {
     clearFieldRevisions.run(nodeId, key, authority);
-    const events = fieldConfirmations.all(nodeId, key, authority) as Pick<
+    const rows = fieldConfirmations.all(nodeId, key, authority) as Pick<
       Confirmation,
       "value" | "observedAt"
     >[];
-    let current: { value: string; firstMs: number } | undefined;
-    for (const [index, { value, observedAt }] of events.entries()) {
-      // At equal timestamps, keep the final declaration in the deterministic source order.
-      if (events[index + 1]?.observedAt === observedAt) continue;
-      if (current?.value === value) {
-        confirmRevision.run(
-          observedAt,
-          nodeId,
-          key,
-          authority,
-          current.firstMs,
-        );
-      } else {
-        addRevision.run(
-          nodeId,
-          key,
-          authority,
-          value,
-          current?.value ?? null,
-          observedAt,
-          observedAt,
-        );
-        current = { value, firstMs: observedAt };
-      }
-    }
+    const confirmations = rows.map(
+      ({ observedAt, value }): AttributeConfirmation => ({
+        observedAt,
+        value: JSON.parse(value) as AttributeValue,
+      }),
+    );
+    for (const revision of replayAttributeConfirmations(confirmations))
+      insertRevision(nodeId, key, authority, revision);
   }
   function bind(anchors: readonly string[], observerId?: string): number {
     const identities = anchors.map((anchor) => `anchor:${anchor}`);
@@ -274,29 +293,23 @@ export function createObservationStore(
         envelopeId,
         observedAt,
       );
-      const current = latestRevision.get(nodeId, key, authority) as
-        | { value: string; firstMs: number; lastConfirmedMs: number }
+      const row = latestRevision.get(nodeId, key, authority) as
+        | StampedAttributeRow
         | undefined;
-      if (current !== undefined && observedAt <= current.lastConfirmedMs) {
+      const current = row === undefined ? undefined : stampedAttribute(row);
+      const update = planAttributeConfirmation(current, { value, observedAt });
+      if (update.kind === "replay") {
         rebuildRevisions(nodeId, key, authority);
-      } else if (current?.value === json) {
+      } else if (update.kind === "confirm") {
         confirmRevision.run(
-          observedAt,
+          update.revision.lastConfirmedMs,
           nodeId,
           key,
           authority,
-          current.firstMs,
+          update.revision.firstMs,
         );
       } else {
-        addRevision.run(
-          nodeId,
-          key,
-          authority,
-          json,
-          current?.value ?? null,
-          observedAt,
-          observedAt,
-        );
+        insertRevision(nodeId, key, authority, update.revision);
       }
     }
   }
@@ -306,20 +319,21 @@ export function createObservationStore(
     WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) > (?, ?)
     ORDER BY valid_from, envelope_id LIMIT 1
   `);
+  const previousInterval = sqlite.prepare(`
+    SELECT valid_from, valid_to, envelope_id FROM topology_intervals
+    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) < (?, ?)
+    ORDER BY valid_from DESC, envelope_id DESC LIMIT 1
+  `);
   const closeInterval = sqlite.prepare(`
-    UPDATE topology_intervals SET valid_to = min(valid_to, ?)
-    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) = (
-      SELECT valid_from, envelope_id FROM topology_intervals
-      WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) < (?, ?)
-      ORDER BY valid_from DESC, envelope_id DESC LIMIT 1
-    )
+    UPDATE topology_intervals SET valid_to = ?
+    WHERE observer_id = ? AND collector_id = ? AND valid_from = ? AND envelope_id = ?
   `);
   const addInterval = sqlite.prepare(
     "INSERT INTO topology_intervals VALUES (?, ?, ?, ?, ?, ?)",
   );
 
   const readIntervals = sqlite.prepare(`
-    SELECT observer_id AS observerId, valid_from AS observedAt, output
+    SELECT observer_id AS observerId, valid_from AS observedAt, valid_to AS validTo, output
     FROM topology_intervals WHERE valid_to > ? AND valid_from <= ?
     ORDER BY observer_id, collector_id
   `);
@@ -459,21 +473,34 @@ export function createObservationStore(
           observedAt,
           envelopeId,
         ) as { valid_from: number } | undefined;
-        closeInterval.run(
-          observedAt,
-          observerId,
-          collectorId,
+        const previous = previousInterval.get(
           observerId,
           collectorId,
           observedAt,
           envelopeId,
+        ) as
+          | { valid_from: number; valid_to: number; envelope_id: string }
+          | undefined;
+        const lease = planTopologyLease(
+          observedAt,
+          leaseMs,
+          previous?.valid_to,
+          next?.valid_from,
         );
+        if (lease.closePreviousAt !== undefined && previous !== undefined)
+          closeInterval.run(
+            lease.closePreviousAt,
+            observerId,
+            collectorId,
+            previous.valid_from,
+            previous.envelope_id,
+          );
         addInterval.run(
           observerId,
           collectorId,
           envelopeId,
           observedAt,
-          Math.min(observedAt + leaseMs, next?.valid_from ?? Infinity),
+          lease.validTo,
           JSON.stringify(topology),
         );
         for (const neighbor of topology.neighbors ?? []) {
@@ -576,13 +603,12 @@ export function createObservationStore(
         readIntervals.all(at, at) as {
           observerId: string;
           observedAt: number;
+          validTo: number;
           output: string;
         }[]
-      ).flatMap(({ observerId, observedAt, output }) => {
+      ).flatMap(({ output, ...interval }) => {
         const topology = JSON.parse(output) as TopologyOutput;
-        return hasTopology(topology)
-          ? [{ observerId, observedAt, topology }]
-          : [];
+        return hasTopology(topology) ? [{ ...interval, topology }] : [];
       });
       const attributeRevisions = (
         readRevisions.all(at, at) as RevisionRow[]

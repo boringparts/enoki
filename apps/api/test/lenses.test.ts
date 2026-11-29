@@ -197,7 +197,10 @@ export default {
     assert.equal((await push(source)).status, 200);
     const surface = await (await request("/api/global")).json();
     assert.deepEqual(surface.blocks, change.blocks);
-    assert.deepEqual(surface.series[0].lines[0].points, [
+    const [earlier, ...samples] = surface.series[0].lines[0].points;
+    assert.ok(earlier[0] < start);
+    assert.equal(earlier[1], null);
+    assert.deepEqual(samples, [
       [start, 12],
       [start + 60_000, 15],
     ]);

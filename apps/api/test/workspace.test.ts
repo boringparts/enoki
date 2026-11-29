@@ -1,9 +1,102 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
+import type { CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
-import type { ObservationEnvelope } from "@enoki/core";
+import type { ObservationEnvelope, TopologyOutput } from "@enoki/core";
 import { createScenarioClient } from "@enoki/test-scenarios";
+
+void it("logs timed check evaluations with safe success and failure codes", async () => {
+  const logs: CenterLogEvent[] = [];
+  const world = await createTestWorld({
+    writeFailureLog: (event) => logs.push(event),
+  });
+  await world.run(async () => {
+    const scenario = createScenarioClient(world);
+    const observerId = "telemetry-observer";
+    const { edgeToken } = await scenario.issueEdgeToken(observerId);
+    async function sample(envelopeId: string, value: number) {
+      await scenario.ingest(edgeToken, {
+        observerId,
+        envelopeId,
+        collectorId: "fixture:system",
+        collectorVersion: "v1",
+        output: { attributes: { "sys.load": value } },
+      });
+    }
+    await sample("passing", 1);
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const { state, files } = await (
+      await fetch(new URL("/api/workspace/pull", world.url), { headers })
+    ).json();
+    const secret = "evaluation-private-detail";
+    const sourceMarker = "evaluation-private-source";
+    const push = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        state,
+        files: {
+          ...files,
+          "checks/telemetry.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "${sourceMarker}", source: "telemetry-observer", ttlSeconds: 90,
+  evaluate(ctx) {
+    if (ctx.self.attr("sys.load") > 1) throw new Error("${secret}");
+    return ctx.up("${secret}");
+  }
+} satisfies CheckDefinition;`,
+        },
+      }),
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+    world.clock.advance(1000);
+    const failedAt = world.clock.now();
+    await sample("failing", 2);
+    world.dumpLogs();
+    const successful = logs.find(
+      (log) =>
+        String(log.event) === "check_evaluation" &&
+        "errorCode" in log &&
+        log.errorCode === null,
+    );
+    const failure = logs.find(
+      (log) =>
+        String(log.event) === "check_evaluation" &&
+        "errorCode" in log &&
+        log.errorCode === "check_evaluation_failed",
+    );
+    assert.partialDeepStrictEqual(successful, {
+      level: "info",
+      errorCode: null,
+    });
+    assert.partialDeepStrictEqual(failure, {
+      level: "error",
+      errorCode: "check_evaluation_failed",
+      at: failedAt,
+    });
+    for (const event of [successful, failure]) {
+      assert.ok(
+        event !== undefined &&
+          "durationMs" in event &&
+          Number.isFinite(event.durationMs) &&
+          event.durationMs > 0,
+      );
+    }
+    const output = JSON.stringify(logs);
+    for (const privateValue of [
+      secret,
+      sourceMarker,
+      world.adminToken,
+      edgeToken,
+    ]) {
+      assert.ok(!output.includes(privateValue));
+    }
+  });
+});
 
 void it("validates the whole workspace against the server SDK and previews changes without writing", async () => {
   await (
@@ -335,6 +428,107 @@ void it("keeps a named check on an adopted node and follows a scoped VIP to its 
         verdict: { detail: router("Bypass router", transferred) },
       },
     ]);
+  });
+});
+
+void it("attaches an unscoped public check target to its eventual global owner", async () => {
+  const world = await createTestWorld();
+  await world.run(async () => {
+    const scenario = createScenarioClient(world);
+    for (const [observerId, topology] of [
+      [
+        "router",
+        {
+          lanInterfaces: [
+            {
+              interface: "br-lan",
+              cidr: "192.168.20.0/24",
+              address: "192.168.20.1",
+            },
+          ],
+        },
+      ],
+      [
+        "relay",
+        { globalAddresses: [{ address: "203.0.113.7", role: "egress" }] },
+      ],
+    ] satisfies [string, TopologyOutput][]) {
+      const { edgeToken } = await scenario.issueEdgeToken(observerId);
+      await scenario.ingest(edgeToken, {
+        observerId,
+        collectorId: "fixture:network",
+        collectorVersion: "v1",
+        envelopeId: "observe",
+        leaseMs: 60_000,
+        output: { topology },
+      });
+    }
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const read = async (path: string) => {
+      const response = await fetch(new URL(path, world.url), { headers });
+      assert.equal(response.status, 200);
+      return await response.json();
+    };
+    const { state, files } = await read("/api/workspace/pull");
+    const pushed = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        state,
+        files: {
+          ...files,
+          "checks/public.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Public endpoint", source: "router", target: { address: "203.0.113.7" }, ttlSeconds: 90,
+  evaluate(ctx) { return ctx.down("Probe failed"); }
+} satisfies CheckDefinition;`,
+        },
+      }),
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    const before = await read("/api/topology");
+    const [{ targetId: blackbox }] = before.checkLinks;
+    assert.partialDeepStrictEqual(
+      before.nodes.find(
+        ({ nodeId }: { nodeId: string }) => nodeId === blackbox,
+      ),
+      {
+        title: "203.0.113.7",
+        addresses: [{ scope: "global" }],
+        nodeIndicator: "critical",
+      },
+    );
+
+    const { edgeToken } = await scenario.issueEdgeToken("remote");
+    world.clock.advance(1000);
+    await scenario.ingest(edgeToken, {
+      observerId: "remote",
+      collectorId: "fixture:network",
+      collectorVersion: "v1",
+      envelopeId: "claim",
+      leaseMs: 60_000,
+      output: {
+        attributes: { "sys.name": "Remote owner" },
+        topology: {
+          globalAddresses: [{ address: "203.0.113.7", role: "owned" }],
+        },
+      },
+    });
+    const after = await read("/api/topology");
+    const owner = after.nodes.find(
+      ({ title }: { title: string }) => title === "Remote owner",
+    );
+    assert.ok(owner);
+    assert.equal(owner.nodeIndicator, "critical");
+    assert.equal(after.checkLinks[0].targetId, owner.nodeId);
+    assert.ok(
+      !after.nodes.some(
+        ({ nodeId }: { nodeId: string }) => nodeId === blackbox,
+      ),
+    );
   });
 });
 

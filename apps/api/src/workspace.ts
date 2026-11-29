@@ -26,6 +26,7 @@ import {
 } from "@enoki/engine";
 
 import { createLensProjection } from "./lens-data.ts";
+import type { Observability } from "./observability.ts";
 import {
   evaluateCheck,
   observationFrame,
@@ -139,6 +140,7 @@ export function pushWorkspace(
   database: CenterDatabase,
   request: WorkspacePush,
   now: number,
+  reportEvaluation: Observability["checkEvaluationFinished"],
   activated?: (path: string, revision: RuleRevision | undefined) => void,
   topologyAt?: (at: number) => TopologySurface,
 ): WorkspaceResult {
@@ -295,6 +297,7 @@ export function pushWorkspace(
             observed,
             previous as RuleActivation,
             now,
+            reportEvaluation,
           );
         } catch {
           // A broken active revision must remain replaceable and removable.
@@ -320,10 +323,17 @@ export function pushWorkspace(
             ),
           };
           candidates.set(path, candidate);
-          after = evaluateCheck(database, observed, candidate, now, {
-            onRead: (read) => addUnobserved(path, read),
-            runner,
-          });
+          after = evaluateCheck(
+            database,
+            observed,
+            candidate,
+            now,
+            reportEvaluation,
+            {
+              onRead: (read) => addUnobserved(path, read),
+              getRunner: () => runner,
+            },
+          );
         }
         changes.push({ path, before, after });
       } catch (error) {

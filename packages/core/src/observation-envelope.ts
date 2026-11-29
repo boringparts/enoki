@@ -92,6 +92,22 @@ export function isLinkLocal(address: string): boolean {
   return address.startsWith("169.254.") || /^fe[89ab][0-9a-f]:/u.test(address);
 }
 
+/** Tests an IP against a normalized observed subnet. Hostnames never match a subnet. */
+export function isAddressInCidr(address: string, network: string): boolean {
+  const [base = "", prefix] = network.split("/");
+  if (address.includes(":") !== base.includes(":")) return false;
+  if (!ipAddressSchema.safeParse(address).success) return false;
+  const wordBits = address.includes(":") ? 16 : 8;
+  const words = addressWords(address);
+  return addressWords(base).every((word, index) => {
+    const bits = Math.min(wordBits, Number(prefix) - index * wordBits);
+    return (
+      bits <= 0 ||
+      (words[index] ?? 0) >> (wordBits - bits) === word >> (wordBits - bits)
+    );
+  });
+}
+
 const key = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_-]+)+$/u);
 const interfaceName = z
   .string()
