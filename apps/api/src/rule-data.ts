@@ -8,7 +8,7 @@ import {
   projectTopologySurface,
   type CheckHeader,
   type NodeSurface,
-  type ObservedNode,
+  type ObservationGraph,
 } from "@enoki/core";
 import type { CenterDatabase, CheckBinding, RuleActivation } from "@enoki/db";
 import {
@@ -28,8 +28,24 @@ export function observationFrame(
 ) {
   const retired = database.readRetiredNodeIds(at);
   if (includeRetiredNode !== undefined) retired.delete(includeRetiredNode);
-  const observations = database.readObservations(at);
-  const graph = buildObservationGraph(at, observations, retired);
+  const graph = buildObservationGraph(
+    at,
+    database.readObservations(at),
+    retired,
+  );
+  const snapshots = new Map([[at, graph]]);
+  function graphAt(time: number): ObservationGraph {
+    let snapshot = snapshots.get(time);
+    if (snapshot === undefined) {
+      snapshot = buildObservationGraph(
+        time,
+        database.readObservations(time),
+        database.readRetiredNodeIds(time),
+      );
+      snapshots.set(time, snapshot);
+    }
+    return snapshot;
+  }
   const current = new Set(graph.nodes.map(({ nodeId }) => nodeId));
   const guardrails = database.readGuardrails();
   const referenced = new Set(guardrails.keys());
@@ -42,36 +58,33 @@ export function observationFrame(
       referenced.add(binding.targetId);
   }
   const retained = new Set<string>();
-  const snapshots = new Map<number, Map<string, ObservedNode>>();
+  const observedNodes = [...graph.nodes];
   for (const id of referenced) {
     const nodeId = database.resolveNodeId(id);
     if (current.has(nodeId) || retained.has(nodeId) || retired.has(nodeId))
       continue;
     const lastAt = database.lastObservedAt(nodeId, at);
     if (lastAt === undefined || lastAt === at) continue;
-    let snapshot = snapshots.get(lastAt);
-    if (snapshot === undefined) {
-      snapshot = new Map(
-        buildObservationGraph(
-          lastAt,
-          database.readObservations(lastAt),
-          retired,
-        ).nodes.map((node) => [node.nodeId, node]),
-      );
-      snapshots.set(lastAt, snapshot);
-    }
-    const peer = snapshot.get(nodeId);
+    const peer = graphAt(lastAt).nodes.find((node) => node.nodeId === nodeId);
     if (peer?.authority !== "neighbor") continue;
     // Keep the last known route and identity without asserting a live topology link or ownership.
     const { parentId: _parentId, ...node } = peer;
-    graph.nodes.push({ ...node, healthState: "unknown", addressConflicts: [] });
+    observedNodes.push({
+      ...node,
+      healthState: "unknown",
+      addressConflicts: [],
+    });
     retained.add(nodeId);
   }
-  graph.nodes.sort((left, right) => left.nodeId.localeCompare(right.nodeId));
-  const topology = projectTopologySurface(graph, undefined, guardrails);
+  observedNodes.sort((left, right) => left.nodeId.localeCompare(right.nodeId));
+  const topology = projectTopologySurface(
+    { ...graph, nodes: observedNodes },
+    undefined,
+    guardrails,
+  );
   const references = new Map<string, Set<string>>();
   for (const { nodeId, title } of topology.nodes) {
-    const observed = graph.nodes.find((node) => node.nodeId === nodeId);
+    const observed = observedNodes.find((node) => node.nodeId === nodeId);
     for (const ref of [nodeId, title, observed?.observerId]) {
       if (ref === undefined) continue;
       const ids = references.get(ref) ?? new Set<string>();
@@ -90,6 +103,7 @@ export function observationFrame(
     topology,
     retired,
     retained,
+    graphAt,
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
   };
@@ -199,12 +213,53 @@ export function resolveCheckBinding(
   return { ...binding, targetId, targetAddress: { address, scopeKey } };
 }
 
-export function checkTarget(
+function checkTargetAddress(
   binding: CheckBinding,
   frame: ObservationFrame,
+  activatedAt: number | undefined,
+) {
+  const { targetAddress, header } = binding;
+  if (
+    targetAddress === undefined ||
+    !targetAddress.scopeKey.startsWith("lan:") ||
+    activatedAt === undefined ||
+    header.target === undefined ||
+    "node" in header.target ||
+    header.target.scope !== undefined
+  )
+    return targetAddress;
+
+  // Old unscoped checks used the source's LAN even for addresses outside that LAN.
+  // Reproduce the activation frame to distinguish those bindings from genuine LAN targets.
+  const { address, scopeKey } = targetAddress;
+  const initial = frame.graphAt(activatedAt);
+  const scope = initial.lanScopes.find((entry) => entry.scopeKey === scopeKey);
+  if (
+    scope === undefined ||
+    scope.cidrs.some((cidr) => isAddressInCidr(address, cidr)) ||
+    initial.nodes.some(({ addresses }) =>
+      addresses.some(
+        (claim) =>
+          claim.addressRole === "owned" &&
+          claim.address === address &&
+          claim.scopeKey === scopeKey,
+      ),
+    )
+  )
+    return targetAddress;
+  return { address, scopeKey: "global" };
+}
+
+export function checkTarget(
+  {
+    binding,
+    activatedAt,
+  }: Pick<RuleActivation, "binding"> & { activatedAt?: number },
+  frame: ObservationFrame,
   database: CenterDatabase,
-): string | undefined {
-  const { targetId, targetAddress } = binding;
+) {
+  const { targetId } = binding;
+  const targetAddress = checkTargetAddress(binding, frame, activatedAt);
   if (targetAddress !== undefined) {
     const matched = [...frame.nodes.values()].filter(
       ({ nodeId, addresses }) =>
@@ -216,9 +271,14 @@ export function checkTarget(
             scopeKey === targetAddress.scopeKey,
         ),
     );
-    if (matched.length === 1) return matched[0]?.nodeId;
+    if (matched.length === 1)
+      return { nodeId: matched[0]?.nodeId, targetAddress };
   }
-  return targetId === undefined ? undefined : database.resolveNodeId(targetId);
+  return {
+    nodeId:
+      targetId === undefined ? undefined : database.resolveNodeId(targetId),
+    targetAddress,
+  };
 }
 
 export function evaluateCheck(
@@ -243,7 +303,7 @@ export function evaluateCheck(
     const runner = getRunner();
     const at = frame.topology.at;
     const { binding } = rule;
-    const target = checkTarget(binding, frame, database);
+    const { nodeId: target } = checkTarget(rule, frame, database);
     const reader = (id: string) => {
       const nodeId = database.resolveNodeId(id);
       return {

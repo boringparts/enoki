@@ -119,7 +119,7 @@ export function createCheckService(
             incidentOpen: false,
           }
         : { ...previous, latest: verdict };
-    const targetId = checkTarget(binding, frame, database);
+    const { nodeId: targetId } = checkTarget(rule, frame, database);
     if (targetId === undefined) delete state.targetId;
     else state.targetId = targetId;
     const late =
@@ -333,7 +333,7 @@ export function createCheckService(
           rule.binding.targetAddress !== undefined &&
           envelope.output.topology !== undefined &&
           database.readCheckRuntime(rule.path)?.targetId !==
-            checkTarget(rule.binding, frame(now), database);
+            checkTarget(rule, frame(now), database).nodeId;
         const recordedHistory = historical.has(rule.path);
         if (!livePaths.has(rule.path) && !recordedHistory && !movedTarget)
           continue;
@@ -368,7 +368,11 @@ export function createCheckService(
         (historical ? undefined : database.readCheckRuntime(path)?.latest) ??
         run(rule, frame, now).verdict;
       const sourceId = database.resolveNodeId(binding.sourceId);
-      const targetId = checkTarget(binding, frame, database);
+      const { nodeId: targetId, targetAddress } = checkTarget(
+        rule,
+        frame,
+        database,
+      );
       if (
         frame.retired.has(sourceId) ||
         (targetId !== undefined && frame.retired.has(targetId))
@@ -399,8 +403,8 @@ export function createCheckService(
           targetId,
           verdict,
         });
-        if (binding.targetAddress !== undefined && !frame.nodes.has(targetId))
-          blackboxes.set(targetId, binding.targetAddress);
+        if (targetAddress !== undefined && !frame.nodes.has(targetId))
+          blackboxes.set(targetId, targetAddress);
       }
     }
     const nodes = [...frame.topology.nodes];

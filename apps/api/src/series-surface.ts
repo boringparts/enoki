@@ -14,7 +14,7 @@ type Point = SeriesSurface["lines"][number]["points"][number];
 const dayMs = 86_400_000;
 const hourSeconds = 3600;
 
-/** Keeps gaps explicit and uses the same retained counter increments as metric windows. */
+/** Shows gaps between retained samples and uses the same counter increments as metric windows. */
 export function seriesPoints(
   window: MetricWindow,
   transform: Line["transform"] = "raw",
@@ -22,7 +22,9 @@ export function seriesPoints(
   const points = new Map<number, number | null>();
   let total = 0;
   let previousAt: number | undefined;
-  for (const gap of window.gaps) points.set((gap.from + gap.to) / 2, null);
+  for (const { from, to } of window.gaps) {
+    if (from > window.from && to < window.to) points.set((from + to) / 2, null);
+  }
   for (const segment of window.segments) {
     for (const point of segment.points) {
       const raw = "observedAt" in point;

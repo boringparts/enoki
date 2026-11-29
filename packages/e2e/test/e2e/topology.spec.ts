@@ -138,7 +138,7 @@ export default {
     )
     .toBeGreaterThan(0);
 
-  const toggle = page.getByRole("checkbox", { name: "显示检查连线" });
+  const toggle = page.getByRole("checkbox", { name: /^显示检查/u });
   const probe = canvas.getByRole("img", { name: /NAS access/u });
   const nodePositions = () =>
     Promise.all([nas.boundingBox(), guest.boundingBox()]);
