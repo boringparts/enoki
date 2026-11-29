@@ -1,0 +1,325 @@
+import type { DatabaseSync } from "node:sqlite";
+
+import type {
+  CaseEntryInput,
+  CaseFile,
+  CaseIndex,
+  CaseResolution,
+  CreateCase,
+  Guardrail,
+  Retirement,
+} from "@enoki/core";
+
+type RetirementRecord = Retirement & { title: string; snapshotAt: number };
+type RetirementRow = Omit<RetirementRecord, "rebindTo"> & {
+  rebindTo: string | null;
+};
+
+function retirement({ rebindTo, ...row }: RetirementRow): RetirementRecord {
+  return rebindTo === null ? row : { ...row, rebindTo };
+}
+
+type CaseRow = {
+  caseId: string;
+  title: string;
+  verdict: string;
+  nodeIds: string;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+  resolution: string | null;
+};
+
+function caseIndex({
+  caseId,
+  title,
+  verdict,
+  nodeIds,
+  createdAt,
+  updatedAt,
+  archivedAt,
+}: CaseRow): CaseIndex {
+  return {
+    caseId,
+    title,
+    verdict,
+    nodeIds: JSON.parse(nodeIds) as string[],
+    createdAt,
+    updatedAt,
+    ...(archivedAt === null ? {} : { archivedAt }),
+  };
+}
+
+export function createKnowledgeStore(sqlite: DatabaseSync) {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS guardrails (
+      node_id TEXT NOT NULL PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS retirements (
+      node_id TEXT NOT NULL PRIMARY KEY,
+      retired_at INTEGER NOT NULL,
+      snapshot_at INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      rebind_to TEXT
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS retirement_by_time ON retirements(retired_at, node_id);
+    CREATE TABLE IF NOT EXISTS case_files (
+      case_id TEXT NOT NULL PRIMARY KEY,
+      title TEXT NOT NULL,
+      verdict TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      archived_at INTEGER,
+      resolution TEXT
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS case_nodes (
+      case_id TEXT NOT NULL REFERENCES case_files(case_id),
+      node_id TEXT NOT NULL,
+      PRIMARY KEY (case_id, node_id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS cases_by_node ON case_nodes(node_id);
+    CREATE TABLE IF NOT EXISTS case_entries (
+      id INTEGER PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES case_files(case_id),
+      kind TEXT NOT NULL,
+      text TEXT NOT NULL,
+      at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS entries_by_case ON case_entries(case_id, id);
+  `);
+  const getGuardrail = sqlite.prepare(
+    "SELECT value FROM guardrails WHERE node_id = ?",
+  );
+  const listGuardrails = sqlite.prepare(
+    "SELECT node_id AS nodeId, value FROM guardrails ORDER BY node_id",
+  );
+  const setGuardrail = sqlite.prepare(`
+    INSERT INTO guardrails(node_id, value, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(node_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `);
+  const mergeGuardrail = sqlite.prepare(`
+    INSERT INTO guardrails(node_id, value, updated_at)
+    SELECT ?, value, updated_at FROM guardrails WHERE node_id = ?
+    ON CONFLICT(node_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    WHERE excluded.updated_at > guardrails.updated_at
+  `);
+  const deleteGuardrail = sqlite.prepare(
+    "DELETE FROM guardrails WHERE node_id = ?",
+  );
+  const parseGuardrail = (value: string) => JSON.parse(value) as Guardrail;
+  const insertRetirement = sqlite.prepare(
+    "INSERT INTO retirements VALUES (?, ?, ?, ?, ?)",
+  );
+  const retirementColumns = `
+    node_id AS nodeId, retired_at AS retiredAt, snapshot_at AS snapshotAt, title, rebind_to AS rebindTo
+  `;
+  const getRetirement = sqlite.prepare(
+    `SELECT ${retirementColumns} FROM retirements WHERE node_id = ? AND retired_at <= ?`,
+  );
+  const retirementIds = sqlite.prepare(
+    "SELECT node_id AS nodeId FROM retirements WHERE retired_at <= ?",
+  );
+  const retirementTimeline = sqlite.prepare(`
+    SELECT ${retirementColumns} FROM retirements WHERE retired_at BETWEEN ? AND ?
+    ORDER BY retired_at DESC, node_id LIMIT ?
+  `);
+  const mergeRetirement = sqlite.prepare(`
+    INSERT INTO retirements(node_id, retired_at, snapshot_at, title, rebind_to)
+    SELECT ?, retired_at, snapshot_at, title, rebind_to FROM retirements WHERE node_id = ?
+    ON CONFLICT(node_id) DO UPDATE SET retired_at = excluded.retired_at, snapshot_at = excluded.snapshot_at,
+      title = excluded.title, rebind_to = excluded.rebind_to WHERE excluded.retired_at < retirements.retired_at
+  `);
+  const deleteRetirement = sqlite.prepare(
+    "DELETE FROM retirements WHERE node_id = ?",
+  );
+  const mergeRebindTarget = sqlite.prepare(
+    "UPDATE retirements SET rebind_to = ? WHERE rebind_to = ?",
+  );
+  const caseColumns = `
+    case_id AS caseId, title, verdict, created_at AS createdAt, updated_at AS updatedAt,
+    archived_at AS archivedAt, resolution,
+    (SELECT json_group_array(node_id ORDER BY node_id) FROM case_nodes WHERE case_id = case_files.case_id) AS nodeIds
+  `;
+  const getCase = sqlite.prepare(
+    `SELECT ${caseColumns} FROM case_files WHERE case_id = ?`,
+  );
+  const listCases = sqlite.prepare(`
+    SELECT ${caseColumns} FROM case_files
+    ORDER BY archived_at IS NOT NULL, coalesce(archived_at, updated_at) DESC, case_id
+  `);
+  const listArchivedCases = sqlite.prepare(`
+    SELECT ${caseColumns} FROM case_files WHERE archived_at BETWEEN ? AND ?
+    ORDER BY archived_at DESC, case_id LIMIT ?
+  `);
+  const addCase = sqlite.prepare(`
+    INSERT INTO case_files(case_id, title, verdict, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+  `);
+  const addCaseNode = sqlite.prepare(
+    "INSERT INTO case_nodes VALUES (?, ?) ON CONFLICT DO NOTHING",
+  );
+  const rebindCaseNodes = sqlite.prepare(`
+    INSERT INTO case_nodes(case_id, node_id)
+    SELECT case_id, ? FROM case_nodes WHERE node_id = ? ON CONFLICT DO NOTHING
+  `);
+  const deleteCaseNodes = sqlite.prepare(
+    "DELETE FROM case_nodes WHERE node_id = ?",
+  );
+  const getEntries = sqlite.prepare(
+    "SELECT kind, text, at FROM case_entries WHERE case_id = ? ORDER BY id",
+  );
+  const writeVerdict = sqlite.prepare(
+    "UPDATE case_files SET verdict = ?, updated_at = ? WHERE case_id = ?",
+  );
+  const touchCase = sqlite.prepare(
+    "UPDATE case_files SET updated_at = ? WHERE case_id = ?",
+  );
+  const addEntry = sqlite.prepare(
+    "INSERT INTO case_entries(case_id, kind, text, at) VALUES (?, ?, ?, ?)",
+  );
+  const closeCase = sqlite.prepare(`
+    UPDATE case_files SET verdict = ?, updated_at = ?, archived_at = ?, resolution = ?
+    WHERE case_id = ?
+  `);
+
+  function file(row: CaseRow): CaseFile {
+    return {
+      ...caseIndex(row),
+      entries: getEntries.all(row.caseId) as CaseFile["entries"],
+      ...(row.resolution === null
+        ? {}
+        : { resolution: JSON.parse(row.resolution) as CaseResolution }),
+    };
+  }
+  function readCase(caseId: string): CaseFile | undefined {
+    const row = getCase.get(caseId) as CaseRow | undefined;
+    return row === undefined ? undefined : file(row);
+  }
+
+  function rebindCaseKnowledge(nodeId: string, aliasId: string): void {
+    rebindCaseNodes.run(nodeId, aliasId);
+    deleteCaseNodes.run(aliasId);
+  }
+
+  return {
+    readRetiredNodeIds(at: number): Set<string> {
+      return new Set(
+        (retirementIds.all(at) as { nodeId: string }[]).map(
+          ({ nodeId }) => nodeId,
+        ),
+      );
+    },
+    readRetirement(nodeId: string, at: number): RetirementRecord | undefined {
+      const row = getRetirement.get(nodeId, at) as RetirementRow | undefined;
+      return row === undefined ? undefined : retirement(row);
+    },
+    readRetirementTimeline(from: number, at: number, limit: number) {
+      return (retirementTimeline.all(from, at, limit) as RetirementRow[]).map(
+        (row) => {
+          const { snapshotAt: _snapshotAt, ...event } = retirement(row);
+          return {
+            ...event,
+            kind: "nodeRetired" as const,
+            observedAt: event.retiredAt,
+          };
+        },
+      );
+    },
+    writeRetirement({
+      nodeId,
+      retiredAt,
+      snapshotAt,
+      title,
+      rebindTo,
+    }: RetirementRecord): void {
+      insertRetirement.run(
+        nodeId,
+        retiredAt,
+        snapshotAt,
+        title,
+        rebindTo ?? null,
+      );
+    },
+    moveNodeKnowledge(
+      to: string,
+      from: string,
+      guardrail: Guardrail | undefined,
+      at: number,
+    ): void {
+      if (guardrail !== undefined)
+        setGuardrail.run(to, JSON.stringify(guardrail), at);
+      deleteGuardrail.run(from);
+      rebindCaseKnowledge(to, from);
+    },
+    readCase,
+    readCases: (): CaseFile[] => (listCases.all() as CaseRow[]).map(file),
+    readCaseIndex: (): CaseIndex[] =>
+      (listCases.all() as CaseRow[]).map(caseIndex),
+    readCaseTimeline(from: number, at: number, limit: number) {
+      return (listArchivedCases.all(from, at, limit) as CaseRow[]).map(
+        (row) => ({
+          kind: "caseArchived" as const,
+          observedAt: row.archivedAt!,
+          caseId: row.caseId,
+          title: row.title,
+          verdict: row.verdict,
+          nodeIds: caseIndex(row).nodeIds,
+        }),
+      );
+    },
+    /** Multi-step writes run within the caller's transaction. */
+    createCase(
+      { caseId, title, verdict, nodeIds }: CreateCase,
+      at: number,
+    ): boolean {
+      if (addCase.run(caseId, title, verdict, at, at).changes !== 1)
+        return false;
+      for (const nodeId of nodeIds) addCaseNode.run(caseId, nodeId);
+      return true;
+    },
+    writeCaseVerdict(caseId: string, verdict: string, at: number): void {
+      writeVerdict.run(verdict, at, caseId);
+    },
+    appendCaseEntry(
+      caseId: string,
+      { kind, text }: CaseEntryInput,
+      at: number,
+    ): void {
+      addEntry.run(caseId, kind, text, at);
+      touchCase.run(at, caseId);
+    },
+    archiveCase(
+      caseId: string,
+      verdict: string,
+      resolution: CaseResolution,
+      at: number,
+    ): void {
+      closeCase.run(verdict, at, at, JSON.stringify(resolution), caseId);
+    },
+    readGuardrail(nodeId: string): Guardrail | undefined {
+      const row = getGuardrail.get(nodeId) as { value: string } | undefined;
+      return row === undefined ? undefined : parseGuardrail(row.value);
+    },
+    readGuardrails(): Map<string, Guardrail> {
+      return new Map(
+        (listGuardrails.all() as { nodeId: string; value: string }[]).map(
+          ({ nodeId, value }) => [nodeId, parseGuardrail(value)],
+        ),
+      );
+    },
+    writeGuardrail(nodeId: string, guardrail: Guardrail, at: number): void {
+      setGuardrail.run(nodeId, JSON.stringify(guardrail), at);
+    },
+    /** A confirmed identity merge carries knowledge to the remaining canonical node. */
+    mergeNodeKnowledge(this: void, nodeId: string, aliasId: string): void {
+      mergeGuardrail.run(nodeId, aliasId);
+      deleteGuardrail.run(aliasId);
+      rebindCaseKnowledge(nodeId, aliasId);
+      mergeRetirement.run(nodeId, aliasId);
+      deleteRetirement.run(aliasId);
+      mergeRebindTarget.run(nodeId, aliasId);
+    },
+  };
+}

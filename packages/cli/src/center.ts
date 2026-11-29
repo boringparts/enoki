@@ -18,6 +18,7 @@ export const centerErrorMessages = {
   conflict: "The observer already has a credential.",
   center_unavailable: "The center could not complete the request.",
   invalid_response: "The center returned an unexpected response.",
+  node_not_found: "No node matches the requested ID.",
   metric_not_found: "The requested node has no matching metric.",
   invalid_metric_window: "The center rejected the metric window.",
   invalid_observation_time: "The center rejected the observation time.",
@@ -27,6 +28,23 @@ export const centerErrorMessages = {
   typecheck_failed: "The workspace failed TypeScript checking.",
   unobserved_keys: "The workspace reads unobserved data keys.",
   preview_failed: "The workspace failed its real-data preview.",
+  invalid_guardrail: "The center rejected the guardrail.",
+  invalid_case: "The center rejected the case.",
+  invalid_case_entry: "The center rejected the case entry.",
+  invalid_case_resolution:
+    "Specify a final verdict and either guarding checks or an exemption.",
+  case_exists: "A case with this ID already exists.",
+  case_not_found: "No case matches the requested ID.",
+  case_archived: "The case is already archived.",
+  final_verdict_required:
+    "Supply a final verdict that updates the current verdict.",
+  guarding_check_not_found:
+    "One or more guarding checks are inactive or unknown.",
+  invalid_retirement: "The center rejected the retirement.",
+  node_already_retired: "The node was already retired with different options.",
+  invalid_rebind_target: "Select an active replacement node.",
+  guardrail_rebind_limit:
+    "The combined guardrail would exceed its entry limit.",
 } as const;
 
 type CenterFailure = {

@@ -1,5 +1,6 @@
 import {
   withCheckIndicators,
+  withGuardrail,
   type CheckSurface,
   type CheckVerdict,
   type ObservationEnvelope,
@@ -295,8 +296,9 @@ export function createCheckService(
     now: number,
     historical: boolean,
     includeUptime = false,
+    includeRetiredNode?: string,
   ): TopologySurface {
-    const frame = observationFrame(database, at);
+    const frame = observationFrame(database, at, includeRetiredNode);
     const checks = new Map<string, CheckSurface[]>();
     const checkLinks: TopologySurface["checkLinks"] = [];
     const blackboxes = new Map<string, { address: string; scopeKey: string }>();
@@ -308,6 +310,11 @@ export function createCheckService(
         run(rule, frame, now).verdict;
       const sourceId = database.resolveNodeId(binding.sourceId);
       const targetId = checkTarget(binding, frame, database);
+      if (
+        frame.retired.has(sourceId) ||
+        (targetId !== undefined && frame.retired.has(targetId))
+      )
+        continue;
       const id = checkId(path);
       const name = binding.header.name;
       const summary: CheckSurface = {
@@ -344,30 +351,35 @@ export function createCheckService(
         : scopeKey.startsWith("lan:")
           ? "lan"
           : "global";
-      nodes.push({
-        nodeId,
-        title: address,
-        href: `/nodes/${encodeURIComponent(nodeId)}`,
-        healthState: "unknown",
-        nodeIndicator: "unknown",
-        authority: "neighbor",
-        lifecycle: "alwaysOn",
-        lanScopes: scope === "lan" ? [scopeKey] : [],
-        addresses: [
+      nodes.push(
+        withGuardrail(
           {
-            address,
-            scope,
-            scopeKey,
-            addressRole: "owned",
-            claimAuthority: "neighbor",
+            nodeId,
+            title: address,
+            href: `/nodes/${encodeURIComponent(nodeId)}`,
+            healthState: "unknown",
+            nodeIndicator: "unknown",
+            authority: "neighbor",
+            lifecycle: "alwaysOn",
+            lanScopes: scope === "lan" ? [scopeKey] : [],
+            addresses: [
+              {
+                address,
+                scope,
+                scopeKey,
+                addressRole: "owned",
+                claimAuthority: "neighbor",
+              },
+            ],
+            attributes: {},
+            attributeRevisions: {},
+            blocks: [],
+            addressConflicts: [],
+            checks: [],
           },
-        ],
-        attributes: {},
-        attributeRevisions: {},
-        blocks: [],
-        addressConflicts: [],
-        checks: [],
-      });
+          database.readGuardrail(nodeId),
+        ),
+      );
     }
     return {
       ...frame.topology,

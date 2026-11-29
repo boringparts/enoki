@@ -235,6 +235,14 @@ export const disconnectionReportSchema = z
   });
 export type DisconnectionReport = z.infer<typeof disconnectionReportSchema>;
 
+export const disconnectionRecordSchema = disconnectionReportSchema.safeExtend({
+  kind: z.literal("disconnectionRecord"),
+  observedAt: z.number(),
+  observerId: z.string(),
+  nodeId: z.string().optional(),
+});
+export type DisconnectionRecord = z.infer<typeof disconnectionRecordSchema>;
+
 /** A reconnect upload preserves individual envelope IDs and observation times. */
 export const observationBatchSchema = z
   .strictObject({

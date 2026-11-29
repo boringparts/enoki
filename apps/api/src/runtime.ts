@@ -16,10 +16,11 @@ import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono, type Context } from "hono";
 import { routePath } from "hono/route";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CheckService } from "./check-service.ts";
+import { atFor, failure, observedTime, readJson, type Env } from "./http.ts";
+import { knowledgeRouter } from "./knowledge-routes.ts";
 import { projectNodeLenses } from "./lens-data.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
@@ -27,29 +28,8 @@ import { observationFrame } from "./rule-data.ts";
 import { createSeriesSurface, seriesPoints } from "./series-surface.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
-type Env = {
-  Variables: { observerId: string; errorCode: string; startedAt: number };
-};
-
-function failure<T extends ContentfulStatusCode>(
-  context: Context<Env>,
-  status: T,
-  code: string,
-) {
-  context.set("errorCode", code);
-  return context.json({ code }, status);
-}
-
 function isObserverId(input: unknown): input is string {
   return observerIdSchema.safeParse(input).success;
-}
-
-async function readJson(request: Request): Promise<unknown> {
-  try {
-    return await request.json();
-  } catch {
-    return undefined;
-  }
 }
 
 function isApiPath(path: string): boolean {
@@ -64,21 +44,10 @@ export function createApp(
   checks?: CheckService,
   notifications?: NotificationSink,
 ) {
-  function observedTime(input: string | undefined) {
-    if (input === undefined || !/^-?\d+$/u.test(input)) return undefined;
-    const result = observedAtSchema.safeParse(Number(input));
-    return result.success ? result.data : undefined;
-  }
-
-  function atFor(context: Context<Env>) {
-    const query = context.req.query("at");
-    return query === undefined ? telemetry.clock.now() : observedTime(query);
-  }
-
   function topologyFor(context: Context<Env>, includeUptime = false) {
     if (checks === undefined)
       return failure(context, 503, "database_unavailable");
-    const at = atFor(context);
+    const at = atFor(context, telemetry.clock.now());
     if (at === undefined)
       return failure(context, 400, "invalid_observation_time");
     return checks.read(
@@ -94,6 +63,37 @@ export function createApp(
     if (topology instanceof Response) return topology;
     const requestedId = context.req.param("nodeId") ?? "";
     const nodeId = database?.resolveNodeId(requestedId) ?? requestedId;
+    const retirement = database?.readRetirement(nodeId, topology.at);
+    if (retirement !== undefined) {
+      const archived = checks!.read(
+        retirement.snapshotAt,
+        telemetry.clock.now(),
+        true,
+        false,
+        nodeId,
+      );
+      const previous = archived.nodes.find((entry) => entry.nodeId === nodeId);
+      if (previous !== undefined) {
+        const node = {
+          ...previous,
+          title: retirement.title,
+          lifecycle: "retired" as const,
+          healthState: "unknown" as const,
+          nodeIndicator: "unknown" as const,
+          retiredAt: retirement.retiredAt,
+        };
+        return {
+          node,
+          at: archived.at,
+          topology: {
+            ...archived,
+            nodes: archived.nodes.map((entry) =>
+              entry.nodeId === nodeId ? node : entry,
+            ),
+          },
+        };
+      }
+    }
     const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
     return node === undefined
       ? failure(context, 404, "node_not_found")
@@ -135,10 +135,22 @@ export function createApp(
     );
     return context.json({
       ...fleet,
+      ...openCaseCount(),
       blocks,
       series: charts.resolve(blocks),
       fallbackMetrics: charts.fallback(lenses.nodes, lenses.consumed, true),
     });
+  }
+
+  function openCaseCount(nodeId?: string) {
+    const count = database!
+      .readCaseIndex()
+      .filter(
+        ({ archivedAt, nodeIds }) =>
+          archivedAt === undefined &&
+          (nodeId === undefined || nodeIds.includes(nodeId)),
+      ).length;
+    return count === 0 ? {} : { openCaseCount: count };
   }
 
   const app = new Hono<Env>()
@@ -293,7 +305,7 @@ export function createApp(
         return failure(context, 503, "database_unavailable");
       const checkId = context.req.param("checkId");
       const path = `checks/${checkId}.ts`;
-      const at = atFor(context);
+      const at = atFor(context, telemetry.clock.now());
       if (at === undefined)
         return failure(context, 400, "invalid_observation_time");
       if (!rulePathSchema.safeParse(path).success)
@@ -309,6 +321,7 @@ export function createApp(
         ? failure(context, 404, "check_not_found")
         : context.json({ checkId, revisions });
     })
+    .route("/api", knowledgeRouter(database, checks, telemetry.clock))
     .get("/api/topology", (context) => {
       const topology = topologyFor(context);
       return topology instanceof Response
@@ -338,6 +351,8 @@ export function createApp(
       }));
       return context.json({
         ...projected,
+        ...openCaseCount(node.nodeId),
+        ...database.readNodeBlame(node.nodeId, at),
         series: charts.resolve(projected.blocks),
         fallbackMetrics: charts.fallback([projected], lenses.consumed),
         metricWindows: {
@@ -436,7 +451,7 @@ export function createApp(
     .get("/api/timeline", (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
-      const at = atFor(context);
+      const at = atFor(context, telemetry.clock.now());
       if (at === undefined)
         return failure(context, 400, "invalid_observation_time");
       const { from: fromQuery, limit: limitQuery } = context.req.query();

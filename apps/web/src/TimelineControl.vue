@@ -10,6 +10,7 @@ import {
   DialogTrigger,
 } from "reka-ui";
 import { ref, watch } from "vue";
+import { RouterLink } from "vue-router";
 
 import { checkLabels } from "./node-indicator.ts";
 import {
@@ -28,7 +29,7 @@ const causeLabels = {
 };
 const open = ref(false);
 const selection = ref("");
-const { at, changeObservationTime } = useObservationTime();
+const { at, changeObservationTime, replayLink } = useObservationTime();
 const { data, failed, reload } = useSurface(
   () => (open.value ? "/api/timeline" : undefined),
   (value) => timelineSurfaceSchema.parse(value),
@@ -169,7 +170,31 @@ function apply(): void {
                     {{ causeLabels[event.cause] }}</span
                   >
                 </template>
+                <template v-else-if="event.kind === 'caseArchived'">
+                  <span class="mt-1 block text-sm font-medium wrap-anywhere"
+                    >{{ event.title }} · 已归档</span
+                  >
+                  <span class="block text-sm wrap-anywhere">{{
+                    event.verdict
+                  }}</span>
+                </template>
+                <template v-else-if="event.kind === 'nodeRetired'">
+                  <span class="mt-1 block text-sm font-medium wrap-anywhere"
+                    >{{ event.title }} · 已退役</span
+                  >
+                </template>
               </button>
+              <RouterLink
+                v-if="event.kind === 'nodeRetired'"
+                :to="
+                  replayLink({
+                    path: `/nodes/${encodeURIComponent(event.nodeId)}`,
+                  })
+                "
+                class="mt-2 inline-block text-sm font-medium text-forest hover:underline"
+                @click="open = false"
+                >打开白板</RouterLink
+              >
               <details
                 v-if="event.kind === 'disconnectionRecord'"
                 class="mt-2 text-sm text-muted"

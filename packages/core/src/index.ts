@@ -18,3 +18,4 @@ export * from "./timeline.ts";
 export * from "./topology.ts";
 export * from "./checks.ts";
 export * from "./lenses.ts";
+export * from "./knowledge.ts";

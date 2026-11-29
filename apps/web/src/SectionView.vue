@@ -3,9 +3,12 @@ defineProps<{ title: string }>();
 </script>
 
 <template>
-  <h1
-    class="border-b border-line pb-5 text-3xl font-semibold tracking-tight sm:text-4xl"
+  <header
+    class="flex flex-wrap items-baseline justify-between gap-3 border-b border-line pb-5"
   >
-    {{ title }}
-  </h1>
+    <h1 class="text-3xl font-semibold tracking-tight sm:text-4xl">
+      {{ title }}
+    </h1>
+    <slot />
+  </header>
 </template>

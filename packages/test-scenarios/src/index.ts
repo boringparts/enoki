@@ -32,3 +32,4 @@ export {
   networkScenarioNames,
   type NetworkScenario,
 } from "./network-scenarios.ts";
+export { loadScenarioKnowledge } from "./scenario-knowledge.ts";

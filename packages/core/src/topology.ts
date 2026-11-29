@@ -40,6 +40,7 @@ export type ObservedNode = {
   attributeRevisions: Record<string, AttributeRevision>;
   addressConflicts: AddressConflict[];
   lastSelfAt?: number;
+  lastSeenAt?: number;
 };
 
 export type ObservationGraph = {
@@ -54,6 +55,7 @@ type NodeDraft = {
   observerId?: string;
   anchor?: string;
   lastSelfAt?: number;
+  lastSeenAt?: number;
   active: boolean;
   hasSelfGlobal: boolean;
   hasSelfLan: boolean;
@@ -66,6 +68,7 @@ type LanPort = {
   nodeId: string;
   key: string;
   value: LanInterface;
+  observedAt: number;
   witnesses: readonly (readonly [string, string])[];
 };
 
@@ -73,11 +76,16 @@ function isHostInterface(name: string): boolean {
   return /^(?:lo$|br-[a-f0-9]{12}$|docker|veth|tun)/iu.test(name);
 }
 
-function lanPort(nodeId: string, value: LanInterface): LanPort {
+function lanPort(
+  nodeId: string,
+  value: LanInterface,
+  observedAt: number,
+): LanPort {
   return {
     nodeId,
     key: JSON.stringify([nodeId, value.interface, value.cidr]),
     value,
+    observedAt,
     witnesses: (value.neighbors ?? []).filter(
       ([address]) => !isLinkLocal(address),
     ),
@@ -159,6 +167,7 @@ function observeNode(
     id,
     active,
     lastSelfAt,
+    lastSeenAt,
     addresses,
     revisions,
     observerId,
@@ -195,6 +204,7 @@ function observeNode(
     attributeRevisions: revisions,
     addressConflicts: conflicts,
     ...(lastSelfAt === undefined ? {} : { lastSelfAt }),
+    ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
   };
 }
 
@@ -266,6 +276,7 @@ function reconcileAddresses(
 export function buildObservationGraph(
   at: number,
   observed: ObservedTopology,
+  retired: ReadonlySet<string> = new Set(),
 ): ObservationGraph {
   const nodes = new Map<string, NodeDraft>();
   function node(id: string): NodeDraft {
@@ -285,8 +296,9 @@ export function buildObservationGraph(
   }
   for (const { observerId, lastSelfAt } of observed.observations) {
     const id = observed.identities.get(`observer:${observerId}`);
-    if (id === undefined) continue;
+    if (id === undefined || retired.has(id)) continue;
     const draft = node(id);
+    draft.lastSeenAt = Math.max(draft.lastSeenAt ?? -Infinity, lastSelfAt);
     if (draft.lastSelfAt === undefined || lastSelfAt > draft.lastSelfAt) {
       draft.lastSelfAt = lastSelfAt;
       draft.observerId = observerId;
@@ -302,10 +314,14 @@ export function buildObservationGraph(
     const linkId = JSON.stringify([kind, sourceId, targetId]);
     links.set(linkId, { linkId, sourceId, targetId, kind });
   }
-  const active = observed.intervals.flatMap(({ observerId, topology }) => {
-    const id = observed.identities.get(`observer:${observerId}`);
-    return id === undefined ? [] : [{ draft: node(id), topology }];
-  });
+  const active = observed.intervals.flatMap(
+    ({ observerId, topology, observedAt }) => {
+      const id = observed.identities.get(`observer:${observerId}`);
+      return id === undefined || retired.has(id)
+        ? []
+        : [{ draft: node(id), topology, observedAt }];
+    },
+  );
   const ports: LanPort[] = [];
   const hostClaims: { host: string; mac: string }[] = [];
   const macOwners = new Map<string, Set<string>>();
@@ -315,7 +331,7 @@ export function buildObservationGraph(
     owners.add(owner);
     macOwners.set(mac, owners);
   }
-  for (const { draft, topology } of active) {
+  for (const { draft, topology, observedAt } of active) {
     draft.active = true;
     draft.hasSelfGlobal ||= topology.globalAddresses !== undefined;
     draft.hasSelfLan ||= topology.lanInterfaces !== undefined;
@@ -340,7 +356,7 @@ export function buildObservationGraph(
           claimAuthority: "self",
         });
       } else {
-        ports.push(lanPort(draft.id, value));
+        ports.push(lanPort(draft.id, value, observedAt));
       }
     }
     for (const { mac } of topology.hostedGuestMacs ?? [])
@@ -367,12 +383,16 @@ export function buildObservationGraph(
     matching.push(port);
     portsByNode.set(port.nodeId, matching);
   }
-  for (const { draft, topology } of active) {
+  for (const { draft, topology, observedAt } of active) {
     for (const peer of topology.neighbors ?? []) {
       const anchor = peer.anchors[0];
       const id = observed.identities.get(`anchor:${anchor}`);
-      if (id === undefined || id === draft.id) continue;
+      if (id === undefined || id === draft.id || retired.has(id)) continue;
       const discovered = node(id);
+      discovered.lastSeenAt = Math.max(
+        discovered.lastSeenAt ?? -Infinity,
+        observedAt,
+      );
       if (anchor !== undefined && discovered.anchor === undefined)
         discovered.anchor = anchor;
       addLink(draft.id, id, "neighbor");
@@ -418,7 +438,12 @@ export function buildObservationGraph(
   }
   const gatewayGroups = new Map<
     string,
-    { address: string; scopeKey: string; sources: Set<string> }
+    {
+      address: string;
+      scopeKey: string;
+      sources: Set<string>;
+      lastSeenAt: number;
+    }
   >();
   for (const port of ports) {
     const address = port.value.gatewayIp;
@@ -429,11 +454,16 @@ export function buildObservationGraph(
       address,
       scopeKey,
       sources: new Set<string>(),
+      lastSeenAt: port.observedAt,
     };
     group.sources.add(port.nodeId);
+    group.lastSeenAt = Math.max(group.lastSeenAt, port.observedAt);
     gatewayGroups.set(key, group);
   }
-  for (const [key, { address, scopeKey, sources }] of gatewayGroups) {
+  for (const [
+    key,
+    { address, scopeKey, sources, lastSeenAt },
+  ] of gatewayGroups) {
     const owners = lanOwners.get(key);
     let targetId: string;
     if (owners !== undefined) {
@@ -443,7 +473,10 @@ export function buildObservationGraph(
       targetId = ownerId;
     } else if (sources.size >= 2) {
       targetId = `gateway:${key}`;
-      addAddress(node(targetId), {
+      if (retired.has(targetId)) continue;
+      const gateway = node(targetId);
+      gateway.lastSeenAt = lastSeenAt;
+      addAddress(gateway, {
         address,
         addressRole: "owned",
         scope: "lan",

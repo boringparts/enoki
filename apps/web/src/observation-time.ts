@@ -40,10 +40,11 @@ export function useObservationTime() {
 
   function replayLink(
     target: { path: string } | { name: string },
+    query: Record<string, string> = {},
   ): RouteLocationRaw {
     return {
       ...target,
-      ...(at.value === undefined ? {} : { query: { at: at.value } }),
+      query: { ...query, ...(at.value === undefined ? {} : { at: at.value }) },
     };
   }
 

@@ -1,9 +1,11 @@
 import { text, type DefineCli } from "@boringparts/cli-contract";
 import {
+  briefNodeSchema,
+  briefSurfaceSchema,
   metricWindowSchema,
   nodeSurfaceSchema,
   timelineSurfaceSchema,
-  topologySurfaceSchema,
+  type BriefSurface,
   type MetricWindow,
   type NodeSurface,
 } from "@enoki/core";
@@ -12,34 +14,14 @@ import { z } from "zod";
 import { centerErrorMessages, type CenterErrorCode } from "./center.ts";
 import type { CliDependencies } from "./edge.ts";
 
-const briefNodeSchema = nodeSurfaceSchema.pick({
-  nodeId: true,
-  title: true,
-  role: true,
-  healthState: true,
-  nodeIndicator: true,
-  lanScopes: true,
-  addresses: true,
-  lastSelfAt: true,
-  checks: true,
-});
-const briefSchema = topologySurfaceSchema
-  .pick({ at: true, lanScopes: true, checkLinks: true })
-  .extend({
-    nodes: z.array(briefNodeSchema),
-  });
 const batchSchema = z.object({
   nodes: z.array(
     nodeSurfaceSchema.extend({ metricWindow: metricWindowSchema.optional() }),
   ),
 });
 
-const errorMessages = {
-  ...centerErrorMessages,
-  node_not_found: "No node matches the requested ID.",
-};
 type ReadError = {
-  code: CenterErrorCode | "node_not_found";
+  code: CenterErrorCode;
   nodeId?: string | undefined;
 };
 const failures = {
@@ -47,7 +29,7 @@ const failures = {
     description: "The center could not complete the query",
     exitCode: 1,
     schema: z.object({
-      code: z.enum(Object.keys(errorMessages) as ReadError["code"][]),
+      code: z.enum(Object.keys(centerErrorMessages) as ReadError["code"][]),
       nodeId: z.string().optional(),
     }),
   },
@@ -74,6 +56,7 @@ function queryPath(
   path: string,
   options: {
     at?: string | undefined;
+    includeHost?: boolean | undefined;
     from?: string | undefined;
     windowSeconds?: string | undefined;
     monthlyResetDayAttr?: string | undefined;
@@ -83,6 +66,7 @@ function queryPath(
   const { at, from, windowSeconds, monthlyResetDayAttr } = options;
   if (at !== undefined) query.set("at", String(Date.parse(at)));
   if (from !== undefined) query.set("from", String(Date.parse(from)));
+  if (options.includeHost) query.set("includeHost", "true");
   if (windowSeconds !== undefined) query.set("windowSeconds", windowSeconds);
   if (monthlyResetDayAttr !== undefined)
     query.set("monthlyResetDayAttr", monthlyResetDayAttr);
@@ -111,36 +95,99 @@ function metricLines(window: MetricWindow): string[] {
 const renderFailure = ({ code, nodeId }: ReadError) =>
   text.line(
     nodeId === undefined
-      ? errorMessages[code]
-      : `${errorMessages[code]} ${nodeId}`,
+      ? centerErrorMessages[code]
+      : `${centerErrorMessages[code]} ${nodeId}`,
   );
 
-function nodeLine(node: z.infer<typeof briefNodeSchema>): string {
+function nodeLine(node: z.infer<typeof briefNodeSchema> | NodeSurface): string {
   return [
     node.title,
     node.nodeId,
     node.role,
     node.nodeIndicator,
-    ...node.addresses.map(({ address, addressRole }) =>
-      addressRole === "egress" ? `${address} (egress)` : address,
+    ...("offlineForMs" in node && node.offlineForMs !== undefined
+      ? [`offline ${formatDuration(node.offlineForMs)}`]
+      : []),
+    ...node.addresses.map((entry) =>
+      "addressRole" in entry && entry.addressRole === "egress"
+        ? `${entry.address} (egress)`
+        : entry.address,
     ),
   ]
     .filter((part) => part !== undefined)
     .join("\t");
 }
 
-function briefLines(brief: z.infer<typeof briefSchema>): string[] {
+function formatDuration(milliseconds: number): string {
+  const seconds = Math.floor(milliseconds / 1000);
+  const units = [
+    [Math.floor(seconds / 86_400), "d"],
+    [Math.floor((seconds % 86_400) / 3600), "h"],
+    [Math.floor((seconds % 3600) / 60), "m"],
+    [seconds % 60, "s"],
+  ] as const;
+  return (
+    units
+      .filter(([value]) => value > 0)
+      .slice(0, 2)
+      .map(([value, unit]) => `${value}${unit}`)
+      .join(" ") || "0s"
+  );
+}
+
+function briefLines({
+  lanScopes,
+  nodes,
+  cases,
+  checkLinks,
+}: BriefSurface): string[] {
   const lines: string[] = [];
-  for (const { scopeKey, cidrs } of brief.lanScopes) {
-    const nodes = brief.nodes.filter((node) =>
-      node.lanScopes.includes(scopeKey),
-    );
-    if (nodes.length === 0) continue;
-    lines.push(cidrs.join(", "), ...nodes.map(nodeLine));
+  const described = new Set<string>();
+  function describe(node: BriefSurface["nodes"][number]): string[] {
+    if (described.has(node.nodeId)) return [`  ${node.title}	${node.nodeId}`];
+    described.add(node.nodeId);
+    return [
+      nodeLine(node),
+      ...(node.guardrail?.pointer.map((value) => `  Pointer: ${value}`) ?? []),
+      ...(node.guardrail?.taboo.map((value) => `  Taboo: ${value}`) ?? []),
+      ...node.checks.map(
+        ({ checkId, name, verdict, sourceId, targetId }) =>
+          `  Check ${checkId} (${name}, ${sourceId}${targetId === undefined ? "" : ` → ${targetId}`}): ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
+      ),
+      ...(node.openCases?.map(
+        ({ caseId, title, verdict }) =>
+          `  Case ${caseId} (${title}): ${verdict}`,
+      ) ?? []),
+    ];
   }
-  const others = brief.nodes.filter(({ lanScopes }) => lanScopes.length === 0);
+  for (const { scopeKey, cidrs } of lanScopes) {
+    const members = nodes.filter((node) => node.lanScopes.includes(scopeKey));
+    if (members.length > 0)
+      lines.push(cidrs.join(", "), ...members.flatMap(describe));
+  }
+  const others = nodes.filter(({ nodeId }) => !described.has(nodeId));
   if (others.length > 0)
-    lines.push("Outside LAN scopes", ...others.map(nodeLine));
+    lines.push("Outside LAN scopes", ...others.flatMap(describe));
+  const displayedChecks = new Set(
+    nodes.flatMap(({ checks }) => checks.map(({ checkId }) => checkId)),
+  );
+  for (const { checkId, name, sourceId, targetId, verdict } of checkLinks) {
+    if (verdict.state !== "up" && !displayedChecks.has(checkId))
+      lines.push(
+        `Check ${checkId} (${name}, ${sourceId} → ${targetId}): ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
+      );
+  }
+  const displayedCases = new Set(
+    nodes.flatMap(
+      ({ openCases }) => openCases?.map(({ caseId }) => caseId) ?? [],
+    ),
+  );
+  for (const { caseId, title, verdict, archivedAt } of cases) {
+    if (archivedAt !== undefined)
+      lines.push(`Archived ${caseId} (${title}, ${formatTime(archivedAt)})`);
+    else if (!displayedCases.has(caseId))
+      lines.push(`Case ${caseId} (${title}): ${verdict}`);
+  }
   return lines;
 }
 
@@ -150,9 +197,20 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
       kind: "command",
       parent: "cli",
       name: "brief",
-      description: "Summarize LAN domains, nodes and reachable addresses.",
-      fields: { at: timeFields.at },
-      input: z.object({ at: isoTime.optional() }),
+      description:
+        "Summarize the network, abnormal checks and troubleshooting knowledge.",
+      fields: {
+        at: timeFields.at,
+        includeHost: {
+          kind: "flag",
+          longOption: "--include-host",
+          description: "Include internal host addresses",
+        },
+      },
+      input: z.object({
+        at: isoTime.optional(),
+        includeHost: z.boolean().optional(),
+      }),
       examples: [{ input: {} }, { input: {}, outputMode: "structured" }],
       outputs: (mode) => {
         const execution = mode.atomic({
@@ -162,29 +220,17 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
               brief: {
                 description: "Network overview",
                 exitCode: 0,
-                schema: briefSchema,
+                schema: briefSurfaceSchema,
               },
             },
           },
           failures,
           async handler({ input, dependencies, outcome }) {
             const result = await dependencies.request({
-              path: queryPath("/api/topology", input),
+              path: queryPath("/api/brief", input),
               method: "GET",
-              async decode(response) {
-                const topology = topologySurfaceSchema.parse(
-                  await response.json(),
-                );
-                return briefSchema.parse({
-                  ...topology,
-                  nodes: topology.nodes.map((entry) => ({
-                    ...entry,
-                    addresses: entry.addresses.filter(
-                      ({ scope }) => scope !== "host",
-                    ),
-                  })),
-                });
-              },
+              decode: async (response) =>
+                briefSurfaceSchema.parse(await response.json()),
             });
             return result.ok
               ? outcome.data.brief(result.value)
@@ -359,7 +405,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
       parent: "cli",
       name: "timeline",
       description:
-        "Read attribute changes and recovered outages in observation order.",
+        "Read changes, recovered outages, case archives and retirements in observation order.",
       fields: timeFields,
       input: z.object({ at: isoTime.optional(), from: isoTime.optional() }),
       examples: [{ input: {} }],
@@ -400,6 +446,10 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                     const time = formatTime(event.observedAt);
                     if (event.kind === "disconnectionRecord")
                       return `${time}\t${event.observerId}\tConnection recovered (since ${formatTime(event.startedAt)})\t${JSON.stringify(event.frozenSnapshot)}`;
+                    if (event.kind === "caseArchived")
+                      return `${time}	${event.caseId}	Case archived: ${event.title}	${event.verdict}`;
+                    if (event.kind === "nodeRetired")
+                      return `${time}	${event.nodeId}	Node retired: ${event.title}${event.rebindTo === undefined ? "" : ` → ${event.rebindTo}`}`;
                     if (event.kind === "transitionEvent")
                       return `${time}\t${event.nodeId}\t${event.name}\t${event.before.state} → ${event.after.state}\t${event.cause}`;
                     const previous = event.revision.previousValue;
