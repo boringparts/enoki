@@ -55,6 +55,7 @@ export interface Envelope {
       anchors?: string[];
       neighbors?: {
         anchors: string[];
+        attributes?: Record<string, unknown>;
         lanAddresses?: { address: string; mac?: string }[];
       }[];
     };

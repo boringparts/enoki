@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { until } from "./command.ts";
+import { docker, until } from "./command.ts";
 import { bridge, connect, guestLink } from "./network.ts";
 import { overlay } from "./overlay.ts";
 import { packedCli } from "./production.ts";
@@ -27,6 +27,7 @@ export async function home(run: LabRun) {
     install,
     brief,
     accepted,
+    acceptedBatches,
     restart,
   } = await createScenario(run, false);
   await bridge(run, "lan");
@@ -153,9 +154,84 @@ export async function home(run: LabRun) {
         e.output.topology?.anchors?.includes(peer.anchor) === true,
     ),
   );
+  // Drop only the direct LAN UDP path. The pinned control server's TCP
+  // connection and the embedded DERP relay stay reachable on the same LAN.
+  const disconnected = Date.now();
+  for (const [role, address] of [
+    ["nas", "192.168.10.50"],
+    ["terminal", "192.168.10.20"],
+  ] as const) {
+    await run.ns(
+      role,
+      "iptables",
+      "-I",
+      "OUTPUT",
+      "-p",
+      "udp",
+      "-d",
+      address,
+      "-j",
+      "DROP",
+    );
+  }
+  await until(
+    "WireGuard peer falls back to the local DERP server",
+    () =>
+      docker(
+        "exec",
+        run.container("nas"),
+        "tailscale",
+        "ping",
+        "--until-direct=false",
+        "--c=1",
+        "--timeout=2s",
+        peer.ip,
+      ),
+    (pong) => pong.includes("via DERP(enoki)"),
+    90000,
+  );
+  await until(
+    "edge reports the same peer over the relay without a direct LAN endpoint",
+    async () => {
+      await docker(
+        "exec",
+        run.container("nas"),
+        "ping",
+        "-c",
+        "1",
+        "-W",
+        "2",
+        peer.ip,
+      );
+      await docker(
+        "exec",
+        run.container("nas"),
+        "/usr/local/bin/enoki-edge",
+        "trigger",
+        "builtin:tailscale",
+        "--config",
+        "/boot/config/enoki/edge.toml",
+      );
+      return await accepted();
+    },
+    (entries) =>
+      entries.some(
+        (e) =>
+          e.observerId === "nas" &&
+          e.observedAt >= disconnected &&
+          e.output.topology?.neighbors?.some(
+            (n) =>
+              n.anchors.includes(peer.anchor) &&
+              n.attributes?.["overlay.tailnet.transport"] === "relay" &&
+              !n.lanAddresses?.length,
+          ),
+      ),
+    75000,
+  );
   return {
     center,
     adminToken,
+    acceptedBatches,
     terminalId: discovered.nodeId,
     nasId: nas.nodeId,
     restart,

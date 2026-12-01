@@ -77,8 +77,16 @@ async function startTargets(run: LabRun, image: string) {
 
 /** Install the static release on four cloud hosts and verify their live gateways and probes. */
 export async function vps(run: LabRun) {
-  const { center, adminToken, images, startNode, install, topology, accepted } =
-    await createScenario(run);
+  const {
+    center,
+    adminToken,
+    images,
+    startNode,
+    install,
+    topology,
+    accepted,
+    acceptedBatches,
+  } = await createScenario(run);
   const targets = await startTargets(run, images.systemd);
   for (const region of [0, 1, 2]) {
     const network = `cloud${region}`;
@@ -279,5 +287,10 @@ export async function vps(run: LabRun) {
       address,
     );
   }
-  return { center, adminToken, roles: fleet.map(({ role }) => role) };
+  return {
+    center,
+    adminToken,
+    acceptedBatches,
+    roles: fleet.map(({ role }) => role),
+  };
 }
