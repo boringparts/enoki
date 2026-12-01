@@ -116,6 +116,7 @@ export async function home(run: LabRun) {
     [
       "--network=none",
       "--no-healthcheck",
+      "--tmpfs=/data",
       "--entrypoint=node",
       "--mount",
       `type=bind,src=${recorder},dst=/tmp/record.ts,readonly`,

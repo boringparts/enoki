@@ -22,7 +22,7 @@ export async function withLab(
     await work(run, controller.signal);
     controller.signal.throwIfAborted();
   } catch (error) {
-    failure = error;
+    failure = controller.signal.aborted ? controller.signal.reason : error;
   }
   resumeCommands();
   try {
