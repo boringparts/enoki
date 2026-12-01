@@ -1,7 +1,8 @@
-import { workspacePullSchema } from "@enoki/core";
+import { fleetSurfaceSchema, workspacePullSchema } from "@enoki/core";
 
 import { readScenarioSamples } from "./archive.ts";
 import {loadNetworkScenario, type NetworkScenario, type NetworkScenarioContext} from "./network-scenarios.ts";
+import { scenarioRequest } from "./scenario-client.ts";
 import {loadScenarioKnowledge} from "./scenario-knowledge.ts";
 
 async function pushRules(
@@ -36,7 +37,8 @@ export async function loadScenarioHistory(context: NetworkScenarioContext, name:
   const scenario = await loadNetworkScenario(context, name);
   const timeline = [scenario.baselineAt];
   const samples = readScenarioSamples(name, {collectorId:"builtin:system"});
-  const titles = [...new Set(samples.map(e => e.output.attributes?.["sys.name"]).filter((s): s is string => typeof s === "string"))];
+  const fleet = fleetSurfaceSchema.parse(await (await scenarioRequest(context.url, "GET", "nodes", context.adminToken)).json());
+  const titles = fleet.nodes.filter(node => node.claimAuthority === "self").map(node => node.title);
   const source = titles[0];
   if (!source) throw new Error("Missing recorded system title");
   const key = "sys.load_1m";
