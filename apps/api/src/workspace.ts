@@ -20,6 +20,7 @@ import {
   createCheckRunner,
   createLensRunner,
   createRuleSdk,
+  unobservedKeyDiagnostic,
   type CheckRead,
   type LensRead,
   type RuleDiagnostic,
@@ -81,23 +82,6 @@ type WorkspaceFailure = {
 };
 type WorkspaceResult = { result: WorkspacePushResult } | WorkspaceFailure;
 
-function editDistance(left: string, right: string): number {
-  let row = Array.from({ length: right.length + 1 }, (_, index) => index);
-  for (let index = 0; index < left.length; index++) {
-    const next = [index + 1];
-    for (let column = 0; column < right.length; column++)
-      next.push(
-        Math.min(
-          next[column]! + 1,
-          row[column + 1]! + 1,
-          row[column]! + Number(left[index] !== right[column]),
-        ),
-      );
-    row = next;
-  }
-  return row[right.length]!;
-}
-
 function unseenDiagnostic(
   database: CenterDatabase,
   path: string,
@@ -112,7 +96,6 @@ function unseenDiagnostic(
   const metrics = kind !== "attr" ? database.listMetricKeys(nodeId) : [];
   const catalog = [...new Set([...attributes, ...metrics])];
   if (
-    catalog.includes(key) ||
     relativeTo?.some((id) =>
       (kind === "attr"
         ? database.listAttributeKeys(id)
@@ -121,18 +104,7 @@ function unseenDiagnostic(
     )
   )
     return undefined;
-  const nearest = catalog
-    .map((known) => ({ known, distance: editDistance(known, key) }))
-    .sort(
-      (left, right) =>
-        left.distance - right.distance || left.known.localeCompare(right.known),
-    )
-    .slice(0, 3)
-    .map(({ known }) => known);
-  return {
-    path,
-    message: `Node ${nodeId} has never observed ${JSON.stringify(key)}.${nearest.length === 0 ? "" : ` Closest keys: ${nearest.join(", ")}.`}`,
-  };
+  return unobservedKeyDiagnostic(path, nodeId, key, catalog);
 }
 
 /** Serializes optimistic merge, compilation, reference validation, and real-data preview with activation. */
