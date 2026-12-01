@@ -37,7 +37,7 @@ export type ObservedNode = {
   observerId?: string;
   identityAnchor?: string;
   healthState: NodeSurface["healthState"];
-  authority: NodeSurface["authority"];
+  claimAuthority: NodeSurface["claimAuthority"];
   lifecycle: NodeSurface["lifecycle"];
   lanScopes: string[];
   parentId?: string;
@@ -47,6 +47,19 @@ export type ObservedNode = {
   lastSelfAt?: number;
   lastSeenAt?: number;
 };
+
+/** Shared anchors keep the earliest anchored node ID, even if an observer was enrolled earlier. */
+export function planIdentityPromotion(
+  anchorIds: readonly number[],
+  observerNodeId: number | undefined,
+) {
+  const anchored = [...new Set(anchorIds)].sort((left, right) => left - right);
+  const nodeId = anchored[0] ?? observerNodeId;
+  const bound = new Set(anchored);
+  if (observerNodeId !== undefined) bound.add(observerNodeId);
+  if (nodeId !== undefined) bound.delete(nodeId);
+  return { nodeId, aliases: [...bound].sort((left, right) => left - right) };
+}
 
 export type ObservationGraph = {
   at: number;
@@ -153,11 +166,12 @@ function broadcastDomains(ports: readonly LanPort[]) {
 export function stringAttribute(
   revisions: Readonly<Record<string, AttributeRevision>>,
   key: string,
-  authority?: AttributeRevision["authority"],
+  claimAuthority?: AttributeRevision["claimAuthority"],
 ): string | undefined {
   const revision = revisions[key];
   return revision !== undefined &&
-    (authority === undefined || revision.authority === authority) &&
+    (claimAuthority === undefined ||
+      revision.claimAuthority === claimAuthority) &&
     typeof revision.value === "string" &&
     revision.value.trim() !== ""
     ? revision.value
@@ -181,22 +195,19 @@ function observeNode(
   } = draft;
   const declaredLifecycle = stringAttribute(revisions, "sys.lifecycle", "self");
   const lifecycle =
-    declaredLifecycle === "ephemeral" || declaredLifecycle === "retired"
-      ? declaredLifecycle
-      : "alwaysOn";
-  const healthState =
-    active && lifecycle !== "retired"
-      ? "up"
-      : lifecycle === "ephemeral"
-        ? "asleep"
-        : "unknown";
+    declaredLifecycle === "ephemeral" ? declaredLifecycle : "alwaysOn";
+  const healthState = active
+    ? "up"
+    : lifecycle === "ephemeral"
+      ? "asleep"
+      : "unknown";
   return {
     nodeId: id,
     healthState,
     lifecycle,
     ...(observerId === undefined ? {} : { observerId }),
     ...(anchor === undefined ? {} : { identityAnchor: anchor }),
-    authority: lastSelfAt === undefined ? "neighbor" : "self",
+    claimAuthority: lastSelfAt === undefined ? "neighbor" : "self",
     lanScopes: [
       ...new Set(
         addresses
@@ -231,7 +242,7 @@ export function unobservedAddressNode(
     nodeId,
     identityAnchor: address,
     healthState: "unknown",
-    authority: "neighbor",
+    claimAuthority: "neighbor",
     lifecycle: "alwaysOn",
     lanScopes: scope === "lan" ? [scopeKey] : [],
     addresses: [

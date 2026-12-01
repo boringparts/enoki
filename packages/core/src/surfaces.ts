@@ -41,7 +41,7 @@ export const attributeRevisionSchema = z.object({
   previousValue: attributeValueSchema.optional(),
   firstMs: z.number(),
   lastConfirmedMs: z.number(),
-  authority: claimAuthoritySchema,
+  claimAuthority: claimAuthoritySchema,
   provenance: provenanceSchema,
 });
 export type AttributeRevision = z.infer<typeof attributeRevisionSchema>;
@@ -71,6 +71,7 @@ export const nodeSurfaceSchema = z.object({
   openCaseCount: z.number().int().positive().optional(),
   retiredAt: z.number().optional(),
   healthState: z.enum(["up", "asleep", "unknown"]),
+  coverageState: z.enum(["verified", "violated", "unknown", "unchecked"]),
   nodeIndicator: z.enum([
     "critical",
     "warning",
@@ -79,7 +80,7 @@ export const nodeSurfaceSchema = z.object({
     "healthy",
     "unchecked",
   ]),
-  authority: claimAuthoritySchema,
+  claimAuthority: claimAuthoritySchema,
   lifecycle: z.enum(["alwaysOn", "ephemeral", "retired"]),
   lanScopes: z.array(z.string()),
   parentId: z.string().optional(),
@@ -156,7 +157,7 @@ export function projectNodeSurface(
     nodeId,
     addresses,
     attributeRevisions,
-    authority,
+    claimAuthority,
     healthState,
     addressConflicts,
   } = node;
@@ -167,7 +168,7 @@ export function projectNodeSurface(
     (entry) => entry.addressRole === "owned" && entry.scope !== "host",
   )?.address;
   const selfName =
-    authority === "self"
+    claimAuthority === "self"
       ? (stringAttribute(attributeRevisions, "sys.name", "self") ??
         stringAttribute(attributeRevisions, "sys.hostname", "self"))
       : undefined;
@@ -183,6 +184,7 @@ export function projectNodeSurface(
       identityAnchor ??
       nodeId,
     ...(role === undefined ? {} : { role }),
+    coverageState: "unchecked",
     nodeIndicator: nodeIndicator(healthState, addressConflicts, []),
     checks: [],
     blocks: [],
@@ -219,10 +221,10 @@ export function withGuardrail(
   return {
     ...node,
     guardrail,
-    ...(node.authority === "neighbor" && guardrail.name !== undefined
+    ...(node.claimAuthority === "neighbor" && guardrail.name !== undefined
       ? { title: guardrail.name }
       : {}),
-    ...(node.authority === "neighbor" && guardrail.role !== undefined
+    ...(node.claimAuthority === "neighbor" && guardrail.role !== undefined
       ? { role: guardrail.role }
       : {}),
   };
@@ -236,6 +238,15 @@ export function withCheckIndicators(
   return {
     ...node,
     checks,
+    coverageState: checks.some(
+      ({ verdict }) => verdict.state === "down" || verdict.state === "degraded",
+    )
+      ? "violated"
+      : checks.some(({ verdict }) => verdict.state === "unknown")
+        ? "unknown"
+        : checks.length > 0
+          ? "verified"
+          : "unchecked",
     nodeIndicator: nodeIndicator(
       node.healthState,
       node.addressConflicts,
@@ -265,6 +276,39 @@ function nodeIndicator(
   return checks.length > 0 ? "healthy" : "unchecked";
 }
 
+/** Retirement preserves observation evidence and ends current check responsibility. */
+export function projectRetiredNode(
+  node: NodeSurface,
+  retirement: { nodeId: string; title: string; retiredAt: number },
+  guardrail?: Guardrail,
+): NodeSurface {
+  const { nodeId, title, retiredAt } = retirement;
+  const {
+    guardrail: oldGuardrail,
+    uptime: _uptime,
+    role,
+    ...observations
+  } = node;
+  const archivedRole =
+    node.claimAuthority === "neighbor" && oldGuardrail?.role !== undefined
+      ? guardrail?.role
+      : role;
+  return {
+    ...observations,
+    ...(archivedRole === undefined ? {} : { role: archivedRole }),
+    ...(guardrail === undefined ? {} : { guardrail }),
+    nodeId,
+    href: `/nodes/${encodeURIComponent(nodeId)}`,
+    title,
+    retiredAt,
+    lifecycle: "retired",
+    healthState: "unknown",
+    coverageState: "unchecked",
+    nodeIndicator: "unknown",
+    checks: [],
+  };
+}
+
 const briefCaseSchema = caseIndexSchema.pick({
   caseId: true,
   title: true,
@@ -277,6 +321,8 @@ export const briefNodeSchema = nodeSurfaceSchema
     title: true,
     role: true,
     healthState: true,
+    coverageState: true,
+    claimAuthority: true,
     nodeIndicator: true,
     lanScopes: true,
     lastSeenAt: true,

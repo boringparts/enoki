@@ -453,7 +453,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                     if (event.kind === "nodeRetired")
                       return `${time}	${event.nodeId}	Node retired: ${event.title}${event.rebindTo === undefined ? "" : ` → ${event.rebindTo}`}`;
                     if (event.kind === "transitionEvent")
-                      return `${time}\t${event.nodeId}\t${event.name}\t${event.before.state} → ${event.after.state}\t${event.cause}`;
+                      return `${time}\t${event.nodeId}\t${event.name}\t${event.before.state} → ${event.after.state}\t${event.transitionCause}`;
                     const previous = event.revision.previousValue;
                     return `${time}\t${event.nodeId}\t${event.key}\t${previous === undefined ? "" : `${JSON.stringify(previous)} → `}${JSON.stringify(event.revision.value)}`;
                   });

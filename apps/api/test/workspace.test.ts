@@ -326,7 +326,7 @@ export default {
         (event: { kind: string }) => event.kind === "transitionEvent",
       );
       assert.equal(events.length, 1);
-      assert.equal(events[0].cause, "realityChange");
+      assert.equal(events[0].transitionCause, "realityChange");
       assert.equal(events[0].before.state, "up");
       assert.equal(events[0].after.state, "down");
 
@@ -1052,13 +1052,13 @@ export default { name: "Load", source: "VPS", ttlSeconds: 60, debounce: ${deboun
     assert.partialDeepStrictEqual(events, [
       {
         checkId: "both",
-        cause: "both",
+        transitionCause: "both",
         before: { state: "up" },
         after: { state: "down" },
       },
       {
         checkId: "standard",
-        cause: "standardChange",
+        transitionCause: "standardChange",
         before: { state: "up" },
         after: { state: "down" },
       },

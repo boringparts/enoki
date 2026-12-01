@@ -546,7 +546,7 @@ export default {
   source: "${home.nodeId}",
   target: { node: "${peer.nodeId}" },
   ttlSeconds: 60,
-  evaluate(ctx) { return ctx.degraded("Route is flapping"); }
+  evaluate(ctx) { return ctx.target?.healthState === "unknown" ? ctx.down("Peer unavailable") : ctx.degraded("Route is flapping"); }
 } satisfies CheckDefinition;`;
     const push = await request("/api/workspace/push", "POST", {
       state,
@@ -579,7 +579,7 @@ export default {
       nodeId: peer.nodeId,
       href: peer.href,
       title: enrolledTitle,
-      authority: "self",
+      claimAuthority: "self",
       guardrail: note,
       checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       openCaseCount: 1,
@@ -617,8 +617,29 @@ export default {
       retiredAt,
       rebindTo: other.nodeId,
     });
+    const frozen = await (await request(nodePath)).json();
     await world.restart();
-    for (const path of ["/api/topology", "/api/nodes", "/api/global"]) {
+    world.clock.advance(60_000);
+    const restarted = createScenarioClient(world);
+    for (const observedAt of [retiredAt - 1, world.clock.now()]) {
+      await restarted.ingest(enrolled.edgeToken, {
+        ...self,
+        envelopeId: `after-retirement-${observedAt}`,
+        observedAt,
+        output: {
+          attributes: { "sys.name": "Late upload" },
+          topology: {
+            globalAddresses: [{ address: "192.0.2.67", role: "owned" }],
+          },
+        },
+      });
+    }
+    for (const path of [
+      "/api/topology",
+      "/api/nodes",
+      "/api/global",
+      "/api/brief",
+    ]) {
       const active = await (await request(path)).json();
       assert.ok(
         active.nodes.every(
@@ -626,7 +647,16 @@ export default {
         ),
       );
     }
-    assert.partialDeepStrictEqual(await (await request(nodePath)).json(), {
+    const archived = await (await request(nodePath)).json();
+    assert.deepEqual(archived.checks, []);
+    assert.equal(archived.guardrail, undefined);
+    assert.deepEqual(archived.addresses, frozen.addresses);
+    assert.deepEqual(archived.attributeHistory, frozen.attributeHistory);
+    assert.deepEqual(archived.attributes, frozen.attributes);
+    assert.partialDeepStrictEqual(archived, {
+      healthState: "unknown",
+      coverageState: "unchecked",
+      nodeIndicator: "unknown",
       lifecycle: "retired",
       retiredAt,
       title: enrolledTitle,
@@ -661,6 +691,14 @@ export default {
     const { events } = await (
       await request(`/api/timeline?from=${retiredAt}`)
     ).json();
+    assert.ok(
+      !events.some(
+        (event: { kind: string; checkId?: string; observedAt: number }) =>
+          event.kind === "transitionEvent" &&
+          event.checkId === "peer-link" &&
+          event.observedAt > retiredAt,
+      ),
+    );
     assert.ok(
       events.some(
         (event: { kind: string; nodeId: string }) =>

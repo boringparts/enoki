@@ -3,6 +3,11 @@ import { posix } from "node:path";
 
 import {
   counterWindowStart,
+  projectRetiredNode,
+  projectFleetSurface,
+  projectGlobalSurface,
+  projectNodeDetail,
+  seriesPoints,
   observationBatchSchema,
   observationEnvelopeSchema,
   observedAtSchema,
@@ -25,7 +30,7 @@ import { projectNodeLenses } from "./lens-data.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
 import { observationFrame } from "./rule-data.ts";
-import { createSeriesSurface, seriesPoints } from "./series-surface.ts";
+import { readCharts } from "./series-surface.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
 function isObserverId(input: unknown): input is string {
@@ -65,32 +70,17 @@ export function createApp(
     const nodeId = database?.resolveNodeId(requestedId) ?? requestedId;
     const retirement = database?.readRetirement(nodeId, topology.at);
     if (retirement !== undefined) {
-      const archived = checks!.read(
-        retirement.snapshotAt,
-        telemetry.clock.now(),
-        true,
-        false,
-        nodeId,
-      );
-      const previous = archived.nodes.find((entry) => entry.nodeId === nodeId);
-      if (previous !== undefined) {
-        const node = {
-          ...previous,
-          title: retirement.title,
-          lifecycle: "retired" as const,
-          healthState: "unknown" as const,
-          nodeIndicator: "unknown" as const,
-          retiredAt: retirement.retiredAt,
-        };
+      const snapshot = database!.readRetirementSnapshot(nodeId);
+      if (snapshot !== undefined) {
+        const node = projectRetiredNode(
+          snapshot,
+          retirement,
+          database!.readGuardrail(nodeId),
+        );
         return {
           node,
-          at: archived.at,
-          topology: {
-            ...archived,
-            nodes: archived.nodes.map((entry) =>
-              entry.nodeId === nodeId ? node : entry,
-            ),
-          },
+          at: retirement.snapshotAt,
+          topology: { ...topology, at: retirement.snapshotAt, nodes: [node] },
         };
       }
     }
@@ -100,7 +90,11 @@ export function createApp(
       : { node, at: topology.at, topology };
   }
 
-  function lensesFor(topology: TopologySurface, targetId?: string) {
+  function lensesFor(
+    topology: TopologySurface,
+    targetId?: string,
+    includeGlobal = false,
+  ) {
     const store = database!;
     const frame = observationFrame(store, topology.at);
     return projectNodeLenses(
@@ -114,43 +108,33 @@ export function createApp(
       () =>
         telemetry.internalError("lens_projection_failed", performance.now()),
       targetId,
+      includeGlobal,
     );
   }
 
   function fleetFor(context: Context<Env>, includeUptime = false) {
     const topology = topologyFor(context, includeUptime);
     if (topology instanceof Response) return topology;
-    const lenses = lensesFor(topology);
-    const fleet = {
-      at: topology.at,
-      nodes: lenses.nodes,
-      uptime: topology.uptime,
-    };
-    if (!includeUptime) return context.json(fleet);
-    const blocks = lenses.globalBlocks();
-    const charts = createSeriesSurface(
+    const lenses = lensesFor(topology, undefined, includeUptime);
+    if (!includeUptime)
+      return context.json(projectFleetSurface(lenses.topology));
+    const charts = readCharts(
       database!,
+      lenses.topology.nodes,
+      lenses.globalBlocks,
+      lenses.consumed,
       topology.at,
       telemetry.clock.now(),
+      true,
     );
-    return context.json({
-      ...fleet,
-      ...openCaseCount(),
-      blocks,
-      series: charts.resolve(blocks),
-      fallbackMetrics: charts.fallback(lenses.nodes, lenses.consumed, true),
-    });
-  }
-
-  function openCaseCount(nodeId?: string) {
-    const count = database!
-      .readCaseIndex()
-      .filter(
-        ({ archivedAt, nodeIds }) =>
-          archivedAt === undefined &&
-          (nodeId === undefined || nodeIds.includes(nodeId)),
-      ).length;
-    return count === 0 ? {} : { openCaseCount: count };
+    return context.json(
+      projectGlobalSurface(
+        lenses.topology,
+        database!.readCaseIndex(),
+        lenses.globalBlocks,
+        charts,
+      ),
+    );
   }
 
   const app = new Hono<Env>()
@@ -327,7 +311,7 @@ export function createApp(
       const topology = topologyFor(context);
       return topology instanceof Response
         ? topology
-        : context.json({ ...topology, nodes: lensesFor(topology).nodes });
+        : context.json(lensesFor(topology).topology);
     })
     .get("/api/global", (context) => fleetFor(context, true))
     .get("/api/nodes", (context) => fleetFor(context))
@@ -338,36 +322,37 @@ export function createApp(
       if (found instanceof Response) return found;
       const { node, at, topology } = found;
       const lenses = lensesFor(topology, node.nodeId);
-      const projected = lenses.nodes.find(
+      const projected = lenses.topology.nodes.find(
         ({ nodeId }) => nodeId === node.nodeId,
       )!;
-      const charts = createSeriesSurface(database, at, telemetry.clock.now());
+      const charts = readCharts(
+        database,
+        [projected],
+        projected.blocks,
+        lenses.consumed,
+        at,
+        telemetry.clock.now(),
+      );
       const metrics = database.listMetricDescriptors(node.nodeId, at);
-      const used = lenses.consumed.get(node.nodeId);
-      const fallback = metrics.filter(({ key }) => !used?.has(key));
-      const resetDay = node.attributes["billing.reset_day"];
       const uptime = node.checks.map((check) => ({
         ...check,
         ...database.readCheckUptime(`checks/${check.checkId}.ts`, at),
       }));
-      return context.json({
-        ...projected,
-        ...openCaseCount(node.nodeId),
-        ...database.readNodeBlame(node.nodeId, at),
-        series: charts.resolve(projected.blocks),
-        fallbackMetrics: charts.fallback([projected], lenses.consumed),
-        metricWindows: {
-          metrics: fallback,
-          billingAvailable:
-            counterWindowStart(
-              at,
-              { monthlyResetDayAttr: "billing.reset_day" },
-              resetDay,
-            ) !== undefined,
-        },
-        ...(metrics?.length ? { metrics } : {}),
-        ...(uptime?.length ? { uptime } : {}),
-      });
+      const blame =
+        node.lifecycle === "retired"
+          ? {}
+          : database.readNodeBlame(node.nodeId, at);
+      return context.json(
+        projectNodeDetail(
+          { ...projected, ...blame },
+          at,
+          database.readCaseIndex(),
+          metrics,
+          lenses.consumed.get(node.nodeId),
+          uptime,
+          charts,
+        ),
+      );
     })
     .get("/api/nodes/:nodeId/metrics/:key", (context) => {
       if (database === undefined)

@@ -1,11 +1,3 @@
-import { nameSchema } from "./name-schema.ts";
-
-export type Greeting = { message: string };
-
-export function greet(name: string): Greeting {
-  return { message: `Hello, ${nameSchema.parse(name)}` };
-}
-
 export {
   observerIdSchema,
   edgeTokenSummarySchema,
@@ -20,3 +12,5 @@ export * from "./topology.ts";
 export * from "./checks.ts";
 export * from "./lenses.ts";
 export * from "./knowledge.ts";
+export * from "./series-surface.ts";
+export * from "./presentation.ts";

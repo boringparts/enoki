@@ -7,39 +7,48 @@
   ],
   "tasks": {
     "//#check": {
-      "tags": ["quality:entry"]
+      "tags": ["quality:entry"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#check:heavy": {
-      "tags": ["quality:entry"]
+      "tags": ["quality:entry"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#check:full": {
-      "tags": ["quality:entry"]
+      "tags": ["quality:entry"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#fix": {
-      "tags": ["work:repair"]
+      "tags": ["work:repair"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#boundaries": {
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#format:check": {
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#format:write": {
       "cache": false,
       "dependsOn": ["//#lint:fix"],
       "outputs": [],
-      "tags": ["work:repair"]
+      "tags": ["work:repair"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#lint": {
       "dependsOn": ["^lint"],
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#lint:fix": {
       "cache": false,
       "outputs": [],
-      "tags": ["work:repair"]
+      "tags": ["work:repair"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#typecheck": {
       "dependsOn": ["^typecheck"],
@@ -50,15 +59,18 @@
     "//#dev": {
       "cache": false,
       "persistent": true,
-      "tags": ["work:development"]
+      "tags": ["work:development"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#publication:pack": {
       "tags": ["work:release"],
-      "cache": false
+      "cache": false,
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#publication:publish": {
       "tags": ["work:release"],
-      "cache": false
+      "cache": false,
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "//#test:container": {
       "cache": false,
@@ -70,7 +82,8 @@
         "DOCKER_HOST",
         "DOCKER_TLS_VERIFY"
       ],
-      "tags": ["quality:heavy"]
+      "tags": ["quality:heavy"],
+      "inputs": ["$TURBO_DEFAULT$"]
     }
   },
   "boundaries": {

@@ -1,5 +1,7 @@
 import {
   archiveCaseSchema,
+  createBrief,
+  projectCaseSurface,
   caseEntryInputSchema,
   createCaseSchema,
   guardrailSchema,
@@ -11,12 +13,7 @@ import { Hono } from "hono";
 
 import type { CheckService } from "./check-service.ts";
 import { atFor, failure, readJson, type Env } from "./http.ts";
-import {
-  caseNodesFor,
-  changeCase,
-  createBrief,
-  retireNode,
-} from "./knowledge.ts";
+import { changeCase, retireNode } from "./knowledge.ts";
 import type { Clock } from "./observability.ts";
 
 export function knowledgeRouter(
@@ -82,20 +79,21 @@ export function knowledgeRouter(
       const node = context.req.query("node");
       const nodeId =
         node === undefined ? undefined : database.resolveNodeId(node);
-      const cases =
-        nodeId === undefined
-          ? all
-          : all.filter(({ nodeIds }) => nodeIds.includes(nodeId));
-      return context.json({
-        cases,
-        nodes: caseNodesFor(
-          database,
-          at,
-          cases,
+      const titles = new Map<string, string>();
+      for (const id of new Set(all.flatMap((file) => file.nodeIds))) {
+        const retirement = database.readRetirement(id, at);
+        if (retirement !== undefined) titles.set(id, retirement.title);
+      }
+      return context.json(
+        projectCaseSurface(
+          all,
+          nodeId,
           checks?.read(at, clock.now(), context.req.query("at") !== undefined)
             .nodes ?? [],
+          titles,
+          database.readGuardrails(),
         ),
-      });
+      );
     })
     .post("/cases", async (context) => {
       if (database === undefined)

@@ -1,10 +1,7 @@
 import {
   guardrailSchema,
-  type BriefSurface,
   type CaseEntryInput,
-  type CaseIndex,
   type CaseResolution,
-  type NodeSurface,
   type Retirement,
   type TopologySurface,
 } from "@enoki/core";
@@ -50,25 +47,6 @@ export function changeCase(
     } else database.writeCaseVerdict(caseId, input.verdict, at);
     return database.readCase(caseId)!;
   });
-}
-
-export function caseNodesFor(
-  database: CenterDatabase,
-  at: number,
-  files: readonly CaseIndex[],
-  nodes: readonly NodeSurface[],
-) {
-  const titles = new Map(nodes.map(({ nodeId, title }) => [nodeId, title]));
-  const ids = new Set(files.flatMap(({ nodeIds }) => nodeIds));
-  return [...ids].sort().map((nodeId) => ({
-    nodeId,
-    title:
-      titles.get(nodeId) ??
-      database.readRetirement(nodeId, at)?.title ??
-      database.readGuardrail(nodeId)?.name ??
-      nodeId,
-    href: `/nodes/${encodeURIComponent(nodeId)}`,
-  }));
 }
 
 /** Archives the node's observation reference and moves knowledge in the same transaction. */
@@ -143,83 +121,11 @@ export function retireNode(
       ...(rebindTo === undefined ? {} : { rebindTo }),
     };
     database.writeRetirement({ ...result, title: node.title, snapshotAt });
+    database.freezeRetirementSnapshot(nodeId, {
+      ...node,
+      ...database.readNodeBlame(nodeId, snapshotAt),
+      checks: [],
+    });
     return result;
   });
-}
-
-const recentArchiveWindowMs = 7 * 86_400_000;
-const recentArchiveLimit = 5;
-
-/** Projects one cold-start brief without resolving chart series or fetching any secondary surfaces. */
-export function createBrief(
-  topology: TopologySurface,
-  caseIndex: readonly CaseIndex[],
-  includeHost: boolean,
-): BriefSurface {
-  const { at, lanScopes, checkLinks } = topology;
-  const open = caseIndex.filter(({ archivedAt }) => archivedAt === undefined);
-  const recent = caseIndex
-    .filter(
-      ({ archivedAt }) =>
-        archivedAt !== undefined &&
-        archivedAt <= at &&
-        at - archivedAt <= recentArchiveWindowMs,
-    )
-    .slice(0, recentArchiveLimit);
-  return {
-    at,
-    lanScopes,
-    checkLinks,
-    nodes: topology.nodes.map((node) => {
-      const {
-        nodeId,
-        title,
-        role,
-        healthState,
-        nodeIndicator,
-        lanScopes,
-        addresses,
-        lastSeenAt,
-        guardrail,
-        checks,
-      } = node;
-      const openCases = open
-        .filter(({ nodeIds }) => nodeIds.includes(nodeId))
-        .map(({ caseId, title, verdict }) => ({ caseId, title, verdict }));
-      return {
-        nodeId,
-        title,
-        role,
-        healthState,
-        nodeIndicator,
-        lanScopes,
-        lastSeenAt,
-        guardrail,
-        addresses: addresses
-          .filter(
-            ({ addressRole, scope }) =>
-              addressRole === "owned" && (includeHost || scope !== "host"),
-          )
-          .map(({ address, scope, scopeKey }) => ({
-            address,
-            scope,
-            ...(scope === "lan" && lanScopes.length > 1 ? { scopeKey } : {}),
-          })),
-        checks: checks.filter(({ verdict }) => verdict.state !== "up"),
-        ...(healthState !== "up" && lastSeenAt !== undefined
-          ? { offlineForMs: Math.max(0, at - lastSeenAt) }
-          : {}),
-        ...(openCases.length === 0 ? {} : { openCases }),
-      };
-    }),
-    cases: [...open, ...recent].map(
-      ({ caseId, title, verdict, nodeIds, archivedAt }) => ({
-        caseId,
-        title,
-        verdict,
-        nodeIds,
-        archivedAt,
-      }),
-    ),
-  };
 }

@@ -179,7 +179,7 @@ function apply(): void {
                   <span class="block text-sm"
                     >{{ checkLabels[event.before.state] }} →
                     {{ checkLabels[event.after.state] }} ·
-                    {{ causeLabels[event.cause] }}</span
+                    {{ causeLabels[event.transitionCause] }}</span
                   >
                 </template>
                 <template v-else-if="event.kind === 'caseArchived'">

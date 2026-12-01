@@ -1,4 +1,8 @@
-import type { LensPreview, NodeSurface, ViewBlock } from "@enoki/core";
+import {
+  projectLensSurface,
+  type LensPreview,
+  type NodeSurface,
+} from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import { createLensRunner, type LensNode, type LensRead } from "@enoki/engine";
 
@@ -10,20 +14,11 @@ type LensRunner = ReturnType<typeof createLensRunner>;
 type Projection = ReturnType<LensRunner["project"]>;
 
 function lensNode(node: NodeSurface): LensNode {
-  const results = node.checks.map(({ verdict }) => verdict.state);
   return {
     id: node.nodeId,
     title: node.title,
     healthState: node.healthState,
-    coverageState: results.some(
-      (state) => state === "down" || state === "degraded",
-    )
-      ? "violated"
-      : results.includes("unknown")
-        ? "unknown"
-        : results.length > 0
-          ? "verified"
-          : "unchecked",
+    coverageState: node.coverageState,
   };
 }
 
@@ -115,42 +110,31 @@ export function projectNodeLenses(
   now: number,
   onError: () => void,
   targetId?: string,
+  includeGlobal = false,
 ) {
   const rules = database.readLenses();
   const projection = createLensProjection(database, frame, now);
-  const compiled = rules.map((rule) => ({
-    rule,
-    runner: createLensRunner(rule.javascript),
-  }));
-  const consumed = new Map<string, Set<string>>();
-  function blocksFor(
-    scope: LensActivation["binding"]["scope"],
-    nodeId?: string,
-  ): ViewBlock[] {
-    return compiled.flatMap(({ rule, runner }) => {
-      if (rule.binding.scope !== scope) return [];
+  const results: (Projection & { nodeId?: string })[] = [];
+  for (const rule of rules) {
+    const runner = createLensRunner(rule.javascript);
+    const project = (nodeId?: string) => {
       try {
-        const { blocks, consumed: reads } = projection.project(
-          runner,
-          rule,
-          nodeId,
-        );
-        for (const { nodeId: owner, key } of reads) {
-          const keys = consumed.get(owner) ?? new Set<string>();
-          keys.add(key);
-          consumed.set(owner, keys);
-        }
-        return blocks;
+        results.push({
+          ...projection.project(runner, rule, nodeId),
+          ...(nodeId === undefined ? {} : { nodeId }),
+        });
       } catch {
         onError();
-        return [];
       }
-    });
+    };
+    if (rule.binding.scope === "global") {
+      if (includeGlobal) project();
+    } else {
+      for (const node of frame.topology.nodes) {
+        if (targetId === undefined || node.nodeId === targetId)
+          project(node.nodeId);
+      }
+    }
   }
-  const nodes = frame.topology.nodes.map((node) =>
-    targetId === undefined || targetId === node.nodeId
-      ? { ...node, blocks: blocksFor("node", node.nodeId) }
-      : node,
-  );
-  return { nodes, consumed, globalBlocks: () => blocksFor("global") };
+  return projectLensSurface(frame.topology, results);
 }

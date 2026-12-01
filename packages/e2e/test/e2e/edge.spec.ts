@@ -321,7 +321,7 @@ test("joins a discovered node through the real edge and samples the Linux host",
         nodeId: original.nodeId,
         href: original.href,
         title: sample.enrolledTitle,
-        authority: "self",
+        claimAuthority: "self",
         role: "Workstation",
         attributes: {
           "overlay.dns_name": "living-room.enoki.example",
