@@ -8,7 +8,7 @@
     }
   },
   "features": {
-    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {}
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
   },
   "customizations": {
     "vscode": {
@@ -23,6 +23,11 @@
     }
   },
   "mounts": [
+    {
+      "type": "volume",
+      "source": "${devcontainerId}-containerd",
+      "target": "/var/lib/containerd"
+    },
     {
       "type": "volume",
       "source": "${devcontainerId}-pnpm-store",
