@@ -8,6 +8,7 @@ import { it } from "node:test";
 
 import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
+import { readScenarioSamples } from "@enoki/test-scenarios";
 
 void it("reports a ready database through anonymous health on the assigned HTTP port", async () => {
   const world = await createTestWorld();
@@ -52,7 +53,15 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
     const admin = { Authorization: `Bearer ${adminToken}` };
     const credentials = new Map<string, string>();
 
-    for (const observerId of ["router-a", "router-b"]) {
+    const [router, nas] = ["router", "nas"].map(
+      (observerId) =>
+        readScenarioSamples(
+          "standard-home",
+          { observerId, collectorId: "builtin:system" },
+          clock.now(),
+        )[0]!,
+    );
+    for (const observerId of [router!.observerId, nas!.observerId]) {
       const response = await fetch(credentialsUrl, {
         method: "POST",
         headers: { ...admin, "Content-Type": "application/json" },
@@ -68,14 +77,14 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
       });
       credentials.set(observerId, issued.edgeToken);
     }
-    const routerA = credentials.get("router-a")!;
-    const routerB = credentials.get("router-b")!;
+    const routerA = credentials.get("router")!;
+    const routerB = credentials.get("nas")!;
     assert.notEqual(routerA, routerB);
 
     const duplicate = await fetch(credentialsUrl, {
       method: "POST",
       headers: { ...admin, "Content-Type": "application/json" },
-      body: JSON.stringify({ observerId: "router-a" }),
+      body: JSON.stringify({ observerId: "router" }),
     });
     assert.equal(duplicate.status, 409);
     await duplicate.text();
@@ -83,7 +92,7 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
     const listed = await fetch(credentialsUrl, { headers: admin });
     assert.equal(listed.status, 200);
     assert.deepEqual(await listed.json(), {
-      tokens: ["router-a", "router-b"].map((observerId) => ({
+      tokens: ["nas", "router"].map((observerId) => ({
         observerId,
         createdAt: clock.now(),
       })),
@@ -95,9 +104,9 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
     await denied.text();
 
     for (const [token, observerId, status] of [
-      [adminToken, "router-a", 401],
-      [routerA, "router-b", 403],
-      [routerA, "router-a", 202],
+      [adminToken, "router", 401],
+      [routerA, "nas", 403],
+      [routerA, "router", 202],
     ] as const) {
       const received = await fetch(new URL("/api/ingest", url), {
         method: "POST",
@@ -105,30 +114,23 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          observerId,
-          envelopeId: "snapshot-1",
-          collectorId: "fixture:system",
-          collectorVersion: "v1",
-          output: {},
-          observedAt: clock.now(),
-        }),
+        body: JSON.stringify(observerId === "router" ? router : nas),
       });
       assert.equal(received.status, status);
       await received.text();
     }
-    const revoked = await fetch(new URL("/api/edge-tokens/router-a", url), {
+    const revoked = await fetch(new URL("/api/edge-tokens/router", url), {
       method: "DELETE",
       headers: admin,
     });
     assert.equal(revoked.status, 204);
     const remaining = await fetch(credentialsUrl, { headers: admin });
     assert.deepEqual(await remaining.json(), {
-      tokens: [{ observerId: "router-b", createdAt: clock.now() }],
+      tokens: [{ observerId: "nas", createdAt: clock.now() }],
     });
     for (const [token, observerId, status] of [
-      [routerA, "router-a", 401],
-      [routerB, "router-b", 202],
+      [routerA, "router", 401],
+      [routerB, "nas", 202],
     ] as const) {
       const received = await fetch(new URL("/api/ingest", url), {
         method: "POST",
@@ -136,14 +138,7 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          observerId,
-          envelopeId: "snapshot-2",
-          collectorId: "fixture:system",
-          collectorVersion: "v1",
-          output: {},
-          observedAt: clock.now(),
-        }),
+        body: JSON.stringify(observerId === "router" ? router : nas),
       });
       assert.equal(received.status, status);
       await received.text();
@@ -262,7 +257,12 @@ void it("retains an issued edge credential when the center restarts on the same 
     port: 0,
     log() {},
   };
-  const observerId = "persisted-router";
+  const [sample] = readScenarioSamples("standard-home", {
+    observerId: "router",
+    collectorId: "builtin:system",
+  });
+  assert.ok(sample);
+  const { observerId } = sample;
   const headers = {
     Authorization: `Bearer ${options.adminToken}`,
     "Content-Type": "application/json",
@@ -286,14 +286,7 @@ void it("retains an issued edge credential when the center restarts on the same 
       const response = await fetch(new URL("/api/ingest", restarted.url), {
         method: "POST",
         headers: { ...headers, Authorization: `Bearer ${edgeToken}` },
-        body: JSON.stringify({
-          observerId,
-          envelopeId: "after-restart",
-          collectorId: "fixture:system",
-          collectorVersion: "v1",
-          output: {},
-          observedAt: 1_730_000_000_000,
-        }),
+        body: JSON.stringify(sample),
       });
       assert.equal(response.status, 202);
       assert.deepEqual(await response.json(), { ok: true });
