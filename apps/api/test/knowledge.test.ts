@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { it } from "node:test";
+import { it, type TestContext } from "node:test";
 
 import { startCenter } from "@enoki/api";
 import { createTestWorld, type TestWorld } from "@enoki/api/testing";
@@ -820,7 +820,7 @@ export default {
   });
 });
 
-void it("captures a timestamp-only retirement when an older database first reopens", async () => {
+async function legacyRetirementWorld(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "enoki-legacy-retirement-"));
   const databasePath = join(directory, "center.db");
   let at = 1_730_000_000_000;
@@ -828,66 +828,122 @@ void it("captures a timestamp-only retirement when an older database first reope
     adminToken: "legacy-retirement-admin",
     databasePath,
     port: 0,
-    clock: { now: () => at },
+    clock: {
+      now: () => at,
+      advance: (milliseconds: number) => (at += milliseconds),
+    },
     log() {},
   };
   let center = await startCenter(options);
-  try {
-    const { discovery, discoveredTitle } = standardHomeSamples.anchorUpgrade;
-    const scenario = createScenarioClient({ ...options, url: center.url });
-    const { edgeToken } = await scenario.issueEdgeToken(discovery.observerId);
-    await scenario.ingest(edgeToken, discovery);
-    const request = centerRequest({ ...options, url: center.url });
-    const { nodes } = await (await request("/api/nodes")).json();
-    const peer = nodes.find(
-      (node: { title: string }) => node.title === discoveredTitle,
-    );
-    const router = nodes.find(
-      (node: { title: string }) => node.title === "Home router",
-    );
-    assert.ok(peer);
-    assert.ok(router);
-    for (const node of [peer, router]) {
-      assert.equal(
-        (await request(`/api${node.href}/retire`, "POST", {})).status,
-        200,
-      );
+  t.after(async () => {
+    try {
+      await center.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
-    await center.close();
-    // Older databases kept the title and observation time without the materialized snapshot.
-    const old = new DatabaseSync(databasePath);
-    old.exec("ALTER TABLE retirements DROP COLUMN snapshot");
-    old.close();
-    center = await startCenter(options);
-    at += 10;
-    await createScenarioClient({ ...options, url: center.url }).ingest(
-      edgeToken,
-      {
-        ...discovery,
-        envelopeId: "backfill",
-        observedAt: at - 10,
-        output: {
-          attributes: { "sys.name": "Late name" },
-          topology: {
-            globalAddresses: [{ role: "owned", address: "192.0.2.99" }],
-          },
-        },
-      },
+  });
+  return {
+    ...options,
+    get url() {
+      return center.url;
+    },
+    async reopenLegacyDatabase() {
+      await center.close();
+      // Older databases kept the title and observation time without the materialized snapshot.
+      const old = new DatabaseSync(databasePath);
+      try {
+        old.exec("ALTER TABLE retirements DROP COLUMN snapshot");
+      } finally {
+        old.close();
+      }
+      center = await startCenter(options);
+    },
+  };
+}
+
+void it("captures a timestamp-only retirement when an older database first reopens", async (t) => {
+  const world = await legacyRetirementWorld(t);
+  const { discovery, discoveredTitle } = standardHomeSamples.anchorUpgrade;
+  const scenario = createScenarioClient(world);
+  const { edgeToken } = await scenario.issueEdgeToken(discovery.observerId);
+  await scenario.ingest(edgeToken, discovery);
+  const request = centerRequest(world);
+  const { nodes } = await (await request("/api/nodes")).json();
+  const peer = nodes.find(
+    (node: { title: string }) => node.title === discoveredTitle,
+  );
+  const router = nodes.find(
+    (node: { title: string }) => node.title === "Home router",
+  );
+  assert.ok(peer);
+  assert.ok(router);
+  for (const node of [peer, router]) {
+    assert.equal(
+      (await request(`/api${node.href}/retire`, "POST", {})).status,
+      200,
     );
-    for (const node of [peer, router]) {
-      const response = await centerRequest({ ...options, url: center.url })(
-        `/api${node.href}`,
-      );
-      assert.equal(response.status, 200);
-      const archived = await response.json();
-      assert.equal(archived.title, node.title);
-      assert.deepEqual(archived.attributes, node.attributes);
-      assert.deepEqual(archived.addresses, node.addresses);
-      assert.equal(archived.coverageState, "unchecked");
-      assert.deepEqual(archived.checks, []);
-    }
-  } finally {
-    await center.close();
-    await rm(directory, { recursive: true, force: true });
   }
+  await world.reopenLegacyDatabase();
+  world.clock.advance(10);
+  await createScenarioClient(world).ingest(edgeToken, {
+    ...discovery,
+    envelopeId: "backfill",
+    observedAt: world.clock.now() - 10,
+    output: {
+      attributes: { "sys.name": "Late name" },
+      topology: {
+        globalAddresses: [{ role: "owned", address: "192.0.2.99" }],
+      },
+    },
+  });
+  for (const node of [peer, router]) {
+    const response = await request(`/api${node.href}`);
+    assert.equal(response.status, 200);
+    const archived = await response.json();
+    assert.equal(archived.title, node.title);
+    assert.deepEqual(archived.attributes, node.attributes);
+    assert.deepEqual(archived.addresses, node.addresses);
+    assert.equal(archived.coverageState, "unchecked");
+    assert.deepEqual(archived.checks, []);
+  }
+});
+
+void it("preserves the retired guest's missing parent after its former host acquires a known identity", async (t) => {
+  const world = await legacyRetirementWorld(t);
+  const scenario = await loadNetworkScenario(world, "standard-home");
+  const request = centerRequest(world);
+  const { nodes } = await (await request("/api/nodes")).json();
+  const host = nodes.find(
+    (node: { title: string }) => node.title === "Home NAS",
+  );
+  const guest = nodes.find(
+    (node: { title: string }) => node.title === "Home guest",
+  );
+  assert.ok(host);
+  assert.ok(guest);
+  assert.equal(guest.parentId, host.nodeId);
+  world.clock.advance(10);
+  assert.equal(
+    (await request(`/api${host.href}/retire`, "POST", {})).status,
+    200,
+  );
+  world.clock.advance(10);
+  assert.equal(
+    (await request(`/api${guest.href}/retire`, "POST", {})).status,
+    200,
+  );
+  world.clock.advance(10);
+  await scenario.ingest({
+    ...standardHomeSamples.anchorUpgrade.self,
+    observerId: "home-nas",
+    envelopeId: "confirmed-identity",
+  });
+  const guestPath = `/api${guest.href}`;
+  const frozen = await (await request(guestPath)).json();
+  assert.equal(frozen.lifecycle, "retired");
+  assert.equal(frozen.parentId, undefined);
+  await world.reopenLegacyDatabase();
+  const migrated = await (await request(guestPath)).json();
+  assert.equal(migrated.lifecycle, "retired");
+  assert.equal(migrated.parentId, undefined);
 });
