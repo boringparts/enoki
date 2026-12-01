@@ -3,7 +3,7 @@ mod system;
 mod tailscale;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::path::Path;
@@ -129,7 +129,6 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
         })
         .collect();
     let mut lan_interfaces = Vec::new();
-    let mut guests = Vec::new();
     let mut metrics = Vec::new();
     for (&index, link) in &sample.interfaces {
         if let Some(counters) = link.counters {
@@ -148,18 +147,7 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
                 ));
             }
         }
-        if link.kind == InterfaceKind::Loopback {
-            continue;
-        }
-        if link.kind == InterfaceKind::MacVtap {
-            if let Some(mac) = link.mac
-                && [link.lower_link_index, link.controller_index]
-                    .into_iter()
-                    .flatten()
-                    .any(|parent| sample.interfaces.contains_key(&parent))
-            {
-                guests.push(json!({ "mac": format_mac(mac), "interface": link.name }));
-            }
+        if matches!(link.kind, InterfaceKind::Loopback | InterfaceKind::MacVtap) {
             continue;
         }
         for address in &link.addresses {
@@ -198,10 +186,39 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
         "topology": {
             "globalAddresses": global_addresses.into_values().collect::<Vec<_>>(),
             "lanInterfaces": lan_interfaces,
-            "hostedGuestMacs": guests
+            "hostedGuestMacs": hosted_guest_macs(sample)
         },
         "metrics": metrics
     })
+}
+
+fn hosted_guest_macs(sample: &NetworkSample) -> Vec<Value> {
+    let local_macs: BTreeSet<_> = sample
+        .interfaces
+        .values()
+        .filter_map(|link| link.mac)
+        .collect();
+    let mut guests = Vec::new();
+    for link in sample.interfaces.values() {
+        if link.kind == InterfaceKind::MacVtap
+            && link
+                .lower_link_index
+                .is_some_and(|parent| sample.interfaces.contains_key(&parent))
+            && let Some(mac) = link.mac
+        {
+            guests.push(json!({ "mac": format_mac(mac), "interface": link.name }));
+        }
+        if link
+            .guest_port_controller
+            .and_then(|index| sample.interfaces.get(&index))
+            .is_some_and(|master| master.kind == InterfaceKind::Bridge)
+        {
+            for &mac in link.forwarding_macs.difference(&local_macs) {
+                guests.push(json!({ "mac": format_mac(mac), "interface": link.name }));
+            }
+        }
+    }
+    guests
 }
 
 fn direct_lan_addresses(sample: &NetworkSample, endpoint: IpAddr) -> Vec<Value> {

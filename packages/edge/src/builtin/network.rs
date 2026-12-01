@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -30,7 +30,9 @@ pub(super) struct Interface {
     pub carrier_up: bool,
     /// Underlying link in the same namespace, such as a macvtap parent.
     pub lower_link_index: Option<u32>,
-    pub controller_index: Option<u32>,
+    /// Only tun/tap and cross-namespace veth ports can attest hosted guests.
+    pub guest_port_controller: Option<u32>,
+    pub forwarding_macs: BTreeSet<[u8; 6]>,
     pub addresses: Vec<InterfaceAddress>,
     pub counters: Option<TrafficCounters>,
 }
@@ -81,7 +83,7 @@ pub(super) struct Neighbor {
     pub mac: [u8; 6],
 }
 
-/// Reads links, addresses, unicast default routes, and ARP/NDP through `NETLINK_ROUTE`.
+/// Reads links, addresses, unicast default routes, ARP/NDP, and the bridge forwarding database through `NETLINK_ROUTE`.
 /// The dumps are sequential, so indexes can refer to links that changed during sampling.
 pub(super) async fn sample() -> io::Result<NetworkSample> {
     let (mut connection, handle, _) = rtnetlink::new_connection()?;
@@ -101,9 +103,22 @@ async fn read_sample(mut handle: Handle) -> io::Result<NetworkSample> {
         RouteNetlinkMessage::GetAddress(AddressMessage::default()),
         RouteNetlinkMessage::GetRoute(RouteMessageBuilder::<Ipv4Addr>::new().build()),
         RouteNetlinkMessage::GetRoute(RouteMessageBuilder::<Ipv6Addr>::new().build()),
-        RouteNetlinkMessage::GetNeighbour(NeighbourMessage::default()),
     ] {
         dump(&mut handle, request, &mut sample).await?;
+    }
+    for family in [
+        AddressFamily::Inet,
+        AddressFamily::Inet6,
+        AddressFamily::Bridge,
+    ] {
+        let mut neighbors = NeighbourMessage::default();
+        neighbors.header.family = family;
+        dump(
+            &mut handle,
+            RouteNetlinkMessage::GetNeighbour(neighbors),
+            &mut sample,
+        )
+        .await?;
     }
     Ok(sample)
 }
@@ -162,6 +177,22 @@ fn record(sample: &mut NetworkSample, message: RouteNetlinkMessage) {
                 sample.default_routes.push(default_route);
             }
         }
+        RouteNetlinkMessage::NewNeighbour(entry)
+            if entry.header.family == AddressFamily::Bridge =>
+        {
+            let permanent =
+                u16::from(entry.header.state) & u16::from(NeighbourState::Permanent) != 0;
+            if !permanent
+                && let Some(port) = sample.interfaces.get_mut(&entry.header.ifindex)
+                && port.guest_port_controller.is_some()
+                && let Some(mac) = entry.attributes.iter().find_map(|attr| match attr {
+                    NeighbourAttribute::LinkLayerAddress(bytes) => unicast_mac(bytes),
+                    _ => None,
+                })
+            {
+                port.forwarding_macs.insert(mac);
+            }
+        }
         RouteNetlinkMessage::NewNeighbour(entry) => {
             if let Some(neighbor) = read_neighbor(&entry) {
                 sample.neighbors.push(neighbor);
@@ -217,7 +248,12 @@ fn read_link(link: LinkMessage) -> Option<Interface> {
         } else {
             lower_link_index
         },
-        controller_index,
+        guest_port_controller: match info_kind {
+            Some(InfoKind::Tun) => controller_index,
+            Some(InfoKind::Veth) if lower_link_is_remote => controller_index,
+            _ => None,
+        },
+        forwarding_macs: BTreeSet::new(),
         addresses: Vec::new(),
         counters,
     })
@@ -243,12 +279,10 @@ fn classify_link(name: &str, flags: LinkFlags, kind: Option<&InfoKind>) -> Inter
 }
 
 fn is_docker_bridge_name(name: &str) -> bool {
-    name.strip_prefix("br-").is_some_and(|suffix| {
-        suffix.len() == 12
-            && suffix
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
+    name == "docker0"
+        || name.strip_prefix("br-").is_some_and(|suffix| {
+            suffix.len() == 12 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
 }
 
 fn read_address(message: &AddressMessage) -> Option<InterfaceAddress> {
@@ -469,3 +503,6 @@ fn route_event(action: &str, route: &DefaultRoute) -> serde_json::Value {
         "nextHops": next_hops, "nextHopId": route.next_hop_id,
     })
 }
+
+#[cfg(test)]
+mod tests;
