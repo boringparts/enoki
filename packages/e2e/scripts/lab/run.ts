@@ -216,9 +216,17 @@ export class LabRun {
           id,
           "sh",
           "-c",
-          "if command -v journalctl >/dev/null; then journalctl --no-pager -u enoki-edge; elif command -v ubus >/dev/null; then ubus call service list && logread; elif test -e /boot/config/go; then logread; ps -ef; fi",
+          "if command -v journalctl >/dev/null; then journalctl --no-pager -u enoki-edge; elif command -v logread >/dev/null; then logread; fi",
         ),
       );
+      // An unavailable log reader must not mask the live process or procd state.
+      await save(`${name}-processes.log`, () =>
+        docker("top", id, "-eo", "pid,ppid,comm"),
+      );
+      if (name === "router")
+        await save(`${name}-procd.log`, () =>
+          docker("exec", id, "ubus", "call", "service", "list"),
+        );
       await save(`${name}-daemon.log`, () =>
         docker(
           "exec",
