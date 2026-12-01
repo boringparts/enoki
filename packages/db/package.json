@@ -20,13 +20,11 @@
     "lint:fix": "oxlint --format=unix . --fix",
     "typecheck": "tsc -p tsconfig.node.json --noEmit --pretty false",
     "build": "rm -rf dist && tsc -p tsconfig.build.json --pretty false",
-    "test": "node --conditions=source --test --test-reporter=spec 'test/**/*.test.ts'",
-    "test:dist": "node --test --test-reporter=spec 'test/**/*.test.ts'"
+    "test": "node --conditions=source --test --test-reporter=spec 'test/**/*.test.ts'"
   },
   "dependencies": {
     "@enoki/core": "workspace:*",
-    "drizzle-orm": "catalog:",
-    "zod": "catalog:"
+    "drizzle-orm": "catalog:"
   },
   "devDependencies": {
     "@enoki/tooling-config": "workspace:*",
