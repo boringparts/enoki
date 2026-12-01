@@ -72,19 +72,6 @@
       "cache": false,
       "inputs": ["$TURBO_DEFAULT$"]
     },
-    "//#test:container": {
-      "cache": false,
-      "outputs": [],
-      "passThroughEnv": [
-        "DOCKER_CERT_PATH",
-        "DOCKER_CONFIG",
-        "DOCKER_CONTEXT",
-        "DOCKER_HOST",
-        "DOCKER_TLS_VERIFY"
-      ],
-      "tags": ["quality:heavy"],
-      "inputs": ["$TURBO_DEFAULT$"]
-    },
     "//#lab:center:prepare": {
       "cache": false,
       "outputs": [],

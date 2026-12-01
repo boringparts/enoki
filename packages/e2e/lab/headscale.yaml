@@ -1,0 +1,37 @@
+server_url: https://control.enoki.test
+listen_addr: 0.0.0.0:443
+disable_check_updates: true
+noise:
+  private_key_path: /tmp/noise.key
+prefixes:
+  v4: 100.64.0.0/10
+  v6: fd7a:115c:a1e0::/48
+database:
+  type: sqlite
+  sqlite:
+    path: /tmp/headscale.db
+tls_cert_path: /tmp/control.crt
+tls_key_path: /tmp/control.key
+unix_socket: /tmp/headscale.sock
+derp:
+  server:
+    enabled: true
+    region_id: 999
+    region_code: enoki
+    region_name: Enoki Lab
+    stun_listen_addr: 0.0.0.0:3478
+    private_key_path: /tmp/derp.key
+    automatically_add_embedded_derp_region: true
+    ipv4: 192.168.10.2
+  urls: []
+  paths: []
+  auto_update_enabled: false
+dns:
+  magic_dns: true
+  base_domain: home.enoki.test
+  override_local_dns: false
+  nameservers:
+    global: []
+log:
+  format: json
+  level: info

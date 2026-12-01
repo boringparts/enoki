@@ -18,4 +18,6 @@ pivot_root . image
 cd /
 umount -l /image
 rmdir /image
+# Boot-time and service events share the local volatile system log.
+/sbin/syslogd -C256
 exec /sbin/init
