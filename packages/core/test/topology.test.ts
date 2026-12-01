@@ -124,3 +124,61 @@ void it("stitches transitive witnesses while isolating a remote identical CIDR a
     );
   }
 });
+
+void it("prefers self-owned addresses to neighbor claims and reports conflicts only between self owners", () => {
+  const address = "192.0.2.9";
+  const primary = {
+    observerId: "one",
+    observedAt: 8,
+    validTo: 20,
+    topology: { globalAddresses: [{ address, role: "owned" as const }] },
+  };
+  const discovery = {
+    observerId: "two",
+    observedAt: 9,
+    validTo: 20,
+    topology: {
+      neighbors: [
+        { anchors: ["machine:peer"], globalAddresses: [address, "192.0.2.10"] },
+      ],
+    },
+  };
+  for (const competing of [false, true]) {
+    const graph = buildObservationGraph(10, {
+      identities: new Map([
+        ["observer:one", "n1"],
+        ["observer:two", "n2"],
+        ["anchor:machine:peer", "n3"],
+      ]),
+      intervals: [
+        primary,
+        {
+          ...discovery,
+          topology: {
+            ...discovery.topology,
+            ...(competing
+              ? { globalAddresses: primary.topology.globalAddresses }
+              : {}),
+          },
+        },
+      ],
+      observations: [
+        { observerId: "one", lastSelfAt: 8 },
+        { observerId: "two", lastSelfAt: 9 },
+      ],
+      attributeRevisions: [],
+    });
+    const primaryNode = graph.nodes.find((node) => node.nodeId === "n1")!;
+    const peer = graph.nodes.find((node) => node.nodeId === "n3")!;
+    assert.equal(primaryNode.addresses[0]?.claimAuthority, "self");
+    assert.deepEqual(
+      peer.addresses.map((entry) => [entry.address, entry.claimAuthority]),
+      [["192.0.2.10", "neighbor"]],
+    );
+    assert.deepEqual(
+      primaryNode.addressConflicts,
+      competing ? [{ address, scopeKey: "global", nodeIds: ["n1", "n2"] }] : [],
+    );
+    assert.deepEqual(peer.addressConflicts, []);
+  }
+});
