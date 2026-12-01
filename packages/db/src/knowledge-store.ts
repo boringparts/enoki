@@ -139,7 +139,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   );
   const retirementIds = sqlite.prepare(
     `SELECT node_id AS nodeId FROM retirements WHERE retired_at <= ?
-       AND (? IS NULL OR rowid < (SELECT rowid FROM retirements WHERE node_id = ?))`,
+       AND (? IS NULL OR (retired_at, rowid) < (SELECT retired_at, rowid FROM retirements WHERE node_id = ?))`,
   );
   const retirementTimeline = sqlite.prepare(`
     SELECT ${retirementColumns} FROM retirements WHERE retired_at BETWEEN ? AND ?
@@ -238,7 +238,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     freezeRetirementSnapshot(nodeId: string, node: NodeSurface): void {
       setSnapshot.run(JSON.stringify(node), nodeId);
     },
-    /** Legacy snapshots precede their own retirement and any later inserts in the same millisecond. */
+    /** Identity merges can reinsert legacy rows, so rowid only breaks ties at the same retirement time. */
     readRetiredNodeIds(at: number, beforeRetirementOf?: string): Set<string> {
       return new Set(
         (
