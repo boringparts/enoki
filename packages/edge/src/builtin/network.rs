@@ -30,6 +30,8 @@ pub(super) struct Interface {
     pub carrier_up: bool,
     /// Underlying link in the same namespace, such as a macvtap parent.
     pub lower_link_index: Option<u32>,
+    /// A kernel bridge other than a Docker bridge, independent of host address filtering.
+    pub guest_bridge: bool,
     /// Only tun/tap and cross-namespace veth ports can attest hosted guests.
     pub guest_port_controller: Option<u32>,
     pub forwarding_macs: BTreeSet<[u8; 6]>,
@@ -239,6 +241,7 @@ fn read_link(link: LinkMessage) -> Option<Interface> {
     let name = name?;
     let flags = link.header.flags;
     Some(Interface {
+        guest_bridge: info_kind == Some(InfoKind::Bridge) && !is_docker_bridge_name(&name),
         kind: classify_link(&name, flags, info_kind.as_ref()),
         name,
         mac,

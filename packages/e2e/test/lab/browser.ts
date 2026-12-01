@@ -24,12 +24,23 @@ export async function withBrowser(
     snapshots: true,
   });
   let token: string | undefined;
+  let failure: { cause: unknown } | undefined;
+  async function report(message: string) {
+    try {
+      await phase(run, message);
+    } catch (writeError) {
+      process.stderr.write(
+        `${message} (could not write stage.log: ${String(writeError)})\n`,
+      );
+    }
+  }
   try {
     await work(context, (value) => {
       token = value;
     });
     await context.tracing.stop();
   } catch (error) {
+    failure = { cause: error };
     try {
       await mkdir(run.evidence, { recursive: true });
       const staging = await mkdtemp(join(tmpdir(), "enoki-browser-trace-"));
@@ -59,10 +70,14 @@ export async function withBrowser(
         await rm(staging, { recursive: true, force: true });
       }
     } catch (traceError) {
-      await phase(run, `Could not save browser trace: ${String(traceError)}`);
+      await report(`Could not save browser trace: ${String(traceError)}`);
     }
-    throw error;
-  } finally {
-    await context.close();
   }
+  try {
+    await context.close();
+  } catch (closeError) {
+    if (!failure) throw closeError;
+    await report(`Could not close browser context: ${String(closeError)}`);
+  }
+  if (failure) throw failure.cause;
 }

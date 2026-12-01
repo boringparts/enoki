@@ -10,7 +10,9 @@ export async function withLab(
 ) {
   const run = await LabRun.create();
   const controller = new AbortController();
+  let closing = false;
   const stop = (signal: string) => {
+    if (closing) return;
     const error = new Error(`Lab interrupted by ${signal}`);
     interrupt(error);
     controller.abort(error);
@@ -24,6 +26,7 @@ export async function withLab(
   } catch (error) {
     failure = error;
   }
+  closing = true;
   resumeCommands();
   try {
     await run.close(failure);
