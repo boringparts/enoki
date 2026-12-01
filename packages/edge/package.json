@@ -6,7 +6,9 @@
   "exports": {
     "./binary": "./target/debug/enoki-edge",
     "./release/x86_64": "./target/x86_64-unknown-linux-musl/release/enoki-edge",
-    "./release/aarch64": "./target/aarch64-unknown-linux-musl/release/enoki-edge"
+    "./release/aarch64": "./target/aarch64-unknown-linux-musl/release/enoki-edge",
+    "./archive/x86_64": "./target/release-archives/enoki-edge-x86_64-linux-musl.tar.gz",
+    "./archive/aarch64": "./target/release-archives/enoki-edge-aarch64-linux-musl.tar.gz"
   },
   "scripts": {
     "build": "cargo build",
@@ -16,7 +18,8 @@
     "test": "cargo test",
     "lint:fix": "oxlint --format=unix scripts --fix",
     "test:release": "node scripts/release.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
+    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
+    "release:prepare": "cargo zigbuild --release --locked --target-dir target --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl"
   },
   "devDependencies": {
     "@enoki/tooling-config": "workspace:*",

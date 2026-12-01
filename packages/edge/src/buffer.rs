@@ -307,3 +307,47 @@ pub fn now() -> i64 {
         .as_millis();
     i64::try_from(millis).unwrap_or(i64::MAX)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disconnection_ring_preserves_the_newest_envelopes_across_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("buffer.json");
+        let mut buffer = Buffer::open(path.clone(), "device", 2).unwrap();
+        buffer.freeze("offline", None).unwrap();
+        for (id, observed_at, evicted) in [("a", 100, 0), ("b", 200, 0), ("c", 300, 1)] {
+            assert_eq!(
+                buffer
+                    .push(Envelope {
+                        observer_id: "device".to_owned(),
+                        id: id.to_owned(),
+                        collector_id: "builtin:system".to_owned(),
+                        collector_version: "1".to_owned(),
+                        observed_at,
+                        lease_ms: None,
+                        output: json!({}),
+                    })
+                    .unwrap(),
+                evicted
+            );
+        }
+        drop(buffer);
+        let buffer = Buffer::open(path, "device", 2).unwrap();
+        let payload = buffer.upload().unwrap().payload;
+        let retained: Vec<_> = payload["envelopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|envelope| {
+                (
+                    envelope["envelopeId"].as_str().unwrap(),
+                    envelope["observedAt"].as_i64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(retained, [("b", 200), ("c", 300)]);
+    }
+}
