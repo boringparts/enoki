@@ -47,22 +47,34 @@
       "outputs": [],
       "tags": ["work:repair"]
     },
-    "test:release": {
-      "cache": false,
-      "outputs": [],
+    "release:prepare": {
+      "dependsOn": [],
+      "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "src/**"],
+      "outputs": [
+        "target/x86_64-unknown-linux-musl/release/enoki-edge",
+        "target/aarch64-unknown-linux-musl/release/enoki-edge"
+      ],
+      "env": [
+        "RUSTFLAGS",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO_ZIGBUILD_PYTHON_PATH",
+        "CARGO_ZIGBUILD_ZIG_PATH"
+      ],
       "passThroughEnv": [
         "CARGO_BUILD_JOBS",
         "CARGO_HOME",
         "CARGO_ZIGBUILD_CACHE_DIR",
-        "CARGO_ZIGBUILD_PYTHON_PATH",
-        "CARGO_ZIGBUILD_ZIG_PATH",
-        "ENOKI_EDGE_RELEASE_ARCHIVE_DIR",
-        "RUSTFLAGS",
         "RUSTUP_HOME",
-        "RUSTUP_TOOLCHAIN",
         "ZIG_GLOBAL_CACHE_DIR",
         "ZIG_LOCAL_CACHE_DIR"
       ],
+      "tags": ["work:preparation"]
+    },
+    "test:release": {
+      "dependsOn": ["release:prepare"],
+      "cache": false,
+      "outputs": ["target/release-archives/*.tar.gz"],
+      "passThroughEnv": ["ENOKI_EDGE_RELEASE_ARCHIVE_DIR"],
       "tags": ["quality:heavy"]
     }
   }
