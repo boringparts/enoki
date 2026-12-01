@@ -7,13 +7,13 @@ import {
   readFileSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { installCli, packCli } from "../../scripts/packed-consumer.ts";
 import { cliCommandIdentity } from "../../src/cli-command-identity.ts";
 import { runJourneys } from "./run-journeys.ts";
 
@@ -22,12 +22,6 @@ const packageRoot = path.resolve(
   "..",
   "..",
 );
-
-type PnpmListNode = {
-  readonly version?: string;
-  readonly path?: string;
-  readonly dependencies?: Readonly<Record<string, PnpmListNode>>;
-};
 
 function runExec(
   command: string,
@@ -39,58 +33,6 @@ function runExec(
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
-}
-
-function packToDir(pkgDir: string, packDir: string): string {
-  const packStdout = runExec(
-    "pnpm",
-    ["pack", "--pack-destination", packDir],
-    pkgDir,
-  ).trim();
-  const tarballPath = packStdout.split(/\r?\n/u).at(-1)!;
-  assert.ok(existsSync(tarballPath), `Packed tarball missing: ${tarballPath}`);
-  return tarballPath;
-}
-
-/**
- * Collects local workspace runtime dependencies (`version: "link:..."`) recursively
- * so multi-package workspaces (e.g. `ts-cli` linked to a local library) install offline
- * into the isolated consumer directory without querying npm for unpublished packages.
- */
-function collectWorkspaceRuntimeDependencies(
-  pkgDir: string,
-): ReadonlyMap<string, string> {
-  const parsed = JSON.parse(
-    runExec("pnpm", ["list", "--prod", "--depth=Infinity", "--json"], pkgDir),
-  ) as readonly PnpmListNode[];
-  const collected = new Map<string, string>();
-  const visited = new Set<string>();
-
-  const walk = (deps: Readonly<Record<string, PnpmListNode>> | undefined) => {
-    if (deps === undefined) {
-      return;
-    }
-    for (const [depName, node] of Object.entries(deps)) {
-      const visitKey = `${depName}\u0000${node.path ?? ""}`;
-      if (visited.has(visitKey)) {
-        continue;
-      }
-      visited.add(visitKey);
-      if (
-        typeof node.version === "string" &&
-        node.version.startsWith("link:") &&
-        typeof node.path === "string"
-      ) {
-        collected.set(depName, node.path);
-      }
-      walk(node.dependencies);
-    }
-  };
-
-  for (const rootNode of parsed) {
-    walk(rootNode.dependencies);
-  }
-  return collected;
 }
 
 void test(
@@ -116,14 +58,11 @@ void test(
       mkdirSync(unpackDir, { recursive: true });
       mkdirSync(consumerDir, { recursive: true });
 
-      const tarballPath = packToDir(packageRoot, packDir);
-      const workspaceDeps = collectWorkspaceRuntimeDependencies(packageRoot);
-      const overrides: Record<string, string> = {};
-      for (const [depName, depDir] of workspaceDeps) {
-        const depTarballPath = packToDir(depDir, packDir);
-        overrides[depName] = `file:${depTarballPath}`;
-      }
-
+      const packages = packCli(packDir);
+      const tarballPath = packages.find(
+        ({ name }) => name === "@enoki/enoki",
+      )?.filename;
+      assert.ok(tarballPath);
       const entries = runExec("tar", ["-tzf", tarballPath], tempRoot)
         .split(/\r?\n/u)
         .filter(Boolean);
@@ -170,33 +109,7 @@ void test(
         );
       }
 
-      writeFileSync(
-        path.join(consumerDir, "package.json"),
-        JSON.stringify({
-          name: "isolated-cli-consumer",
-          private: true,
-          type: "module",
-          ...(Object.keys(overrides).length > 0 ? { overrides } : {}),
-        }),
-      );
-      runExec(
-        "npm",
-        [
-          "install",
-          "--ignore-scripts=false",
-          "--no-audit",
-          "--no-fund",
-          tarballPath,
-        ],
-        consumerDir,
-      );
-
-      const packedBin = path.join(
-        consumerDir,
-        "node_modules",
-        ".bin",
-        identity.commandName,
-      );
+      const packedBin = installCli(consumerDir, packages);
       assert.ok(
         existsSync(packedBin),
         `Missing installed binary: ${packedBin}`,

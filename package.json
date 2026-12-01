@@ -16,7 +16,8 @@
     "dev": "turbo run dev",
     "publication:pack": "turbo run build && changeset pack --out-dir .changeset/packed",
     "publication:publish": "changeset publish --from-pack-dir .changeset/packed",
-    "test:container": "node --test scripts/container.test.ts"
+    "test:container": "node --test scripts/container.test.ts",
+    "lab:center:prepare": "node scripts/prepare-center.ts"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:",
