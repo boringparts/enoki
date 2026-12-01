@@ -5,7 +5,7 @@ import { bridge, connect, guestLink } from "./network.ts";
 import { overlay } from "./overlay.ts";
 import { packedCli } from "./production.ts";
 import type { LabRun } from "./run.ts";
-import { createScenario, type NodeView } from "./scenario.ts";
+import { createScenario, type BriefNode } from "./scenario.ts";
 const title = {
   router: "Home router",
   nas: "Home NAS",
@@ -48,7 +48,15 @@ export async function home(run: LabRun) {
   }
   await connect(run, "router", "services", "wan0", "10.77.0.1/24");
   await run.ns("router", "sysctl", "-w", "net.ipv4.ip_forward=1");
-  await guestLink(run, images.systemd, mac("guest"));
+  await guestLink(
+    run,
+    images.systemd,
+    mac("guest"),
+    "nas",
+    "guest",
+    "lan0",
+    "192.168.10.31/24",
+  );
   for (const role of ["nas", "guest", "terminal"] as const) {
     await run.ns(role, "ip", "route", "add", "default", "via", "192.168.10.1");
     // Private router has no upstream route. LAN ARP entries originate in actual traffic.
@@ -70,7 +78,7 @@ export async function home(run: LabRun) {
   );
   for (const role of ["router", "nas", "guest"] as const)
     await install(role, { title: title[role] });
-  const peers = (nodes: NodeView[]) =>
+  const peers = (nodes: BriefNode[]) =>
     nodes.filter((node) => node.addresses.some((a) => a.address === peer.ip));
   const before = await until(
     "unmanaged terminal on the home LAN",
