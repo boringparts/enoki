@@ -9,6 +9,7 @@ import {
   projectTopologySurface,
   unobservedAddressNode,
   type CheckHeader,
+  type CheckVerdict,
   type LanScope,
   type NodeSurface,
   type ObservationGraph,
@@ -51,7 +52,7 @@ function readGraph(
         database.lastAttributeConfirmationAt(
           nodeId,
           key,
-          revision.authority,
+          revision.claimAuthority,
           true,
           at,
         ),
@@ -134,7 +135,7 @@ export function observationFrame(
         if (peer !== undefined) break;
       }
     }
-    if (peer?.authority !== "neighbor") continue;
+    if (peer?.claimAuthority !== "neighbor") continue;
     // Keep the last known route and identity without asserting a live topology link or ownership.
     const { parentId: _parentId, ...node } = peer;
     observedNodes.push({
@@ -381,6 +382,20 @@ export function checkTarget(
   };
 }
 
+/** Evaluate a check only while its source and resolved target participate in the observation frame. */
+export function checkIsRetired(
+  rule: RuleActivation,
+  frame: ObservationFrame,
+  database: CenterDatabase,
+): boolean {
+  if (frame.retired.size === 0) return false;
+  const { nodeId } = checkTarget(rule, frame, database);
+  return (
+    frame.retired.has(database.resolveNodeId(rule.binding.sourceId)) ||
+    (nodeId !== undefined && frame.retired.has(nodeId))
+  );
+}
+
 export function evaluateCheck(
   database: CenterDatabase,
   frame: ObservationFrame,
@@ -397,6 +412,11 @@ export function evaluateCheck(
     getRunner?: () => ReturnType<typeof createCheckRunner>;
   } = {},
 ) {
+  if (checkIsRetired(rule, frame, database))
+    return {
+      state: "unknown",
+      detail: "This node is retired.",
+    } satisfies CheckVerdict;
   const startedAt = performance.now();
   let errorCode: "check_evaluation_failed" | null = null;
   try {

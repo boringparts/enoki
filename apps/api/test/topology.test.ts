@@ -100,7 +100,7 @@ void it("upgrades a discovered node in place when its agent confirms the same an
     const initial = await topology(world);
     const peer = nodeNamed(initial, discoveredTitle);
     assert.equal(peer.role, undefined);
-    assert.equal(peer.authority, "neighbor");
+    assert.equal(peer.claimAuthority, "neighbor");
     const home = nodeNamed(initial, "Home router");
     assert.deepEqual(peer.lanScopes, home.lanScopes);
     assert.deepEqual(nodeNamed(initial, "remote-peer").lanScopes, []);
@@ -137,7 +137,7 @@ void it("upgrades a discovered node in place when its agent confirms the same an
         nodeId: peer.nodeId,
         href: peer.href,
         healthState: "up",
-        authority: "self",
+        claimAuthority: "self",
         attributes: {
           "sys.name": enrolledTitle,
           "sys.role": "Workstation",
@@ -433,7 +433,7 @@ void it("shows one shared unobserved cloud gateway and preserves the role of pub
     const graph = await topology(world);
     assert.equal(graph.nodes.length, 21);
     const gateway = nodeNamed(graph, "10.12.0.1");
-    assert.equal(gateway.authority, "neighbor");
+    assert.equal(gateway.claimAuthority, "neighbor");
     assert.equal(gateway.healthState, "unknown");
     assert.deepEqual(
       graph.links

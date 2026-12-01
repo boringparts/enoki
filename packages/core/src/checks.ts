@@ -76,7 +76,7 @@ export const transitionEventSchema = z.object({
   revisionId: z.number(),
   before: checkVerdictSchema,
   after: checkVerdictSchema,
-  cause: z.enum(["realityChange", "standardChange", "both"]),
+  transitionCause: z.enum(["realityChange", "standardChange", "both"]),
 });
 export type TransitionEvent = z.infer<typeof transitionEventSchema>;
 

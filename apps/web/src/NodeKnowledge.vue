@@ -91,7 +91,7 @@ const guardrailLabels = { pointer: "连接与配置", taboo: "操作禁忌" };
               <ol class="mt-2 space-y-2 border-l border-line pl-3">
                 <li
                   v-for="revision in node.attributeHistory[key]"
-                  :key="`${revision.firstMs}:${revision.authority}`"
+                  :key="`${revision.firstMs}:${revision.claimAuthority}`"
                   class="space-y-0.5"
                 >
                   <p class="wrap-anywhere">

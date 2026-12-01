@@ -8,6 +8,7 @@ import type {
   CreateCase,
   Guardrail,
   Retirement,
+  NodeSurface,
 } from "@enoki/core";
 
 type RetirementRecord = Retirement & { title: string; snapshotAt: number };
@@ -89,6 +90,24 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS entries_by_case ON case_entries(case_id, id);
   `);
+  if (
+    !sqlite
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('retirements') WHERE name = 'snapshot'",
+      )
+      .get()
+  ) {
+    sqlite.exec("ALTER TABLE retirements ADD COLUMN snapshot TEXT");
+  }
+  const getSnapshot = sqlite.prepare(
+    "SELECT snapshot FROM retirements WHERE node_id = ?",
+  );
+  const missingSnapshots = sqlite.prepare(
+    "SELECT node_id AS nodeId, snapshot_at AS snapshotAt FROM retirements WHERE snapshot IS NULL",
+  );
+  const setSnapshot = sqlite.prepare(
+    "UPDATE retirements SET snapshot = ? WHERE node_id = ? AND snapshot IS NULL",
+  );
   const getGuardrail = sqlite.prepare(
     "SELECT value FROM guardrails WHERE node_id = ?",
   );
@@ -110,7 +129,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   );
   const parseGuardrail = (value: string) => JSON.parse(value) as Guardrail;
   const insertRetirement = sqlite.prepare(
-    "INSERT INTO retirements VALUES (?, ?, ?, ?, ?)",
+    "INSERT INTO retirements(node_id, retired_at, snapshot_at, title, rebind_to) VALUES (?, ?, ?, ?, ?)",
   );
   const retirementColumns = `
     node_id AS nodeId, retired_at AS retiredAt, snapshot_at AS snapshotAt, title, rebind_to AS rebindTo
@@ -126,10 +145,10 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     ORDER BY retired_at DESC, node_id LIMIT ?
   `);
   const mergeRetirement = sqlite.prepare(`
-    INSERT INTO retirements(node_id, retired_at, snapshot_at, title, rebind_to)
-    SELECT ?, retired_at, snapshot_at, title, rebind_to FROM retirements WHERE node_id = ?
+    INSERT INTO retirements(node_id, retired_at, snapshot_at, title, rebind_to, snapshot)
+    SELECT ?, retired_at, snapshot_at, title, rebind_to, snapshot FROM retirements WHERE node_id = ?
     ON CONFLICT(node_id) DO UPDATE SET retired_at = excluded.retired_at, snapshot_at = excluded.snapshot_at,
-      title = excluded.title, rebind_to = excluded.rebind_to WHERE excluded.retired_at < retirements.retired_at
+      title = excluded.title, rebind_to = excluded.rebind_to, snapshot = excluded.snapshot WHERE excluded.retired_at < retirements.retired_at
   `);
   const deleteRetirement = sqlite.prepare(
     "DELETE FROM retirements WHERE node_id = ?",
@@ -204,6 +223,20 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   }
 
   return {
+    missingRetirementSnapshots(): { nodeId: string; snapshotAt: number }[] {
+      return missingSnapshots.all() as { nodeId: string; snapshotAt: number }[];
+    },
+    readRetirementSnapshot(nodeId: string): NodeSurface | undefined {
+      const row = getSnapshot.get(nodeId) as
+        | { snapshot: string | null }
+        | undefined;
+      return row?.snapshot == null
+        ? undefined
+        : (JSON.parse(row.snapshot) as NodeSurface);
+    },
+    freezeRetirementSnapshot(nodeId: string, node: NodeSurface): void {
+      setSnapshot.run(JSON.stringify(node), nodeId);
+    },
     readRetiredNodeIds(at: number): Set<string> {
       return new Set(
         (retirementIds.all(at) as { nodeId: string }[]).map(

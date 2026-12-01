@@ -5,34 +5,40 @@
     "build": {
       "dependsOn": ["^build"],
       "outputs": [],
-      "tags": []
+      "tags": [],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "browser:prepare": {
       "cache": false,
       "outputs": [],
-      "tags": ["work:preparation"]
+      "tags": ["work:preparation"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "format:check": {
       "cache": true,
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "format:write": {
       "cache": false,
       "dependsOn": ["lint:fix"],
       "outputs": [],
-      "tags": ["work:repair"]
+      "tags": ["work:repair"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "lint": {
       "cache": true,
       "dependsOn": ["@enoki/api#build", "^lint"],
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "lint:fix": {
       "cache": false,
       "outputs": [],
-      "tags": ["work:repair"]
+      "tags": ["work:repair"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "preview:scenarios": {
       "cache": false,
@@ -43,7 +49,8 @@
       ],
       "outputs": [],
       "persistent": true,
-      "tags": ["work:on-demand"]
+      "tags": ["work:on-demand"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "test:e2e": {
       "cache": false,
@@ -57,13 +64,15 @@
         "browser:prepare"
       ],
       "outputs": [],
-      "tags": ["quality:heavy"]
+      "tags": ["quality:heavy"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "typecheck": {
       "cache": true,
       "dependsOn": ["@enoki/api#build", "^typecheck"],
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     }
   }
 }

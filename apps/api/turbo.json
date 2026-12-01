@@ -6,7 +6,8 @@
       "cache": true,
       "dependsOn": ["^build"],
       "outputs": ["dist/**"],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "dev": {
       "cache": false,
@@ -14,35 +15,39 @@
       "passThroughEnv": [
         "ENOKI_ADMIN_TOKEN",
         "ENOKI_DB_PATH",
-        "ENOKI_SOCKET_PATH",
         "ENOKI_WEB_ROOT",
         "HOST",
         "PORT"
       ],
       "persistent": true,
-      "tags": ["work:development"]
+      "tags": ["work:development"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "format:check": {
       "cache": true,
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "format:write": {
       "cache": false,
       "dependsOn": ["lint:fix"],
       "outputs": [],
-      "tags": ["work:repair"]
+      "tags": ["work:repair"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "lint": {
       "cache": true,
       "dependsOn": ["^lint"],
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "lint:fix": {
       "cache": false,
       "outputs": [],
-      "tags": ["work:repair"]
+      "tags": ["work:repair"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "start": {
       "cache": false,
@@ -50,23 +55,26 @@
       "passThroughEnv": [
         "ENOKI_ADMIN_TOKEN",
         "ENOKI_DB_PATH",
-        "ENOKI_SOCKET_PATH",
         "ENOKI_WEB_ROOT",
         "HOST",
         "PORT"
       ],
-      "tags": ["work:development"]
+      "tags": ["work:development"],
+      "inputs": ["$TURBO_DEFAULT$"]
     },
     "test": {
       "cache": true,
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"],
+      "dependsOn": ["^build"]
     },
     "typecheck": {
       "cache": true,
       "dependsOn": ["^typecheck"],
       "outputs": [],
-      "tags": ["quality:light"]
+      "tags": ["quality:light"],
+      "inputs": ["$TURBO_DEFAULT$"]
     }
   }
 }

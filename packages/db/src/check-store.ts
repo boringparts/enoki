@@ -45,6 +45,16 @@ export type Notification = {
   event: TransitionEvent;
 };
 
+/** On-disk events and queued webhook payloads may predate the public attribution field. */
+function storedTransition(
+  event: TransitionEvent & { cause?: TransitionEvent["transitionCause"] },
+): TransitionEvent {
+  const { cause, ...current } = event;
+  return cause === undefined
+    ? current
+    : { ...current, transitionCause: current.transitionCause ?? cause };
+}
+
 type EvaluationRow = Omit<CheckEvaluation, "verdict" | "signals"> & {
   state: CheckState;
   detail: string;
@@ -317,7 +327,7 @@ export function createCheckStore(sqlite: DatabaseSync) {
       limit: number,
     ): TransitionEvent[] {
       return (timeline.all(from, at, limit) as { event: string }[]).map(
-        ({ event }) => JSON.parse(event) as TransitionEvent,
+        ({ event }) => storedTransition(JSON.parse(event) as TransitionEvent),
       );
     },
     readNotificationSink(): string | null {
@@ -329,7 +339,18 @@ export function createCheckStore(sqlite: DatabaseSync) {
       else setSink.run(url);
     },
     notificationsToDeliver(): { id: number; url: string; payload: string }[] {
-      return pending.all() as { id: number; url: string; payload: string }[];
+      return (
+        pending.all() as { id: number; url: string; payload: string }[]
+      ).map((row) => {
+        const notification = JSON.parse(row.payload) as Notification;
+        return {
+          ...row,
+          payload: JSON.stringify({
+            ...notification,
+            event: storedTransition(notification.event),
+          }),
+        };
+      });
     },
     completeNotification(id: number): void {
       done.run(id);

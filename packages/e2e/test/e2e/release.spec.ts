@@ -217,7 +217,7 @@ path = "collect.js"
           kind: "transitionEvent",
           name: "跨区响应",
           observedAt: revisedAt,
-          cause: "standardChange",
+          transitionCause: "standardChange",
           before: expect.objectContaining({ state: "degraded" }),
           after: expect.objectContaining({ state: "up" }),
         }),

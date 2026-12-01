@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { request } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
@@ -254,47 +253,6 @@ void it("dumps safe request diagnostics and reaps a child when a world assertion
   assert.doesNotMatch(JSON.stringify(logs), new RegExp(wrongToken, "u"));
   await assert.rejects(fetch(new URL("/api/health", world.url)));
 });
-
-void it(
-  "serves the same authorization over an owner-only local Unix socket",
-  { skip: process.platform === "win32" },
-  async () => {
-    const directory = await mkdtemp(join(tmpdir(), "enoki-socket-"));
-    const socketPath = join(directory, "run", "center.sock");
-    const adminToken = "socket-test-key";
-    try {
-      const center = await startCenter({
-        adminToken,
-        databasePath: join(directory, "enoki.db"),
-        port: 0,
-        socketPath,
-        log() {},
-      });
-      try {
-        assert.equal((await stat(socketPath)).mode & 0o777, 0o600);
-        for (const [headers, status] of [
-          [{}, 401],
-          [{ Authorization: `Bearer ${adminToken}` }, 204],
-        ] as const) {
-          const outgoing = request({
-            socketPath,
-            path: "/api/session",
-            headers: { ...headers, Host: "localhost" },
-          });
-          outgoing.end();
-          const [response] = await once(outgoing, "response");
-          assert.equal(response.statusCode, status);
-          response.resume();
-        }
-      } finally {
-        await center.close();
-      }
-      await assert.rejects(stat(socketPath), { code: "ENOENT" });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  },
-);
 
 void it("retains an issued edge credential when the center restarts on the same datastore", async () => {
   const directory = await mkdtemp(join(tmpdir(), "enoki-restart-"));

@@ -1,8 +1,5 @@
 import {
-  projectNodeSurface,
-  unobservedAddressNode,
-  withCheckIndicators,
-  withGuardrail,
+  projectCheckTopology,
   type CheckSurface,
   type CheckVerdict,
   type ObservationEnvelope,
@@ -23,6 +20,7 @@ import { createCheckRunner, type CheckRead } from "@enoki/engine";
 import type { Observability } from "./observability.ts";
 import {
   checkTarget,
+  checkIsRetired,
   evaluateCheck,
   observationFrame,
   type ObservationFrame,
@@ -147,13 +145,14 @@ export function createCheckService(
             : 1;
         if (state.pendingCount >= (binding.header.debounce ?? 1)) {
           const prior = previous.stable;
-          let cause: TransitionEvent["cause"] = "realityChange";
+          let transitionCause: TransitionEvent["transitionCause"] =
+            "realityChange";
           if (prior.revisionId !== revisionId) {
             const old = database.readRuleRevision(prior.revisionId);
             if (old !== undefined) {
               const oldState = run(old, frame, now).verdict.state;
               if (oldState !== verdict.state)
-                cause =
+                transitionCause =
                   oldState === prior.verdict.state ? "standardChange" : "both";
             }
           }
@@ -176,7 +175,7 @@ export function createCheckService(
               revisionId,
               before: prior.verdict,
               after: verdict,
-              cause,
+              transitionCause,
             },
             notification,
           );
@@ -264,7 +263,9 @@ export function createCheckService(
       advance(rule, current, now, result, at, replaying);
     }
 
-    const liveRules = database.readRules();
+    const liveRules = database
+      .readRules()
+      .filter((rule) => !checkIsRetired(rule, frame(now), database));
     const pendingReplay = new Map<string, LiveTrigger>();
     for (const envelope of envelopes) {
       const at = envelope.observedAt;
@@ -288,7 +289,11 @@ export function createCheckService(
         )) {
           if (!matches(heartbeat.signals)) continue;
           const rule = database.readRuleRevision(heartbeat.revisionId);
-          if (rule === undefined) continue;
+          if (
+            rule === undefined ||
+            checkIsRetired(rule, frame(heartbeat.observedAt), database)
+          )
+            continue;
           record(
             rule,
             heartbeat.trigger,
@@ -307,6 +312,7 @@ export function createCheckService(
       if (at !== now && at >= now - checkHourRetentionMs) {
         const hourly = at < now - checkRawRetentionMs;
         for (const rule of database.readRules(at)) {
+          if (checkIsRetired(rule, frame(at), database)) continue;
           const result = run(rule, frame(at), now, hourly);
           if (!matches(result.signals) || (hourly && !result.complete))
             continue;
@@ -356,18 +362,15 @@ export function createCheckService(
     now: number,
     historical: boolean,
     includeUptime = false,
-    includeRetiredNode?: string,
   ): TopologySurface {
-    const frame = observationFrame(database, at, includeRetiredNode);
-    const checks = new Map<string, CheckSurface[]>();
-    const checkLinks: TopologySurface["checkLinks"] = [];
-    const blackboxes = new Map<string, { address: string; scopeKey: string }>();
+    const frame = observationFrame(database, at);
+    const summaries: {
+      check: CheckSurface;
+      targetAddress?: { address: string; scopeKey: string };
+    }[] = [];
     const uptime: NonNullable<TopologySurface["uptime"]> = [];
     for (const rule of database.readRules(historical ? at : undefined)) {
       const { path, revisionId, binding } = rule;
-      const verdict =
-        (historical ? undefined : database.readCheckRuntime(path)?.latest) ??
-        run(rule, frame, now).verdict;
       const sourceId = database.resolveNodeId(binding.sourceId);
       const { nodeId: targetId, targetAddress } = checkTarget(
         rule,
@@ -379,6 +382,9 @@ export function createCheckService(
         (targetId !== undefined && frame.retired.has(targetId))
       )
         continue;
+      const verdict =
+        (historical ? undefined : database.readCheckRuntime(path)?.latest) ??
+        run(rule, frame, now).verdict;
       const id = checkId(path);
       const name = binding.header.name;
       const summary: CheckSurface = {
@@ -389,42 +395,19 @@ export function createCheckService(
         verdict,
         ...(targetId === undefined ? {} : { targetId }),
       };
-      const owner = targetId ?? sourceId;
-      const list = checks.get(owner) ?? [];
-      list.push(summary);
-      checks.set(owner, list);
+      summaries.push({
+        check: summary,
+        ...(targetAddress === undefined ? {} : { targetAddress }),
+      });
       if (includeUptime)
         uptime.push({ ...summary, ...database.readCheckUptime(path, at) });
-      if (targetId !== undefined && sourceId !== targetId) {
-        checkLinks.push({
-          linkId: `check:${id}`,
-          checkId: id,
-          name,
-          sourceId,
-          targetId,
-          verdict,
-        });
-        if (targetAddress !== undefined && !frame.nodes.has(targetId))
-          blackboxes.set(targetId, targetAddress);
-      }
     }
-    const nodes = [...frame.topology.nodes];
-    for (const [nodeId, address] of blackboxes) {
-      nodes.push(
-        withGuardrail(
-          projectNodeSurface(unobservedAddressNode(nodeId, address)),
-          database.readGuardrail(nodeId),
-        ),
-      );
-    }
-    return {
-      ...frame.topology,
-      nodes: nodes.map((node) =>
-        withCheckIndicators(node, checks.get(node.nodeId) ?? []),
-      ),
-      checkLinks,
-      ...(includeUptime ? { uptime } : {}),
-    };
+    return projectCheckTopology(
+      frame.topology,
+      summaries,
+      database.readGuardrails(),
+      includeUptime ? uptime : undefined,
+    );
   }
 
   return {
@@ -441,6 +424,7 @@ export function createCheckService(
         return;
       }
       const frame = observationFrame(database, now);
+      if (checkIsRetired(revision, frame, database)) return;
       const result = run(revision, frame, now);
       record(revision, `revision:${revision.revisionId}`, now, result);
       advance(revision, frame, now, result);
@@ -455,7 +439,11 @@ export function createCheckService(
         const tick = Math.floor(now / sweepInterval) * sweepInterval;
         const trigger = `sweep:${tick}`;
         for (const rule of rules) {
-          if (database.hasCheckEvaluation(rule.path, trigger)) continue;
+          if (
+            checkIsRetired(rule, frame, database) ||
+            database.hasCheckEvaluation(rule.path, trigger)
+          )
+            continue;
           const result = run(rule, frame, now);
           record(rule, trigger, now, result);
           advance(rule, frame, now, result);

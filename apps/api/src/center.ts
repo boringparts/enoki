@@ -1,8 +1,6 @@
 import { once } from "node:events";
-import { chmod, lstat, mkdir } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { ListenOptions } from "node:net";
-import { dirname, resolve } from "node:path";
 
 import { openDatabase, type CenterDatabase } from "@enoki/db";
 import { getRequestListener, RequestError } from "@hono/node-server";
@@ -18,6 +16,7 @@ import {
   type Clock,
   writeCenterLog,
 } from "./observability.ts";
+import { observationFrame } from "./rule-data.ts";
 import { createApp } from "./runtime.ts";
 
 export type CenterOptions = {
@@ -25,8 +24,6 @@ export type CenterOptions = {
   readonly databasePath: string;
   readonly port: number;
   readonly host?: string;
-  /** Optional second listener. Its parent directory must belong to the center user and have mode 0700. */
-  readonly socketPath?: string;
   /** Directory containing the built SPA index and hashed assets. */
   readonly webRoot?: string;
   readonly clock?: Clock;
@@ -48,26 +45,7 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
-async function listenUnix(server: Server, path: string): Promise<void> {
-  const socketPath = resolve(path);
-  const directory = dirname(socketPath);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  const info = await lstat(directory);
-  if (
-    !info.isDirectory() ||
-    info.uid !== process.getuid?.() ||
-    (info.mode & 0o777) !== 0o700
-  ) {
-    throw new Error(
-      "Center socket directory must be private to the center user",
-    );
-  }
-  // The parent directory keeps the socket private from bind until chmod completes.
-  await listen(server, { path: socketPath });
-  await chmod(socketPath, 0o600);
-}
-
-/** Starts the center and owns the database and its listeners until `close()` settles. */
+/** Starts the center and owns the database and its HTTP listener until `close()` settles. */
 export async function startCenter(options: CenterOptions) {
   const telemetry = createObservability(
     options.clock ?? { now: Date.now },
@@ -82,6 +60,20 @@ export async function startCenter(options: CenterOptions) {
   try {
     database = openDatabase(options.databasePath, () => telemetry.clock.now());
     seedDefaultLenses(database);
+    // Older centers recorded only an observation time. Capture that evidence before accepting backfills.
+    for (const {
+      nodeId,
+      snapshotAt,
+    } of database.missingRetirementSnapshots()) {
+      const node = observationFrame(database, snapshotAt, nodeId).nodes.get(
+        nodeId,
+      );
+      if (node !== undefined)
+        database.freezeRetirementSnapshot(nodeId, {
+          ...node,
+          ...database.readNodeBlame(nodeId, snapshotAt),
+        });
+    }
   } catch {
     database?.close();
     database = undefined;
@@ -119,8 +111,6 @@ export async function startCenter(options: CenterOptions) {
     },
   });
   const tcp = createServer(listener);
-  const unix =
-    options.socketPath === undefined ? undefined : createServer(listener);
   let closing: Promise<void> | undefined;
   function sweep(): void {
     const started = performance.now();
@@ -137,12 +127,7 @@ export async function startCenter(options: CenterOptions) {
   async function dispose(): Promise<void> {
     stopSweep?.();
     try {
-      const results = await Promise.allSettled([
-        closeServer(tcp),
-        unix === undefined ? undefined : closeServer(unix),
-      ]);
-      for (const result of results)
-        if (result.status === "rejected") throw result.reason;
+      await closeServer(tcp);
     } finally {
       try {
         await notifications?.close();
@@ -157,8 +142,6 @@ export async function startCenter(options: CenterOptions) {
       port: options.port,
       host: options.host ?? "127.0.0.1",
     });
-    if (unix !== undefined && options.socketPath !== undefined)
-      await listenUnix(unix, options.socketPath);
     const address = tcp.address();
     if (address === null || typeof address === "string") {
       throw new Error("Center failed to establish its TCP listener");
@@ -168,11 +151,9 @@ export async function startCenter(options: CenterOptions) {
     const url = new URL(`http://${host}:${address.port}`);
     sweep();
     stopSweep = scheduleCenterSweep(telemetry.clock, sweep);
-    for (const server of [tcp, unix]) {
-      server?.on("error", () =>
-        telemetry.internalError("listener_failed", performance.now()),
-      );
-    }
+    tcp.on("error", () =>
+      telemetry.internalError("listener_failed", performance.now()),
+    );
     telemetry.listening(url);
     return {
       url,

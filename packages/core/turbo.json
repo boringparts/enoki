@@ -4,50 +4,44 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": [],
+      "inputs": ["$TURBO_DEFAULT$"],
       "outputs": ["dist/**"],
-      "cache": false,
+      "cache": true,
       "tags": ["work:preparation"]
     },
     "format:check": {
-      "inputs": [],
+      "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "tags": ["quality:light"]
     },
     "format:write": {
       "dependsOn": ["lint:fix"],
-      "inputs": [],
+      "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "cache": false,
       "tags": ["work:repair"]
     },
     "lint": {
       "dependsOn": ["^lint"],
-      "inputs": [],
+      "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "tags": ["quality:light"]
     },
     "lint:fix": {
-      "inputs": [],
+      "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "cache": false,
       "tags": ["work:repair"]
     },
     "test": {
       "dependsOn": [],
-      "inputs": [],
+      "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "tags": ["quality:light"]
     },
-    "test:dist": {
-      "dependsOn": ["build"],
-      "inputs": [],
-      "outputs": [],
-      "tags": ["quality:heavy"]
-    },
     "typecheck": {
       "dependsOn": ["^typecheck"],
-      "inputs": [],
+      "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "tags": ["quality:light"]
     }

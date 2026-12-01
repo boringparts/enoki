@@ -4,6 +4,7 @@ import {
   hasTopology,
   planAttributeConfirmation,
   planTopologyLease,
+  planIdentityPromotion,
   replayAttributeConfirmations,
   type AttributeConfirmation,
   type AttributeRevision,
@@ -32,7 +33,7 @@ type RevisionRow = Confirmation & {
   nodeId: string;
   key: string;
   previousValue: string | null;
-  authority: AttributeRevision["authority"];
+  authority: AttributeRevision["claimAuthority"];
   firstMs: number;
 };
 type StampedAttributeRow = Omit<StampedAttribute, "value" | "previousValue"> & {
@@ -59,7 +60,7 @@ function attributeRevision(row: RevisionRow): AttributeRevision {
       : { previousValue: JSON.parse(row.previousValue) as AttributeValue }),
     firstMs: row.firstMs,
     lastConfirmedMs: row.observedAt,
-    authority: row.authority,
+    claimAuthority: row.authority,
     provenance: {
       observerId: row.observerId,
       collectorId: row.collectorId,
@@ -223,33 +224,28 @@ export function createObservationStore(
   }
   function bind(anchors: readonly string[], observerId?: string): number {
     const identities = anchors.map((anchor) => `anchor:${anchor}`);
-    const bound = new Set<number>();
-    for (const identity of identities) {
-      const row = findIdentity.get(identity) as { node_id: number } | undefined;
-      if (row !== undefined) bound.add(row.node_id);
-    }
-    // Preserve the earliest published anchored ID when a claim connects two identities.
-    // An observer without a shared anchor is provisional until it confirms a known anchor.
-    const anchored = [...bound].sort((left, right) => left - right);
+    const lookup = (identity: string) =>
+      (findIdentity.get(identity) as { node_id: number } | undefined)?.node_id;
+    const anchorsFound = identities.flatMap((identity) => {
+      const id = lookup(identity);
+      return id === undefined ? [] : [id];
+    });
+    let observerNodeId: number | undefined;
     if (observerId !== undefined) {
       const identity = `observer:${observerId}`;
       identities.push(identity);
-      const row = findIdentity.get(identity) as { node_id: number } | undefined;
-      if (row !== undefined) bound.add(row.node_id);
+      observerNodeId = lookup(identity);
     }
-    const nodeId =
-      anchored[0] ??
-      bound.values().next().value ??
-      Number(addNode.run().lastInsertRowid);
-    bound.delete(nodeId);
-    for (const obsolete of [...bound].sort((left, right) => left - right)) {
+    const plan = planIdentityPromotion(anchorsFound, observerNodeId);
+    const nodeId = plan.nodeId ?? Number(addNode.run().lastInsertRowid);
+    for (const obsolete of plan.aliases) {
       mergeIdentities.run(nodeId, obsolete);
       mergeConfirmations.run(nodeId, obsolete);
       clearRevisions.run(obsolete);
       mergeAliases.run(nodeId, obsolete, obsolete);
       mergeNodeKnowledge(publicNodeId(nodeId), publicNodeId(obsolete));
     }
-    if (bound.size > 0) {
+    if (plan.aliases.length > 0) {
       for (const { key, authority } of confirmationKeys.all(nodeId) as {
         key: string;
         authority: string;
@@ -271,7 +267,7 @@ export function createObservationStore(
     envelope: ObservationEnvelope,
     nodeId: number,
     attributes: Record<string, AttributeValue> | undefined,
-    authority: AttributeRevision["authority"],
+    authority: AttributeRevision["claimAuthority"],
   ): void {
     const {
       observerId,
@@ -640,7 +636,7 @@ export function createObservationStore(
       this: void,
       nodeId: string,
       key: string,
-      authority: AttributeRevision["authority"],
+      authority: AttributeRevision["claimAuthority"],
       value: AttributeValue,
       at: number,
     ): number | undefined {
