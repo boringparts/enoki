@@ -19,6 +19,9 @@ export default defineConfig((configEnv) =>
         },
         {
           extends: true,
+          optimizeDeps: {
+            entries: ["test/**/*.browser.test.ts"],
+          },
           test: {
             name: "browser",
             include: ["test/**/*.browser.test.ts"],

@@ -59,7 +59,7 @@
       "cache": true,
       "dependsOn": ["^build", "browser:prepare"],
       "outputs": [],
-      "tags": ["quality:heavy"],
+      "tags": ["quality:light"],
       "inputs": ["$TURBO_DEFAULT$"]
     },
     "typecheck": {
