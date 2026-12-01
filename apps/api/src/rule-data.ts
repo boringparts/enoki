@@ -66,8 +66,7 @@ export function observationFrame(
   at: number,
   includeRetiredNode?: string,
 ) {
-  const retired = database.readRetiredNodeIds(at);
-  if (includeRetiredNode !== undefined) retired.delete(includeRetiredNode);
+  const retired = database.readRetiredNodeIds(at, includeRetiredNode);
   const graph = readGraph(database, at, retired);
   const snapshots = new Map([[at, graph]]);
   function graphAt(time: number): ObservationGraph {
@@ -382,17 +381,18 @@ export function checkTarget(
   };
 }
 
-/** Evaluate a check only while its source and resolved target participate in the observation frame. */
+/** Resolve the endpoints at observation time; late evaluation also honors retirements since then. */
 export function checkIsRetired(
   rule: RuleActivation,
   frame: ObservationFrame,
   database: CenterDatabase,
+  retired = frame.retired,
 ): boolean {
-  if (frame.retired.size === 0) return false;
+  if (retired.size === 0) return false;
   const { nodeId } = checkTarget(rule, frame, database);
   return (
-    frame.retired.has(database.resolveNodeId(rule.binding.sourceId)) ||
-    (nodeId !== undefined && frame.retired.has(nodeId))
+    retired.has(database.resolveNodeId(rule.binding.sourceId)) ||
+    (nodeId !== undefined && retired.has(nodeId))
   );
 }
 

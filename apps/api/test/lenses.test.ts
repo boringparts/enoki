@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
-import { createScenarioClient } from "@enoki/test-scenarios";
+import {
+  createScenarioClient,
+  loadNetworkScenario,
+} from "@enoki/test-scenarios";
 
 void it("previews a node lens across the live fleet before its blocks appear on every surface", async () => {
   await (
@@ -228,6 +231,87 @@ export default {
         ({ kind }: { kind: string }) => kind === "transitionEvent",
       ),
       false,
+    );
+  });
+});
+
+void it("drops retired lines from published lenses while preserving historical charts", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = await loadNetworkScenario(world, "standard-home");
+    await scenario.ingest({
+      observerId: "home-router",
+      envelopeId: "ups-battery",
+      collectorId: "fixture:battery",
+      collectorVersion: "fixture-v1",
+      output: {
+        metrics: [
+          { key: "battery.charge_pct", kind: "gauge", unit: "pct", value: 90 },
+        ],
+      },
+    });
+    const request = (path: string, body?: object) =>
+      fetch(new URL(path, world.url), {
+        headers: {
+          Authorization: `Bearer ${world.adminToken}`,
+          "Content-Type": "application/json",
+        },
+        ...(body === undefined
+          ? {}
+          : { method: "POST", body: JSON.stringify(body) }),
+      });
+    const { nodes } = await (await request("/api/nodes")).json();
+    const phone = nodes.find(
+      (node: { title: string }) => node.title === "Roaming phone",
+    );
+    const router = nodes.find(
+      (node: { title: string }) => node.title === "Home router",
+    );
+    assert.ok(phone);
+    assert.ok(router);
+    const { files, state } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const source = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  project(ctx) {
+    const phone = {label: "Phone", node: "${phone.nodeId}", metricKey: "battery.charge_pct"} as const;
+    const router = {label: "Router", node: "${router.nodeId}", metricKey: "battery.charge_pct"} as const;
+    return [
+      ctx.series({ id: "battery", title: "Battery", unit: "pct", lines: [phone] }),
+      ctx.series({ id: "mixed", title: "Mixed", unit: "pct", lines: [phone, router] }),
+    ];
+  }
+} satisfies LensDefinition;`;
+    const pushed = await request("/api/workspace/push", {
+      state,
+      files: { ...files, "lenses/battery.ts": source },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    const before = world.clock.now();
+    world.clock.advance(1);
+    assert.equal((await request(`/api${phone.href}/retire`, {})).status, 200);
+    const past = await (await request(`/api/global?at=${before}`)).json();
+    const current = await (await request("/api/global")).json();
+    assert.partialDeepStrictEqual(past.series, [
+      {
+        title: "Battery",
+        lines: [{ nodeId: phone.nodeId, points: [[before, 75]] }],
+      },
+      {
+        title: "Mixed",
+        lines: [{ nodeId: phone.nodeId }, { nodeId: router.nodeId }],
+      },
+    ]);
+    assert.deepEqual(
+      current.series.map((series: { title: string }) => series.title),
+      ["Mixed"],
+    );
+    assert.deepEqual(
+      current.series[0].lines.map((line: { nodeId: string }) => line.nodeId),
+      [router.nodeId],
     );
   });
 });

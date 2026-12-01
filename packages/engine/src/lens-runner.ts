@@ -24,7 +24,8 @@ export type LensContext = {
   path: string;
   self: LensNode | undefined;
   nodes: readonly LensNode[];
-  refs: Record<string, string>;
+  /** A null binding is a known node outside this surface after retirement. */
+  refs: Record<string, string | null>;
 };
 type Invocation = { at: number; context?: LensContext };
 type LensReading = CheckReading & { stale: boolean };
@@ -205,7 +206,7 @@ function runLens(
       const lines = spec.lines.map(({ node, ...line }) => {
         if (!Object.hasOwn(refs, node))
           throw new Error(`Unknown or ambiguous node reference: ${node}.`);
-        return { ...line, nodeId: refs[node]! };
+        return { ...line, nodeId: refs[node] };
       });
       return make("series", spec, { lines });
     },
@@ -228,11 +229,20 @@ function runLens(
       throw new Error("A lens returned a duplicate block id.");
     ids.add(block.blockId);
     if (block.kind === "series") {
-      const lines = block.lines as Array<{ nodeId: string; metricKey: string }>;
-      for (const { nodeId, metricKey } of lines) {
+      const lines = block.lines as Array<{
+        nodeId: string | null;
+        metricKey: string;
+      }>;
+      const visible = [];
+      for (const line of lines) {
+        const { nodeId, metricKey } = line;
+        if (nodeId === null) continue;
+        visible.push(line);
         scalar({ nodeId, kind: "metric", key: metricKey, relative: false });
         useMetric(nodeId, metricKey);
       }
+      if (lines.length > 0 && visible.length === 0) continue;
+      block.lines = visible;
     }
     blocks.push(block);
   }

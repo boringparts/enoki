@@ -739,6 +739,87 @@ void it("loads troubleshooting knowledge for each network scenario through the c
   }
 });
 
+void it("accepts late observations without running checks on a retired source or target", async () => {
+  const evaluations: number[] = [];
+  const world = await createTestWorld({
+    writeFailureLog(event) {
+      if (event.event === "check_evaluation") evaluations.push(event.at);
+    },
+  });
+  await world.run(async () => {
+    const { discovery, discoveredTitle } = standardHomeSamples.anchorUpgrade;
+    const scenario = createScenarioClient(world);
+    const { edgeToken } = await scenario.issueEdgeToken(discovery.observerId);
+    await scenario.ingest(edgeToken, discovery);
+    const request = centerRequest(world);
+    const { nodes } = await (await request("/api/nodes")).json();
+    const peer = nodes.find(
+      (node: { title: string }) => node.title === discoveredTitle,
+    );
+    const router = nodes.find(
+      (node: { title: string }) => node.title === "Home router",
+    );
+    assert.ok(peer);
+    assert.ok(router);
+    const { files, state } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    for (const [id, binding] of [
+      ["source", `source: "${router.nodeId}"`],
+      [
+        "target",
+        `source: "${peer.nodeId}", target: { node: "${router.nodeId}" }`,
+      ],
+    ]) {
+      files[`checks/${id}.ts`] =
+        `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "${id}", ${binding}, ttlSeconds: 60,
+  evaluate(ctx) {
+    return ctx.node("${router.nodeId}").attr("sys.name") === "Home router" ? ctx.up() : ctx.down("Renamed");
+  }
+} satisfies CheckDefinition;`;
+    }
+    const pushed = await request("/api/workspace/push", "POST", {
+      state,
+      files,
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    const originalAt = world.clock.now();
+    world.clock.advance(2);
+    await scenario.ingest(edgeToken, { ...discovery, envelopeId: "confirmed" });
+    const lastAt = world.clock.now();
+    world.clock.advance(1);
+    assert.equal(
+      (await request(`/api${router.href}/retire`, "POST", {})).status,
+      200,
+    );
+    world.clock.advance(1);
+    await scenario.ingest(edgeToken, {
+      ...discovery,
+      observedAt: originalAt + 1,
+      envelopeId: "late-name",
+      output: { attributes: { "sys.name": "Late name" } },
+    });
+    world.dumpLogs();
+    assert.ok(evaluations.includes(originalAt));
+    assert.ok(!evaluations.includes(world.clock.now()));
+    const historical = await (await request(`/api/global?at=${lastAt}`)).json();
+    assert.equal(historical.uptime.length, 2);
+    for (const check of historical.uptime)
+      assert.deepEqual(check.counts, {
+        up: 2,
+        degraded: 0,
+        down: 0,
+        unknown: 0,
+      });
+    const late = await (
+      await request(`/api${router.href}?at=${originalAt + 1}`)
+    ).json();
+    assert.equal(late.attributes["sys.name"], "Late name");
+  });
+});
+
 void it("captures a timestamp-only retirement when an older database first reopens", async () => {
   const directory = await mkdtemp(join(tmpdir(), "enoki-legacy-retirement-"));
   const databasePath = join(directory, "center.db");
@@ -752,15 +833,26 @@ void it("captures a timestamp-only retirement when an older database first reope
   };
   let center = await startCenter(options);
   try {
-    const contact = standardHomeSamples.reordered.current;
+    const { discovery, discoveredTitle } = standardHomeSamples.anchorUpgrade;
     const scenario = createScenarioClient({ ...options, url: center.url });
-    const { edgeToken } = await scenario.issueEdgeToken(contact.observerId);
-    await scenario.ingest(edgeToken, contact);
+    const { edgeToken } = await scenario.issueEdgeToken(discovery.observerId);
+    await scenario.ingest(edgeToken, discovery);
     const request = centerRequest({ ...options, url: center.url });
     const { nodes } = await (await request("/api/nodes")).json();
-    const path = "/api" + nodes[0].href;
-    at += 10;
-    assert.equal((await request(path + "/retire", "POST", {})).status, 200);
+    const peer = nodes.find(
+      (node: { title: string }) => node.title === discoveredTitle,
+    );
+    const router = nodes.find(
+      (node: { title: string }) => node.title === "Home router",
+    );
+    assert.ok(peer);
+    assert.ok(router);
+    for (const node of [peer, router]) {
+      assert.equal(
+        (await request(`/api${node.href}/retire`, "POST", {})).status,
+        200,
+      );
+    }
     await center.close();
     // Older databases kept the title and observation time without the materialized snapshot.
     const old = new DatabaseSync(databasePath);
@@ -771,9 +863,9 @@ void it("captures a timestamp-only retirement when an older database first reope
     await createScenarioClient({ ...options, url: center.url }).ingest(
       edgeToken,
       {
-        ...contact,
+        ...discovery,
         envelopeId: "backfill",
-        observedAt: at - 11,
+        observedAt: at - 10,
         output: {
           attributes: { "sys.name": "Late name" },
           topology: {
@@ -782,14 +874,18 @@ void it("captures a timestamp-only retirement when an older database first reope
         },
       },
     );
-    const archived = await (
-      await centerRequest({ ...options, url: center.url })(path)
-    ).json();
-    assert.equal(archived.title, nodes[0].title);
-    assert.deepEqual(archived.attributes, nodes[0].attributes);
-    assert.deepEqual(archived.addresses, nodes[0].addresses);
-    assert.equal(archived.coverageState, "unchecked");
-    assert.deepEqual(archived.checks, []);
+    for (const node of [peer, router]) {
+      const response = await centerRequest({ ...options, url: center.url })(
+        `/api${node.href}`,
+      );
+      assert.equal(response.status, 200);
+      const archived = await response.json();
+      assert.equal(archived.title, node.title);
+      assert.deepEqual(archived.attributes, node.attributes);
+      assert.deepEqual(archived.addresses, node.addresses);
+      assert.equal(archived.coverageState, "unchecked");
+      assert.deepEqual(archived.checks, []);
+    }
   } finally {
     await center.close();
     await rm(directory, { recursive: true, force: true });

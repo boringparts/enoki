@@ -138,7 +138,8 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     `SELECT ${retirementColumns} FROM retirements WHERE node_id = ? AND retired_at <= ?`,
   );
   const retirementIds = sqlite.prepare(
-    "SELECT node_id AS nodeId FROM retirements WHERE retired_at <= ?",
+    `SELECT node_id AS nodeId FROM retirements WHERE retired_at <= ?
+       AND (? IS NULL OR rowid < (SELECT rowid FROM retirements WHERE node_id = ?))`,
   );
   const retirementTimeline = sqlite.prepare(`
     SELECT ${retirementColumns} FROM retirements WHERE retired_at BETWEEN ? AND ?
@@ -237,11 +238,16 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     freezeRetirementSnapshot(nodeId: string, node: NodeSurface): void {
       setSnapshot.run(JSON.stringify(node), nodeId);
     },
-    readRetiredNodeIds(at: number): Set<string> {
+    /** Legacy snapshots precede their own retirement and any later inserts in the same millisecond. */
+    readRetiredNodeIds(at: number, beforeRetirementOf?: string): Set<string> {
       return new Set(
-        (retirementIds.all(at) as { nodeId: string }[]).map(
-          ({ nodeId }) => nodeId,
-        ),
+        (
+          retirementIds.all(
+            at,
+            beforeRetirementOf ?? null,
+            beforeRetirementOf ?? null,
+          ) as { nodeId: string }[]
+        ).map(({ nodeId }) => nodeId),
       );
     },
     readRetirement(nodeId: string, at: number): RetirementRecord | undefined {
