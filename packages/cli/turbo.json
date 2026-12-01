@@ -56,6 +56,13 @@
       "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "tags": ["quality:light"]
+    },
+    "lab:cli:prepare": {
+      "dependsOn": ["build"],
+      "inputs": ["$TURBO_DEFAULT$"],
+      "outputs": [],
+      "cache": false,
+      "tags": ["work:preparation"]
     }
   }
 }

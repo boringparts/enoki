@@ -11,7 +11,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
     "browser:prepare": "playwright install chromium",
     "test:e2e": "playwright test",
-    "preview:scenarios": "node scripts/preview.ts"
+    "preview:scenarios": "node scripts/preview.ts",
+    "lab:up": "node scripts/lab.ts up",
+    "lab:clean": "node scripts/lab.ts clean",
+    "lab:images:prepare": "node scripts/prepare-images.ts"
   },
   "devDependencies": {
     "@enoki/api": "workspace:*",

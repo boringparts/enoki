@@ -2,16 +2,16 @@
   "extends": ["//"],
   "tags": ["e2e"],
   "tasks": {
-    "build": {
-      "dependsOn": ["^build"],
-      "outputs": [],
-      "tags": [],
-      "inputs": ["$TURBO_DEFAULT$"]
-    },
     "browser:prepare": {
       "cache": false,
       "outputs": [],
       "tags": ["work:preparation"],
+      "inputs": ["$TURBO_DEFAULT$"]
+    },
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": [],
+      "tags": [],
       "inputs": ["$TURBO_DEFAULT$"]
     },
     "format:check": {
@@ -26,6 +26,52 @@
       "outputs": [],
       "tags": ["work:repair"],
       "inputs": ["$TURBO_DEFAULT$"]
+    },
+    "lab:clean": {
+      "cache": false,
+      "outputs": [],
+      "tags": ["work:on-demand"],
+      "inputs": ["$TURBO_DEFAULT$"],
+      "passThroughEnv": [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH"
+      ]
+    },
+    "lab:images:prepare": {
+      "cache": false,
+      "outputs": [],
+      "tags": ["work:preparation"],
+      "inputs": ["$TURBO_DEFAULT$"],
+      "passThroughEnv": [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH"
+      ]
+    },
+    "lab:up": {
+      "cache": false,
+      "outputs": [],
+      "tags": ["work:on-demand"],
+      "inputs": ["$TURBO_DEFAULT$"],
+      "passThroughEnv": [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH"
+      ],
+      "dependsOn": [
+        "//#lab:center:prepare",
+        "@enoki/enoki#lab:cli:prepare",
+        "@enoki/enoki-edge#test:release",
+        "lab:images:prepare"
+      ],
+      "persistent": true
     },
     "lint": {
       "cache": true,
@@ -61,11 +107,21 @@
         "@enoki/enoki-edge#test:release",
         "@enoki/test-scenarios#build",
         "@enoki/web#build",
-        "browser:prepare"
+        "browser:prepare",
+        "//#lab:center:prepare",
+        "@enoki/enoki#lab:cli:prepare",
+        "lab:images:prepare"
       ],
       "outputs": [],
       "tags": ["quality:heavy"],
-      "inputs": ["$TURBO_DEFAULT$"]
+      "inputs": ["$TURBO_DEFAULT$"],
+      "passThroughEnv": [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH"
+      ]
     },
     "typecheck": {
       "cache": true,

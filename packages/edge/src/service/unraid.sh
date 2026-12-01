@@ -32,6 +32,9 @@ stop_agent() {
         fi
     fi
     rm -f -- "$pidfile" || return 1
+    if [ -p "${pidfile%/*}/syslog" ]; then
+        rm -f -- "${pidfile%/*}/syslog" || return 1
+    fi
     if [ -d "${pidfile%/*}" ]; then
         rmdir -- "${pidfile%/*}" || return 1
     fi
@@ -40,8 +43,20 @@ stop_agent() {
 start_agent() {
     umask 077
     mkdir -p -- "${pidfile%/*}" || return 1
-    run_agent </dev/null >/dev/null 2>&1 &
+    if [ -S /dev/log ] && command -v logger >/dev/null 2>&1; then
+        # Keep the managed PID on the agent. Opening the writer synchronizes
+        # with the log reader; both descriptors survive unlinking the FIFO.
+        channel=${pidfile%/*}/syslog
+        mkfifo -- "$channel" || return 1
+        logger -t enoki-edge <"$channel" >/dev/null 2>&1 &
+        exec 3>"$channel"
+        rm -f -- "$channel" || return 1
+    else
+        exec 3>/dev/null
+    fi
+    run_agent </dev/null >&3 2>&1 3>&- &
     pid=$!
+    exec 3>&-
     if ! started=$(process_start "$pid" 2>/dev/null); then
         rmdir -- "${pidfile%/*}"
         return 1

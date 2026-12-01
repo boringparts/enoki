@@ -72,7 +72,7 @@
       "cache": false,
       "inputs": ["$TURBO_DEFAULT$"]
     },
-    "//#test:container": {
+    "//#lab:center:prepare": {
       "cache": false,
       "outputs": [],
       "passThroughEnv": [
@@ -82,7 +82,7 @@
         "DOCKER_HOST",
         "DOCKER_TLS_VERIFY"
       ],
-      "tags": ["quality:heavy"],
+      "tags": ["work:preparation"],
       "inputs": ["$TURBO_DEFAULT$"]
     }
   },
