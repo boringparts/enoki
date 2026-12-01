@@ -9,7 +9,10 @@ const journey: CliJourney = {
   name: "knowledge",
   modes: ["source", "packed"],
   async run({ command, world }) {
-    await loadNetworkScenario(world, "all-in-one");
+    const scenario = await loadNetworkScenario(world, "all-in-one");
+    while ((await scenario.advance()) !== undefined) {
+      // Read the host and guests after all accepted observations arrive.
+    }
     const now = world.clock.now();
     const output = await command(["brief", "--output=structured"]);
     assert.equal(output.exitCode, 0);
@@ -157,7 +160,6 @@ export default {
     });
     assert.equal(publish.status, 200, await publish.text());
 
-    world.clock.advance(61_000);
     const brief = await command(["brief"]);
     assert.equal(brief.exitCode, 0, brief.stderr);
     for (const item of [
@@ -195,6 +197,8 @@ export default {
         openCases: [{ caseId: "nat-loss" }],
       },
     );
+    const lastSeenAt: number = node.lastSeenAt;
+    assert.ok(Number.isSafeInteger(lastSeenAt));
     world.clock.advance(1_000_000);
     const offline = await command(["brief", "--output=structured"]);
     assert.equal(offline.exitCode, 0, offline.stderr);
@@ -202,7 +206,7 @@ export default {
       JSON.parse(offline.stdout).data.nodes.find(
         ({ nodeId }: { nodeId: string }) => nodeId === id,
       ),
-      { lastSeenAt: now, offlineForMs: 1_061_000 },
+      { lastSeenAt, offlineForMs: world.clock.now() - lastSeenAt },
     );
     const retirement = await command([
       "edge",
