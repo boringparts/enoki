@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { until } from "./command.ts";
+import { docker, until } from "./command.ts";
 import { packedCli } from "./production.ts";
 import type { LabRun } from "./run.ts";
 import type { Recovery, createScenario } from "./scenario.ts";
@@ -35,6 +35,8 @@ export async function verifyOutage(
     await run.ns("split", "ip", "link", "show", "lan0"),
     /NO-CARRIER/u,
   );
+  // A sample taken while nsenter was starting could still reach the center.
+  const unplugged = Date.now();
   // Another active observer supplies a center-visible time watermark while
   // the disconnected node continues sampling independently.
   const online = await until(
@@ -42,11 +44,11 @@ export async function verifyOutage(
     lab.accepted,
     (entries) =>
       entries.some(
-        (e) => e.observerId === "router" && e.observedAt > start + 5500,
+        (e) => e.observerId === "router" && e.observedAt > unplugged + 5500,
       ),
   );
   assert.ok(
-    !online.some((e) => e.observerId === "split" && e.observedAt > start),
+    !online.some((e) => e.observerId === "split" && e.observedAt > unplugged),
   );
   const restored = Date.now();
   await carrier(true);
@@ -91,7 +93,7 @@ export async function verifyOutage(
     .filter(
       (e) =>
         e.observerId === "split" &&
-        e.observedAt > start &&
+        e.observedAt > unplugged &&
         e.observedAt < restored,
     );
   const offline = buffered.filter((e) =>
@@ -145,6 +147,46 @@ export async function verifyOutage(
           r.frozenSnapshot.networkEvent.nextHops?.some(
             (h) => h.gateway === "192.168.2.2",
           ),
+      ),
+  );
+  // This client has no script in flight. Lose and restore its route between
+  // periodic collections, then request exactly one measurement. On the first
+  // acknowledgement the buffer is empty, leaving recovery as its own request.
+  const nextSample = Date.now();
+  await until(
+    "client completed its periodic network sample",
+    lab.accepted,
+    (entries) =>
+      entries.some(
+        (e) =>
+          e.observerId === "client" &&
+          e.collectorId === "builtin:network" &&
+          e.observedAt >= nextSample,
+      ),
+  );
+  const lostClientRoute = Date.now();
+  await run.ns("client", "ip", "route", "del", "default", "via", "192.168.2.1");
+  await run.ns("client", "ip", "route", "add", "default", "via", "192.168.2.1");
+  await docker(
+    "exec",
+    run.container("client"),
+    "/usr/local/bin/enoki-edge",
+    "trigger",
+    "builtin:network",
+    "--config",
+    "/etc/enoki/edge.toml",
+  );
+  await until(
+    "authenticated standalone recovery from the primary client",
+    lab.recorded,
+    (batches) =>
+      batches.some(
+        ({ observerId, body }) =>
+          observerId === "client" &&
+          "envelopes" in body &&
+          body.envelopes.length === 0 &&
+          body.disconnectionRecord &&
+          body.disconnectionRecord.startedAt >= lostClientRoute,
       ),
   );
 }

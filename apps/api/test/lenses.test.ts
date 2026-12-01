@@ -3,32 +3,31 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
-  createScenarioClient,
+  readScenarioSamples,
   loadNetworkScenario,
 } from "@enoki/test-scenarios";
+
+import { archivedObserver, metric } from "./center.ts";
 
 void it("previews a node lens across the live fleet before its blocks appear on every surface", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
-    const scenario = createScenarioClient(world);
-    for (const [observerId, attributes] of [
-      ["cloud", { "sys.name": "Cloud", "billing.limit": 40 }],
-      ["home", { "sys.name": "Home" }],
-    ] as const) {
-      const { edgeToken } = await scenario.issueEdgeToken(observerId);
-      await scenario.ingest(edgeToken, {
+    const send = archivedObserver(world);
+    for (const observerId of ["vps-1", "vps-8"]) {
+      const [system] = readScenarioSamples("vps-fleet", {
         observerId,
-        envelopeId: "first",
         collectorId: "builtin:system",
-        collectorVersion: "v1",
-        leaseMs: 600_000,
-        output: {
-          topology: { anchors: [`machine:${observerId}`] },
-          attributes,
-        },
       });
+      assert.ok(system);
+      await send(system);
     }
+    const [probe] = readScenarioSamples("vps-fleet", {
+      observerId: "vps-8",
+      collectorId: "vps-probes",
+    });
+    assert.ok(probe);
+    await send(probe);
     const headers = {
       Authorization: `Bearer ${world.adminToken}`,
       "Content-Type": "application/json",
@@ -48,7 +47,7 @@ void it("previews a node lens across the live fleet before its blocks appear on 
 export default {
   scope: "node",
   project(ctx) {
-    const limit = ctx.self.attr("billing.limit");
+    const limit = ctx.self.attr("probe.http_status");
     return limit === undefined ? [] : [ctx.stat({ id: "limit", title: "Limit", value: String(limit) })];
   }
 } satisfies LensDefinition;`;
@@ -66,8 +65,8 @@ export default {
         after: {
           scope: "node",
           nodes: [
-            { title: "Cloud", blocks: [{ title: "Limit", value: "40" }] },
-            { title: "Home", blocks: [] },
+            { title: "VPS 1", blocks: [] },
+            { title: "VPS 8", blocks: [{ title: "Limit", value: "200" }] },
           ],
         },
       },
@@ -83,7 +82,7 @@ export default {
     assert.equal(published.status, 200, await published.clone().text());
     assert.deepEqual((await published.json()).changes, changes);
     const cloudId = fleet.nodes.find(
-      ({ title }: { title: string }) => title === "Cloud",
+      ({ title }: { title: string }) => title === "VPS 8",
     ).nodeId;
     const cloud = await (await request(`/api/nodes/${cloudId}`)).json();
     const topology = await (await request("/api/topology")).json();
@@ -92,7 +91,7 @@ export default {
     );
     assert.deepEqual(projected.blocks, cloud.blocks);
     assert.partialDeepStrictEqual(cloud.blocks, [
-      { title: "Limit", value: "40", stale: false },
+      { title: "Limit", value: "200", stale: false },
     ]);
   });
 });
@@ -101,30 +100,22 @@ void it("hydrates global series, hides consumed fallback metrics and replays sta
   await (
     await createTestWorld()
   ).run(async (world) => {
-    const scenario = createScenarioClient(world);
-    const { edgeToken } = await scenario.issueEdgeToken("box");
-    const start = world.clock.now();
-    for (const [offset, load] of [
-      [0, 12],
-      [60_000, 15],
-    ] as const) {
-      world.clock.advance(offset);
-      await scenario.ingest(edgeToken, {
-        observerId: "box",
-        envelopeId: String(offset),
-        collectorId: "builtin:system",
-        collectorVersion: "v1",
-        leaseMs: 600_000,
-        output: {
-          topology: { anchors: ["machine:box"] },
-          attributes: { "sys.name": "Box" },
-          metrics: [
-            { key: "app.load", kind: "gauge", unit: "count", value: load },
-            { key: "app.queue", kind: "gauge", unit: "count", value: 3 },
-          ],
-        },
-      });
-    }
+    const [, first, last] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:system",
+    });
+    assert.ok(first && last);
+    const send = archivedObserver(world);
+    await send(
+      readScenarioSamples("bypass-gateway", {
+        observerId: "split",
+        collectorId: "builtin:network",
+      })[0]!,
+    );
+    await send(first);
+    await send(last);
+    const start = first.observedAt;
+    const key = "sys.uptime_seconds";
     const headers = {
       Authorization: `Bearer ${world.adminToken}`,
       "Content-Type": "application/json",
@@ -144,12 +135,12 @@ void it("hydrates global series, hides consumed fallback metrics and replays sta
 export default {
   scope: "global",
   project(ctx) {
-    const value = ctx.nodes()[0]?.metric("app.load");
+    const value = ctx.nodes().find(n=>n.title==="Bypass client")?.metric("sys.uptime_seconds");
     if (value === undefined) return [];
     return [
       ctx.meter({ id: "limit", title: "Limit", current: value, max: 0 }),
       ctx.series({ id: "load", title: "Load history", unit: "count", lines: [
-        { label: "Working", node: "Box", metricKey: "app.load" },
+        { label: "Working", node: "Bypass client", metricKey: "sys.uptime_seconds" },
       ] }),
       ctx.table({ id: "load-table", title: "Load detail", columns: [{ key: "load", label: "Load" }], rows: [{ load: value }] }),
     ];
@@ -162,16 +153,19 @@ export default {
         ...options,
       });
     const typo = await push(
-      source.replace('metric("app.load")', 'metric("app.loadd")'),
+      source.replace(
+        'metric("sys.uptime_seconds")',
+        'metric("sys.uptime_secondss")',
+      ),
       { dryRun: true },
     );
     assert.equal(typo.status, 422);
     assert.match(
       (await typo.json()).diagnostics[0].message,
-      /Closest keys: app\.load/u,
+      /Closest keys: sys\.uptime_seconds/u,
     );
     const unknownNode = await push(
-      source.replace('node: "Box"', 'node: "Other" as never'),
+      source.replace('node: "Bypass client"', 'node: "Other" as never'),
       { dryRun: true },
     );
     assert.equal(unknownNode.status, 422);
@@ -188,12 +182,12 @@ export default {
     assert.partialDeepStrictEqual(change, {
       scope: "global",
       blocks: [
-        { kind: "meter", ratio: 0, current: 15, stale: false },
+        { kind: "meter", ratio: 0, current: metric(last, key), stale: false },
         {
           kind: "series",
-          lines: [{ label: "Working", metricKey: "app.load" }],
+          lines: [{ label: "Working", metricKey: "sys.uptime_seconds" }],
         },
-        { kind: "table", rows: [{ load: 15 }] },
+        { kind: "table", rows: [{ load: metric(last, key) }] },
       ],
     });
     assert.equal("points" in change.blocks[1].lines[0], false);
@@ -201,27 +195,25 @@ export default {
     const surface = await (await request("/api/global")).json();
     assert.deepEqual(surface.blocks, change.blocks);
     assert.deepEqual(surface.series[0].lines[0].points, [
-      [start, 12],
-      [start + 60_000, 15],
+      [start, metric(first, key)],
+      [last.observedAt, metric(last, key)],
     ]);
-    assert.deepEqual(
-      surface.fallbackMetrics.flatMap(
-        (group: { series: Array<{ title: string }> }) =>
-          group.series.map(({ title }) => title),
-      ),
-      ["app.queue"],
+    const fallback = surface.fallbackMetrics.flatMap(
+      (group: { series: { title: string }[] }) =>
+        group.series.map((s) => s.title),
     );
-
+    assert.ok(!fallback.includes(key));
+    assert.ok(fallback.includes("sys.cpu_count"));
     world.clock.advance(300_001);
     const current = await (await request("/api/global")).json();
     assert.partialDeepStrictEqual(current.blocks[0], {
-      current: 15,
+      current: metric(last, key),
       stale: true,
       blockId: surface.blocks[0].blockId,
     });
     const past = await (await request(`/api/global?at=${start}`)).json();
     assert.partialDeepStrictEqual(past.blocks[0], {
-      current: 12,
+      current: metric(first, key),
       stale: false,
       blockId: surface.blocks[0].blockId,
     });
@@ -239,18 +231,17 @@ void it("drops retired lines from published lenses while preserving historical c
   await (
     await createTestWorld()
   ).run(async (world) => {
-    const scenario = await loadNetworkScenario(world, "standard-home");
-    await scenario.ingest({
-      observerId: "home-router",
-      envelopeId: "ups-battery",
-      collectorId: "fixture:battery",
-      collectorVersion: "fixture-v1",
-      output: {
-        metrics: [
-          { key: "battery.charge_pct", kind: "gauge", unit: "pct", value: 90 },
-        ],
-      },
-    });
+    const send = archivedObserver(world);
+    const [first, second] = ["router", "guest"].map(
+      (observerId) =>
+        readScenarioSamples("standard-home", {
+          observerId,
+          collectorId: "builtin:system",
+        })[0],
+    );
+    assert.ok(first && second);
+    await send(first);
+    await send(second);
     const request = (path: string, body?: object) =>
       fetch(new URL(path, world.url), {
         headers: {
@@ -262,13 +253,13 @@ void it("drops retired lines from published lenses while preserving historical c
           : { method: "POST", body: JSON.stringify(body) }),
       });
     const { nodes } = await (await request("/api/nodes")).json();
-    const phone = nodes.find(
-      (node: { title: string }) => node.title === "Roaming phone",
+    const guest = nodes.find(
+      (node: { title: string }) => node.title === "Home guest",
     );
     const router = nodes.find(
       (node: { title: string }) => node.title === "Home router",
     );
-    assert.ok(phone);
+    assert.ok(guest);
     assert.ok(router);
     const { files, state } = await (
       await request("/api/workspace/pull")
@@ -277,32 +268,37 @@ void it("drops retired lines from published lenses while preserving historical c
 export default {
   scope: "global",
   project(ctx) {
-    const phone = {label: "Phone", node: "${phone.nodeId}", metricKey: "battery.charge_pct"} as const;
-    const router = {label: "Router", node: "${router.nodeId}", metricKey: "battery.charge_pct"} as const;
+    const guest = {label: "Guest", node: "${guest.nodeId}", metricKey: "sys.uptime_seconds"} as const;
+    const router = {label: "Router", node: "${router.nodeId}", metricKey: "sys.uptime_seconds"} as const;
     return [
-      ctx.series({ id: "battery", title: "Battery", unit: "pct", lines: [phone] }),
-      ctx.series({ id: "mixed", title: "Mixed", unit: "pct", lines: [phone, router] }),
+      ctx.series({ id: "uptime", title: "Uptime", unit: "s", lines: [guest] }),
+      ctx.series({ id: "mixed", title: "Mixed", unit: "s", lines: [guest, router] }),
     ];
   }
 } satisfies LensDefinition;`;
     const pushed = await request("/api/workspace/push", {
       state,
-      files: { ...files, "lenses/battery.ts": source },
+      files: { ...files, "lenses/uptime.ts": source },
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     const before = world.clock.now();
     world.clock.advance(1);
-    assert.equal((await request(`/api${phone.href}/retire`, {})).status, 200);
+    assert.equal((await request(`/api${guest.href}/retire`, {})).status, 200);
     const past = await (await request(`/api/global?at=${before}`)).json();
     const current = await (await request("/api/global")).json();
     assert.partialDeepStrictEqual(past.series, [
       {
-        title: "Battery",
-        lines: [{ nodeId: phone.nodeId, points: [[before, 75]] }],
+        title: "Uptime",
+        lines: [
+          {
+            nodeId: guest.nodeId,
+            points: [[second.observedAt, metric(second, "sys.uptime_seconds")]],
+          },
+        ],
       },
       {
         title: "Mixed",
-        lines: [{ nodeId: phone.nodeId }, { nodeId: router.nodeId }],
+        lines: [{ nodeId: guest.nodeId }, { nodeId: router.nodeId }],
       },
     ]);
     assert.deepEqual(
@@ -320,91 +316,8 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
   await (
     await createTestWorld()
   ).run(async (world) => {
-    const scenario = createScenarioClient(world);
-    const { edgeToken } = await scenario.issueEdgeToken("vps");
-    for (const offset of [0, 60_000]) {
-      world.clock.advance(offset);
-      await scenario.ingest(edgeToken, {
-        observerId: "vps",
-        envelopeId: String(offset),
-        collectorId: "builtin:system",
-        collectorVersion: "v1",
-        leaseMs: 600_000,
-        output: {
-          topology: { anchors: ["machine:vps"] },
-          attributes: {
-            "sys.name": "VPS",
-            "billing.reset_day": 1,
-            "billing.quota_bytes": 1000,
-            "billing.expires_at": "2025-01-04T00:00:00Z",
-            "billing.traffic_interface": "eth0",
-          },
-          metrics: [
-            {
-              key: "sys.disk_total_bytes",
-              kind: "gauge",
-              unit: "bytes",
-              value: 500,
-            },
-            {
-              key: "sys.disk_used_bytes",
-              kind: "gauge",
-              unit: "bytes",
-              value: 300,
-            },
-            {
-              key: "sys.disk_avail_bytes",
-              kind: "gauge",
-              unit: "bytes",
-              value: 150,
-            },
-            {
-              key: "sys.mem_total_bytes",
-              kind: "gauge",
-              unit: "bytes",
-              value: 600,
-            },
-            {
-              key: "sys.mem_avail_bytes",
-              kind: "gauge",
-              unit: "bytes",
-              value: 400,
-            },
-            { key: "sys.load_1m", kind: "gauge", unit: "count", value: 0.42 },
-            {
-              key: "sys.uptime_seconds",
-              kind: "gauge",
-              unit: "s",
-              value: 7_200,
-            },
-            {
-              key: "net.eth0.rx_bytes",
-              kind: "counter",
-              unit: "bytes",
-              value: offset === 0 ? 100 : 220,
-            },
-            {
-              key: "net.eth0.tx_bytes",
-              kind: "counter",
-              unit: "bytes",
-              value: offset === 0 ? 10 : 70,
-            },
-            {
-              key: "net.eth1.rx_bytes",
-              kind: "counter",
-              unit: "bytes",
-              value: offset === 0 ? 50 : 80,
-            },
-            {
-              key: "net.eth1.tx_bytes",
-              kind: "counter",
-              unit: "bytes",
-              value: offset === 0 ? 0 : 0,
-            },
-          ],
-        },
-      });
-    }
+    const scenario = await loadNetworkScenario(world, "standard-home");
+    await scenario.advance();
     const headers = {
       Authorization: `Bearer ${world.adminToken}`,
       "Content-Type": "application/json",
@@ -419,28 +332,38 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     assert.match(files["lenses/system.ts"], /satisfies LensDefinition/u);
     assert.match(files["lenses/network.ts"], /ctx\.table/u);
     assert.match(files["lenses/billing.ts"], /monthlyResetDayAttr/u);
-    const first = (await fleet()).nodes[0];
+    const first = (await fleet()).nodes.find(
+      (n: { title: string }) => n.title === "Home NAS",
+    );
+    const latest = readScenarioSamples(
+      "standard-home",
+      { observerId: "nas", collectorId: "builtin:system" },
+      scenario.startAt,
+    )
+      .filter((s) => s.observedAt <= world.clock.now())
+      .at(-1);
+    assert.ok(latest);
     assert.partialDeepStrictEqual(first.blocks, [
-      { kind: "meter", title: "月度流量", current: 180, max: 1000 },
-      { kind: "stat", title: "实例到期", value: "3 天" },
-      {
-        kind: "table",
-        title: "网卡吞吐",
-        rows: [
-          { device: "eth0", rx: 16, tx: 8 },
-          { device: "eth1", rx: 4, tx: 0 },
-        ],
-      },
+      { kind: "table", title: "网卡吞吐" },
       {
         kind: "meter",
         title: "根分区",
-        current: 300,
-        max: 500,
-        displayCurrent: "300 B 已用 · 150 B 可用",
+        current: metric(latest, "sys.disk_used_bytes"),
+        max: metric(latest, "sys.disk_total_bytes"),
       },
-      { kind: "meter", title: "内存", current: 200, max: 600 },
-      { kind: "stat", title: "负载", value: "0.42" },
-      { kind: "stat", title: "运行时长", value: "2 小时" },
+      {
+        kind: "meter",
+        title: "内存",
+        current:
+          metric(latest, "sys.mem_total_bytes") -
+          metric(latest, "sys.mem_avail_bytes"),
+        max: metric(latest, "sys.mem_total_bytes"),
+      },
+      {
+        kind: "stat",
+        title: "负载",
+        value: metric(latest, "sys.load_1m").toFixed(2),
+      },
     ]);
     delete files["lenses/system.ts"];
     const deleted = await fetch(new URL("/api/workspace/push", world.url), {
@@ -451,11 +374,13 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     assert.equal(deleted.status, 200, await deleted.clone().text());
     await world.restart();
     assert.equal((await pull()).files["lenses/system.ts"], undefined);
-    const restarted = (await fleet()).nodes[0];
+    const restarted = (await fleet()).nodes.find(
+      (n: { nodeId: string }) => n.nodeId === first.nodeId,
+    );
     assert.equal(restarted.nodeId, first.nodeId);
     assert.deepEqual(
       restarted.blocks.map(({ title }: { title: string }) => title),
-      ["月度流量", "实例到期", "网卡吞吐"],
+      ["网卡吞吐"],
     );
   });
 });

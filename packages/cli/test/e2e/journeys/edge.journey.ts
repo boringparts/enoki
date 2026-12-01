@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 
+import { readScenarioSamples } from "@enoki/test-scenarios";
+
 import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
@@ -48,10 +50,16 @@ const journey: CliJourney = {
       data: { code: "unauthorized" },
     });
 
+    const [sample] = readScenarioSamples(
+      "standard-home",
+      { observerId: "router", collectorId: "builtin:system" },
+      world.clock.now(),
+    );
+    assert.ok(sample);
     const issued = await command([
       "edge",
       "issue",
-      "regional-router",
+      sample.observerId,
       "--output=structured",
     ]);
     assert.equal(issued.exitCode, 0);
@@ -65,7 +73,7 @@ const journey: CliJourney = {
       kind: "data",
       variant: "issued",
       data: {
-        observerId: "regional-router",
+        observerId: sample.observerId,
         createdAt: world.clock.now(),
         edgeToken: wire.data.edgeToken,
       },
@@ -74,23 +82,23 @@ const journey: CliJourney = {
     const listed = await command(["edge", "list", "--output=text"]);
     assert.equal(listed.exitCode, 0);
     assert.equal(listed.stderr, "");
-    assert.equal(listed.stdout, "regional-router\t2025-01-01T00:00:00.000Z\n");
+    assert.equal(
+      listed.stdout,
+      `${sample.observerId}\t${new Date(world.clock.now()).toISOString()}\n`,
+    );
     assert.ok(!listed.stdout.includes(wire.data.edgeToken));
 
-    for (const [envelopeId, expected] of [
-      ["before-revoke", 202],
-      ["after-revoke", 401],
-    ] as const) {
+    for (const expected of [202, 401]) {
       if (expected === 401) {
         const revoked = await command([
           "edge",
           "revoke",
-          "regional-router",
+          sample.observerId,
           "--output=text",
         ]);
         assert.equal(revoked.exitCode, 0);
         assert.equal(revoked.stderr, "");
-        assert.equal(revoked.stdout, "Revoked regional-router\n");
+        assert.equal(revoked.stdout, `Revoked ${sample.observerId}\n`);
       }
       const response = await fetch(new URL("/api/ingest", world.url), {
         method: "POST",
@@ -98,14 +106,7 @@ const journey: CliJourney = {
           Authorization: `Bearer ${wire.data.edgeToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          observerId: "regional-router",
-          envelopeId,
-          collectorId: "fixture:system",
-          collectorVersion: "v1",
-          output: {},
-          observedAt: world.clock.now(),
-        }),
+        body: JSON.stringify(sample),
       });
       assert.equal(response.status, expected);
       await response.text();

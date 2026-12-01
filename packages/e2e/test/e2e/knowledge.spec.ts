@@ -1,7 +1,5 @@
-import {
-  createScenarioClient,
-  standardHomeSamples,
-} from "@enoki/test-scenarios";
+import { fleetSurfaceSchema } from "@enoki/core";
+import { loadNetworkScenario } from "@enoki/test-scenarios";
 
 import { expect, test } from "./fixtures.ts";
 
@@ -9,30 +7,10 @@ test("opens related nodes from cases and shows observation provenance in the sha
   page,
   world,
 }) => {
-  const { old, current } = standardHomeSamples.reordered;
-  const scenario = createScenarioClient(world);
-  const { edgeToken } = await scenario.issueEdgeToken(old.observerId);
-  const startedAt = world.clock.now();
-  const recoveredAt = world.clock.advance(60_000);
-  const ingest = await fetch(new URL("/api/ingest", world.url), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${edgeToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      envelopes: [
-        { ...old, observedAt: startedAt },
-        { ...current, observedAt: recoveredAt },
-      ],
-      disconnectionRecord: {
-        startedAt,
-        recoveredAt,
-        frozenSnapshot: { carrier: false },
-      },
-    }),
-  });
-  expect(ingest.status).toBe(202);
+  const scenario = await loadNetworkScenario(world, "bypass-gateway");
+  while ((await scenario.advance()) !== undefined) {
+    // Consume the recovery batch along with the buffered samples.
+  }
   const request = (path: string, method = "GET", body?: object) =>
     fetch(new URL(path, world.url), {
       method,
@@ -42,9 +20,10 @@ test("opens related nodes from cases and shows observation provenance in the sha
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  const {
-    nodes: [node],
-  } = await (await request("/api/nodes")).json();
+  const node = fleetSurfaceSchema
+    .parse(await (await request("/api/nodes")).json())
+    .nodes.find(({ title }) => title === "Bypass client");
+  if (!node) throw new Error("Missing bypass client");
   expect(
     (
       await request(`/api/nodes/${node.nodeId}/guardrail`, "PUT", {
@@ -93,31 +72,41 @@ test("opens related nodes from cases and shows observation provenance in the sha
   await expect(page.getByRole("heading", { name: "迁移复盘" })).toBeVisible();
 
   await page
-    .getByRole("link", { name: "Current router", exact: true })
+    .getByRole("link", { name: "Bypass client", exact: true })
     .first()
     .click();
   await expect(
-    page.getByRole("heading", { name: "Current router" }),
+    page.getByRole("heading", { name: "Bypass client" }),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: /在查案卷/u })).toHaveCount(0);
   await expect(page.getByText("经跳板机连接")).toBeHidden();
   await page.getByRole("tab", { name: "护栏与属性" }).click();
   await expect(page.getByText("经跳板机连接")).toBeVisible();
   await expect(page.getByText("保留旧内核")).toBeVisible();
-  await page.getByText("冻存快照", { exact: true }).click();
-  await expect(page.getByText(/"carrier": false/u)).toBeVisible();
-  await page.getByText("历史修订", { exact: true }).first().click();
-  await expect(page.getByText("Old router", { exact: true })).toBeVisible();
+  const frozen = page.getByText("冻存快照", { exact: true });
+  for (const record of await frozen.all()) await record.click();
   await expect(
-    page.getByText(old.collectorId, { exact: false }).first(),
+    page
+      .locator("pre")
+      .filter({ hasText: /"carrierUp": false/u })
+      .first(),
   ).toBeVisible();
-
+  const attribute = page
+    .getByText("sys.hostname", { exact: true })
+    .locator("..");
+  await attribute.getByText("历史修订", { exact: true }).click();
+  await expect(
+    attribute
+      .getByRole("listitem")
+      .getByText(/builtin:system/u)
+      .first(),
+  ).toBeVisible();
   await navigation.getByRole("link", { name: "拓扑" }).click();
   await page
     .getByRole("group", { name: "网络拓扑" })
-    .getByRole("link", { name: "Current router" })
+    .getByRole("link", { name: "Bypass client" })
     .click();
-  const drawer = page.getByRole("dialog", { name: "Current router" });
+  const drawer = page.getByRole("dialog", { name: "Bypass client" });
   await drawer.getByRole("tab", { name: "护栏与属性" }).click();
   await expect(drawer.getByText("经跳板机连接")).toBeVisible();
   expect(

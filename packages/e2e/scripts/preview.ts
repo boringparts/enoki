@@ -19,7 +19,6 @@ process.on("SIGTERM", stop);
 
 const errors: unknown[] = [];
 try {
-  const links: string[] = [];
   for (const name of networkScenarioNames) {
     if (stopped.signal.aborted) break;
     const world = await createTestWorld({ webRoot: dirname(webEntry) });
@@ -27,7 +26,7 @@ try {
     if (stopped.signal.aborted) break;
     try {
       const timeline = await loadScenarioHistory(world, name);
-      links.push(
+      const links = [
         name,
         `  Current    ${world.url.href}`,
         `  Access key ${world.adminToken}`,
@@ -36,16 +35,15 @@ try {
             `  ${new Date(at).toISOString()} ${new URL(`/topology?at=${at}`, world.url).href}`,
         ),
         "",
-      );
+      ];
+      process.stdout.write(links.join("\n") + "\n");
     } catch (error) {
       world.dumpLogs();
       throw new Error(`Could not load the ${name} scenario`, { cause: error });
     }
   }
   if (!stopped.signal.aborted) {
-    process.stdout.write(
-      `${links.join("\n")}\nPress Ctrl+C to stop the previews.\n`,
-    );
+    process.stdout.write("Press Ctrl+C to stop the previews.\n");
     await new Promise<void>((resolve) => {
       stopped.signal.addEventListener("abort", () => resolve(), { once: true });
     });

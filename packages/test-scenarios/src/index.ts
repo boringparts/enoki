@@ -3,7 +3,6 @@ export {
   type ScenarioContext,
   type ScenarioObservation,
 } from "./scenario-client.ts";
-export { standardHomeSamples } from "./standard-home.ts";
 export { loadScenarioHistory } from "./scenario-history.ts";
 export {
   loadNetworkScenario,
@@ -11,3 +10,10 @@ export {
   type NetworkScenario,
 } from "./network-scenarios.ts";
 export { loadScenarioKnowledge } from "./scenario-knowledge.ts";
+export {
+  readScenarioArchive,
+  readScenarioSamples,
+  archiveContract,
+  replaceScenarioArchives,
+  type ScenarioArchive,
+} from "./archive.ts";

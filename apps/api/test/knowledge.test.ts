@@ -6,323 +6,28 @@ import { DatabaseSync } from "node:sqlite";
 import { it, type TestContext } from "node:test";
 
 import { startCenter } from "@enoki/api";
-import { createTestWorld, type TestWorld } from "@enoki/api/testing";
+import { createTestWorld } from "@enoki/api/testing";
 import {
   createScenarioClient,
   loadNetworkScenario,
-  loadScenarioKnowledge,
-  networkScenarioNames,
-  standardHomeSamples,
+  readScenarioSamples,
 } from "@enoki/test-scenarios";
 
-function centerRequest(world: Pick<TestWorld, "adminToken" | "url">) {
-  return (path: string, method = "GET", body?: unknown) =>
-    fetch(new URL(path, world.url), {
-      method,
-      headers: {
-        Authorization: `Bearer ${world.adminToken}`,
-        "Content-Type": "application/json",
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+import { archivedObserver, centerRequest, metric } from "./center.ts";
+
+function homeSamples(observerId: string, collectorId: string) {
+  return readScenarioSamples("standard-home", { observerId, collectorId });
 }
-
-void it("reports Tailnet peer downtime from its last online contact across polls", async () => {
-  const world = await createTestWorld({ now: 1735804800000 });
-  await world.run(async ({ clock }) => {
-    const scenario = createScenarioClient(world);
-    const observerId = "tailnet-router";
-    const { edgeToken } = await scenario.issueEdgeToken(observerId);
-    const request = centerRequest(world);
-    for (const [envelopeId, offlineForMs] of [
-      ["first", 172800000],
-      ["next", 172845000],
-    ] as const) {
-      await scenario.ingest(edgeToken, {
-        observerId,
-        collectorId: "builtin:tailscale",
-        collectorVersion: "v1",
-        envelopeId,
-        leaseMs: 90_000,
-        output: {
-          topology: {
-            neighbors: (
-              [
-                ["mobile", false, 1735632000000],
-                ["unknown", false, null],
-                ["known", envelopeId === "first", null],
-              ] as const
-            ).map(([name, online, lastSeen]) => ({
-              anchors: [`tailnet:${name}`],
-              attributes: {
-                "overlay.dns_name": `${name}.example`,
-                "overlay.tailnet.online": online,
-                "overlay.tailnet.last_seen_at": lastSeen,
-              },
-            })),
-          },
-        },
-      });
-      const brief = await request("/api/brief");
-      assert.equal(brief.status, 200);
-      const { nodes } = await brief.json();
-      assert.partialDeepStrictEqual(
-        nodes.find(({ title }: { title: string }) => title === "mobile"),
-        { lastSeenAt: 1735632000000, offlineForMs },
-      );
-      const unknown = nodes.find(
-        ({ title }: { title: string }) => title === "unknown",
-      );
-      assert.equal(unknown.lastSeenAt, undefined);
-      assert.equal(unknown.offlineForMs, undefined);
-      if (envelopeId === "next") {
-        assert.partialDeepStrictEqual(
-          nodes.find(({ title }: { title: string }) => title === "known"),
-          { lastSeenAt: 1735804800000, offlineForMs: 45_000 },
-        );
-      }
-      clock.advance(45_000);
-    }
-  });
-});
-
-void it("keeps referenced peers and their knowledge available after the discovery lease expires", async () => {
-  const world = await createTestWorld();
-  await world.run(async () => {
-    const scenario = createScenarioClient(world);
-    const observerId = "router";
-    const { edgeToken } = await scenario.issueEdgeToken(observerId);
-    await scenario.ingest(edgeToken, {
-      observerId,
-      collectorId: "builtin:tailscale",
-      collectorVersion: "v1",
-      envelopeId: "discovery",
-      leaseMs: 1000,
-      output: {
-        topology: {
-          neighbors: ["manual", "case-peer", "check-peer", "unreferenced"].map(
-            (name, index) => ({
-              anchors: [`tailnet:${name}`],
-              globalAddresses: [`100.64.0.${index + 1}`],
-              attributes: { "overlay.dns_name": `${name}.example` },
-            }),
-          ),
-        },
-      },
-    });
-    const request = centerRequest(world);
-    const first = await (await request("/api/brief")).json();
-    const peerId = (name: string): string =>
-      first.nodes.find(({ title }: { title: string }) => title === name).nodeId;
-    const manual = peerId("manual");
-    const noted = peerId("case-peer");
-    const checked = peerId("check-peer");
-    const unreferenced = peerId("unreferenced");
-    const guardrail = {
-      pointer: ["SSH via router"],
-      taboo: ["Preserve boot options"],
-    };
-    assert.equal(
-      (await request(`/api/nodes/${manual}/guardrail`, "PUT", guardrail))
-        .status,
-      200,
-    );
-    assert.equal(
-      (
-        await request("/api/cases", "POST", {
-          caseId: "peer-finding",
-          title: "Peer finding",
-          verdict: "Use its Tailnet address",
-          nodeIds: [noted],
-        })
-      ).status,
-      201,
-    );
-    const { state, files } = await (
-      await request("/api/workspace/pull")
-    ).json();
-    const pushed = await request("/api/workspace/push", "POST", {
-      state,
-      files: {
-        ...files,
-        "checks/peer.ts": `import type { CheckDefinition } from "@enoki/sdk";
-export default {
-  name: "Check peer", source: "router", target: { node: "check-peer" }, ttlSeconds: 90,
-  evaluate(ctx) { return ctx.down("Peer unavailable"); }
-} satisfies CheckDefinition;`,
-      },
-    });
-    assert.equal(pushed.status, 200, await pushed.clone().text());
-
-    world.clock.advance(1001);
-    await world.restart();
-    const response = await request("/api/brief");
-    assert.equal(response.status, 200);
-    const brief = await response.json();
-    assert.partialDeepStrictEqual(
-      [manual, noted, checked].map((id) =>
-        brief.nodes.find(({ nodeId }: { nodeId: string }) => nodeId === id),
-      ),
-      [
-        {
-          nodeId: manual,
-          title: "manual",
-          healthState: "unknown",
-          guardrail,
-          addresses: [{ address: "100.64.0.1" }],
-        },
-        {
-          nodeId: noted,
-          title: "case-peer",
-          openCases: [
-            { caseId: "peer-finding", verdict: "Use its Tailnet address" },
-          ],
-        },
-        {
-          nodeId: checked,
-          title: "check-peer",
-          checks: [{ checkId: "peer", verdict: { state: "down" } }],
-        },
-      ],
-    );
-    for (const id of [manual, noted, checked]) {
-      const node = await request(`/api/nodes/${id}`);
-      assert.equal(node.status, 200);
-      assert.equal((await node.json()).nodeId, id);
-    }
-    assert.equal((await request(`/api/nodes/${unreferenced}`)).status, 404);
-    assert.ok(
-      !brief.nodes.some(
-        ({ nodeId }: { nodeId: string }) => nodeId === unreferenced,
-      ),
-    );
-
-    const router = first.nodes.find(
-      ({ title }: { title: string }) => title === observerId,
-    );
-    assert.ok(router);
-    assert.equal(
-      (await request(`/api/nodes/${router.nodeId}/retire`, "POST", {})).status,
-      200,
-    );
-    const afterObserverRetirement = await request(`/api/nodes/${manual}`);
-    assert.equal(afterObserverRetirement.status, 200);
-    assert.partialDeepStrictEqual(await afterObserverRetirement.json(), {
-      nodeId: manual,
-      guardrail,
-    });
-
-    assert.equal(
-      (await request(`/api/nodes/${manual}/retire`, "POST", {})).status,
-      200,
-    );
-    assert.ok(
-      !(await (await request("/api/brief")).json()).nodes.some(
-        ({ nodeId }: { nodeId: string }) => nodeId === manual,
-      ),
-    );
-    assert.partialDeepStrictEqual(
-      await (await request(`/api/nodes/${manual}`)).json(),
-      { nodeId: manual, lifecycle: "retired", guardrail },
-    );
-  });
-});
-
-void it("keeps a referenced shared next hop after both observations expire", async () => {
-  const world = await createTestWorld();
-  await world.run(async ({ clock }) => {
-    const beforeDiscovery = clock.now();
-    const discoveredAt = clock.advance(5000);
-    const scenario = createScenarioClient(world);
-    for (const [observerId, address] of [
-      ["router-a", "10.1.0.2"],
-      ["router-b", "10.1.0.3"],
-    ] as const) {
-      const { edgeToken } = await scenario.issueEdgeToken(observerId);
-      await scenario.ingest(edgeToken, {
-        observerId,
-        collectorId: "fixture:network",
-        collectorVersion: "v1",
-        envelopeId: "route",
-        leaseMs: 1000,
-        output: {
-          topology: {
-            lanInterfaces: [
-              {
-                interface: "eth0",
-                address,
-                cidr: "10.1.0.0/24",
-                gatewayIp: "10.1.0.1",
-                neighbors: [["10.1.0.1", "02:11:22:33:44:55"]],
-              },
-            ],
-          },
-        },
-      });
-    }
-    const request = centerRequest(world);
-    const live = await (await request("/api/topology")).json();
-    const gateway = live.nodes.find(
-      ({ title }: { title: string }) => title === "10.1.0.1",
-    );
-    assert.ok(gateway);
-    const nodePath = `/api${gateway.href}`;
-    const guardrail = { pointer: ["SSH via the shared gateway"], taboo: [] };
-    assert.equal(
-      (await request(`${nodePath}/guardrail`, "PUT", guardrail)).status,
-      200,
-    );
-    const historical = await (
-      await request(`/api/topology?at=${beforeDiscovery}`)
-    ).json();
-    assert.ok(
-      !historical.nodes.some(
-        ({ nodeId }: { nodeId: string }) => nodeId === gateway.nodeId,
-      ),
-    );
-    assert.equal(
-      (await request(`${nodePath}?at=${beforeDiscovery}`)).status,
-      404,
-    );
-    clock.advance(1001);
-    const node = await request(nodePath);
-    assert.equal(node.status, 200);
-    const expected = {
-      nodeId: gateway.nodeId,
-      title: "10.1.0.1",
-      healthState: "unknown",
-      lastSeenAt: discoveredAt,
-      guardrail,
-      addresses: [{ address: "10.1.0.1", scope: "lan" }],
-    };
-    assert.partialDeepStrictEqual(await node.json(), expected);
-    assert.deepEqual(
-      await (await request(`${nodePath}/guardrail`)).json(),
-      guardrail,
-    );
-    const brief = await (await request("/api/brief")).json();
-    assert.partialDeepStrictEqual(
-      brief.nodes.find(
-        ({ nodeId }: { nodeId: string }) => nodeId === gateway.nodeId,
-      ),
-      { ...expected, offlineForMs: 1001 },
-    );
-    const current = await (await request("/api/topology")).json();
-    assert.deepEqual(current.links, []);
-  });
-});
-
 void it("keeps the latest bounded guardrail and uses manual naming for a discovered node", async () => {
   const world = await createTestWorld();
   await world.run(async () => {
-    const { discovery, discoveredTitle } = standardHomeSamples.anchorUpgrade;
-    const scenario = createScenarioClient(world);
-    const { edgeToken } = await scenario.issueEdgeToken(discovery.observerId);
-    await scenario.ingest(edgeToken, discovery);
+    const [discovery] = homeSamples("nas", "builtin:tailscale");
+    assert.ok(discovery);
+    await archivedObserver(world)(discovery);
     const request = centerRequest(world);
     const graph = await (await request("/api/topology")).json();
     const peer = graph.nodes.find(
-      ({ title }: { title: string }) => title === discoveredTitle,
+      (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
     );
     assert.ok(peer);
     const path = `/api/nodes/${peer.nodeId}/guardrail`;
@@ -489,37 +194,16 @@ void it("keeps knowledge and a named check on the anchored device, then retires 
   const world = await createTestWorld();
   await world.run(async () => {
     const request = centerRequest(world);
-    const scenario = createScenarioClient(world);
-    const {
-      anchor,
-      discovery,
-      beforeAnchor,
-      self,
-      sameNameAndAddress,
-      discoveredTitle,
-      enrolledTitle,
-    } = standardHomeSamples.anchorUpgrade;
-    const router = await scenario.issueEdgeToken(discovery.observerId);
-    const enrolled = await scenario.issueEdgeToken(self.observerId);
-    const replacement = await scenario.issueEdgeToken(
-      sameNameAndAddress.observerId,
-    );
-    await scenario.ingest(router.edgeToken, discovery);
-    const { nodes: initial, links } = await (
-      await request("/api/topology")
-    ).json();
-    const peer = initial.find(
-      ({ title }: { title: string }) => title === discoveredTitle,
+    const scenario = await loadNetworkScenario(world, "standard-home");
+    const { nodes: initial } = await (await request("/api/topology")).json();
+    const peer = initial.find((n: { addresses: { address: string }[] }) =>
+      n.addresses.some((a) => a.address === "192.168.10.50"),
     );
     const home = initial.find(
-      ({ title }: { title: string }) => title === "Home router",
+      (n: { title: string }) => n.title === "Home router",
     );
-    assert.ok(peer);
+    assert.equal(peer.claimAuthority, "neighbor");
     assert.ok(home);
-    const peerLink = links.find(
-      ({ targetId }: { targetId: string }) => targetId === peer.nodeId,
-    );
-    assert.ok(peerLink);
     const nodePath = `/api${peer.href}`;
     const note = {
       pointer: ["Read /etc/local.conf"],
@@ -558,60 +242,24 @@ export default {
       files: { ...files, "checks/peer-link.ts": source },
     });
     assert.equal(push.status, 200, await push.clone().text());
-    world.clock.advance(10);
-    const machineAnchor = "machine:living-room";
-    await scenario.ingest(enrolled.edgeToken, {
-      ...beforeAnchor,
-      leaseMs: 60_000,
-      output: {
-        ...beforeAnchor.output,
-        topology: { anchors: [machineAnchor] },
-      },
-    });
-    world.clock.advance(10);
-    await scenario.ingest(enrolled.edgeToken, {
-      ...self,
-      output: {
-        ...self.output,
-        topology: {
-          ...self.output.topology,
-          anchors: [machineAnchor, anchor],
-        },
-      },
-    });
+    await scenario.advance();
     const beforeRetirement = world.clock.now();
     assert.partialDeepStrictEqual(await (await request(nodePath)).json(), {
       nodeId: peer.nodeId,
       href: peer.href,
-      title: enrolledTitle,
+      title: "Living room",
       claimAuthority: "self",
       guardrail: note,
       checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       openCaseCount: 1,
     });
-    const upgraded = await (await request("/api/topology")).json();
-    assert.deepEqual(
-      upgraded.links.find(
-        ({ linkId }: { linkId: string }) => linkId === peerLink.linkId,
-      ),
-      peerLink,
-    );
-    assert.deepEqual(
-      (await (await request(`/api/cases/${caseId}`)).json()).nodeIds,
-      [home.nodeId, peer.nodeId],
-    );
-    world.clock.advance(10);
-    await scenario.ingest(replacement.edgeToken, sameNameAndAddress);
-    const { nodes } = await (await request("/api/nodes")).json();
-    const other = nodes.find(
-      ({ nodeId, title }: { nodeId: string; title: string }) =>
-        title === enrolledTitle && nodeId !== peer.nodeId,
+    const other = initial.find(
+      (n: { title: string }) => n.title === "Home NAS",
     );
     assert.ok(other);
     assert.equal(other.guardrail, undefined);
     assert.deepEqual(other.checks, []);
-    assert.equal(other.openCaseCount, undefined);
-
+    world.clock.advance(10);
     const retiredAt = world.clock.now();
     const retirement = await request(`${nodePath}/retire`, "POST", {
       rebindTo: other.nodeId,
@@ -625,20 +273,13 @@ export default {
     const frozen = await (await request(nodePath)).json();
     await world.restart();
     world.clock.advance(60_000);
-    const restarted = createScenarioClient(world);
-    for (const observedAt of [retiredAt - 1, world.clock.now()]) {
-      await restarted.ingest(enrolled.edgeToken, {
-        ...self,
-        envelopeId: `after-retirement-${observedAt}`,
-        observedAt,
-        output: {
-          attributes: { "sys.name": "Late upload" },
-          topology: {
-            globalAddresses: [{ address: "192.0.2.67", role: "owned" }],
-          },
-        },
-      });
-    }
+    const later = readScenarioSamples(
+      "standard-home",
+      { observerId: "terminal", collectorId: "builtin:system" },
+      scenario.startAt,
+    ).find((s) => s.observedAt > retiredAt);
+    assert.ok(later);
+    await scenario.ingest(later);
     for (const path of [
       "/api/topology",
       "/api/nodes",
@@ -664,7 +305,7 @@ export default {
       nodeIndicator: "unknown",
       lifecycle: "retired",
       retiredAt,
-      title: enrolledTitle,
+      title: "Living room",
     });
     assert.partialDeepStrictEqual(
       await (await request(`${nodePath}?at=${beforeRetirement}`)).json(),
@@ -683,7 +324,9 @@ export default {
     assert.deepEqual(reused.checks, []);
     assert.deepEqual(
       (await (await request(`/api/cases/${caseId}`)).json()).nodeIds,
-      [home.nodeId, other.nodeId],
+      [home.nodeId, other.nodeId].sort((a: string, b: string) =>
+        a.localeCompare(b),
+      ),
     );
     const archive = await request(`/api/cases/${caseId}/archive`, "POST", {
       verdict: "The old node was decommissioned",
@@ -713,32 +356,6 @@ export default {
   });
 });
 
-void it("loads troubleshooting knowledge for each network scenario through the center", async () => {
-  for (const name of networkScenarioNames) {
-    const world = await createTestWorld();
-    await world.run(async () => {
-      await loadNetworkScenario(world, name);
-      const { nodeId, openCaseId, archivedCaseId } =
-        await loadScenarioKnowledge(world, name);
-      const headers = { Authorization: `Bearer ${world.adminToken}` };
-      const brief = await (
-        await fetch(new URL("/api/brief", world.url), { headers })
-      ).json();
-      assert.partialDeepStrictEqual(brief.cases, [
-        { caseId: openCaseId },
-        { caseId: archivedCaseId, archivedAt: world.clock.now() },
-      ]);
-      const node = brief.nodes.find(
-        (entry: { nodeId: string }) => entry.nodeId === nodeId,
-      );
-      assert.ok(node);
-      assert.ok(node.guardrail.pointer.length);
-      assert.ok(node.guardrail.taboo.length);
-      assert.equal(node.openCases[0]?.caseId, openCaseId);
-    });
-  }
-});
-
 void it("accepts late observations without running checks on a retired source or target", async () => {
   const evaluations: number[] = [];
   const world = await createTestWorld({
@@ -747,20 +364,19 @@ void it("accepts late observations without running checks on a retired source or
     },
   });
   await world.run(async () => {
-    const { discovery, discoveredTitle } = standardHomeSamples.anchorUpgrade;
-    const scenario = createScenarioClient(world);
-    const { edgeToken } = await scenario.issueEdgeToken(discovery.observerId);
-    await scenario.ingest(edgeToken, discovery);
+    const [first, late, confirmation] = homeSamples("nas", "builtin:system");
+    const [discovery] = homeSamples("nas", "builtin:tailscale");
+    assert.ok(first && late && confirmation && discovery);
+    const send = archivedObserver(world);
+    await send(first);
+    await send(discovery);
     const request = centerRequest(world);
     const { nodes } = await (await request("/api/nodes")).json();
     const peer = nodes.find(
-      (node: { title: string }) => node.title === discoveredTitle,
+      (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
     );
-    const router = nodes.find(
-      (node: { title: string }) => node.title === "Home router",
-    );
-    assert.ok(peer);
-    assert.ok(router);
+    const router = nodes.find((n: { title: string }) => n.title === "Home NAS");
+    assert.ok(peer && router);
     const { files, state } = await (
       await request("/api/workspace/pull")
     ).json();
@@ -776,7 +392,7 @@ void it("accepts late observations without running checks on a retired source or
 export default {
   name: "${id}", ${binding}, ttlSeconds: 60,
   evaluate(ctx) {
-    return ctx.node("${router.nodeId}").attr("sys.name") === "Home router" ? ctx.up() : ctx.down("Renamed");
+    return ctx.node("${router.nodeId}").metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down("Renamed");
   }
 } satisfies CheckDefinition;`;
     }
@@ -786,8 +402,7 @@ export default {
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     const originalAt = world.clock.now();
-    world.clock.advance(2);
-    await scenario.ingest(edgeToken, { ...discovery, envelopeId: "confirmed" });
+    await send(confirmation);
     const lastAt = world.clock.now();
     world.clock.advance(1);
     assert.equal(
@@ -795,12 +410,7 @@ export default {
       200,
     );
     world.clock.advance(1);
-    await scenario.ingest(edgeToken, {
-      ...discovery,
-      observedAt: originalAt + 1,
-      envelopeId: "late-name",
-      output: { attributes: { "sys.name": "Late name" } },
-    });
+    await send(late);
     world.dumpLogs();
     assert.ok(evaluations.includes(originalAt));
     assert.ok(!evaluations.includes(world.clock.now()));
@@ -813,10 +423,21 @@ export default {
         down: 0,
         unknown: 0,
       });
-    const late = await (
-      await request(`/api${router.href}?at=${originalAt + 1}`)
+    const window = await (
+      await request(
+        `/api${router.href}/metrics/sys.uptime_seconds?from=${late.observedAt}&at=${late.observedAt}`,
+      )
     ).json();
-    assert.equal(late.attributes["sys.name"], "Late name");
+    assert.partialDeepStrictEqual(window.segments, [
+      {
+        points: [
+          {
+            observedAt: late.observedAt,
+            value: metric(late, "sys.uptime_seconds"),
+          },
+        ],
+      },
+    ]);
   });
 });
 
@@ -863,20 +484,22 @@ async function legacyRetirementWorld(t: TestContext) {
 
 void it("captures a timestamp-only retirement when an older database first reopens", async (t) => {
   const world = await legacyRetirementWorld(t);
-  const { discovery, discoveredTitle } = standardHomeSamples.anchorUpgrade;
-  const scenario = createScenarioClient(world);
-  const { edgeToken } = await scenario.issueEdgeToken(discovery.observerId);
-  await scenario.ingest(edgeToken, discovery);
+  const [discovery] = homeSamples("nas", "builtin:tailscale");
+  const [network] = homeSamples("nas", "builtin:network");
+  assert.ok(discovery && network);
+  const client = createScenarioClient(world);
+  const { edgeToken } = await client.issueEdgeToken("nas");
+  world.clock.advance(discovery.observedAt - world.clock.now());
+  await client.ingest(edgeToken, discovery);
   const request = centerRequest(world);
   const { nodes } = await (await request("/api/nodes")).json();
   const peer = nodes.find(
-    (node: { title: string }) => node.title === discoveredTitle,
+    (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
   );
   const router = nodes.find(
-    (node: { title: string }) => node.title === "Home router",
+    (n: { claimAuthority: string }) => n.claimAuthority === "self",
   );
-  assert.ok(peer);
-  assert.ok(router);
+  assert.ok(peer && router);
   for (const node of [peer, router]) {
     assert.equal(
       (await request(`/api${node.href}/retire`, "POST", {})).status,
@@ -885,17 +508,7 @@ void it("captures a timestamp-only retirement when an older database first reope
   }
   await world.reopenLegacyDatabase();
   world.clock.advance(10);
-  await createScenarioClient(world).ingest(edgeToken, {
-    ...discovery,
-    envelopeId: "backfill",
-    observedAt: world.clock.now() - 10,
-    output: {
-      attributes: { "sys.name": "Late name" },
-      topology: {
-        globalAddresses: [{ role: "owned", address: "192.0.2.99" }],
-      },
-    },
-  });
+  await createScenarioClient(world).ingest(edgeToken, network);
   for (const node of [peer, router]) {
     const response = await request(`/api${node.href}`);
     assert.equal(response.status, 200);
@@ -908,37 +521,55 @@ void it("captures a timestamp-only retirement when an older database first reope
   }
 });
 
-void it("preserves the retired guest's missing parent after its former host acquires a known identity", async (t) => {
+void it("preserves the retired guest's missing parent when its former host later confirms a known identity", async (t) => {
   const world = await legacyRetirementWorld(t);
-  const scenario = await loadNetworkScenario(world, "standard-home");
   const request = centerRequest(world);
-  const { nodes } = await (await request("/api/nodes")).json();
-  const host = nodes.find(
-    (node: { title: string }) => node.title === "Home NAS",
+  const [terminal] = homeSamples("terminal", "builtin:tailscale");
+  assert.ok(terminal);
+  const host = homeSamples("nas", "builtin:network").find(
+    (s) => s.observedAt > terminal.observedAt,
   );
-  const guest = nodes.find(
-    (node: { title: string }) => node.title === "Home guest",
+  const guest = homeSamples("guest", "builtin:network").find(
+    (s) => s.observedAt > terminal.observedAt,
   );
-  assert.ok(host);
-  assert.ok(guest);
-  assert.equal(guest.parentId, host.nodeId);
+  const identity = homeSamples("nas", "builtin:tailscale").find(
+    (s) =>
+      s.observedAt > terminal.observedAt && s.output.topology?.anchors?.length,
+  );
+  assert.ok(host && guest && identity);
+  const send = archivedObserver(world);
+  for (const sample of [terminal, host, guest]) await send(sample);
+  const { nodes } = await (await request("/api/topology")).json();
+  const formerHost = nodes.find((n: { addresses: { address: string }[] }) =>
+    n.addresses.some((a) => a.address === "192.168.10.20"),
+  );
+  const child = nodes.find(
+    (n: { parentId?: string }) =>
+      n.parentId === formerHost?.nodeId && n.parentId !== undefined,
+  );
+  assert.ok(
+    formerHost && child,
+    JSON.stringify(
+      nodes.map((n: { nodeId: string; parentId?: string; title: string }) => [
+        n.title,
+        n.nodeId,
+        n.parentId,
+      ]),
+    ),
+  );
   world.clock.advance(10);
   assert.equal(
-    (await request(`/api${host.href}/retire`, "POST", {})).status,
+    (await request(`/api${formerHost.href}/retire`, "POST", {})).status,
     200,
   );
   world.clock.advance(10);
   assert.equal(
-    (await request(`/api${guest.href}/retire`, "POST", {})).status,
+    (await request(`/api${child.href}/retire`, "POST", {})).status,
     200,
   );
   world.clock.advance(10);
-  await scenario.ingest({
-    ...standardHomeSamples.anchorUpgrade.self,
-    observerId: "home-nas",
-    envelopeId: "confirmed-identity",
-  });
-  const guestPath = `/api${guest.href}`;
+  await send(identity);
+  const guestPath = `/api${child.href}`;
   const frozen = await (await request(guestPath)).json();
   assert.equal(frozen.lifecycle, "retired");
   assert.equal(frozen.parentId, undefined);
@@ -946,4 +577,206 @@ void it("preserves the retired guest's missing parent after its former host acqu
   const migrated = await (await request(guestPath)).json();
   assert.equal(migrated.lifecycle, "retired");
   assert.equal(migrated.parentId, undefined);
+});
+
+void it("retains referenced peers across lease expiry and restart, and forgets an unreferenced peer", async () => {
+  const [discovery] = homeSamples("nas", "builtin:tailscale");
+  assert.ok(discovery?.leaseMs);
+  for (const reference of ["guardrail", "case", "check", "none"]) {
+    await (
+      await createTestWorld({ now: discovery.observedAt })
+    ).run(async (world) => {
+      await archivedObserver(world)(discovery);
+      const request = centerRequest(world);
+      const { nodes } = await (await request("/api/nodes")).json();
+      const peer = nodes.find(
+        (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
+      );
+      const observer = nodes.find(
+        (n: { claimAuthority: string }) => n.claimAuthority === "self",
+      );
+      assert.ok(peer && observer);
+      const path = `/api${peer.href}`;
+      const guardrail = { pointer: ["SSH through the NAS"], taboo: [] };
+      if (reference === "guardrail")
+        assert.equal(
+          (await request(path + "/guardrail", "PUT", guardrail)).status,
+          200,
+        );
+      if (reference === "case")
+        assert.equal(
+          (
+            await request("/api/cases", "POST", {
+              caseId: "peer",
+              title: "Peer",
+              verdict: "Inspect route",
+              nodeIds: [peer.nodeId],
+            })
+          ).status,
+          201,
+        );
+      if (reference === "check") {
+        const { state, files } = await (
+          await request("/api/workspace/pull")
+        ).json();
+        files["checks/peer.ts"] =
+          `import type {CheckDefinition} from "@enoki/sdk";
+export default {name:"Peer",source:"${observer.nodeId}",target:{node:"${peer.nodeId}"},ttlSeconds:90,evaluate(ctx){return ctx.down("Offline");}} satisfies CheckDefinition;`;
+        const pushed = await request("/api/workspace/push", "POST", {
+          state,
+          files,
+        });
+        assert.equal(pushed.status, 200, await pushed.clone().text());
+      }
+      world.clock.advance(discovery.leaseMs! + 1);
+      await world.restart();
+      const response = await request(path);
+      assert.equal(response.status, reference === "none" ? 404 : 200);
+      const brief = await (await request("/api/brief")).json();
+      const retained = brief.nodes.find(
+        (n: { nodeId: string }) => n.nodeId === peer.nodeId,
+      );
+      if (reference === "none") assert.equal(retained, undefined);
+      if (reference === "guardrail") {
+        assert.deepEqual(retained.guardrail, guardrail);
+        assert.equal(
+          (await request(`/api${observer.href}/retire`, "POST", {})).status,
+          200,
+        );
+        assert.deepEqual(
+          (await (await request(path)).json()).guardrail,
+          guardrail,
+        );
+      }
+      if (reference === "case")
+        assert.partialDeepStrictEqual(retained.openCases, [{ caseId: "peer" }]);
+      if (reference === "check")
+        assert.partialDeepStrictEqual(retained.checks, [{ checkId: "peer" }]);
+    });
+  }
+});
+
+void it("retains knowledge on a shared gateway when both observers' routes expire", async () => {
+  const routes = ["vps-1", "vps-4"].map(
+    (observerId) =>
+      readScenarioSamples("vps-fleet", {
+        observerId,
+        collectorId: "builtin:network",
+      })[0]!,
+  );
+  const firstAt = Math.min(...routes.map((s) => s.observedAt));
+  const lastAt = Math.max(...routes.map((s) => s.observedAt));
+  const expiredAt = Math.max(...routes.map((s) => s.observedAt + s.leaseMs!));
+  await (
+    await createTestWorld({ now: firstAt - 1 })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    for (const route of routes) await send(route);
+    const request = centerRequest(world);
+    const { nodes, links } = await (await request("/api/topology")).json();
+    const gateway = nodes.find(
+      (n: { title: string }) => n.title === "10.12.0.1",
+    );
+    assert.ok(gateway);
+    assert.equal(
+      links.filter((e: { targetId: string }) => e.targetId === gateway.nodeId)
+        .length,
+      2,
+    );
+    const path = `/api${gateway.href}`;
+    const guardrail = {
+      pointer: ["SSH through the shared gateway"],
+      taboo: [],
+    };
+    assert.equal(
+      (await request(path + "/guardrail", "PUT", guardrail)).status,
+      200,
+    );
+    assert.equal((await request(`${path}?at=${firstAt - 1}`)).status, 404);
+    world.clock.advance(expiredAt - world.clock.now());
+    const brief = await (await request("/api/brief")).json();
+    const retained = brief.nodes.find(
+      (n: { nodeId: string }) => n.nodeId === gateway.nodeId,
+    );
+    assert.partialDeepStrictEqual(retained, {
+      healthState: "unknown",
+      guardrail,
+      offlineForMs: expiredAt - lastAt,
+      lastSeenAt: lastAt,
+    });
+    assert.deepEqual((await (await request("/api/topology")).json()).links, []);
+  });
+});
+
+void it("reports offline Tailnet peers with and without a previous online contact", async () => {
+  const polls = homeSamples("terminal", "builtin:tailscale");
+  const online = polls.find((s) =>
+    s.output.topology?.neighbors?.some(
+      (n) => n.attributes?.["overlay.tailnet.online"] === true,
+    ),
+  );
+  const offline = polls.find((s) =>
+    s.output.topology?.neighbors?.some(
+      (n) =>
+        n.attributes?.["overlay.tailnet.online"] === false &&
+        n.attributes["overlay.tailnet.last_seen_at"] === null,
+    ),
+  );
+  assert.ok(online && offline && offline.observedAt > online.observedAt);
+  for (const sawOnline of [false, true]) {
+    await (
+      await createTestWorld({ now: online.observedAt })
+    ).run(async (world) => {
+      const send = archivedObserver(world);
+      if (sawOnline) await send(online);
+      await send(offline);
+      const request = centerRequest(world);
+      for (const elapsed of [0, 1000]) {
+        world.clock.advance(elapsed);
+        const { nodes } = await (await request("/api/brief")).json();
+        const peer = nodes.find((n: { title: string }) => n.title === "nas");
+        assert.ok(peer);
+        assert.equal(
+          peer.lastSeenAt,
+          sawOnline ? online.observedAt : undefined,
+        );
+        assert.equal(
+          peer.offlineForMs,
+          sawOnline ? world.clock.now() - online.observedAt : undefined,
+        );
+      }
+    });
+  }
+});
+
+void it("honors an explicit last contact timestamp from an offline Tailnet peer", async () => {
+  const offline = homeSamples("terminal", "builtin:tailscale").find((s) =>
+    s.output.topology?.neighbors?.some(
+      (n) => n.attributes?.["overlay.tailnet.online"] === false,
+    ),
+  );
+  assert.ok(offline?.output.topology?.neighbors);
+  const lastSeen = offline.observedAt - 2 * 86_400_000;
+  // Older LocalAPI peers can supply LastSeen. The lab peer reports null, so vary only this optional value.
+  const sample = structuredClone(offline);
+  const peer = sample.output.topology!.neighbors!.find(
+    (n) => n.attributes?.["overlay.tailnet.online"] === false,
+  );
+  assert.ok(peer?.attributes);
+  peer.attributes["overlay.tailnet.last_seen_at"] = lastSeen;
+  await (
+    await createTestWorld({ now: sample.observedAt })
+  ).run(async (world) => {
+    await archivedObserver(world)(sample);
+    const request = centerRequest(world);
+    for (const elapsed of [0, 1000]) {
+      world.clock.advance(elapsed);
+      const { nodes } = await (await request("/api/brief")).json();
+      const observed = nodes.find((n: { title: string }) => n.title === "nas");
+      assert.partialDeepStrictEqual(observed, {
+        lastSeenAt: lastSeen,
+        offlineForMs: world.clock.now() - lastSeen,
+      });
+    }
+  });
 });

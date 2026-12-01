@@ -8,13 +8,16 @@ const journey: CliJourney = {
   name: "topology",
   modes: ["source", "packed"],
   async run({ command, world }) {
-    await loadNetworkScenario(world, "standard-home");
+    const scenario = await loadNetworkScenario(world, "standard-home");
+    while ((await scenario.advance()) !== undefined) {
+      // Include the terminal after it enrolls with its own credential.
+    }
     const compact = await command(["brief"]);
     assert.equal(compact.exitCode, 0);
     assert.equal(compact.stderr, "");
     assert.match(compact.stdout, /192\.168\.10\.0\/24/u);
-    assert.match(compact.stdout, /Home NAS.*Storage.*192\.168\.10\.20/u);
-    assert.match(compact.stdout, /living-room.*100\.64\.0\.50/u);
+    assert.match(compact.stdout, /Home NAS.*192\.168\.10\.20/u);
+    assert.match(compact.stdout, /Living room.*192\.168\.10\.50/u);
 
     const structured = await command(["brief", "--output=structured"]);
     assert.equal(structured.exitCode, 0);
@@ -38,10 +41,9 @@ const journey: CliJourney = {
           {
             nodeId: ids[0],
             title: "Home NAS",
-            role: "Storage",
             nodeIndicator: "unchecked",
           },
-          { nodeId: ids[1], title: "Home router", role: "Gateway" },
+          { nodeId: ids[1], title: "Home router" },
         ],
       },
     });

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+
+import type { ScenarioArchive } from "@enoki/test-scenarios";
 
 import { docker, command, secret, until } from "./command.ts";
 import { bridge, connect } from "./network.ts";
@@ -53,6 +55,7 @@ export interface Envelope {
       lanInterfaces?: { address: string; gatewayIp?: string }[];
       hostedGuestMacs?: { mac: string; interface: string }[];
       anchors?: string[];
+      globalAddresses?: unknown[];
       neighbors?: {
         anchors: string[];
         attributes?: Record<string, unknown>;
@@ -228,12 +231,18 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     `Unsupported Docker architecture: ${arch}`,
   );
   const artifact = arch === "amd64" ? "x86_64" : "aarch64";
-  const archive = await readFile(
+  const edgeArchive = await readFile(
     fileURLToPath(import.meta.resolve(`@enoki/enoki-edge/archive/${artifact}`)),
   );
+  const installed = new Set<string>();
   const install = async (
     role: string,
-    options: { title: string; config?: string; intervalMs?: number },
+    options: {
+      title: string;
+      config?: string;
+      intervalMs?: number;
+      attributes?: Record<string, string | number>;
+    },
   ) => {
     const system = systems.get(role);
     assert.ok(system, "Node must be started before installing its service");
@@ -248,7 +257,23 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     });
     assert.equal(response.status, 201);
     const { edgeToken } = await response.json();
+    installed.add(role);
     secret(edgeToken);
+    // An empty recovery batch has no observer field. Bind its authenticated
+    // bearer to the issued role without persisting the credential.
+    const digest = createHash("sha256").update(edgeToken).digest("hex");
+    await command(
+      "docker",
+      [
+        "exec",
+        "-i",
+        run.container("recorder"),
+        "sh",
+        "-ec",
+        "cat > /tmp/observer-" + digest,
+      ],
+      role,
+    );
     const dir = system === "unraid" ? "/boot/config/enoki" : "/etc/enoki";
     const config = [
       `observer_id = "${role}"`,
@@ -258,11 +283,14 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       options.config ?? "",
       "[attributes]",
       `"sys.name" = ${JSON.stringify(options.title)}`,
+      ...Object.entries(options.attributes ?? {}).map(
+        ([key, value]) => JSON.stringify(key) + " = " + JSON.stringify(value),
+      ),
     ].join("\n");
     await command(
       "docker",
       ["exec", "-i", name, "tar", "-xzf", "-", "-C", "/tmp"],
-      archive,
+      edgeArchive,
     );
     await command(
       "docker",
@@ -338,8 +366,8 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     JSON.parse(
       await packedCli(center.url, adminToken, ["brief", "--output=structured"]),
     ).data.nodes;
-  const acceptedBatches = async (): Promise<
-    (Envelope | { envelopes: Envelope[]; disconnectionRecord?: Recovery })[]
+  const recorded = async (): Promise<
+    ScenarioArchive["phases"][number]["batches"]
   > =>
     (
       await docker(
@@ -351,6 +379,43 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     )
       .split("\n")
       .map((line) => JSON.parse(line));
+  const phases: ScenarioArchive["phases"] = [];
+  let cursor = 0;
+  const checkpoint = async (name: string) => {
+    const batches = await recorded();
+    phases.push({ name, batches: batches.slice(cursor) });
+    cursor = batches.length;
+  };
+  const acceptedBatches = async () =>
+    (await recorded()).map(
+      ({ body }) =>
+        body as
+          | Envelope
+          | { envelopes: Envelope[]; disconnectionRecord?: Recovery },
+    );
+  const archive = async (name: string): Promise<ScenarioArchive> => {
+    // CPU utilization needs two kernel samples from each enrolled observer.
+    await until(
+      "a fresh CPU measurement from every enrolled observer",
+      recorded,
+      (batches) => {
+        const fresh = batches
+          .slice(cursor)
+          .flatMap(({ body }) =>
+            "envelopes" in body ? body.envelopes : [body],
+          );
+        return [...installed].every((role) =>
+          fresh.some(
+            (e) =>
+              e.observerId === role &&
+              e.output.metrics?.some((m) => m.key === "sys.cpu_usage_pct"),
+          ),
+        );
+      },
+    );
+    await checkpoint(name);
+    return { phases };
+  };
   const accepted = async () =>
     (await acceptedBatches()).flatMap((body) =>
       "envelopes" in body ? body.envelopes : [body],
@@ -363,6 +428,9 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     install,
     accepted,
     acceptedBatches,
+    recorded,
+    archive,
+    checkpoint,
     brief,
     topology,
     restart: () => startCenter("center2"),

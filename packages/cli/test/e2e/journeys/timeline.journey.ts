@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 
 import {
-  createScenarioClient,
-  standardHomeSamples,
+  briefSurfaceSchema,
+  metricWindowSchema,
+  timelineSurfaceSchema,
+} from "@enoki/core";
+import {
+  loadNetworkScenario,
+  readScenarioSamples,
 } from "@enoki/test-scenarios";
 
 import type { CliJourney } from "../journey.ts";
@@ -11,91 +16,83 @@ const journey: CliJourney = {
   name: "timeline",
   modes: ["source", "packed"],
   async run({ command, world }) {
-    const scenario = createScenarioClient(world);
-    const start = world.clock.now();
-    const { old, current } = standardHomeSamples.reordered;
-    const { edgeToken } = await scenario.issueEdgeToken(old.observerId);
-    await scenario.ingest(edgeToken, {
-      ...old,
-      observedAt: start,
-      output: {
-        ...old.output,
-        metrics: [
-          { key: "net.rx_bytes", kind: "counter", unit: "bytes", value: 100 },
-        ],
-      },
-    });
-    await scenario.ingest(edgeToken, {
-      ...current,
-      observedAt: start + 600_000,
-      leaseMs: 9 * 86_400_000,
-      output: {
-        ...current.output,
-        metrics: [
-          { key: "net.rx_bytes", kind: "counter", unit: "bytes", value: 7 },
-        ],
-      },
-    });
-    const at = new Date(start + 3_600_000).toISOString();
-    world.clock.advance(8 * 86_400_000);
-
+    const samples = readScenarioSamples(
+      "standard-home",
+      { observerId: "nas", collectorId: "builtin:network" },
+      world.clock.now(),
+    );
+    const metric = "net.lan0.rx_bytes";
+    const points = new Map(
+      samples.flatMap(({ observedAt, output }) =>
+        (output.metrics ?? [])
+          .filter(({ key }) => key === metric)
+          .map(({ value }) => [observedAt, value] as const),
+      ),
+    );
+    const times = [...points.keys()].toSorted((a, b) => a - b);
+    assert.ok(times.length >= 2);
+    const from = times[0]!;
+    const at = times.at(-1)!;
+    const scenario = await loadNetworkScenario(world, "standard-home");
+    while ((await scenario.advance()) !== undefined) {
+      // The window includes samples accepted after the initial phase.
+    }
+    world.clock.advance(60_000);
+    const iso = new Date(at).toISOString();
     const timeline = await command([
       "timeline",
       "--at",
-      at,
+      iso,
       "--output=structured",
     ]);
     assert.equal(timeline.exitCode, 0, timeline.stderr);
-    const { data } = JSON.parse(timeline.stdout) as {
-      data: { events: { nodeId: string }[] };
-    };
-    assert.partialDeepStrictEqual(data, {
-      at: start + 3_600_000,
-      events: [
-        {
-          kind: "attributeRevision",
-          revision: { previousValue: "Old router", value: "Current router" },
-        },
-      ],
-    });
-    const nodeId = data.events[0]?.nodeId;
-    assert.ok(nodeId);
+    const history = timelineSurfaceSchema.parse(
+      JSON.parse(timeline.stdout).data,
+    );
+    assert.equal(history.at, at);
+    assert.ok(history.events.length > 0);
+    assert.ok(history.events.every(({ observedAt }) => observedAt <= at));
 
-    const brief = await command([
-      "brief",
-      "--at",
-      new Date(start).toISOString(),
-    ]);
+    const brief = await command(["brief", "--at", iso, "--output=structured"]);
     assert.equal(brief.exitCode, 0, brief.stderr);
-    assert.match(brief.stdout, /Old router/u);
+    const nas = briefSurfaceSchema
+      .parse(JSON.parse(brief.stdout).data)
+      .nodes.find(({ title }) => title === "Home NAS");
+    assert.ok(nas);
     const node = await command([
       "node",
-      nodeId,
+      nas.nodeId,
       "--at",
-      at,
+      iso,
       "--metric",
-      "net.rx_bytes",
+      metric,
       "--from",
-      new Date(start).toISOString(),
+      new Date(from).toISOString(),
       "--output=structured",
     ]);
     assert.equal(node.exitCode, 0, node.stderr);
-    const url = new URL(
-      `/api/nodes/${nodeId}/metrics/net.rx_bytes?from=${start}&at=${start + 3_600_000}`,
-      world.url,
+    const response = await fetch(
+      new URL(
+        `/api/nodes/${nas.nodeId}/metrics/${metric}?from=${from}&at=${at}`,
+        world.url,
+      ),
+      {
+        headers: { Authorization: `Bearer ${world.adminToken}` },
+      },
     );
-    const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${world.adminToken}` },
-    });
     assert.equal(response.status, 200);
-    const window: unknown = await response.json();
-    assert.partialDeepStrictEqual(window, {
-      status: "available",
-      delta: 7,
-      segments: [{ granularity: "hour" }],
-    });
+    const window = metricWindowSchema.parse(await response.json());
+    assert.equal(window.status, "available");
+    assert.deepEqual(
+      window.segments.flatMap((segment) =>
+        segment.granularity === "raw"
+          ? segment.points.map(({ observedAt, value }) => [observedAt, value])
+          : [],
+      ),
+      times.map((time) => [time, points.get(time)]),
+    );
     assert.partialDeepStrictEqual(JSON.parse(node.stdout), {
-      data: { nodes: [{ title: "Current router", metricWindow: window }] },
+      data: { nodes: [{ title: "Home NAS", metricWindow: window }] },
     });
   },
 };

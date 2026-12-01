@@ -82,6 +82,8 @@ export async function vps(run: LabRun) {
     adminToken,
     images,
     startNode,
+    archive,
+    checkpoint,
     install,
     topology,
     accepted,
@@ -185,7 +187,11 @@ export async function vps(run: LabRun) {
       config =
         'announce_addresses = ["203.0.113.8"]\n[[collectors]]\nid = "vps-probes"\npath = "collect.js"';
     }
-    await install(role, { title, config });
+    await install(role, {
+      title,
+      config,
+      ...(role === "vps-1" ? { attributes: { "billing.reset_day": 7 } } : {}),
+    });
   }
   await until(
     "real default gateway from each cloud host",
@@ -287,7 +293,37 @@ export async function vps(run: LabRun) {
       address,
     );
   }
+  await checkpoint("fleet");
   return {
+    capture: async () => {
+      // A provider plan change is configured on the edge, just as it would be for a real VPS.
+      await docker(
+        "exec",
+        run.container("vps-1"),
+        "sed",
+        "-i",
+        '/^"billing.reset_day" = 7$/s/7$/8/',
+        "/etc/enoki/edge.toml",
+      );
+      await docker(
+        "exec",
+        run.container("vps-1"),
+        "systemctl",
+        "restart",
+        "enoki-edge",
+      );
+      await until(
+        "new billing reset day from restarted agent",
+        accepted,
+        (entries) =>
+          entries.some(
+            (e) =>
+              e.observerId === "vps-1" &&
+              e.output.attributes?.["billing.reset_day"] === 8,
+          ),
+      );
+      return archive("sampled");
+    },
     center,
     adminToken,
     acceptedBatches,

@@ -38,18 +38,14 @@ export async function scenarioRequest(
 }
 
 /** Runs scenario writes against the same authenticated HTTP endpoints as a real observer. */
-export function createScenarioClient({
-  url,
-  adminToken,
-  clock,
-}: ScenarioContext) {
+export function createScenarioClient(context: ScenarioContext) {
   return {
     async issueEdgeToken(observerId: string) {
       const response = await scenarioRequest(
-        url,
+        context.url,
         "POST",
         "edge-tokens",
-        adminToken,
+        context.adminToken,
         { observerId },
       );
       return issuedEdgeTokenSchema.parse(await response.json());
@@ -62,10 +58,10 @@ export function createScenarioClient({
     ): Promise<void> {
       const observation = {
         ...envelope,
-        observedAt: envelope.observedAt ?? clock.now(),
+        observedAt: envelope.observedAt ?? context.clock.now(),
       };
       const response = await scenarioRequest(
-        url,
+        context.url,
         "POST",
         "ingest",
         edgeToken,

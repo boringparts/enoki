@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import { home } from "../../scripts/lab/home.ts";
 import { withLab, phase } from "../../scripts/lab/lifecycle.ts";
 import { verifyPersistence } from "../../scripts/lab/persistence.ts";
+import { verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
 
 test.use({ trace: "off" });
@@ -17,7 +18,7 @@ test("a household peer joins its discovered node and the center retains its obse
       browser,
       "standard-home",
       async (context, rememberToken) => {
-        const { center, adminToken, terminalId, nasId, restart } =
+        const { center, adminToken, terminalId, nasId, restart, capture } =
           await home(run);
         rememberToken(adminToken);
         await phase(run, "Opening enrolled terminal in Chromium");
@@ -35,6 +36,7 @@ test("a household peer joins its discovered node and the center retains its obse
         await expect(
           page.getByText("192.168.10.50", { exact: true }),
         ).toBeVisible();
+        await verifyArchive("standard-home", await capture());
         await phase(run, "Draining and replacing production center");
         await verifyPersistence(center, adminToken, nasId, restart);
       },

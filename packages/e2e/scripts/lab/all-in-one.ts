@@ -143,7 +143,9 @@ export async function allInOne(run: LabRun) {
       );
     },
   );
+  await lab.checkpoint("guests");
   return {
+    capture: () => lab.archive("sampled"),
     center: lab.center,
     adminToken: lab.adminToken,
     acceptedBatches: lab.acceptedBatches,
