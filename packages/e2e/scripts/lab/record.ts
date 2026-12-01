@@ -1,4 +1,5 @@
-import { appendFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { appendFileSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 // The center remains the authentication and acknowledgement authority. Only the
@@ -23,9 +24,18 @@ createServer(async (request, response) => {
     });
     const acknowledgement = await result.text();
     if (result.status === 202 && JSON.parse(acknowledgement).ok === true) {
-      await appendFile(
+      const digest = createHash("sha256")
+        .update((request.headers.authorization ?? "").replace(/^Bearer /iu, ""))
+        .digest("hex");
+      const observerId = readFileSync("/tmp/observer-" + digest, "utf8");
+      // Appending synchronously preserves acknowledgement order across concurrent requests.
+      appendFileSync(
         "/tmp/accepted.ndjson",
-        Buffer.concat([body, Buffer.from("\n")]),
+        JSON.stringify({
+          receivedAt: Date.now(),
+          observerId,
+          body: JSON.parse(body.toString()),
+        }) + "\n",
       );
     }
     response

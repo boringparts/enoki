@@ -102,8 +102,6 @@
       "cache": false,
       "dependsOn": [
         "@enoki/api#build",
-        "@enoki/enoki#build",
-        "@enoki/enoki-edge#build",
         "@enoki/enoki-edge#test:release",
         "@enoki/test-scenarios#build",
         "@enoki/web#build",
@@ -129,6 +127,29 @@
       "outputs": [],
       "tags": ["quality:light"],
       "inputs": ["$TURBO_DEFAULT$"]
+    },
+    "lab:snapshots:refresh": {
+      "cache": false,
+      "dependsOn": [
+        "@enoki/api#build",
+        "@enoki/enoki-edge#test:release",
+        "@enoki/test-scenarios#build",
+        "@enoki/web#build",
+        "browser:prepare",
+        "//#lab:center:prepare",
+        "@enoki/enoki#lab:cli:prepare",
+        "lab:images:prepare"
+      ],
+      "outputs": [],
+      "tags": ["work:on-demand"],
+      "inputs": ["$TURBO_DEFAULT$"],
+      "passThroughEnv": [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT",
+        "DOCKER_CONFIG",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH"
+      ]
     }
   }
 }

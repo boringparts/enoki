@@ -14,7 +14,8 @@
     "preview:scenarios": "node scripts/preview.ts",
     "lab:up": "node scripts/lab.ts up",
     "lab:clean": "node scripts/lab.ts clean",
-    "lab:images:prepare": "node scripts/prepare-images.ts"
+    "lab:images:prepare": "node scripts/prepare-images.ts",
+    "lab:snapshots:refresh": "node scripts/refresh-snapshots.ts"
   },
   "devDependencies": {
     "@enoki/api": "workspace:*",

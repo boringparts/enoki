@@ -26,6 +26,9 @@ export async function home(run: LabRun) {
     startNode,
     install,
     brief,
+    checkpoint,
+    archive,
+    topology,
     accepted,
     acceptedBatches,
     restart,
@@ -110,6 +113,7 @@ export async function home(run: LabRun) {
         ),
     ),
   );
+  await checkpoint("discovered");
   await install("terminal", { title: title.terminal });
   const nodes = await until(
     "terminal enrolled under its discovered identity",
@@ -156,6 +160,7 @@ export async function home(run: LabRun) {
   );
   // Drop only the direct LAN UDP path. The pinned control server's TCP
   // connection and the embedded DERP relay stay reachable on the same LAN.
+  await checkpoint("enrolled");
   const disconnected = Date.now();
   for (const [role, address] of [
     ["nas", "192.168.10.50"],
@@ -232,6 +237,62 @@ export async function home(run: LabRun) {
     center,
     adminToken,
     acceptedBatches,
+    capture: async () => {
+      await checkpoint("relay");
+      const before = (await topology()).links.find(
+        (l) =>
+          l.sourceId === nas.nodeId &&
+          l.targetId === discovered.nodeId &&
+          l.kind === "neighbor",
+      );
+      assert.ok(before);
+      const stoppedAt = Date.now();
+      await docker(
+        "exec",
+        run.container("nas"),
+        "pkill",
+        "-TERM",
+        "-x",
+        "tailscaled",
+      );
+      await until("withdrawal after tailscaled stops", accepted, (entries) =>
+        entries.some(
+          (e) =>
+            e.observedAt >= stoppedAt &&
+            e.observerId === "nas" &&
+            e.collectorId === "builtin:tailscale" &&
+            e.output.topology?.globalAddresses?.length === 0 &&
+            e.output.topology?.anchors?.length === 0 &&
+            e.output.topology?.neighbors?.length === 0,
+        ),
+      );
+      await until(
+        "withdrawn overlay link",
+        topology,
+        (surface) =>
+          !surface.links.some(
+            (l) =>
+              l.sourceId === before.sourceId &&
+              l.targetId === before.targetId &&
+              l.kind === before.kind,
+          ),
+      );
+      await until(
+        "terminal sees its overlay peer offline",
+        accepted,
+        (entries) =>
+          entries.some(
+            (e) =>
+              e.observerId === "terminal" &&
+              e.observedAt >= stoppedAt &&
+              e.output.topology?.neighbors?.some(
+                (n) => n.attributes?.["overlay.tailnet.online"] === false,
+              ),
+          ),
+        75000,
+      );
+      return archive("withdrawn");
+    },
     terminalId: discovered.nodeId,
     nasId: nas.nodeId,
     restart,

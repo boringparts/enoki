@@ -1,17 +1,30 @@
 import type { DisconnectionReport } from "@enoki/core";
 
-import { moveBatch, readScenarioArchive } from "./archive.ts";
-import { createScenarioClient, scenarioRequest, type ScenarioContext, type ScenarioObservation } from "./scenario-client.ts";
+import {
+  moveBatch,
+  readScenarioArchive,
+  type NetworkScenario,
+} from "./archive.ts";
+import {
+  createScenarioClient,
+  scenarioRequest,
+  type ScenarioContext,
+  type ScenarioObservation,
+} from "./scenario-client.ts";
 
-export const networkScenarioNames = ["standard-home", "bypass-gateway", "all-in-one", "vps-fleet"] as const;
-export type NetworkScenario = (typeof networkScenarioNames)[number];
+export { networkScenarioNames, type NetworkScenario } from "./archive.ts";
 export type NetworkScenarioContext = ScenarioContext & {
-  readonly clock: ScenarioContext["clock"] & {advance(milliseconds: number): number};
+  readonly clock: ScenarioContext["clock"] & {
+    advance(milliseconds: number): number;
+  };
 };
 
 /** Replay the first phase before returning. Each advance uploads one further phase
  * in acceptance order, preserving its original batch boundaries and observation ages. */
-export async function loadNetworkScenario(context: NetworkScenarioContext, name: NetworkScenario) {
+export async function loadNetworkScenario(
+  context: NetworkScenarioContext,
+  name: NetworkScenario,
+) {
   const archive = readScenarioArchive(name);
   const startAt = context.clock.now();
   const offset = startAt - archive.phases[0]!.batches[0]!.receivedAt;
@@ -30,16 +43,34 @@ export async function loadNetworkScenario(context: NetworkScenarioContext, name:
     const phase = archive.phases[next++];
     if (!phase) return undefined;
     for (const original of phase.batches) {
-      const {observerId,receivedAt,body} = moveBatch(original, offset);
+      const { observerId, receivedAt, body } = moveBatch(original, offset);
       const delta = receivedAt - context.clock.now();
       if (delta > 0) context.clock.advance(delta);
-      const reply = await scenarioRequest(context.url, "POST", "ingest", await tokenFor(observerId), body);
+      const reply = await scenarioRequest(
+        context.url,
+        "POST",
+        "ingest",
+        await tokenFor(observerId),
+        body,
+      );
       await reply.body?.cancel();
     }
     return context.clock.now();
   }
   await advance();
-  return {startAt, baselineAt:context.clock.now(), advance, async ingest(envelope: ScenarioObservation, recovery?: DisconnectionReport) {
-    await client.ingest(await tokenFor(envelope.observerId), envelope, recovery);
-  }};
+  return {
+    startAt,
+    baselineAt: context.clock.now(),
+    advance,
+    async ingest(
+      envelope: ScenarioObservation,
+      recovery?: DisconnectionReport,
+    ) {
+      await client.ingest(
+        await tokenFor(envelope.observerId),
+        envelope,
+        recovery,
+      );
+    },
+  };
 }

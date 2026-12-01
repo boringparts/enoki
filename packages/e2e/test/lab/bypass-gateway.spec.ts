@@ -7,6 +7,7 @@ import { expect, test } from "@playwright/test";
 import { bypassGateway } from "../../scripts/lab/bypass.ts";
 import { withLab } from "../../scripts/lab/lifecycle.ts";
 import { packedCli } from "../../scripts/lab/production.ts";
+import { verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
 
 test.use({ trace: "off" });
@@ -21,6 +22,7 @@ test("split gateways recover VIP conflicts and replay real offline observations 
       "bypass-gateway",
       async (context, rememberToken) => {
         const lab = await bypassGateway(run);
+        await verifyArchive("bypass-gateway", await lab.capture());
         rememberToken(lab.adminToken);
         const workspace = await mkdtemp(
           join(tmpdir(), "enoki-carrier-workspace-"),

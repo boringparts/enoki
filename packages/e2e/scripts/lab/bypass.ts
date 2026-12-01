@@ -165,13 +165,17 @@ export async function bypassGateway(run: LabRun) {
     );
   };
   await ownership([primary], false);
+  await lab.checkpoint("initial");
   await run.ns("router", "ip", "addr", "del", vip + "/24", "dev", "lan0");
   await run.ns("bypass", "ip", "addr", "add", vip + "/24", "dev", "lan0");
   await ownership([secondary], false);
+  await lab.checkpoint("handoff");
   await run.ns("router", "ip", "addr", "add", vip + "/24", "dev", "lan0");
   await ownership([primary, secondary], true);
+  await lab.checkpoint("conflict");
   await run.ns("router", "ip", "addr", "del", vip + "/24", "dev", "lan0");
   await ownership([secondary], false);
+  await lab.checkpoint("repaired");
   const pid = await docker(
     "inspect",
     "-f",
@@ -219,6 +223,7 @@ export async function bypassGateway(run: LabRun) {
     center: lab.center,
     adminToken: lab.adminToken,
     acceptedBatches: lab.acceptedBatches,
+    capture: () => lab.archive("recovered"),
     roles: hosts.map(([role]) => role),
     splitId,
   };
