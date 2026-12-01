@@ -53,7 +53,7 @@ export default {name:"系统负载",source:${JSON.stringify(source)},ttlSeconds:
     "lenses/fleet-load.ts":`import type { LensDefinition } from "@enoki/sdk";
 export default {scope:"global",project(ctx) {return [ctx.series({id:"load",title:"一分钟负载",unit:"count",lines:${JSON.stringify(lines)}})];}} satisfies LensDefinition;`,
     "lenses/node-load.ts":`import type { LensDefinition } from "@enoki/sdk";
-export default {scope:"node",project(ctx) {return [ctx.series({id:"load",title:"一分钟负载",unit:"count",lines:[{label:"负载",node:ctx.self.id,metricKey:"sys.load_1m"}]})];}} satisfies LensDefinition;`
+export default {scope:"node",project(ctx) {if (!ctx.self.listMetrics("sys.").some(m => m.key === "sys.load_1m")) return []; return [ctx.series({id:"load",title:"一分钟负载",unit:"count",lines:[{label:"负载",node:ctx.self.id,metricKey:"sys.load_1m"}]})];}} satisfies LensDefinition;`
   });
   for (let at=await scenario.advance();at!==undefined;at=await scenario.advance()) timeline.push(at);
   if (name === "vps-fleet") {
