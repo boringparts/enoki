@@ -129,3 +129,32 @@ export function projectCharts(
     fallbackMetrics,
   };
 }
+
+/** Charts a user-selected metric window using the same point and gap rules as lens series. */
+export function projectMetricWindowSurface(
+  nodeId: string,
+  result: MetricWindow,
+  at: number,
+) {
+  return {
+    ...result,
+    series: {
+      kind: "series" as const,
+      blockId: JSON.stringify([nodeId, result.key, "window"]),
+      title: result.key,
+      unit: result.unit,
+      stale: result.latestAt !== undefined && at - result.latestAt > 300_000,
+      lines: [
+        {
+          label: result.key,
+          nodeId: nodeId,
+          metricKey: result.key,
+          points: seriesPoints(
+            result,
+            result.kind === "counter" ? "cumulative_delta" : "raw",
+          ),
+        },
+      ],
+    },
+  };
+}

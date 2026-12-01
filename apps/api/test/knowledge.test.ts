@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
+import { startCenter } from "@enoki/api";
 import { createTestWorld, type TestWorld } from "@enoki/api/testing";
 import {
   createScenarioClient,
@@ -10,7 +15,7 @@ import {
   standardHomeSamples,
 } from "@enoki/test-scenarios";
 
-function centerRequest(world: TestWorld) {
+function centerRequest(world: Pick<TestWorld, "adminToken" | "url">) {
   return (path: string, method = "GET", body?: unknown) =>
     fetch(new URL(path, world.url), {
       method,
@@ -731,5 +736,62 @@ void it("loads troubleshooting knowledge for each network scenario through the c
       assert.ok(node.guardrail.taboo.length);
       assert.equal(node.openCases[0]?.caseId, openCaseId);
     });
+  }
+});
+
+void it("captures a timestamp-only retirement when an older database first reopens", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-legacy-retirement-"));
+  const databasePath = join(directory, "center.db");
+  let at = 1_730_000_000_000;
+  const options = {
+    adminToken: "legacy-retirement-admin",
+    databasePath,
+    port: 0,
+    clock: { now: () => at },
+    log() {},
+  };
+  let center = await startCenter(options);
+  try {
+    const contact = standardHomeSamples.reordered.current;
+    const scenario = createScenarioClient({ ...options, url: center.url });
+    const { edgeToken } = await scenario.issueEdgeToken(contact.observerId);
+    await scenario.ingest(edgeToken, contact);
+    const request = centerRequest({ ...options, url: center.url });
+    const { nodes } = await (await request("/api/nodes")).json();
+    const path = "/api" + nodes[0].href;
+    at += 10;
+    assert.equal((await request(path + "/retire", "POST", {})).status, 200);
+    await center.close();
+    // Older databases kept the title and observation time without the materialized snapshot.
+    const old = new DatabaseSync(databasePath);
+    old.exec("ALTER TABLE retirements DROP COLUMN snapshot");
+    old.close();
+    center = await startCenter(options);
+    at += 10;
+    await createScenarioClient({ ...options, url: center.url }).ingest(
+      edgeToken,
+      {
+        ...contact,
+        envelopeId: "backfill",
+        observedAt: at - 11,
+        output: {
+          attributes: { "sys.name": "Late name" },
+          topology: {
+            globalAddresses: [{ role: "owned", address: "192.0.2.99" }],
+          },
+        },
+      },
+    );
+    const archived = await (
+      await centerRequest({ ...options, url: center.url })(path)
+    ).json();
+    assert.equal(archived.title, nodes[0].title);
+    assert.deepEqual(archived.attributes, nodes[0].attributes);
+    assert.deepEqual(archived.addresses, nodes[0].addresses);
+    assert.equal(archived.coverageState, "unchecked");
+    assert.deepEqual(archived.checks, []);
+  } finally {
+    await center.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });

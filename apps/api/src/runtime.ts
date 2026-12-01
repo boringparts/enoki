@@ -7,7 +7,7 @@ import {
   projectFleetSurface,
   projectGlobalSurface,
   projectNodeDetail,
-  seriesPoints,
+  projectMetricWindowSurface,
   observationBatchSchema,
   observationEnvelopeSchema,
   observedAtSchema,
@@ -411,28 +411,7 @@ export function createApp(
       if (result === undefined)
         return failure(context, 404, "metric_not_found");
       if (view !== "chart") return context.json(result);
-      return context.json({
-        ...result,
-        series: {
-          kind: "series" as const,
-          blockId: JSON.stringify([node.nodeId, result.key, "window"]),
-          title: result.key,
-          unit: result.unit,
-          stale:
-            result.latestAt !== undefined && at - result.latestAt > 300_000,
-          lines: [
-            {
-              label: result.key,
-              nodeId: node.nodeId,
-              metricKey: result.key,
-              points: seriesPoints(
-                result,
-                result.kind === "counter" ? "cumulative_delta" : "raw",
-              ),
-            },
-          ],
-        },
-      });
+      return context.json(projectMetricWindowSurface(node.nodeId, result, at));
     })
     .get("/api/timeline", (context) => {
       if (database === undefined)
