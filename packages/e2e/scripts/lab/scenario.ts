@@ -8,18 +8,21 @@ import { bridge, connect } from "./network.ts";
 import { productionImage, packedCli } from "./production.ts";
 import type { LabRun } from "./run.ts";
 
-export interface NodeView {
+export interface BriefNode {
   nodeId: string;
   title: string;
   claimAuthority: string;
-  nodeIndicator: string;
-  addressConflicts: { address: string; nodeIds: string[] }[];
-  parentId?: string;
   lanScopes: string[];
+  addresses: { address: string; scope: string; scopeKey?: string }[];
+}
+export interface NodeView extends BriefNode {
+  nodeIndicator: string;
+  parentId?: string;
+  addressConflicts: { address: string; nodeIds: string[] }[];
   addresses: {
     address: string;
     scope: string;
-    scopeKey?: string;
+    scopeKey: string;
     claimAuthority: string;
   }[];
 }
@@ -47,6 +50,7 @@ export interface Envelope {
     attributes?: Record<string, unknown>;
     metrics?: { key: string; value: number; unit: string }[];
     topology?: {
+      lanInterfaces?: { address: string; gatewayIp?: string }[];
       hostedGuestMacs?: { mac: string; interface: string }[];
       anchors?: string[];
       neighbors?: {
@@ -329,7 +333,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       links: { sourceId: string; targetId: string; kind: string }[];
     };
   };
-  const brief = async (): Promise<NodeView[]> =>
+  const brief = async (): Promise<BriefNode[]> =>
     JSON.parse(
       await packedCli(center.url, adminToken, ["brief", "--output=structured"]),
     ).data.nodes;
