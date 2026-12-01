@@ -35,6 +35,8 @@ export async function verifyOutage(
     await run.ns("split", "ip", "link", "show", "lan0"),
     /NO-CARRIER/u,
   );
+  // A sample taken while nsenter was starting could still reach the center.
+  const unplugged = Date.now();
   // Another active observer supplies a center-visible time watermark while
   // the disconnected node continues sampling independently.
   const online = await until(
@@ -42,11 +44,11 @@ export async function verifyOutage(
     lab.accepted,
     (entries) =>
       entries.some(
-        (e) => e.observerId === "router" && e.observedAt > start + 5500,
+        (e) => e.observerId === "router" && e.observedAt > unplugged + 5500,
       ),
   );
   assert.ok(
-    !online.some((e) => e.observerId === "split" && e.observedAt > start),
+    !online.some((e) => e.observerId === "split" && e.observedAt > unplugged),
   );
   const restored = Date.now();
   await carrier(true);
@@ -91,7 +93,7 @@ export async function verifyOutage(
     .filter(
       (e) =>
         e.observerId === "split" &&
-        e.observedAt > start &&
+        e.observedAt > unplugged &&
         e.observedAt < restored,
     );
   const offline = buffered.filter((e) =>
