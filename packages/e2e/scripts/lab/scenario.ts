@@ -428,6 +428,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     install,
     accepted,
     acceptedBatches,
+    recorded,
     archive,
     checkpoint,
     brief,
