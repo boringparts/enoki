@@ -15,7 +15,7 @@ export interface BriefNode {
   lanScopes: string[];
   addresses: { address: string; scope: string; scopeKey?: string }[];
 }
-interface NodeView extends BriefNode {
+export interface NodeView extends BriefNode {
   nodeIndicator: string;
   parentId?: string;
   addressConflicts: { address: string; nodeIds: string[] }[];
