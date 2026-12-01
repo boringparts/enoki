@@ -2,9 +2,12 @@ ARG TARGETARCH
 FROM ghcr.io/tailscale/tailscale:v1.90.6@sha256:8eb8b450a85856807e8a216c4697333e15f8701cb6d344bed851bf6aa6a9605c AS tailscale
 FROM ghcr.io/juanfont/headscale:0.27.1@sha256:cd37b30018575fd62f18419138d4e526bcf894e1d4e1aa1b08699cec1891ac23 AS headscale
 
+FROM coredns/coredns:1.12.4@sha256:986f04c2e15e147d00bdd51e8c51bcef3644b13ff806be7d2ff1b261d6dfbae1 AS coredns
+
 FROM quay.io/almalinuxorg/9-init@sha256:6de7473609dba81c4d4dd93e47deebb7fbb0fa2c5bc79f965b024b67ad8ec5b9 AS systemd
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
 COPY --from=headscale /ko-app/headscale /usr/local/bin/
+COPY --from=coredns /coredns /usr/local/bin/coredns
 ENV container=docker TS_NO_LOGS_NO_SUPPORT=true
 RUN mkdir -p /etc/headscale /var/lib/headscale && truncate -s 0 /etc/machine-id \
     && systemctl disable dnf-makecache.timer

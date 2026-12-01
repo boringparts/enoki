@@ -198,7 +198,6 @@ pub fn service(arguments: &[OsString]) -> Result<(), String> {
     let [command, options @ ..] = arguments else {
         return Err("Expected service install, upgrade, or uninstall".to_owned());
     };
-    let mut root = None;
     let mut config_dir = None;
     let mut from = None;
     let mut purge = false;
@@ -213,7 +212,6 @@ pub fn service(arguments: &[OsString]) -> Result<(), String> {
             return Err("Missing service option value".to_owned());
         };
         let selected = match flag.to_str() {
-            Some("--root") => &mut root,
             Some("--config-dir") => &mut config_dir,
             Some("--from") => &mut from,
             _ => return Err("Unknown service option".to_owned()),
@@ -223,8 +221,7 @@ pub fn service(arguments: &[OsString]) -> Result<(), String> {
         }
         remaining = tail;
     }
-    let root = root.as_deref().unwrap_or_else(|| Path::new("/"));
-    let manager = crate::service::Service::detect(root).map_err(|error| error.to_string())?;
+    let manager = crate::service::Service::detect().map_err(|error| error.to_string())?;
     let result = match command.to_str() {
         Some("install") if from.is_none() && !purge => install_service(&manager, config_dir),
         Some("upgrade") if config_dir.is_none() && !purge => {
@@ -242,13 +239,14 @@ fn install_service(
     directory: Option<PathBuf>,
 ) -> io::Result<()> {
     let directory = manager.config_dir(directory)?;
-    let config = Config::read(&manager.config_file(&directory)?).map_err(io::Error::other)?;
+    let config =
+        Config::read(&crate::service::config_file(&directory)?).map_err(io::Error::other)?;
     let socket_path = config.socket_path.as_ref().map_or_else(
-        || manager.root().join("run/enoki-edge.sock"),
+        || PathBuf::from(DEFAULT_TRIGGER_SOCKET),
         |path| directory.join(path),
     );
     let buffer_path = config.buffer_path.as_ref().map_or_else(
-        || manager.root().join("tmp").join(config.buffer_name()),
+        || Path::new("/tmp").join(config.buffer_name()),
         |path| directory.join(path),
     );
     let paths = crate::service::ServicePaths {

@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 
-import { docker, command, secret, until } from "./command.ts";
+import { docker, until } from "./command.ts";
 import { bridge, connect, guestLink } from "./network.ts";
 import { overlay } from "./overlay.ts";
-import { productionImage, packedCli } from "./production.ts";
+import { packedCli } from "./production.ts";
 import type { LabRun } from "./run.ts";
-
+import { createScenario, type BriefNode } from "./scenario.ts";
 const title = {
   router: "Home router",
   nas: "Home NAS",
@@ -21,171 +18,25 @@ function mac(role: Role) {
   return `02:00:00:10:00:${lan[role].padStart(2, "0")}`;
 }
 
-interface NodeView {
-  nodeId: string;
-  title: string;
-  claimAuthority: string;
-  parentId?: string;
-  lanScopes: string[];
-  addresses: { address: string; scope: string; scopeKey?: string }[];
-}
-interface Envelope {
-  observerId: string;
-  collectorId: string;
-  output: {
-    topology?: {
-      anchors?: string[];
-      neighbors?: {
-        anchors: string[];
-        lanAddresses?: { address: string; mac?: string }[];
-      }[];
-    };
-  };
-}
-
 export async function home(run: LabRun) {
-  const image = await productionImage();
-  const { systemd, openwrt, unraid } = JSON.parse(
-    await readFile(
-      new URL("../../.local/lab/images.json", import.meta.url),
-      "utf8",
-    ),
-  ) as Record<string, string>;
-  assert.ok(systemd && openwrt && unraid, "Missing node image preparation");
-  const adminToken = secret(randomBytes(32).toString("base64url"));
-  const net = run.container("management");
-  const data = await run.volume("data");
-  await docker("network", "create", ...run.labels, net);
-  await run.start(
-    "switch",
-    systemd,
-    ["--network=none", "--entrypoint=sleep"],
-    ["infinity"],
-  );
+  const {
+    center,
+    adminToken,
+    images,
+    startNode,
+    install,
+    brief,
+    accepted,
+    acceptedBatches,
+    restart,
+  } = await createScenario(run, false);
   await bridge(run, "lan");
-  await bridge(run, "services");
   await run.ns("switch", "ip", "addr", "add", "192.168.10.2/24", "dev", "lan");
-  const startCenter = async (role: string) => {
-    const name = await run.start(role, image, [
-      "--network",
-      net,
-      "-p",
-      "127.0.0.1::3000",
-      "-v",
-      `${data}:/data`,
-      "-e",
-      `ENOKI_ADMIN_TOKEN=${adminToken}`,
-    ]);
-    // Preserve replies through Docker's published port. Only the isolated lab
-    // service segment can originate connections from the application.
-    await run.ns(
-      role,
-      "iptables",
-      "-I",
-      "OUTPUT",
-      "-o",
-      "eth0",
-      "-m",
-      "conntrack",
-      "--ctstate",
-      "NEW",
-      "-j",
-      "REJECT",
-    );
-    await connect(run, role, "services", "lab0", "10.77.0.2/24");
-    const port = await docker("port", name, "3000/tcp");
-    assert.match(port, /^127\.0\.0\.1:\d+$/);
-    const url = `http://${port}`;
-    await until(
-      "published center health",
-      async () =>
-        (
-          await fetch(`${url}/api/health`, {
-            signal: AbortSignal.timeout(1200),
-          })
-        ).status,
-      (status) => status === 200,
-    );
-    return { url, name };
-  };
-  const center = await startCenter("center");
-  const recorder = fileURLToPath(new URL("./record.ts", import.meta.url));
-  await run.start(
-    "recorder",
-    image,
-    [
-      "--network=none",
-      "--no-healthcheck",
-      "--tmpfs=/data",
-      "--entrypoint=node",
-      "--mount",
-      `type=bind,src=${recorder},dst=/tmp/record.ts,readonly`,
-    ],
-    ["/tmp/record.ts"],
-  );
-  await connect(run, "recorder", "services", "lab0", "10.77.0.3/24");
-  await run.ns(
-    "recorder",
-    "ip",
-    "route",
-    "add",
-    "192.168.10.0/24",
-    "via",
-    "10.77.0.1",
-  );
-  const base = ["--network=none", "--privileged", "--cgroupns=private"];
   for (const role of ["router", "nas", "guest", "terminal"] as const) {
-    const name = run.container(role);
-    if (role === "router") {
-      await run.start(role, openwrt, [
-        "--network=none",
-        "--cap-add=NET_ADMIN",
-        "--device=/dev/net/tun",
-      ]);
-      await until(
-        "OpenWrt service bus",
-        () => docker("exec", name, "ubus", "call", "service", "list"),
-        Boolean,
-      );
-      assert.equal(await docker("exec", name, "cat", "/proc/1/comm"), "procd");
-    } else if (role === "nas") {
-      await run.start(role, unraid, [
-        ...base,
-        "--read-only",
-        "-v",
-        `${await run.volume("boot")}:/boot`,
-      ]);
-      await until(
-        "Unraid persistent boot",
-        () =>
-          docker(
-            "exec",
-            name,
-            "sh",
-            "-ec",
-            'test "$(cat /proc/1/comm)" = init && test "$(stat -f -c %T /)" = tmpfs && test -f /boot/config/go',
-          ).then(() => true),
-        Boolean,
-      );
-    } else {
-      await run.start(role, systemd, [
-        ...base,
-        "--tmpfs",
-        "/run",
-        "--tmpfs",
-        "/run/lock",
-      ]);
-      await until(
-        `${role} systemd`,
-        () =>
-          docker("exec", name, "systemctl", "show", "-p", "Version", "--value"),
-        Boolean,
-      );
-      assert.equal(
-        await docker("exec", name, "cat", "/proc/1/comm"),
-        "systemd",
-      );
-    }
+    await startNode(
+      role,
+      role === "router" ? "openwrt" : role === "nas" ? "unraid" : "systemd",
+    );
     if (role !== "guest")
       await connect(
         run,
@@ -198,7 +49,15 @@ export async function home(run: LabRun) {
   }
   await connect(run, "router", "services", "wan0", "10.77.0.1/24");
   await run.ns("router", "sysctl", "-w", "net.ipv4.ip_forward=1");
-  await guestLink(run, systemd, mac("guest"));
+  await guestLink(
+    run,
+    images.systemd,
+    mac("guest"),
+    "nas",
+    "guest",
+    "lan0",
+    "192.168.10.31/24",
+  );
   for (const role of ["nas", "guest", "terminal"] as const) {
     await run.ns(role, "ip", "route", "add", "default", "via", "192.168.10.1");
     // Private router has no upstream route. LAN ARP entries originate in actual traffic.
@@ -218,103 +77,9 @@ export async function home(run: LabRun) {
     await run.ns("nas", "ip", "neigh", "show", "192.168.10.50"),
     new RegExp(mac("terminal")),
   );
-  const arch = await docker("version", "--format", "{{.Server.Arch}}");
-  assert.ok(
-    arch === "amd64" || arch === "arm64",
-    `Unsupported Docker architecture: ${arch}`,
-  );
-  const artifact = arch === "amd64" ? "x86_64" : "aarch64";
-  const archive = await readFile(
-    fileURLToPath(import.meta.resolve(`@enoki/enoki-edge/archive/${artifact}`)),
-  );
-  const install = async (role: Role) => {
-    const name = run.container(role);
-    const response = await fetch(`${center.url}/api/edge-tokens`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${adminToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ observerId: role }),
-    });
-    assert.equal(response.status, 201);
-    const { edgeToken } = await response.json();
-    secret(edgeToken);
-    const dir = role === "nas" ? "/boot/config/enoki" : "/etc/enoki";
-    const config = [
-      `observer_id = "${role}"`,
-      `edge_token = "${edgeToken}"`,
-      'center_url = "http://10.77.0.3:3000"',
-      "interval_ms = 10000",
-      "[attributes]",
-      `"sys.name" = "${title[role]}"`,
-    ].join("\n");
-    await command(
-      "docker",
-      ["exec", "-i", name, "tar", "-xzf", "-", "-C", "/tmp"],
-      archive,
-    );
-    await command(
-      "docker",
-      [
-        "exec",
-        "-i",
-        name,
-        "sh",
-        "-ec",
-        `umask 077; mkdir -p ${dir}; cat >${dir}/edge.toml; /tmp/enoki-edge service install`,
-      ],
-      config,
-    );
-    if (role === "router") {
-      await until(
-        "procd edge instance",
-        async () =>
-          JSON.parse(
-            await docker(
-              "exec",
-              name,
-              "ubus",
-              "call",
-              "service",
-              "list",
-              '{"name":"enoki-edge"}',
-            ),
-          ),
-        (result) =>
-          Object.values(result["enoki-edge"]?.instances ?? {}).some(
-            (instance) => (instance as { running: boolean }).running,
-          ),
-      );
-    } else if (role === "nas") {
-      await until(
-        "Unraid edge service log",
-        () => docker("exec", name, "logread"),
-        (log) => /enoki-edge.*"event":"daemon_started"/u.test(log),
-        12000,
-      );
-    } else {
-      await until(
-        `${role} installed unit`,
-        () => docker("exec", name, "systemctl", "is-active", "enoki-edge"),
-        (state) => state === "active",
-      );
-    }
-    await until(
-      `${role} trigger socket`,
-      () =>
-        docker("exec", name, "/usr/local/bin/enoki-edge", "trigger").then(
-          () => true,
-        ),
-      Boolean,
-    );
-  };
-  for (const role of ["router", "nas", "guest"] as const) await install(role);
-  const brief = async (): Promise<NodeView[]> =>
-    JSON.parse(
-      await packedCli(center.url, adminToken, ["brief", "--output=structured"]),
-    ).data.nodes;
-  const peers = (nodes: NodeView[]) =>
+  for (const role of ["router", "nas", "guest"] as const)
+    await install(role, { title: title[role] });
+  const peers = (nodes: BriefNode[]) =>
     nodes.filter((node) => node.addresses.some((a) => a.address === peer.ip));
   const before = await until(
     "unmanaged terminal on the home LAN",
@@ -331,20 +96,6 @@ export async function home(run: LabRun) {
     },
   );
   const discovered = peers(before)[0]!;
-  const accepted = async (): Promise<Envelope[]> =>
-    (
-      await docker(
-        "exec",
-        run.container("recorder"),
-        "cat",
-        "/tmp/accepted.ndjson",
-      )
-    )
-      .split("\n")
-      .flatMap((line) => {
-        const body = JSON.parse(line) as Envelope | { envelopes: Envelope[] };
-        return "envelopes" in body ? body.envelopes : [body];
-      });
   assert.ok(
     (await accepted()).some(
       (e) =>
@@ -359,7 +110,7 @@ export async function home(run: LabRun) {
         ),
     ),
   );
-  await install("terminal");
+  await install("terminal", { title: title.terminal });
   const nodes = await until(
     "terminal enrolled under its discovered identity",
     brief,
@@ -403,11 +154,87 @@ export async function home(run: LabRun) {
         e.output.topology?.anchors?.includes(peer.anchor) === true,
     ),
   );
+  // Drop only the direct LAN UDP path. The pinned control server's TCP
+  // connection and the embedded DERP relay stay reachable on the same LAN.
+  const disconnected = Date.now();
+  for (const [role, address] of [
+    ["nas", "192.168.10.50"],
+    ["terminal", "192.168.10.20"],
+  ] as const) {
+    await run.ns(
+      role,
+      "iptables",
+      "-I",
+      "OUTPUT",
+      "-p",
+      "udp",
+      "-d",
+      address,
+      "-j",
+      "DROP",
+    );
+  }
+  await until(
+    "WireGuard peer falls back to the local DERP server",
+    () =>
+      docker(
+        "exec",
+        run.container("nas"),
+        "tailscale",
+        "ping",
+        "--until-direct=false",
+        "--c=1",
+        "--timeout=2s",
+        peer.ip,
+      ),
+    (pong) => pong.includes("via DERP(enoki)"),
+    90000,
+  );
+  await until(
+    "edge reports the same peer over the relay without a direct LAN endpoint",
+    async () => {
+      await docker(
+        "exec",
+        run.container("nas"),
+        "ping",
+        "-c",
+        "1",
+        "-W",
+        "2",
+        peer.ip,
+      );
+      await docker(
+        "exec",
+        run.container("nas"),
+        "/usr/local/bin/enoki-edge",
+        "trigger",
+        "builtin:tailscale",
+        "--config",
+        "/boot/config/enoki/edge.toml",
+      );
+      return await accepted();
+    },
+    (entries) =>
+      entries.some(
+        (e) =>
+          e.observerId === "nas" &&
+          e.observedAt >= disconnected &&
+          e.output.topology?.neighbors?.some(
+            (n) =>
+              n.anchors.includes(peer.anchor) &&
+              n.attributes?.["overlay.tailnet.transport"] === "relay" &&
+              !n.lanAddresses?.length,
+          ),
+      ),
+    75000,
+  );
   return {
     center,
     adminToken,
+    acceptedBatches,
     terminalId: discovered.nodeId,
     nasId: nas.nodeId,
-    restart: () => startCenter("center2"),
+    restart,
+    roles: Object.keys(title),
   };
 }

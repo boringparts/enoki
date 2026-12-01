@@ -1,0 +1,370 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+import { docker, command, secret, until } from "./command.ts";
+import { bridge, connect } from "./network.ts";
+import { productionImage, packedCli } from "./production.ts";
+import type { LabRun } from "./run.ts";
+
+export interface BriefNode {
+  nodeId: string;
+  title: string;
+  claimAuthority: string;
+  lanScopes: string[];
+  addresses: { address: string; scope: string; scopeKey?: string }[];
+}
+export interface NodeView extends BriefNode {
+  nodeIndicator: string;
+  parentId?: string;
+  addressConflicts: { address: string; nodeIds: string[] }[];
+  addresses: {
+    address: string;
+    scope: string;
+    scopeKey: string;
+    claimAuthority: string;
+  }[];
+}
+export interface Recovery {
+  startedAt: number;
+  recoveredAt: number;
+  frozenSnapshot: {
+    reason: string;
+    networkEvent?: {
+      kind: string;
+      carrierUp?: boolean;
+      interface?: string;
+      action?: string;
+      nextHops?: { gateway?: string }[];
+    };
+    recent: { collectorId: string; observedAt: number }[];
+  };
+}
+export interface Envelope {
+  observerId: string;
+  collectorId: string;
+  observedAt: number;
+  envelopeId: string;
+  output: {
+    attributes?: Record<string, unknown>;
+    metrics?: { key: string; value: number; unit: string }[];
+    topology?: {
+      lanInterfaces?: { address: string; gatewayIp?: string }[];
+      hostedGuestMacs?: { mac: string; interface: string }[];
+      anchors?: string[];
+      neighbors?: {
+        anchors: string[];
+        attributes?: Record<string, unknown>;
+        lanAddresses?: { address: string; mac?: string }[];
+      }[];
+    };
+  };
+}
+
+type System = "systemd" | "openwrt" | "unraid";
+export async function createScenario(run: LabRun, switchRoutes = true) {
+  const image = await productionImage();
+  const { systemd, openwrt, unraid } = JSON.parse(
+    await readFile(
+      new URL("../../.local/lab/images.json", import.meta.url),
+      "utf8",
+    ),
+  ) as Record<string, string>;
+  assert.ok(systemd && openwrt && unraid, "Missing node image preparation");
+  const adminToken = secret(randomBytes(32).toString("base64url"));
+  const net = run.container("management");
+  const data = await run.volume("data");
+  await docker("network", "create", ...run.labels, net);
+  await run.start(
+    "switch",
+    systemd,
+    ["--network=none", "--entrypoint=sleep"],
+    ["infinity"],
+  );
+  await bridge(run, "services");
+  if (switchRoutes) {
+    await run.ns(
+      "switch",
+      "ip",
+      "addr",
+      "add",
+      "10.77.0.1/24",
+      "dev",
+      "services",
+    );
+    await run.ns("switch", "sysctl", "-w", "net.ipv4.ip_forward=1");
+  }
+  const startCenter = async (role: string) => {
+    const name = await run.start(role, image, [
+      "--network",
+      net,
+      "-p",
+      "127.0.0.1::3000",
+      "-v",
+      `${data}:/data`,
+      "-e",
+      `ENOKI_ADMIN_TOKEN=${adminToken}`,
+    ]);
+    // Preserve replies through Docker's published port. Only the isolated lab
+    // service segment can originate connections from the application.
+    await run.ns(
+      role,
+      "iptables",
+      "-I",
+      "OUTPUT",
+      "-o",
+      "eth0",
+      "-m",
+      "conntrack",
+      "--ctstate",
+      "NEW",
+      "-j",
+      "REJECT",
+    );
+    await connect(run, role, "services", "lab0", "10.77.0.2/24");
+    const port = await docker("port", name, "3000/tcp");
+    assert.match(port, /^127\.0\.0\.1:\d+$/);
+    const url = `http://${port}`;
+    await until(
+      "published center health",
+      async () =>
+        (
+          await fetch(`${url}/api/health`, {
+            signal: AbortSignal.timeout(1200),
+          })
+        ).status,
+      (status) => status === 200,
+    );
+    return { url, name };
+  };
+  const center = await startCenter("center");
+  const recorder = fileURLToPath(new URL("./record.ts", import.meta.url));
+  await run.start(
+    "recorder",
+    image,
+    [
+      "--network=none",
+      "--no-healthcheck",
+      "--tmpfs=/data",
+      "--entrypoint=node",
+      "--mount",
+      `type=bind,src=${recorder},dst=/tmp/record.ts,readonly`,
+    ],
+    ["/tmp/record.ts"],
+  );
+  await connect(run, "recorder", "services", "lab0", "10.77.0.3/24");
+  await run.ns("recorder", "ip", "route", "add", "default", "via", "10.77.0.1");
+  const base = ["--network=none", "--privileged", "--cgroupns=private"];
+  const systems = new Map<string, System>();
+  const startNode = async (
+    role: string,
+    system: System,
+    options: string[] = [],
+    args: string[] = [],
+  ) => {
+    systems.set(role, system);
+    const name = run.container(role);
+    if (system === "openwrt") {
+      await run.start(
+        role,
+        openwrt,
+        [
+          "--network=none",
+          "--cap-add=NET_ADMIN",
+          "--device=/dev/net/tun",
+          ...options,
+        ],
+        args,
+      );
+      await until(
+        "OpenWrt service bus",
+        () => docker("exec", name, "ubus", "call", "service", "list"),
+        Boolean,
+      );
+      assert.equal(await docker("exec", name, "cat", "/proc/1/comm"), "procd");
+    } else if (system === "unraid") {
+      await run.start(role, unraid, [
+        ...base,
+        "--read-only",
+        "-v",
+        `${await run.volume(role + "-boot")}:/boot`,
+      ]);
+      await until(
+        "Unraid persistent boot",
+        () =>
+          docker(
+            "exec",
+            name,
+            "sh",
+            "-ec",
+            'test "$(cat /proc/1/comm)" = init && test "$(stat -f -c %T /)" = tmpfs && test -f /boot/config/go',
+          ).then(() => true),
+        Boolean,
+      );
+    } else {
+      await run.start(role, systemd, [
+        ...base,
+        "--tmpfs",
+        "/run",
+        "--tmpfs",
+        "/run/lock",
+      ]);
+      await until(
+        `${role} systemd`,
+        () =>
+          docker("exec", name, "systemctl", "show", "-p", "Version", "--value"),
+        Boolean,
+      );
+      assert.equal(
+        await docker("exec", name, "cat", "/proc/1/comm"),
+        "systemd",
+      );
+    }
+  };
+  const arch = await docker("version", "--format", "{{.Server.Arch}}");
+  assert.ok(
+    arch === "amd64" || arch === "arm64",
+    `Unsupported Docker architecture: ${arch}`,
+  );
+  const artifact = arch === "amd64" ? "x86_64" : "aarch64";
+  const archive = await readFile(
+    fileURLToPath(import.meta.resolve(`@enoki/enoki-edge/archive/${artifact}`)),
+  );
+  const install = async (
+    role: string,
+    options: { title: string; config?: string; intervalMs?: number },
+  ) => {
+    const system = systems.get(role);
+    assert.ok(system, "Node must be started before installing its service");
+    const name = run.container(role);
+    const response = await fetch(`${center.url}/api/edge-tokens`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ observerId: role }),
+    });
+    assert.equal(response.status, 201);
+    const { edgeToken } = await response.json();
+    secret(edgeToken);
+    const dir = system === "unraid" ? "/boot/config/enoki" : "/etc/enoki";
+    const config = [
+      `observer_id = "${role}"`,
+      `edge_token = "${edgeToken}"`,
+      'center_url = "http://10.77.0.3:3000"',
+      `interval_ms = ${options.intervalMs ?? 10000}`,
+      options.config ?? "",
+      "[attributes]",
+      `"sys.name" = ${JSON.stringify(options.title)}`,
+    ].join("\n");
+    await command(
+      "docker",
+      ["exec", "-i", name, "tar", "-xzf", "-", "-C", "/tmp"],
+      archive,
+    );
+    await command(
+      "docker",
+      [
+        "exec",
+        "-i",
+        name,
+        "sh",
+        "-ec",
+        `umask 077; mkdir -p ${dir}; cat >${dir}/edge.toml; /tmp/enoki-edge service install`,
+      ],
+      config,
+    );
+    if (system === "openwrt") {
+      await until(
+        "procd edge instance",
+        async () =>
+          JSON.parse(
+            await docker(
+              "exec",
+              name,
+              "ubus",
+              "call",
+              "service",
+              "list",
+              '{"name":"enoki-edge"}',
+            ),
+          ),
+        (result) =>
+          Object.values(result["enoki-edge"]?.instances ?? {}).some(
+            (instance) => (instance as { running: boolean }).running,
+          ),
+      );
+    } else if (system === "unraid") {
+      await until(
+        "Unraid edge service log",
+        () => docker("exec", name, "logread"),
+        (log) => /enoki-edge.*"event":"daemon_started"/u.test(log),
+        12000,
+      );
+    } else {
+      await until(
+        `${role} installed unit`,
+        () => docker("exec", name, "systemctl", "is-active", "enoki-edge"),
+        (state) => state === "active",
+      );
+    }
+    await until(
+      `${role} trigger socket`,
+      () =>
+        docker(
+          "exec",
+          name,
+          "/usr/local/bin/enoki-edge",
+          "trigger",
+          "--config",
+          dir + "/edge.toml",
+        ).then(() => true),
+      Boolean,
+    );
+  };
+  const topology = async () => {
+    const response = await fetch(center.url + "/api/topology", {
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()) as {
+      nodes: NodeView[];
+      links: { sourceId: string; targetId: string; kind: string }[];
+    };
+  };
+  const brief = async (): Promise<BriefNode[]> =>
+    JSON.parse(
+      await packedCli(center.url, adminToken, ["brief", "--output=structured"]),
+    ).data.nodes;
+  const acceptedBatches = async (): Promise<
+    (Envelope | { envelopes: Envelope[]; disconnectionRecord?: Recovery })[]
+  > =>
+    (
+      await docker(
+        "exec",
+        run.container("recorder"),
+        "cat",
+        "/tmp/accepted.ndjson",
+      )
+    )
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  const accepted = async () =>
+    (await acceptedBatches()).flatMap((body) =>
+      "envelopes" in body ? body.envelopes : [body],
+    );
+  return {
+    center,
+    adminToken,
+    images: { systemd, openwrt, unraid },
+    startNode,
+    install,
+    accepted,
+    acceptedBatches,
+    brief,
+    topology,
+    restart: () => startCenter("center2"),
+  };
+}

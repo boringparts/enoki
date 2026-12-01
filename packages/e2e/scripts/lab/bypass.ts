@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+
+import { docker, until } from "./command.ts";
+import { bridge, connect } from "./network.ts";
+import { verifyOutage } from "./outage.ts";
+import type { LabRun } from "./run.ts";
+import { createScenario } from "./scenario.ts";
+
+const hosts = [
+  ["router", "Primary router", 1],
+  ["bypass", "Bypass router", 2],
+  ["client", "Primary client", 10],
+  ["split", "Bypass client", 20],
+] as const;
+const vip = "192.168.2.254";
+
+export async function bypassGateway(run: LabRun) {
+  const lab = await createScenario(run);
+  await bridge(run, "lan");
+  await run.ns("switch", "ip", "addr", "add", "192.168.2.253/24", "dev", "lan");
+  const boot = fileURLToPath(
+    new URL("../../lab/openwrt-disk.sh", import.meta.url),
+  );
+  for (const [role, , octet] of hosts) {
+    if (role === "router")
+      await lab.startNode(
+        role,
+        "openwrt",
+        [
+          "--privileged",
+          "--mount",
+          `type=bind,src=${boot},dst=/disk.sh,readonly`,
+        ],
+        ["/bin/sh", "/disk.sh"],
+      );
+    else await lab.startNode(role, role === "bypass" ? "openwrt" : "systemd");
+    await connect(
+      run,
+      role,
+      "lan",
+      "lan0",
+      `192.168.2.${octet}/24`,
+      `02:00:00:02:00:${String(octet).padStart(2, "0")}`,
+    );
+    const next = role === "router" ? 253 : role === "split" ? 2 : 1;
+    await run.ns(
+      role,
+      "ip",
+      "route",
+      "add",
+      "default",
+      "via",
+      `192.168.2.${next}`,
+    );
+    if (role === "router" || role === "bypass") {
+      await run.ns(role, "sysctl", "-w", "net.ipv4.ip_forward=1");
+      await run.ns(
+        role,
+        "sysctl",
+        "-w",
+        "net.ipv4.conf.all.send_redirects=0",
+        "net.ipv4.conf.lan0.send_redirects=0",
+      );
+    }
+  }
+  await run.ns("router", "ip", "addr", "add", vip + "/24", "dev", "lan0");
+  for (const [role, title] of hosts) {
+    await run.ns(
+      role,
+      "curl",
+      "--noproxy",
+      "*",
+      "-s",
+      "--max-time",
+      "5",
+      "http://10.77.0.3:3000/",
+    );
+    if (role === "split") {
+      const source = fileURLToPath(
+        new URL("../../lab/carrier.js", import.meta.url),
+      );
+      await docker("exec", run.container(role), "mkdir", "-p", "/etc/enoki");
+      await docker(
+        "cp",
+        source,
+        run.container(role) + ":/etc/enoki/carrier.js",
+      );
+      await lab.install(role, {
+        title,
+        intervalMs: 1000,
+        config: [
+          "[[collectors]]",
+          'id = "carrier"',
+          'path = "carrier.js"',
+          'allow_exec = ["/usr/bin/cat", "/usr/bin/sleep"]',
+        ].join("\n"),
+      });
+    } else await lab.install(role, { title, intervalMs: 4000 });
+  }
+  const surface = await until(
+    "both clients attributed to their gateways on one LAN",
+    lab.topology,
+    ({ nodes, links }) => {
+      const members = hosts.map(([, title]) =>
+        nodes.find((n) => n.title === title),
+      );
+      const [primary, secondary, client, split] = members;
+      return (
+        !!primary &&
+        !!secondary &&
+        !!client &&
+        !!split &&
+        primary.lanScopes.some((scope) =>
+          members.every((n) => n?.lanScopes.includes(scope)),
+        ) &&
+        [
+          [client, primary],
+          [split, secondary],
+        ].every(([source, target]) =>
+          links.some(
+            (l) =>
+              l.sourceId === source?.nodeId &&
+              l.targetId === target?.nodeId &&
+              l.kind === "gateway",
+          ),
+        )
+      );
+    },
+  );
+  const [primary, secondary] = hosts.map(
+    ([, title]) => surface.nodes.find((n) => n.title === title)!.nodeId,
+  );
+  assert.ok(primary && secondary && primary !== secondary);
+  const ownership = async (owners: string[], conflict: boolean) => {
+    await until(
+      "VIP holders and address conflict",
+      lab.topology,
+      ({ nodes }) => {
+        const holders = nodes.filter((n) =>
+          n.addresses.some(
+            (a) => a.address === vip && a.claimAuthority === "self",
+          ),
+        );
+        const conflicts = nodes.filter((n) =>
+          n.addressConflicts.some((c) => c.address === vip),
+        );
+        return (
+          holders.length === owners.length &&
+          owners.every((id) => holders.some((n) => n.nodeId === id)) &&
+          (conflict
+            ? conflicts.length === 2 &&
+              conflicts.every(
+                (n) =>
+                  n.nodeIndicator === "critical" &&
+                  n.addressConflicts.some(
+                    (c) =>
+                      c.address === vip &&
+                      owners.every((id) => c.nodeIds.includes(id)),
+                  ),
+              )
+            : conflicts.length === 0)
+        );
+      },
+    );
+  };
+  await ownership([primary], false);
+  await run.ns("router", "ip", "addr", "del", vip + "/24", "dev", "lan0");
+  await run.ns("bypass", "ip", "addr", "add", vip + "/24", "dev", "lan0");
+  await ownership([secondary], false);
+  await run.ns("router", "ip", "addr", "add", vip + "/24", "dev", "lan0");
+  await ownership([primary, secondary], true);
+  await run.ns("router", "ip", "addr", "del", vip + "/24", "dev", "lan0");
+  await ownership([secondary], false);
+  const pid = await docker(
+    "inspect",
+    "-f",
+    "{{.State.Pid}}",
+    run.container("router"),
+  );
+  const disk = await run.ns(
+    "router",
+    "stat",
+    "-f",
+    "-c",
+    "%T %S %b %f %a",
+    `/proc/${pid}/root`,
+  );
+  const [kind, ...numbers] = disk.split(" ");
+  assert.match(kind!, /ext[234]/);
+  const [block, total, free, available] = numbers.map(Number) as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  assert.ok(
+    available > 0 && free > available && total * block <= 192 * 1024 * 1024,
+  );
+  await until(
+    "OpenWrt reports nonprivileged disk availability",
+    lab.accepted,
+    (entries) =>
+      entries.some((e) => {
+        if (e.observerId !== "router" || e.collectorId !== "builtin:system")
+          return false;
+        const metrics = new Map(e.output.metrics?.map((m) => [m.key, m.value]));
+        return (
+          metrics.get("sys.disk_total_bytes") === total * block &&
+          metrics.get("sys.disk_avail_bytes") === available * block
+        );
+      }),
+  );
+  const splitId = surface.nodes.find(
+    (n) => n.title === "Bypass client",
+  )!.nodeId;
+  await verifyOutage(run, lab, splitId);
+  return {
+    center: lab.center,
+    adminToken: lab.adminToken,
+    acceptedBatches: lab.acceptedBatches,
+    roles: hosts.map(([role]) => role),
+    splitId,
+  };
+}

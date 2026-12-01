@@ -8,14 +8,15 @@ export async function bridge(run: LabRun, name: string) {
   await run.ns("switch", "ip", "link", "set", name, "alias", run.name, "up");
 }
 
-/** Create both ends inside this run's switch before moving the peer into the node. */
+/** Create the pair inside the owning bridge namespace before moving the peer into the node. */
 export async function connect(
   run: LabRun,
   role: string,
   bridgeName: string,
   iface: string,
-  cidr: string,
+  cidr: string | undefined,
   mac?: string,
+  owner = "switch",
 ) {
   const port = `${role}-${iface}`.slice(0, 15);
   const pid = await docker(
@@ -25,7 +26,7 @@ export async function connect(
     run.container(role),
   );
   await run.ns(
-    "switch",
+    owner,
     "ip",
     "link",
     "add",
@@ -37,7 +38,7 @@ export async function connect(
     "moving",
   );
   await run.ns(
-    "switch",
+    owner,
     "ip",
     "link",
     "set",
@@ -49,7 +50,7 @@ export async function connect(
     "up",
   );
   await run.ns(
-    "switch",
+    owner,
     "ip",
     "link",
     "set",
@@ -69,17 +70,26 @@ export async function connect(
     ...(mac ? ["address", mac] : []),
     "up",
   );
-  await run.ns(role, "ip", "addr", "add", cidr, "dev", iface);
+  if (cidr) await run.ns(role, "ip", "addr", "add", cidr, "dev", iface);
+  return port;
 }
 
-export async function guestLink(run: LabRun, helperImage: string, mac: string) {
+export async function guestLink(
+  run: LabRun,
+  helperImage: string,
+  mac: string,
+  host: string,
+  guest: string,
+  lower: string,
+  cidr: string,
+) {
   await run.ns(
-    "nas",
+    host,
     "ip",
     "link",
     "add",
     "link",
-    "lan0",
+    lower,
     "name",
     "macvtap0",
     "address",
@@ -89,24 +99,24 @@ export async function guestLink(run: LabRun, helperImage: string, mac: string) {
     "mode",
     "bridge",
   );
-  await run.ns("nas", "ip", "link", "set", "macvtap0", "alias", run.name, "up");
+  await run.ns(host, "ip", "link", "set", "macvtap0", "alias", run.name, "up");
   const pid = await docker(
     "inspect",
     "-f",
     "{{.State.Pid}}",
-    run.container("guest"),
+    run.container(guest),
   );
   const source = fileURLToPath(
     new URL("../../lab/guest-link.py", import.meta.url),
   );
-  // The helper shares the NAS network namespace and holds the guest TAP descriptor.
+  // The helper shares the host network namespace and holds the guest TAP descriptor.
   // Its container owns the forwarding process and both descriptors across interruptions.
   await run.start(
     "guest-link",
     helperImage,
     [
       "--privileged",
-      `--network=container:${run.container("nas")}`,
+      `--network=container:${run.container(host)}`,
       "--entrypoint=python3",
       "--mount",
       `type=bind,src=/proc/${pid}/ns/net,dst=/guest-net,readonly`,
@@ -117,11 +127,11 @@ export async function guestLink(run: LabRun, helperImage: string, mac: string) {
   );
   await until(
     "guest TAP",
-    () => run.ns("guest", "ip", "link", "show", "lan0"),
+    () => run.ns(guest, "ip", "link", "show", "lan0"),
     Boolean,
   );
   await run.ns(
-    "guest",
+    guest,
     "ip",
     "link",
     "set",
@@ -132,5 +142,5 @@ export async function guestLink(run: LabRun, helperImage: string, mac: string) {
     mac,
     "up",
   );
-  await run.ns("guest", "ip", "addr", "add", "192.168.10.31/24", "dev", "lan0");
+  await run.ns(guest, "ip", "addr", "add", cidr, "dev", "lan0");
 }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     Locations, ServicePaths, definition_paths, optional_metadata, remove_file, replace,
-    resolve_inside, stage,
+    resolve_path, stage,
 };
 
 const UNIT: &str = "enoki-edge.service";
@@ -21,29 +21,24 @@ pub(super) enum InitSystem {
 }
 
 impl InitSystem {
-    pub(super) fn detect(root: &Path) -> io::Result<Self> {
-        let has = |relative: &str| -> io::Result<bool> {
-            let path = root.join(relative);
-            if optional_metadata(&path)?.is_some() {
-                resolve_inside(root, &path)?;
-                Ok(true)
-            } else {
-                Ok(false)
+    pub(super) fn detect() -> io::Result<Self> {
+        let present = |path: &Path| -> io::Result<bool> {
+            if optional_metadata(path)?.is_none() {
+                return Ok(false);
             }
+            resolve_path(path)?;
+            Ok(true)
         };
-        if has("etc/unraid-version")? {
+        if present(Path::new("/etc/unraid-version"))? {
             return Ok(Self::Unraid);
         }
-        if has("etc/openwrt_release")? {
-            return Ok(Self::Procd(resolve_inside(
-                root,
-                &root.join("etc/rc.common"),
-            )?));
+        if present(Path::new("/etc/openwrt_release"))? {
+            return Ok(Self::Procd(resolve_path(Path::new("/etc/rc.common"))?));
         }
-        if has("run/systemd/system")? {
-            for relative in ["usr/bin/systemctl", "bin/systemctl"] {
-                if has(relative)? {
-                    return Ok(Self::Systemd(resolve_inside(root, &root.join(relative))?));
+        if present(Path::new("/run/systemd/system"))? {
+            for program in [Path::new("/usr/bin/systemctl"), Path::new("/bin/systemctl")] {
+                if present(program)? {
+                    return Ok(Self::Systemd(program.canonicalize()?));
                 }
             }
             return Err(io::Error::new(
@@ -59,9 +54,9 @@ impl InitSystem {
 
     pub(super) const fn definition_path(&self) -> &'static str {
         match self {
-            Self::Systemd(_) => "etc/systemd/system/enoki-edge.service",
-            Self::Procd(_) => "etc/init.d/enoki-edge",
-            Self::Unraid => "boot/config/enoki-edge-init.sh",
+            Self::Systemd(_) => "/etc/systemd/system/enoki-edge.service",
+            Self::Procd(_) => "/etc/init.d/enoki-edge",
+            Self::Unraid => "/boot/config/enoki-edge-init.sh",
         }
     }
 

@@ -223,10 +223,15 @@ export class LabRun {
       await save(`${name}-processes.log`, () =>
         docker("top", id, "-eo", "pid,ppid,comm"),
       );
-      if (name === "router")
-        await save(`${name}-procd.log`, () =>
-          docker("exec", id, "ubus", "call", "service", "list"),
-        );
+      await save(`${name}-procd.log`, () =>
+        docker(
+          "exec",
+          id,
+          "sh",
+          "-ec",
+          'if test "$(cat /proc/1/comm)" = procd; then ubus call service list; fi',
+        ),
+      );
       await save(`${name}-daemon.log`, () =>
         docker(
           "exec",

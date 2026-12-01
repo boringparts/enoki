@@ -1,18 +1,32 @@
 import { setTimeout as delay } from "node:timers/promises";
 
+import { allInOne } from "./lab/all-in-one.ts";
+import { bypassGateway } from "./lab/bypass.ts";
 import { home } from "./lab/home.ts";
 import { withLab, phase } from "./lab/lifecycle.ts";
 import { LabRun } from "./lab/run.ts";
+import { vps } from "./lab/vps.ts";
 
-const args = process.argv.slice(2);
-if (args.join(" ") === "clean") {
+type Resident = Pick<
+  Awaited<ReturnType<typeof home>>,
+  "center" | "adminToken" | "roles"
+>;
+const scenarios = new Map<string, (run: LabRun) => Promise<Resident>>([
+  ["standard-home", home],
+  ["bypass-gateway", bypassGateway],
+  ["all-in-one", allInOne],
+  ["vps-fleet", vps],
+]);
+const [action, scenario, ...extra] = process.argv.slice(2);
+const start = scenario && scenarios.get(scenario);
+if (action === "clean" && scenario === undefined) {
   await LabRun.clean();
-} else if (args.join(" ") === "up standard-home") {
+} else if (action === "up" && start && !extra.length) {
   await withLab(async (run, signal) => {
-    await phase(run, "Starting resident standard-home");
-    const { center, adminToken } = await home(run);
+    await phase(run, `Starting resident ${scenario}`);
+    const { center, adminToken, roles } = await start(run);
     process.stdout.write(`Center: ${center.url}\nAdmin token: ${adminToken}\n`);
-    for (const role of ["router", "nas", "guest", "terminal"])
+    for (const role of roles)
       process.stdout.write(`${role}: ${run.container(role)}\n`);
     // AbortSignal listeners alone do not keep Node alive when the terminal is detached.
     while (!signal.aborted) {
@@ -30,5 +44,7 @@ if (args.join(" ") === "clean") {
     }
   });
 } else {
-  throw new Error("Usage: lab up standard-home | lab clean");
+  throw new Error(
+    `Usage: lab up <${[...scenarios.keys()].join("|")}> | lab clean`,
+  );
 }

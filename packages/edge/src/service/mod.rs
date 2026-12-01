@@ -15,12 +15,12 @@ use self::init::InitSystem;
 use crate::buffer::lock_path;
 
 const PATHS_PREFIX: &str = "# enoki-edge paths: ";
-const BINARY: &str = "usr/local/bin/enoki-edge";
-const OPENWRT_LOCK: &str = "var/lock/procd_enoki-edge.lock";
-const OPENWRT_PID: &str = "var/run/enoki-edge.pid";
-const UNRAID_GO: &str = "boot/config/go";
-const UNRAID_PAYLOAD: &str = "boot/config/enoki-edge.bin";
-const UNRAID_PID: &str = "run/enoki-edge-service/pid";
+const BINARY: &str = "/usr/local/bin/enoki-edge";
+const OPENWRT_LOCK: &str = "/var/lock/procd_enoki-edge.lock";
+const OPENWRT_PID: &str = "/var/run/enoki-edge.pid";
+const UNRAID_GO: &str = "/boot/config/go";
+const UNRAID_PAYLOAD: &str = "/boot/config/enoki-edge.bin";
+const UNRAID_PID: &str = "/run/enoki-edge-service/pid";
 
 #[derive(Eq, PartialEq)]
 pub struct ServicePaths {
@@ -30,39 +30,28 @@ pub struct ServicePaths {
 }
 
 pub struct Service {
-    root: PathBuf,
     init: InitSystem,
 }
 
 impl Service {
-    /// Discovers the local service manager. A controlled root supplies its own manager, if any.
-    pub fn detect(root: &Path) -> io::Result<Self> {
-        let root = root.canonicalize()?;
-        let init = InitSystem::detect(&root)?;
-        Ok(Self { root, init })
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// Discovers the service manager on the running system.
+    pub fn detect() -> io::Result<Self> {
+        Ok(Self {
+            init: InitSystem::detect()?,
+        })
     }
 
     pub fn config_dir(&self, requested: Option<PathBuf>) -> io::Result<PathBuf> {
         let path = requested.map_or_else(
             || {
-                Ok(self.root.join(match self.init {
-                    InitSystem::Unraid => "boot/config/enoki",
-                    _ => "etc/enoki",
+                Ok(PathBuf::from(match self.init {
+                    InitSystem::Unraid => "/boot/config/enoki",
+                    _ => "/etc/enoki",
                 }))
             },
             std::path::absolute,
         )?;
-        resolve_inside(&self.root, &path)
-    }
-
-    pub fn config_file(&self, directory: &Path) -> io::Result<PathBuf> {
-        let path = directory.join("edge.toml");
-        resolve_inside(&self.root, &path)?;
-        Ok(path)
+        resolve_path(&path)
     }
 
     /// Installs the current executable. Build daemon arguments using the resolved managed paths.
@@ -74,17 +63,14 @@ impl Service {
     ) -> io::Result<()> {
         let locations = self.locations()?;
         let _lock = lock_installation(&locations.binary)?;
-        let paths = self.resolve_paths(paths, &locations)?;
+        let paths = resolve_paths(paths, &locations)?;
         if optional_metadata(&paths.config_dir)?.is_some_and(|metadata| !metadata.is_dir()) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "The configuration path must be a directory",
             ));
         }
-        if self
-            .installed_paths(&locations)?
-            .is_some_and(|existing| existing != paths)
-        {
+        if installed_paths(&locations)?.is_some_and(|existing| existing != paths) {
             return Err(io::Error::other(
                 "The installed service uses different paths",
             ));
@@ -131,10 +117,9 @@ impl Service {
     ) -> io::Result<()> {
         let locations = self.locations()?;
         let _lock = lock_installation(&locations.binary)?;
-        let paths = self
-            .installed_paths(&locations)?
+        let paths = installed_paths(&locations)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "The service is not installed"))?;
-        self.config_file(&paths.config_dir)?;
+        config_file(&paths.config_dir)?;
         let binary = stage_copy(source, &locations.binary, Some(0o755))?;
         preflight(&binary, &paths)?;
 
@@ -170,7 +155,7 @@ impl Service {
     pub fn uninstall(&self, purge: bool) -> io::Result<()> {
         let locations = self.locations()?;
         let _lock = lock_installation(&locations.binary)?;
-        let Some(paths) = self.installed_paths(&locations)? else {
+        let Some(paths) = installed_paths(&locations)? else {
             return Ok(());
         };
         self.init.disable(&locations)?;
@@ -219,7 +204,7 @@ impl Service {
     }
 
     fn locations(&self) -> io::Result<Locations> {
-        let owned = |relative: &str| owned_path(&self.root, &self.root.join(relative));
+        let owned = |absolute: &str| owned_path(Path::new(absolute));
         let (go, payload, pid) = match self.init {
             InitSystem::Unraid => (
                 Some(owned(UNRAID_GO)?),
@@ -241,79 +226,81 @@ impl Service {
             procd_lock,
         })
     }
+}
 
-    fn installed_paths(&self, locations: &Locations) -> io::Result<Option<ServicePaths>> {
-        let Some(metadata) = optional_metadata(&locations.definition)? else {
-            return Ok(None);
-        };
-        if !metadata.is_file() {
-            return Err(io::Error::other(
-                "The service definition is not a regular file",
-            ));
-        }
-        let definition = fs::read_to_string(&locations.definition)?;
-        let invalid_definition = || io::Error::other("The service definition has no valid paths");
-        let paths: Value = serde_json::from_str(
-            definition
-                .lines()
-                .find_map(|line| line.strip_prefix(PATHS_PREFIX))
-                .ok_or_else(invalid_definition)?,
-        )?;
-        let path = |key: &str| {
-            paths[key]
-                .as_str()
-                .map(PathBuf::from)
-                .ok_or_else(invalid_definition)
-        };
-        let recorded = ServicePaths {
-            config_dir: path("config_dir")?,
-            socket_path: path("socket_path")?,
-            buffer_path: path("buffer_path")?,
-        };
-        let resolved = self.resolve_paths(&recorded, locations)?;
-        if resolved != recorded {
-            return Err(io::Error::other("An installed service path was redirected"));
-        }
-        Ok(Some(recorded))
-    }
+pub fn config_file(directory: &Path) -> io::Result<PathBuf> {
+    let path = directory.join("edge.toml");
+    resolve_path(&path)?;
+    Ok(path)
+}
 
-    fn resolve_paths(
-        &self,
-        paths: &ServicePaths,
-        locations: &Locations,
-    ) -> io::Result<ServicePaths> {
-        let paths = ServicePaths {
-            config_dir: resolve_inside(&self.root, &paths.config_dir)?,
-            socket_path: owned_path(&self.root, &paths.socket_path)?,
-            buffer_path: owned_path(&self.root, &paths.buffer_path)?,
-        };
-        let buffer_lock = lock_path(&paths.buffer_path);
-        let data = [
-            &paths.config_dir,
-            &paths.socket_path,
-            &paths.buffer_path,
-            &buffer_lock,
-        ];
-        let reserved = [
-            Some(&locations.definition),
-            Some(&locations.binary),
-            locations.go.as_ref(),
-            locations.payload.as_ref(),
-            locations.pid.as_ref(),
-            locations.procd_lock.as_ref(),
-        ];
-        for (index, path) in data.into_iter().enumerate() {
-            if reserved
-                .into_iter()
-                .flatten()
-                .chain(data[..index].iter().copied())
-                .any(|other| path.starts_with(other) || other.starts_with(path))
-            {
-                return Err(io::Error::other("The service paths must be separate"));
-            }
-        }
-        Ok(paths)
+fn installed_paths(locations: &Locations) -> io::Result<Option<ServicePaths>> {
+    let Some(metadata) = optional_metadata(&locations.definition)? else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Err(io::Error::other(
+            "The service definition is not a regular file",
+        ));
     }
+    let definition = fs::read_to_string(&locations.definition)?;
+    let invalid_definition = || io::Error::other("The service definition has no valid paths");
+    let paths: Value = serde_json::from_str(
+        definition
+            .lines()
+            .find_map(|line| line.strip_prefix(PATHS_PREFIX))
+            .ok_or_else(invalid_definition)?,
+    )?;
+    let path = |key: &str| {
+        paths[key]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(invalid_definition)
+    };
+    let recorded = ServicePaths {
+        config_dir: path("config_dir")?,
+        socket_path: path("socket_path")?,
+        buffer_path: path("buffer_path")?,
+    };
+    let resolved = resolve_paths(&recorded, locations)?;
+    if resolved != recorded {
+        return Err(io::Error::other("An installed service path was redirected"));
+    }
+    Ok(Some(recorded))
+}
+
+fn resolve_paths(paths: &ServicePaths, locations: &Locations) -> io::Result<ServicePaths> {
+    let paths = ServicePaths {
+        config_dir: resolve_path(&paths.config_dir)?,
+        socket_path: owned_path(&paths.socket_path)?,
+        buffer_path: owned_path(&paths.buffer_path)?,
+    };
+    let buffer_lock = lock_path(&paths.buffer_path);
+    let data = [
+        &paths.config_dir,
+        &paths.socket_path,
+        &paths.buffer_path,
+        &buffer_lock,
+    ];
+    let reserved = [
+        Some(&locations.definition),
+        Some(&locations.binary),
+        locations.go.as_ref(),
+        locations.payload.as_ref(),
+        locations.pid.as_ref(),
+        locations.procd_lock.as_ref(),
+    ];
+    for (index, path) in data.into_iter().enumerate() {
+        if reserved
+            .into_iter()
+            .flatten()
+            .chain(data[..index].iter().copied())
+            .any(|other| path.starts_with(other) || other.starts_with(path))
+        {
+            return Err(io::Error::other("The service paths must be separate"));
+        }
+    }
+    Ok(paths)
 }
 
 struct Locations {
@@ -325,30 +312,31 @@ struct Locations {
     procd_lock: Option<PathBuf>,
 }
 
-fn invalid_root_path() -> io::Error {
+fn invalid_path() -> io::Error {
     io::Error::new(
         ErrorKind::InvalidInput,
-        "The service path must be inside the installation root",
+        "Expected an absolute service path below / without parent components",
     )
 }
 
-fn owned_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
-    let parent = path.parent().ok_or_else(invalid_root_path)?;
-    let name = path.file_name().ok_or_else(invalid_root_path)?;
-    let parent = if parent == root {
-        root.to_owned()
-    } else {
-        resolve_inside(root, parent)?
-    };
-    Ok(parent.join(name))
+// Keep the final directory entry intact so uninstall removes the installed entry itself.
+fn owned_path(path: &Path) -> io::Result<PathBuf> {
+    let parent = path.parent().ok_or_else(invalid_path)?;
+    let name = path.file_name().ok_or_else(invalid_path)?;
+    if parent == Path::new("/") {
+        return Ok(path.to_owned());
+    }
+    Ok(resolve_path(parent)?.join(name))
 }
 
-fn resolve_inside(root: &Path, path: &Path) -> io::Result<PathBuf> {
-    if path == root
-        || !path.starts_with(root)
-        || path.components().any(|c| c == Component::ParentDir)
+fn resolve_path(path: &Path) -> io::Result<PathBuf> {
+    if !path.is_absolute()
+        || path.parent().is_none()
+        || path
+            .components()
+            .any(|component| component == Component::ParentDir)
     {
-        return Err(invalid_root_path());
+        return Err(invalid_path());
     }
     // Resolve the deepest existing ancestor so paths may be supplied before installation.
     for ancestor in path.ancestors() {
@@ -358,14 +346,14 @@ fn resolve_inside(root: &Path, path: &Path) -> io::Result<PathBuf> {
             if !remainder.as_os_str().is_empty() {
                 resolved.push(remainder);
             }
-            return if resolved == root || !resolved.starts_with(root) {
-                Err(invalid_root_path())
-            } else {
+            return if resolved.parent().is_some() {
                 Ok(resolved)
+            } else {
+                Err(invalid_path())
             };
         }
     }
-    Err(invalid_root_path())
+    Err(invalid_path())
 }
 
 fn optional_metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
@@ -384,7 +372,7 @@ fn remove_file(path: &Path) -> io::Result<()> {
 }
 
 fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent().ok_or_else(invalid_root_path)
+    path.parent().ok_or_else(invalid_path)
 }
 
 fn lock_installation(binary: &Path) -> io::Result<File> {
