@@ -1,4 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 let interruption: Error | undefined;
@@ -27,7 +30,6 @@ export function command(
   args: string[],
   input?: string | Buffer,
   timeout = 30_000,
-  combined = false,
 ) {
   return new Promise<string>((resolve, reject) => {
     if (interruption) {
@@ -47,12 +49,58 @@ export function command(
               ),
             ),
           );
-        else resolve((combined ? stdout + stderr : stdout).trimEnd());
+        else resolve(stdout.trimEnd());
       },
     );
     child.stdin?.on("error", () => {});
     child.stdin?.end(input);
   });
+}
+
+/** Keep Docker's stdout and stderr together, including partial output on failure. */
+export async function saveDockerLog(path: string, args: string[]) {
+  const child = spawn(
+    "sh",
+    ["-c", 'exec docker "$@" 2>&1', "docker", ...args],
+    {
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 30_000,
+    },
+  );
+  try {
+    const [[code, signal]] = await Promise.all([
+      once(child, "close"),
+      pipeline(
+        child.stdout.setEncoding("utf8"),
+        redactLog,
+        createWriteStream(path),
+      ),
+    ]);
+    if (code !== 0)
+      throw new Error(`docker exited ${code ?? signal}; see ${path}`);
+  } finally {
+    child.kill();
+  }
+}
+
+/** Keep line endings and redact credentials even when they span stream chunks. */
+async function* redactLog(chunks: AsyncIterable<string>) {
+  let partial = "";
+  let afterBearer = false;
+  function lines(value: string) {
+    if (afterBearer) value = value.replace(/^(\s*)([\w.-]+)/u, "$1[redacted]");
+    afterBearer =
+      /Bearer\s*$/iu.test(value) || (afterBearer && /^\s*$/u.test(value));
+    return redact(value);
+  }
+  for await (const chunk of chunks) {
+    const end = chunk.lastIndexOf("\n") + 1;
+    if (end) {
+      yield lines(partial + chunk.slice(0, end));
+      partial = chunk.slice(end);
+    } else partial += chunk;
+  }
+  if (partial) yield lines(partial);
 }
 
 export function docker(...args: string[]) {

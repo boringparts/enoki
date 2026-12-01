@@ -58,7 +58,7 @@ fn macvtap_needs_a_local_parent_and_a_unicast_address() {
 #[test]
 fn bridge_fdb_attributes_guests_only_to_virtual_guest_ports() {
     let mut sample = NetworkSample::default();
-    for (index, name) in [(1, "br-lan"), (2, "docker0"), (3, "br-A12b34c56d78")] {
+    for (index, name) in [(1, "tun-lan"), (2, "docker0"), (3, "br-A12b34c56d78")] {
         record(
             &mut sample,
             link(index, name, Some(InfoKind::Bridge), vec![]),

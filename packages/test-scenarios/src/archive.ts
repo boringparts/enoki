@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { rename, rm, writeFile } from "node:fs/promises";
 
 import {
+  collectorOutputSchema,
   observationBatchSchema,
+  type CollectorOutput,
   type DisconnectionReport,
   type ObservationEnvelope,
 } from "@enoki/core";
@@ -148,6 +150,10 @@ export function archiveContract(archive: ScenarioArchive) {
         shape(fields, path + "." + key, item);
     }
   }
+  function metrics(fields: Set<string>, output: CollectorOutput) {
+    for (const metric of output.metrics ?? [])
+      fields.add(JSON.stringify([metric.key, metric.kind, metric.unit]));
+  }
   for (const { batches } of archive.phases) {
     for (const { observerId, body } of batches) {
       const envelopes = "envelopes" in body ? body.envelopes : [body];
@@ -155,20 +161,37 @@ export function archiveContract(archive: ScenarioArchive) {
         // The daemon coalesces simultaneous samples opportunistically. Validate
         // each transport wrapper while comparing collector output independently.
         observationBatchSchema.parse(body);
-        if (body.disconnectionRecord)
+        if (body.disconnectionRecord) {
           shape(
             groupFields(observerId + "/recovery"),
             "",
             body.disconnectionRecord,
           );
+          const recent = body.disconnectionRecord.frozenSnapshot.recent;
+          if (Array.isArray(recent)) {
+            for (const sample of recent) {
+              if (
+                !sample ||
+                typeof sample !== "object" ||
+                Array.isArray(sample) ||
+                typeof sample.collectorId !== "string"
+              )
+                throw new Error("Invalid frozen collector sample");
+              const fields = groupFields(
+                observerId + "/recovery/" + sample.collectorId,
+              );
+              shape(fields, "", sample);
+              metrics(fields, collectorOutputSchema.parse(sample.output));
+            }
+          }
+        }
       }
       for (const envelope of envelopes) {
         if (envelope.observerId !== observerId)
           throw new Error("Mismatched authenticated observer");
         const fields = groupFields(observerId + "/" + envelope.collectorId);
         shape(fields, "", envelope);
-        for (const metric of envelope.output.metrics ?? [])
-          fields.add(JSON.stringify([metric.key, metric.kind, metric.unit]));
+        metrics(fields, envelope.output);
       }
     }
   }

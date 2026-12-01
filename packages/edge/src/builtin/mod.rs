@@ -211,7 +211,7 @@ fn hosted_guest_macs(sample: &NetworkSample) -> Vec<Value> {
         if link
             .guest_port_controller
             .and_then(|index| sample.interfaces.get(&index))
-            .is_some_and(|master| master.kind == InterfaceKind::Bridge)
+            .is_some_and(|master| master.guest_bridge)
         {
             for &mac in link.forwarding_macs.difference(&local_macs) {
                 guests.push(json!({ "mac": format_mac(mac), "interface": link.name }));

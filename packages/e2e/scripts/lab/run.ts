@@ -2,11 +2,11 @@ import { spawnSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import { open, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { homedir } from "node:os";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { command, docker, kernel, redact } from "./command.ts";
+import { docker, kernel, redact, saveDockerLog } from "./command.ts";
 
 const results = fileURLToPath(new URL("../../test-results/", import.meta.url));
 const uid = String(process.getuid!());
@@ -18,8 +18,11 @@ async function registry() {
   if (!engine.trim())
     throw new Error("Local Docker daemon did not return its ID");
   const digest = createHash("sha256").update(engine).digest("hex").slice(0, 16);
+  // Every client of this daemon must see the same user locks, even with a different HOME.
   const dir = join(
-    process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"),
+    userInfo().homedir,
+    ".local",
+    "state",
     "enoki-lab",
     `${uid}-${digest}`,
   );
@@ -188,18 +191,27 @@ export class LabRun {
         problems.push(`${name}: ${redact(String(failure))}`);
       }
     };
+    const saveLog = async (name: string, ...args: string[]) => {
+      try {
+        await saveDockerLog(join(this.evidence, name), args);
+      } catch (failure) {
+        problems.push(`${name}: ${redact(String(failure))}`);
+      }
+    };
     for (const id of await this.list("container")) {
       const name = (await docker("inspect", "-f", "{{.Name}}", id)).slice(
         this.name.length + 2,
       );
-      await save(`${name}-container.log`, () =>
-        command("docker", ["logs", id], undefined, 30000, true),
-      );
+      await saveLog(`${name}-container.log`, "logs", id);
       if ((await docker("inspect", "-f", "{{.State.Running}}", id)) !== "true")
         continue;
       if (name === "recorder")
-        await save("accepted.ndjson", () =>
-          docker("exec", id, "cat", "/tmp/accepted.ndjson"),
+        await saveLog(
+          "accepted.ndjson",
+          "exec",
+          id,
+          "cat",
+          "/tmp/accepted.ndjson",
         );
       for (const [label, args] of Object.entries({
         link: ["ip", "-details", "link"],
@@ -210,14 +222,13 @@ export class LabRun {
         fdb: ["bridge", "fdb", "show"],
       }))
         await save(`${name}-${label}.log`, () => this.ns(name, ...args));
-      await save(`${name}-service.log`, () =>
-        docker(
-          "exec",
-          id,
-          "sh",
-          "-c",
-          "if command -v journalctl >/dev/null; then journalctl --no-pager -u enoki-edge; elif command -v logread >/dev/null; then logread; fi",
-        ),
+      await saveLog(
+        `${name}-service.log`,
+        "exec",
+        id,
+        "sh",
+        "-c",
+        "if command -v journalctl >/dev/null; then journalctl --no-pager -u enoki-edge; elif command -v logread >/dev/null; then logread; fi",
       );
       // An unavailable log reader must not mask the live process or procd state.
       await save(`${name}-processes.log`, () =>
@@ -232,14 +243,13 @@ export class LabRun {
           'if test "$(cat /proc/1/comm)" = procd; then ubus call service list; fi',
         ),
       );
-      await save(`${name}-daemon.log`, () =>
-        docker(
-          "exec",
-          id,
-          "sh",
-          "-c",
-          'for f in /tmp/tailscaled.log /tmp/headscale.log; do if test -f "$f"; then tail -n 120 "$f"; fi; done',
-        ),
+      await saveLog(
+        `${name}-daemon.log`,
+        "exec",
+        id,
+        "sh",
+        "-c",
+        'for f in /tmp/tailscaled.log /tmp/headscale.log; do if test -f "$f"; then cat "$f"; fi; done',
       );
       await save(`${name}-overlay.log`, () =>
         docker(
