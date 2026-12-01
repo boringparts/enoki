@@ -23,12 +23,28 @@ export interface NodeView {
     claimAuthority: string;
   }[];
 }
+export interface Recovery {
+  startedAt: number;
+  recoveredAt: number;
+  frozenSnapshot: {
+    reason: string;
+    networkEvent?: {
+      kind: string;
+      carrierUp?: boolean;
+      interface?: string;
+      action?: string;
+      nextHops?: { gateway?: string }[];
+    };
+    recent: { collectorId: string; observedAt: number }[];
+  };
+}
 export interface Envelope {
   observerId: string;
   collectorId: string;
   observedAt: number;
   envelopeId: string;
   output: {
+    attributes?: Record<string, unknown>;
     metrics?: { key: string; value: number; unit: string }[];
     topology?: {
       hostedGuestMacs?: { mac: string; interface: string }[];
@@ -292,17 +308,34 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     await until(
       `${role} trigger socket`,
       () =>
-        docker("exec", name, "/usr/local/bin/enoki-edge", "trigger").then(
-          () => true,
-        ),
+        docker(
+          "exec",
+          name,
+          "/usr/local/bin/enoki-edge",
+          "trigger",
+          "--config",
+          dir + "/edge.toml",
+        ).then(() => true),
       Boolean,
     );
+  };
+  const topology = async () => {
+    const response = await fetch(center.url + "/api/topology", {
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()) as {
+      nodes: NodeView[];
+      links: { sourceId: string; targetId: string; kind: string }[];
+    };
   };
   const brief = async (): Promise<NodeView[]> =>
     JSON.parse(
       await packedCli(center.url, adminToken, ["brief", "--output=structured"]),
     ).data.nodes;
-  const accepted = async (): Promise<Envelope[]> =>
+  const acceptedBatches = async (): Promise<
+    (Envelope | { envelopes: Envelope[]; disconnectionRecord?: Recovery })[]
+  > =>
     (
       await docker(
         "exec",
@@ -312,10 +345,11 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       )
     )
       .split("\n")
-      .flatMap((line) => {
-        const body = JSON.parse(line) as Envelope | { envelopes: Envelope[] };
-        return "envelopes" in body ? body.envelopes : [body];
-      });
+      .map((line) => JSON.parse(line));
+  const accepted = async () =>
+    (await acceptedBatches()).flatMap((body) =>
+      "envelopes" in body ? body.envelopes : [body],
+    );
   return {
     center,
     adminToken,
@@ -323,7 +357,9 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     startNode,
     install,
     accepted,
+    acceptedBatches,
     brief,
+    topology,
     restart: () => startCenter("center2"),
   };
 }
