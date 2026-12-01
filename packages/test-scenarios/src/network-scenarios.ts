@@ -20,7 +20,7 @@ export type NetworkScenarioContext = ScenarioContext & {
 };
 
 /** Replay the first phase before returning. Each advance uploads one further phase
- * in acceptance order, preserving its original batch boundaries and observation ages. */
+ * in arrival order, preserving its original batch boundaries and observation ages. */
 export async function loadNetworkScenario(
   context: NetworkScenarioContext,
   name: NetworkScenario,

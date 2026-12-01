@@ -128,26 +128,27 @@ export function readScenarioSamples(
 /** Compare shape and metric identity independently for every observer and collector. */
 export function archiveContract(archive: ScenarioArchive) {
   const groups = new Map<string, Set<string>>();
-  function shape(group: string, path: string, value: unknown) {
+  function groupFields(group: string) {
     let fields = groups.get(group);
-    if (!fields) groups.set(group, (fields = new Set()));
-    fields.add(
-      path +
-        ":" +
-        (Array.isArray(value)
-          ? "array"
-          : value === null
-            ? "null"
-            : typeof value),
-    );
+    if (!fields) {
+      fields = new Set<string>();
+      groups.set(group, fields);
+    }
+    return fields;
+  }
+  function shape(fields: Set<string>, path: string, value: unknown) {
     if (Array.isArray(value)) {
-      for (const item of value) shape(group, path + "[]", item);
-    } else if (value !== null && typeof value === "object") {
+      fields.add(path + ":array");
+      for (const item of value) shape(fields, path + "[]", item);
+      return;
+    }
+    fields.add(path + ":" + (value === null ? "null" : typeof value));
+    if (value !== null && typeof value === "object") {
       for (const [key, item] of Object.entries(value))
-        shape(group, path + "." + key, item);
+        shape(fields, path + "." + key, item);
     }
   }
-  for (const { batches } of archive.phases)
+  for (const { batches } of archive.phases) {
     for (const { observerId, body } of batches) {
       const envelopes = "envelopes" in body ? body.envelopes : [body];
       if ("envelopes" in body) {
@@ -155,17 +156,22 @@ export function archiveContract(archive: ScenarioArchive) {
         // each transport wrapper while comparing collector output independently.
         observationBatchSchema.parse(body);
         if (body.disconnectionRecord)
-          shape(observerId + "/recovery", "", body.disconnectionRecord);
+          shape(
+            groupFields(observerId + "/recovery"),
+            "",
+            body.disconnectionRecord,
+          );
       }
-      for (const e of envelopes) {
-        if (e.observerId !== observerId)
+      for (const envelope of envelopes) {
+        if (envelope.observerId !== observerId)
           throw new Error("Mismatched authenticated observer");
-        const group = observerId + "/" + e.collectorId;
-        shape(group, "", e);
-        for (const m of e.output.metrics ?? [])
-          groups.get(group)!.add(JSON.stringify([m.key, m.kind, m.unit]));
+        const fields = groupFields(observerId + "/" + envelope.collectorId);
+        shape(fields, "", envelope);
+        for (const metric of envelope.output.metrics ?? [])
+          fields.add(JSON.stringify([metric.key, metric.kind, metric.unit]));
       }
     }
+  }
   return Object.fromEntries(
     [...groups].map(([key, fields]) => [key, [...fields].sort()]),
   );
