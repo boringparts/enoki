@@ -65,7 +65,13 @@ export function createLensProjection(
         nodes,
         refs: Object.fromEntries(
           Object.entries({ ...frame.refs, ...rule.binding.refs }).map(
-            ([ref, id]) => [ref, database.resolveNodeId(id)],
+            ([ref, id]) => {
+              const resolved = database.resolveNodeId(id);
+              // A retired node remains in scope on its own archived detail surface.
+              const hidden =
+                frame.retired.has(resolved) && !readers.has(resolved);
+              return [ref, hidden ? null : resolved];
+            },
           ),
         ),
       },

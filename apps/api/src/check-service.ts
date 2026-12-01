@@ -242,6 +242,15 @@ export function createCheckService(
       return existing;
     };
 
+    function skipHistorical(rule: RuleRevision, time: number): boolean {
+      return checkIsRetired(
+        rule,
+        frame(time),
+        database,
+        frame(Math.max(now, time)).retired,
+      );
+    }
+
     type LiveTrigger = {
       rule: RuleRevision;
       at: number;
@@ -289,10 +298,7 @@ export function createCheckService(
         )) {
           if (!matches(heartbeat.signals)) continue;
           const rule = database.readRuleRevision(heartbeat.revisionId);
-          if (
-            rule === undefined ||
-            checkIsRetired(rule, frame(heartbeat.observedAt), database)
-          )
+          if (rule === undefined || skipHistorical(rule, heartbeat.observedAt))
             continue;
           record(
             rule,
@@ -312,7 +318,7 @@ export function createCheckService(
       if (at !== now && at >= now - checkHourRetentionMs) {
         const hourly = at < now - checkRawRetentionMs;
         for (const rule of database.readRules(at)) {
-          if (checkIsRetired(rule, frame(at), database)) continue;
+          if (skipHistorical(rule, at)) continue;
           const result = run(rule, frame(at), now, hourly);
           if (!matches(result.signals) || (hourly && !result.complete))
             continue;
