@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { request, type IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 
+import { docker, until } from "./command.ts";
 import { packedCli } from "./production.ts";
 
 type Center = { name: string; url: string };
@@ -18,12 +17,6 @@ type MetricWindow = {
     points: { observedAt?: number; value?: number }[];
   }[];
 };
-const run = promisify(execFile);
-
-async function docker(...args: string[]): Promise<string> {
-  return (await run("docker", args, { timeout: 30_000 })).stdout.trim();
-}
-
 async function json<T>(
   center: Center,
   token: string,
@@ -49,16 +42,20 @@ async function verifyDistribution(center: Center, token: string) {
     ),
     '{"3000/tcp":{}} {"/data":{}}',
   );
-  const [containerId, volume, health] = (
+  const [containerId, volume] = (
     await docker(
       "inspect",
       "-f",
-      '{{.Id}} {{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Name}}{{end}}{{end}} {{.State.Health.Status}}',
+      '{{.Id}} {{range .Mounts}}{{if eq .Destination "/data"}}{{.Type}}:{{.Name}}{{end}}{{end}}',
       center.name,
     )
   ).split(" ");
   assert.match(volume ?? "", /^volume:.+/u);
-  assert.equal(health, "healthy");
+  await until(
+    "Docker health check on the production center",
+    () => docker("inspect", "-f", "{{.State.Health.Status}}", center.name),
+    (status) => status === "healthy",
+  );
   const status = await docker("exec", center.name, "cat", "/proc/1/status");
   assert.match(status, /^Uid:\s+[1-9]\d*\s+[1-9]\d*\s+/mu);
   assert.deepEqual(await json(center, token, "/api/health"), { ok: true });
