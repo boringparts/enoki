@@ -38,7 +38,11 @@ export async function home(run: LabRun) {
   for (const role of ["router", "nas", "guest", "terminal"] as const) {
     await startNode(
       role,
-      role === "router" ? "openwrt" : role === "nas" ? "unraid" : "systemd",
+      role === "router"
+        ? "openwrt"
+        : role === "nas"
+          ? "volatile-init"
+          : "systemd",
     );
     if (role !== "guest")
       await connect(
@@ -215,7 +219,7 @@ export async function home(run: LabRun) {
         "trigger",
         "builtin:tailscale",
         "--config",
-        "/boot/config/enoki/edge.toml",
+        "/boot/enoki/edge.toml",
       );
       return await accepted();
     },

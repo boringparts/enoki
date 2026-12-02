@@ -16,7 +16,7 @@ await mkdir(directory, { recursive: true });
 const staging = await mkdtemp(join(fileURLToPath(directory), "build-"));
 try {
   const images: Record<string, string> = {};
-  for (const target of ["systemd", "openwrt", "unraid"]) {
+  for (const target of ["systemd", "openwrt", "volatile-init"]) {
     const iidfile = join(staging, target);
     execFileSync(
       "docker",

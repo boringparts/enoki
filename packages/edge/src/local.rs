@@ -238,7 +238,7 @@ fn install_service(
     manager: &crate::service::Service,
     directory: Option<PathBuf>,
 ) -> io::Result<()> {
-    let directory = manager.config_dir(directory)?;
+    let directory = crate::service::config_dir(directory)?;
     let config =
         Config::read(&crate::service::config_file(&directory)?).map_err(io::Error::other)?;
     let socket_path = config.socket_path.as_ref().map_or_else(

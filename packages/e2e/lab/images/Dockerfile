@@ -34,10 +34,9 @@ RUN find /etc/rc.d -type l ! -name S12log ! -name K89log -exec rm '{}' ';' && se
 ENV container=docker TS_NO_LOGS_NO_SUPPORT=true
 CMD ["/sbin/procd", "-S"]
 
-FROM tailscale AS unraid
+FROM tailscale AS volatile-init
 ENV TS_NO_LOGS_NO_SUPPORT=true
-COPY --chmod=755 unraid-boot.sh /sbin/unraid-boot
-RUN mkdir -p /boot/config && printf '#!/bin/sh\n' > /boot/config/go \
-    && printf '::sysinit:/bin/sh /boot/config/go\n' > /etc/inittab \
-    && printf 'version="lab"\n' > /etc/unraid-version
-CMD ["/sbin/unraid-boot"]
+COPY --chmod=755 volatile-init.sh /sbin/volatile-init
+COPY --chmod=755 restore-edge.sh /boot/restore-edge
+RUN printf '::sysinit:/bin/true\n' > /etc/inittab
+CMD ["/sbin/volatile-init"]

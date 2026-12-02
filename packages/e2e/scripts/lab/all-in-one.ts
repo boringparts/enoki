@@ -11,7 +11,7 @@ export async function allInOne(run: LabRun) {
   await bridge(run, "lan");
   await lab.startNode("hypervisor", "systemd");
   await lab.startNode("router", "openwrt");
-  await lab.startNode("nas", "unraid");
+  await lab.startNode("nas", "volatile-init");
   await connect(run, "hypervisor", "lan", "uplink", undefined);
   await connect(run, "hypervisor", "lan", "guest-uplink", undefined);
   const host = (...args: string[]) => run.ns("hypervisor", ...args);

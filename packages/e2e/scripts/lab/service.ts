@@ -10,7 +10,6 @@ const binary = "/usr/local/bin/enoki-edge";
 const candidate = "/tmp/upgrade-candidate";
 const runtimeDirectory = "/tmp/service-readiness";
 const socket = runtimeDirectory + "/enoki-edge.sock";
-const bootPayload = "/boot/config/enoki-edge.bin";
 const collector =
   'export async function collect() { return { attributes: { "service.value": 1 } }; }';
 const residues = {
@@ -24,11 +23,6 @@ const residues = {
     "/etc/rc.d/K10enoki-edge",
     "/var/run/enoki-edge.pid",
     "/var/lock/procd_enoki-edge.lock",
-  ],
-  unraid: [
-    bootPayload,
-    "/boot/config/enoki-edge-init.sh",
-    "/run/enoki-edge-service",
   ],
 };
 type System = keyof typeof residues;
@@ -50,7 +44,7 @@ async function nativePid(name: string, system: System) {
     const instance = services["enoki-edge"]?.instances?.instance1;
     assert.ok(instance?.running);
     value = String(instance.pid);
-  } else if (system === "systemd") {
+  } else {
     value = await docker(
       "exec",
       name,
@@ -61,10 +55,6 @@ async function nativePid(name: string, system: System) {
       "--value",
       "enoki-edge",
     );
-  } else {
-    value = (
-      await docker("exec", name, "cat", "/run/enoki-edge-service/pid")
-    ).split(" ")[0]!;
   }
   assert.match(value, /^[1-9]\d*$/);
   return value;
@@ -146,9 +136,7 @@ async function verifyRollback(
 
 export async function verifyServices(run: LabRun) {
   const scenario = await createScenario(run);
-  for (const [index, system] of (
-    ["systemd", "openwrt", "unraid"] as const
-  ).entries()) {
+  for (const [index, system] of (["systemd", "openwrt"] as const).entries()) {
     await phase(run, `Installing the edge release under ${system}`);
     await scenario.startNode(system, system);
     const link = () =>
@@ -156,7 +144,7 @@ export async function verifyServices(run: LabRun) {
     await link();
     const name = run.container(system);
     const exec = (...args: string[]) => docker("exec", name, ...args);
-    const config = system === "unraid" ? "/boot/config/enoki" : "/etc/enoki";
+    const config = "/etc/enoki";
     const script = config + "/sample.js";
     const writeCollector = (source: string) =>
       command(
@@ -167,15 +155,6 @@ export async function verifyServices(run: LabRun) {
     await exec("mkdir", "-p", config);
     await exec("mkdir", "-m", "0700", runtimeDirectory);
     await writeCollector(collector);
-    let bootScript: string | undefined;
-    if (system === "unraid") {
-      await exec(
-        "sh",
-        "-ec",
-        `echo 'mkdir -m 0700 ${runtimeDirectory}' >> /boot/config/go`,
-      );
-      bootScript = await digest(name, "/boot/config/go");
-    }
     await scenario.install(system, {
       title: `Service on ${system}`,
       config:
@@ -189,8 +168,6 @@ export async function verifyServices(run: LabRun) {
       assert.equal(await digest(name, binary), hash);
       const pid = await nativePid(name, system);
       assert.equal(await digest(name, `/proc/${pid}/exe`), hash);
-      if (system === "unraid")
-        assert.equal(await digest(name, bootPayload), hash);
       const since = Date.now();
       await exec(binary, "trigger", "sample", "--socket-path", socket);
       await until(
@@ -244,28 +221,6 @@ export async function verifyServices(run: LabRun) {
     await exec(binary, "service", "upgrade", "--from", candidate);
     assert.notEqual(await exec("ls", "-i", binary), rolledBack);
     await active(newHash);
-
-    if (system === "unraid") {
-      await phase(
-        run,
-        "Rebooting the Unraid tmpfs system with its persistent boot volume",
-      );
-      await exec("touch", "/tmp/before-boot");
-      await docker("restart", "-t", "3", name);
-      await until(
-        "restored edge socket after the volatile root was rebuilt",
-        () => exec("test", "-S", socket).then(() => true),
-        Boolean,
-      );
-      assert.equal(await exec("stat", "-f", "-c", "%T", "/"), "tmpfs");
-      await exec("test", "!", "-e", "/tmp/before-boot");
-      await link();
-      await active(newHash);
-      assert.match(
-        await exec("logread"),
-        /enoki-edge.*"event":"daemon_started"/u,
-      );
-    }
 
     await phase(run, `Checking ordinary uninstall and purge under ${system}`);
     // An external CLI remains available after the managed executable is removed.
@@ -339,7 +294,7 @@ export async function verifyServices(run: LabRun) {
           ),
           "not-found",
         );
-      } else if (system === "openwrt") {
+      } else {
         assert.deepEqual(
           JSON.parse(
             await exec(
@@ -352,8 +307,6 @@ export async function verifyServices(run: LabRun) {
           ),
           {},
         );
-      } else {
-        assert.equal(await digest(name, "/boot/config/go"), bootScript);
       }
       if (!purge) {
         assert.equal(await digest(name, config + "/edge.toml"), configHash);
@@ -362,4 +315,120 @@ export async function verifyServices(run: LabRun) {
       }
     }
   }
+}
+
+export async function verifyVolatileInit(run: LabRun) {
+  const scenario = await createScenario(run);
+  const role = "volatile-init";
+  await scenario.startNode(role, "volatile-init");
+  const link = () => connect(run, role, "services", "lab0", "10.77.0.22/24");
+  await link();
+  const name = run.container(role);
+  const exec = (...args: string[]) => docker("exec", name, ...args);
+  await scenario.unpackEdge(role);
+  const files = () =>
+    exec("sh", "-ec", "find /boot /etc /run /tmp /usr/local/bin | sort");
+  const initialFiles = await files();
+  const bootScript = await digest(name, "/boot/restore-edge");
+  for (const args of [
+    ["install"],
+    ["upgrade", "--from", "/tmp/enoki-edge"],
+    ["uninstall", "--purge"],
+  ]) {
+    await assert.rejects(
+      exec("/tmp/enoki-edge", "service", ...args),
+      /Unsupported service manager/u,
+    );
+    assert.equal(await files(), initialFiles);
+    assert.equal(await digest(name, "/boot/restore-edge"), bootScript);
+  }
+  await exec("mkdir", "-p", "/boot/enoki");
+  await command(
+    "docker",
+    ["exec", "-i", name, "sh", "-ec", "cat > /boot/enoki/sample.js"],
+    collector,
+  );
+  await scenario.install(role, {
+    title: "Volatile root",
+    intervalMs: 2000,
+    config:
+      'request_timeout_ms = 500\n[[collectors]]\nid = "sample"\npath = "sample.js"',
+  });
+
+  const pid = () => exec("pidof", "enoki-edge");
+  const originalPid = await pid();
+  assert.match(originalPid, /^[1-9]\d*$/u);
+  const sinceCrash = Date.now();
+  await exec("kill", "-KILL", originalPid);
+  const replacement = await until(
+    "init respawned the edge",
+    pid,
+    (value) => /^[1-9]\d*$/u.test(value) && value !== originalPid,
+    15000,
+  );
+  await until(
+    "respawned edge reports a fresh observation",
+    scenario.accepted,
+    (envelopes) =>
+      envelopes.some(
+        (e) =>
+          e.observerId === role &&
+          e.collectorId === "sample" &&
+          e.observedAt >= sinceCrash &&
+          e.output.attributes?.["service.value"] === 1,
+      ),
+  );
+  await phase(
+    run,
+    `BusyBox init replaced PID ${originalPid} with ${replacement}; center accepted the sample`,
+  );
+
+  await exec("touch", "/tmp/before-reboot");
+  await run.ns(role, "ip", "link", "del", "lab0");
+  const disconnected = Date.now();
+  await exec(binary, "trigger", "sample");
+  await until(
+    "offline sample on the boot volume",
+    () => exec("cat", "/boot/enoki/buffer.json"),
+    (data) =>
+      (
+        JSON.parse(data) as {
+          envelopes: { collectorId: string; observedAt: number }[];
+        }
+      ).envelopes.some(
+        (e) => e.collectorId === "sample" && e.observedAt >= disconnected,
+      ),
+  );
+  const reboot = Date.now();
+  await docker("restart", "-t", "3", name);
+  await until(
+    "edge restored on a fresh tmpfs root",
+    () => exec("test", "-S", "/run/enoki-edge.sock").then(() => true),
+    Boolean,
+  );
+  assert.equal(await exec("stat", "-f", "-c", "%T", "/"), "tmpfs");
+  await exec("test", "!", "-e", "/tmp/before-reboot");
+  await link();
+  await exec(binary, "trigger", "sample");
+  await until(
+    "center accepts both the offline sample and fresh post-reboot reporting",
+    scenario.accepted,
+    (envelopes) => {
+      const samples = envelopes.filter(
+        (e) =>
+          e.observerId === role &&
+          e.collectorId === "sample" &&
+          e.output.attributes?.["service.value"] === 1,
+      );
+      return (
+        samples.some(
+          (e) => e.observedAt >= disconnected && e.observedAt <= reboot,
+        ) && samples.some((e) => e.observedAt > reboot)
+      );
+    },
+  );
+  await phase(
+    run,
+    "A fresh tmpfs root reported the buffered offline sample and a post-reboot sample",
+  );
 }

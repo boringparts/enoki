@@ -18,6 +18,8 @@ pivot_root . image
 cd /
 umount -l /image
 rmdir /image
-# Boot-time and service events share the local volatile system log.
-/sbin/syslogd -C256
+# The first boot precedes enrollment. Later boots restore the edge from the volume.
+if [ -f /boot/enoki-edge ]; then
+    /boot/restore-edge || echo "Could not restore the edge agent" >&2
+fi
 exec /sbin/init

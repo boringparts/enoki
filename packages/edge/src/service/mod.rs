@@ -18,9 +18,6 @@ const PATHS_PREFIX: &str = "# enoki-edge paths: ";
 const BINARY: &str = "/usr/local/bin/enoki-edge";
 const OPENWRT_LOCK: &str = "/var/lock/procd_enoki-edge.lock";
 const OPENWRT_PID: &str = "/var/run/enoki-edge.pid";
-const UNRAID_GO: &str = "/boot/config/go";
-const UNRAID_PAYLOAD: &str = "/boot/config/enoki-edge.bin";
-const UNRAID_PID: &str = "/run/enoki-edge-service/pid";
 
 #[derive(Eq, PartialEq)]
 pub struct ServicePaths {
@@ -39,19 +36,6 @@ impl Service {
         Ok(Self {
             init: InitSystem::detect()?,
         })
-    }
-
-    pub fn config_dir(&self, requested: Option<PathBuf>) -> io::Result<PathBuf> {
-        let path = requested.map_or_else(
-            || {
-                Ok(PathBuf::from(match self.init {
-                    InitSystem::Unraid => "/boot/config/enoki",
-                    _ => "/etc/enoki",
-                }))
-            },
-            std::path::absolute,
-        )?;
-        resolve_path(&path)
     }
 
     /// Installs the current executable. Build daemon arguments using the resolved managed paths.
@@ -86,13 +70,7 @@ impl Service {
         let definition = self
             .init
             .definition(&locations, &paths, &daemon_args(&paths))?;
-        let binary = stage_copy(source, &locations.binary, Some(0o755))?;
-        let payload = locations
-            .payload
-            .as_deref()
-            .map(|path| stage_copy(&binary, path, None))
-            .transpose()?;
-
+        let binary = stage_copy(source, &locations.binary)?;
         // Save the definition first so an interrupted installation can be retried or uninstalled.
         replace(
             stage(&locations.definition, self.init.mode(), |file| {
@@ -100,16 +78,13 @@ impl Service {
             })?,
             &locations.definition,
         )?;
-        if let (Some(payload), Some(path)) = (payload, &locations.payload) {
-            replace(payload, path)?;
-        }
         replace(binary, &locations.binary)?;
         self.init.enable(&locations)?;
         self.restart(&locations, &paths)
     }
 
     /// Preflight runs the staged executable with the installed paths. Returning an error leaves
-    /// the active binary and service untouched. A rejected restart restores the previous files.
+    /// the active binary and service untouched. A rejected restart restores the previous binary.
     pub fn upgrade(
         &self,
         source: &Path,
@@ -120,32 +95,16 @@ impl Service {
         let paths = installed_paths(&locations)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "The service is not installed"))?;
         config_file(&paths.config_dir)?;
-        let binary = stage_copy(source, &locations.binary, Some(0o755))?;
+        let binary = stage_copy(source, &locations.binary)?;
         preflight(&binary, &paths)?;
 
-        let payload = locations
-            .payload
-            .as_deref()
-            .map(|path| stage_copy(&binary, path, None))
-            .transpose()?;
-        let mut updates = Vec::new();
-        if let (Some(payload), Some(path)) = (payload, locations.payload.as_deref()) {
-            updates.push((path, payload, stage_copy(path, path, None)?));
-        }
-        let path = locations.binary.as_path();
-        updates.push((path, binary, stage_copy(path, path, Some(0o755))?));
-
-        let mut applied = Vec::new();
-        for (path, next, previous) in updates {
-            if let Err(error) = replace(next, path) {
-                return Err(upgrade_error(error, restore(applied)));
-            }
-            applied.push((path, previous));
-        }
+        let previous = stage_copy(&locations.binary, &locations.binary)?;
+        replace(binary, &locations.binary)?;
         if let Err(error) = self.restart(&locations, &paths) {
             return Err(upgrade_error(
                 error,
-                restore(applied).and_then(|()| self.restart(&locations, &paths)),
+                replace(previous, &locations.binary)
+                    .and_then(|()| self.restart(&locations, &paths)),
             ));
         }
         Ok(())
@@ -169,9 +128,6 @@ impl Service {
             }
         }
         remove_file(&locations.binary)?;
-        if let Some(payload) = &locations.payload {
-            remove_file(payload)?;
-        }
         self.init.remove_definition(&locations)
     }
 
@@ -205,27 +161,24 @@ impl Service {
 
     fn locations(&self) -> io::Result<Locations> {
         let owned = |absolute: &str| owned_path(Path::new(absolute));
-        let (go, payload, pid) = match self.init {
-            InitSystem::Unraid => (
-                Some(owned(UNRAID_GO)?),
-                Some(owned(UNRAID_PAYLOAD)?),
-                Some(owned(UNRAID_PID)?),
-            ),
-            InitSystem::Procd(_) => (None, None, Some(owned(OPENWRT_PID)?)),
-            InitSystem::Systemd(_) => (None, None, None),
-        };
+        let pid = matches!(self.init, InitSystem::Procd(_))
+            .then(|| owned(OPENWRT_PID))
+            .transpose()?;
         let procd_lock = matches!(self.init, InitSystem::Procd(_))
             .then(|| owned(OPENWRT_LOCK))
             .transpose()?;
         Ok(Locations {
             definition: owned(self.init.definition_path())?,
             binary: owned(BINARY)?,
-            go,
-            payload,
             pid,
             procd_lock,
         })
     }
+}
+
+pub fn config_dir(requested: Option<PathBuf>) -> io::Result<PathBuf> {
+    let path = std::path::absolute(requested.unwrap_or_else(|| PathBuf::from("/etc/enoki")))?;
+    resolve_path(&path)
 }
 
 pub fn config_file(directory: &Path) -> io::Result<PathBuf> {
@@ -285,8 +238,6 @@ fn resolve_paths(paths: &ServicePaths, locations: &Locations) -> io::Result<Serv
     let reserved = [
         Some(&locations.definition),
         Some(&locations.binary),
-        locations.go.as_ref(),
-        locations.payload.as_ref(),
         locations.pid.as_ref(),
         locations.procd_lock.as_ref(),
     ];
@@ -306,8 +257,6 @@ fn resolve_paths(paths: &ServicePaths, locations: &Locations) -> io::Result<Serv
 struct Locations {
     definition: PathBuf,
     binary: PathBuf,
-    go: Option<PathBuf>,
-    payload: Option<PathBuf>,
     pid: Option<PathBuf>,
     procd_lock: Option<PathBuf>,
 }
@@ -384,7 +333,7 @@ fn lock_installation(binary: &Path) -> io::Result<File> {
     Ok(directory)
 }
 
-fn stage_copy(source: &Path, destination: &Path, mode: Option<u32>) -> io::Result<TempPath> {
+fn stage_copy(source: &Path, destination: &Path) -> io::Result<TempPath> {
     if !source.metadata()?.is_file() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -392,24 +341,22 @@ fn stage_copy(source: &Path, destination: &Path, mode: Option<u32>) -> io::Resul
         ));
     }
     let mut source = File::open(source)?;
-    stage(destination, mode, |file| {
+    stage(destination, 0o755, |file| {
         io::copy(&mut source, file).map(|_| ())
     })
 }
 
 fn stage(
     destination: &Path,
-    mode: Option<u32>,
+    mode: u32,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<TempPath> {
     let parent = parent(destination)?;
     fs::create_dir_all(parent)?;
     let mut file = Builder::new().prefix(".enoki-edge-").tempfile_in(parent)?;
     write(file.as_file_mut())?;
-    if let Some(mode) = mode {
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))?;
-    }
+    file.as_file()
+        .set_permissions(fs::Permissions::from_mode(mode))?;
     file.as_file().sync_all()?;
     // Close the write handle before a preflight exec to avoid ETXTBSY.
     Ok(file.into_temp_path())
@@ -417,14 +364,6 @@ fn stage(
 
 fn replace(staged: TempPath, destination: &Path) -> io::Result<()> {
     staged.persist(destination).map_err(|error| error.error)
-}
-
-fn restore(applied: Vec<(&Path, TempPath)>) -> io::Result<()> {
-    let mut result = Ok(());
-    for (path, previous) in applied.into_iter().rev() {
-        result = replace(previous, path).and(result);
-    }
-    result
 }
 
 fn upgrade_error(error: io::Error, recovery: io::Result<()>) -> io::Error {

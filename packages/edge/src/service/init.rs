@@ -1,15 +1,13 @@
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Locations, ServicePaths, definition_paths, optional_metadata, remove_file, replace,
-    resolve_path, stage,
+    Locations, ServicePaths, definition_paths, optional_metadata, remove_file, resolve_path,
 };
 
 const UNIT: &str = "enoki-edge.service";
@@ -17,7 +15,6 @@ const UNIT: &str = "enoki-edge.service";
 pub(super) enum InitSystem {
     Systemd(PathBuf),
     Procd(PathBuf),
-    Unraid,
 }
 
 impl InitSystem {
@@ -29,10 +26,9 @@ impl InitSystem {
             resolve_path(path)?;
             Ok(true)
         };
-        if present(Path::new("/etc/unraid-version"))? {
-            return Ok(Self::Unraid);
-        }
-        if present(Path::new("/etc/openwrt_release"))? {
+        if present(Path::new("/etc/rc.common"))?
+            && fs::read_to_string("/proc/1/comm")?.trim_end() == "procd"
+        {
             return Ok(Self::Procd(resolve_path(Path::new("/etc/rc.common"))?));
         }
         if present(Path::new("/run/systemd/system"))? {
@@ -56,15 +52,13 @@ impl InitSystem {
         match self {
             Self::Systemd(_) => "/etc/systemd/system/enoki-edge.service",
             Self::Procd(_) => "/etc/init.d/enoki-edge",
-            Self::Unraid => "/boot/config/enoki-edge-init.sh",
         }
     }
 
-    pub(super) const fn mode(&self) -> Option<u32> {
+    pub(super) const fn mode(&self) -> u32 {
         match self {
-            Self::Systemd(_) => Some(0o644),
-            Self::Procd(_) => Some(0o755),
-            Self::Unraid => None,
+            Self::Systemd(_) => 0o644,
+            Self::Procd(_) => 0o755,
         }
     }
 
@@ -123,25 +117,6 @@ start_service() {{
 "
                 )
             }
-            Self::Unraid => {
-                let binary = shell_path(&locations.binary)?;
-                let payload = shell_path(locations.payload.as_deref().ok_or_else(missing_path)?)?;
-                let pidfile = shell_path(locations.pid.as_deref().ok_or_else(missing_path)?)?;
-                format!(
-                    "#!/bin/sh
-{definition_paths}
-binary={binary}
-payload={payload}
-pidfile={pidfile}
-
-run_agent() {{
-    exec {command}
-}}
-
-{}",
-                    include_str!("unraid.sh")
-                )
-            }
         };
         Ok(definition)
     }
@@ -153,7 +128,6 @@ run_agent() {{
                 run(Command::new(program).args(["enable", UNIT]))
             }
             Self::Procd(program) => run(&mut procd(program, locations, "enable")),
-            Self::Unraid => update_go(locations, true),
         }
     }
 
@@ -168,9 +142,6 @@ run_agent() {{
                     Ok(procd_executable(pidfile)?.as_deref() == Some(locations.binary.as_path()))
                 })
             }
-            Self::Unraid => run(Command::new("/bin/sh")
-                .arg(&locations.definition)
-                .arg("restart")),
         }
     }
 
@@ -185,12 +156,6 @@ run_agent() {{
                     remove_file(path)?;
                 }
                 Ok(())
-            }
-            Self::Unraid => {
-                run(Command::new("/bin/sh")
-                    .arg(&locations.definition)
-                    .arg("stop"))?;
-                update_go(locations, false)
             }
         }
     }
@@ -315,65 +280,4 @@ fn systemd_word(value: &str) -> io::Result<String> {
         .replace('\t', "\\t")
         .replace('%', "%%");
     Ok(format!("\"{escaped}\""))
-}
-
-fn update_go(locations: &Locations, enable: bool) -> io::Result<()> {
-    let go = locations.go.as_deref().ok_or_else(missing_path)?;
-    let Some(metadata) = optional_metadata(go)? else {
-        if !enable {
-            return Ok(());
-        }
-        return Err(io::Error::new(
-            ErrorKind::NotFound,
-            "Unraid startup script was not found",
-        ));
-    };
-    if !metadata.is_file() {
-        return Err(io::Error::other(
-            "Unraid startup script must be a regular file",
-        ));
-    }
-    // Insert after the shebang. Preserve the user's boot commands and their original bytes.
-    let mut contents = fs::read(go)?;
-    let line = format!(
-        "/bin/sh {} boot || printf '%s\\n' 'Could not start Enoki edge agent' >&2\n",
-        shell_path(&locations.definition)?
-    );
-    let line = line.as_bytes();
-    if enable {
-        let at = if contents.starts_with(b"#!") {
-            contents
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map(|index| index + 1)
-                .ok_or_else(|| {
-                    io::Error::other("Unraid startup script has an incomplete shebang")
-                })?
-        } else {
-            0
-        };
-        if contains_line(&contents, line).is_some() {
-            return Ok(());
-        }
-        contents.splice(at..at, line.iter().copied());
-    } else if let Some(at) = contains_line(&contents, line) {
-        contents.drain(at..at + line.len());
-    } else {
-        return Ok(());
-    }
-    replace(
-        stage(go, Some(metadata.permissions().mode() & 0o777), |file| {
-            file.write_all(&contents)
-        })?,
-        go,
-    )
-}
-
-fn contains_line(contents: &[u8], line: &[u8]) -> Option<usize> {
-    contents
-        .windows(line.len())
-        .enumerate()
-        .find_map(|(at, window)| {
-            (window == line && (at == 0 || contents[at - 1] == b'\n')).then_some(at)
-        })
 }

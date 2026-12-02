@@ -65,16 +65,23 @@ export interface Envelope {
   };
 }
 
-type System = "systemd" | "openwrt" | "unraid";
+type System = "systemd" | "openwrt" | "volatile-init";
 export async function createScenario(run: LabRun, switchRoutes = true) {
   const image = await productionImage();
-  const { systemd, openwrt, unraid } = JSON.parse(
+  const {
+    systemd,
+    openwrt,
+    "volatile-init": volatileInit,
+  } = JSON.parse(
     await readFile(
       new URL("../../.local/lab/images.json", import.meta.url),
       "utf8",
     ),
   ) as Record<string, string>;
-  assert.ok(systemd && openwrt && unraid, "Missing node image preparation");
+  assert.ok(
+    systemd && openwrt && volatileInit,
+    "Missing node image preparation",
+  );
   const adminToken = secret(randomBytes(32).toString("base64url"));
   const net = run.container("management");
   const data = await run.volume("data");
@@ -186,22 +193,22 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         Boolean,
       );
       assert.equal(await docker("exec", name, "cat", "/proc/1/comm"), "procd");
-    } else if (system === "unraid") {
-      await run.start(role, unraid, [
+    } else if (system === "volatile-init") {
+      await run.start(role, volatileInit, [
         ...base,
         "--read-only",
         "-v",
         `${await run.volume(role + "-boot")}:/boot`,
       ]);
       await until(
-        "Unraid persistent boot",
+        "volatile init and persistent boot volume",
         () =>
           docker(
             "exec",
             name,
             "sh",
             "-ec",
-            'test "$(cat /proc/1/comm)" = init && test "$(stat -f -c %T /)" = tmpfs && test -f /boot/config/go',
+            'test "$(cat /proc/1/comm)" = init && test "$(stat -f -c %T /)" = tmpfs && test -x /boot/restore-edge',
           ).then(() => true),
         Boolean,
       );
@@ -234,6 +241,12 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
   const edgeArchive = await readFile(
     fileURLToPath(import.meta.resolve(`@enoki/enoki-edge/archive/${artifact}`)),
   );
+  const unpackEdge = (role: string) =>
+    command(
+      "docker",
+      ["exec", "-i", run.container(role), "tar", "-xzf", "-", "-C", "/tmp"],
+      edgeArchive,
+    );
   const installed = new Set<string>();
   const install = async (
     role: string,
@@ -274,7 +287,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       ],
       role,
     );
-    const dir = system === "unraid" ? "/boot/config/enoki" : "/etc/enoki";
+    const dir = system === "volatile-init" ? "/boot/enoki" : "/etc/enoki";
     const config = [
       `observer_id = "${role}"`,
       `edge_token = "${edgeToken}"`,
@@ -287,11 +300,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         ([key, value]) => JSON.stringify(key) + " = " + JSON.stringify(value),
       ),
     ].join("\n");
-    await command(
-      "docker",
-      ["exec", "-i", name, "tar", "-xzf", "-", "-C", "/tmp"],
-      edgeArchive,
-    );
+    await unpackEdge(role);
     await command(
       "docker",
       [
@@ -300,10 +309,21 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         name,
         "sh",
         "-ec",
-        `umask 077; mkdir -p ${dir}; cat >${dir}/edge.toml; /tmp/enoki-edge service install`,
+        `umask 077; mkdir -p ${dir}; cat >${dir}/edge.toml`,
       ],
       config,
     );
+    if (system === "volatile-init") {
+      await docker(
+        "exec",
+        name,
+        "sh",
+        "-ec",
+        "cp /tmp/enoki-edge /boot/enoki-edge && /boot/restore-edge && kill -HUP 1",
+      );
+    } else {
+      await docker("exec", name, "/tmp/enoki-edge", "service", "install");
+    }
     if (system === "openwrt") {
       await until(
         "procd edge instance",
@@ -324,14 +344,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
             (instance) => (instance as { running: boolean }).running,
           ),
       );
-    } else if (system === "unraid") {
-      await until(
-        "Unraid edge service log",
-        () => docker("exec", name, "logread"),
-        (log) => /enoki-edge.*"event":"daemon_started"/u.test(log),
-        12000,
-      );
-    } else {
+    } else if (system === "systemd") {
       await until(
         `${role} installed unit`,
         () => docker("exec", name, "systemctl", "is-active", "enoki-edge"),
@@ -423,8 +436,9 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
   return {
     center,
     adminToken,
-    images: { systemd, openwrt, unraid },
+    images: { systemd, openwrt, "volatile-init": volatileInit },
     startNode,
+    unpackEdge,
     install,
     accepted,
     acceptedBatches,
