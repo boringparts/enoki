@@ -2,6 +2,47 @@ import { loadNetworkScenario } from "@enoki/test-scenarios";
 
 import { expect, test } from "./fixtures.ts";
 
+test("can retry an interrupted topology download in the current view", async ({
+  page,
+  context,
+  world,
+}) => {
+  await loadNetworkScenario(world, "hybrid-home");
+  await page.goto(new URL("/nodes", world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+  await expect(
+    page.getByRole("link", { name: /router/iu }).first(),
+  ).toBeVisible();
+
+  await context.route(
+    "**/assets/*.js",
+    (route) => route.abort("connectionreset"),
+    {
+      times: 1,
+    },
+  );
+  await page
+    .getByRole("navigation", { name: "主导航" })
+    .getByRole("link", { name: "拓扑" })
+    .click();
+  await expect(page.getByRole("alert")).toContainText("暂时无法绘制拓扑");
+  const download = context.waitForEvent("response", (response) =>
+    new URL(response.url()).pathname.startsWith("/assets/"),
+  );
+  await page.getByRole("button", { name: "重试" }).click();
+  const tile = page
+    .getByRole("group", { name: "网络拓扑" })
+    .getByRole("link", { name: "router", exact: true })
+    .first();
+  await expect(tile).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const asset = await download;
+  expect(asset.headers()["content-encoding"]).toBeTruthy();
+  expect(asset.headers()["cache-control"]).toContain("immutable");
+});
+
 test("opens the same node from the grid and from the fitted interactive LAN topology", async ({
   page,
   world,

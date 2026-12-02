@@ -4,18 +4,17 @@ import type {
   TopologyLink,
   TopologySurface,
 } from "@enoki/core";
-import type {
-  ELK as ElkEngine,
-  ElkExtendedEdge,
-  ElkNode,
-  ElkPoint,
-  ElkEdgeSection,
-} from "elkjs/lib/elk.bundled.js";
+import ELK, {
+  type ElkExtendedEdge,
+  type ElkNode,
+  type ElkPoint,
+  type ElkEdgeSection,
+} from "elkjs/lib/elk-api.js";
+import workerUrl from "elkjs/lib/elk-worker.min.js?url";
 
 import { compactBlocks } from "./view-blocks.ts";
 
 const tileHeight = 36;
-let layoutEngine: ElkEngine | undefined;
 
 type Bounds = ElkPoint & { width: number; height: number };
 type Tile = Bounds & { id: string; node: NodeSurface };
@@ -133,13 +132,44 @@ function connectedComponents(
   return [...components.values()];
 }
 
-/** Computes Web-only geometry. ELK returns every frame, tile, and edge in root coordinates. */
+// Give each drawing its own worker so resizing or leaving the view can cancel
+// obsolete ELK work. Its layout promise alone does not report worker load errors.
+async function layoutGraph(
+  graph: ElkNode,
+  signal: AbortSignal,
+): Promise<ElkNode> {
+  signal.throwIfAborted();
+  const worker = new Worker(workerUrl);
+  const listeners = new AbortController();
+  try {
+    return await new Promise<ElkNode>((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        signal: listeners.signal,
+      });
+      worker.onerror = (event) =>
+        reject(
+          new Error(event.message || "Topology layout worker failed to load"),
+        );
+      worker.onmessageerror = () =>
+        reject(new Error("Could not read the topology layout"));
+      const engine = new ELK({
+        algorithms: ["layered", "rectpacking"],
+        workerFactory: () => worker,
+      });
+      engine.layout(graph).then(resolve, reject);
+    });
+  } finally {
+    listeners.abort();
+    worker.terminate();
+  }
+}
+
+/** Computes Web-only geometry in root coordinates for one cancellable drawing. */
 export async function layoutTopology(
   surface: TopologySurface,
   aspectRatio: number,
+  signal: AbortSignal,
 ): Promise<Layout> {
-  const { default: ELK } = await import("elkjs/lib/elk.bundled.js");
-  layoutEngine ??= new ELK({ algorithms: ["layered", "rectpacking"] });
   const portrait = aspectRatio < 1;
   const tileWidth = portrait ? 148 : 172;
   const padding = portrait
@@ -238,18 +268,25 @@ export async function layoutTopology(
       ],
     };
   });
-  const root = await layoutEngine.layout<ElkNode>({
-    id: "topology",
-    children: connectedComponents(children, edges, portrait ? "DOWN" : "RIGHT"),
-    layoutOptions: {
-      "elk.algorithm": "rectpacking",
-      "elk.aspectRatio": String(aspectRatio),
-      "elk.padding": "[top=12,left=12,bottom=12,right=12]",
-      "elk.spacing.nodeNode": "18",
-      "elk.json.shapeCoords": "ROOT",
-      "elk.json.edgeCoords": "ROOT",
+  const root = await layoutGraph(
+    {
+      id: "topology",
+      children: connectedComponents(
+        children,
+        edges,
+        portrait ? "DOWN" : "RIGHT",
+      ),
+      layoutOptions: {
+        "elk.algorithm": "rectpacking",
+        "elk.aspectRatio": String(aspectRatio),
+        "elk.padding": "[top=12,left=12,bottom=12,right=12]",
+        "elk.spacing.nodeNode": "18",
+        "elk.json.shapeCoords": "ROOT",
+        "elk.json.edgeCoords": "ROOT",
+      },
     },
-  });
+    signal,
+  );
   const frames: Frame[] = [];
   const tiles: Tile[] = [];
   function collect(items: ElkNode[]): void {

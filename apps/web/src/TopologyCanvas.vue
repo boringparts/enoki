@@ -42,6 +42,7 @@ const { replayLink } = useObservationTime();
 const viewport = useTemplateRef<SVGSVGElement>("viewport");
 const layout = shallowRef<Awaited<ReturnType<typeof layoutTopology>>>();
 const layoutError = ref(false);
+const layoutAttempt = ref(0);
 const size = ref<{ width: number; height: number }>();
 const aspectRatio = computed(() =>
   size.value ? size.value.width / size.value.height : undefined,
@@ -93,22 +94,26 @@ function fit(): void {
 }
 
 watch(
-  [() => props.topology, aspectRatio],
+  [() => props.topology, aspectRatio, layoutAttempt],
   async ([surface, ratio], _previous, cleanup) => {
     if (ratio === undefined) return;
-    let current = true;
-    cleanup(() => {
-      current = false;
-    });
+    const controller = new AbortController();
+    cleanup(() => controller.abort());
+    // Tiles and fit controls must use coordinates for the current viewport.
+    layout.value = undefined;
+    hoveredNode.value = undefined;
+    hoveredLink.value = undefined;
     layoutError.value = false;
     try {
-      const drawing = await layoutTopology(surface, ratio);
-      if (current) {
+      const drawing = await layoutTopology(surface, ratio, controller.signal);
+      if (!controller.signal.aborted) {
         layout.value = drawing;
         fit();
       }
-    } catch {
-      if (current) layoutError.value = true;
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error("Topology layout failed", error);
+      layoutError.value = true;
     }
   },
   { immediate: true },
@@ -228,12 +233,26 @@ function tileOpacity(nodeId: string): number {
     >
       <Scan :size="18" />
     </button>
-    <p
+    <div
       v-if="layoutError"
       role="alert"
+      class="absolute top-4 left-4 z-1 flex items-center gap-4 text-sm text-muted"
+    >
+      <p>暂时无法绘制拓扑。</p>
+      <button
+        type="button"
+        class="font-medium text-action underline underline-offset-4"
+        @click="layoutAttempt++"
+      >
+        重试
+      </button>
+    </div>
+    <p
+      v-else-if="!layout"
+      role="status"
       class="absolute top-4 left-4 text-sm text-muted"
     >
-      暂时无法绘制拓扑。
+      正在绘制拓扑…
     </p>
     <svg
       ref="viewport"

@@ -14,6 +14,7 @@ import {
 import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import { compress } from "hono/compress";
 import { routePath } from "hono/route";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
@@ -84,7 +85,8 @@ export function createApp(
         return failure(context, 401, "unauthorized");
       }
       return await next();
-    });
+    })
+    .get("*", compress());
   const app = mountWebRoutes(middleware, database, checks, telemetry)
     .get("/api/health", (context) => {
       context.header("Cache-Control", "no-store");
@@ -292,7 +294,15 @@ export function createApp(
   if (webRoot !== undefined) {
     const assets = serveStatic({ root: webRoot });
     const html = serveStatic({ root: webRoot, path: "index.html" });
-    app.use("/assets/*", assets);
+    app.use("/assets/*", async (context, next) => {
+      const response = await assets(context, next);
+      if (response?.ok)
+        response.headers.set(
+          "Cache-Control",
+          "public, max-age=31536000, immutable",
+        );
+      return response;
+    });
     app.use("*", async (context, next) => {
       const { path } = context.req;
       if (
