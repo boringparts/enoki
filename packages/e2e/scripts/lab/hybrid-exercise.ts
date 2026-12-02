@@ -8,7 +8,7 @@ import {
 import { reviseHybridStandard } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
-import { connectCloudProxy } from "./hybrid-home.ts";
+import { connectCloudProxy } from "./hybrid-network.ts";
 import { phase } from "./lifecycle.ts";
 import type { LabRun } from "./run.ts";
 import type { createScenario } from "./scenario.ts";
