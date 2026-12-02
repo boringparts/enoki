@@ -596,3 +596,26 @@ export default {name:"Unscoped",source:"router",target:{address:"192.168.10.250"
     );
   });
 });
+
+void it("validates check history queries after authentication", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const [query, status, code] of [
+      ["?node=unused", 400, "invalid_query"],
+      ["?at=0&at=0", 400, "invalid_query"],
+      ["?at=0.5", 400, "invalid_observation_time"],
+      ["?at=0", 404, "check_not_found"],
+    ] as const) {
+      const path = `/api/checks/absent${query}`;
+      const response = await request(path);
+      assert.equal(response.status, status, path);
+      assert.deepEqual(await response.json(), { code });
+    }
+    const unauthorized = await fetch(
+      new URL("/api/checks/absent?typo=1", world.url),
+    );
+    assert.equal(unauthorized.status, 401);
+  });
+});

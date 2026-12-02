@@ -18,6 +18,8 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
     nodeIds: [],
   };
   const liveAt = Date.UTC(2025, 4, 12, 12);
+  const reads: { at: string | null; signal: AbortSignal | null | undefined }[] =
+    [];
   const originalFetch = window.fetch.bind(window);
   const timeline = vi
     .spyOn(window, "fetch")
@@ -27,10 +29,14 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
         location.href,
       );
       if (url.pathname !== "/api/timeline") return originalFetch(input, init);
-      return Response.json({
-        at: Number(url.searchParams.get("at") ?? liveAt),
-        events: [event],
-      });
+      reads.push({ at: url.searchParams.get("at"), signal: init?.signal });
+      return Response.json(
+        {
+          at: Number(url.searchParams.get("at") ?? liveAt),
+          events: [event],
+        },
+        { status: reads.length === 1 ? 201 : 200 },
+      );
     });
   onTestFinished(() => timeline.mockRestore());
 
@@ -45,7 +51,9 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   const input = dialog.getByLabelText("观察时刻（UTC）");
   const time = trigger.getByRole("time");
 
+  expect(reads).toHaveLength(0);
   await trigger.click();
+  await dialog.getByRole("button", { name: "重试" }).click();
   await expect.element(input).toHaveValue("2025-05-12T12:00");
   await input.fill("2025-05-11T10:30:42.375");
   await dialog.getByRole("button", { name: "应用" }).click();
@@ -56,6 +64,10 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   );
 
   await trigger.click();
+  await expect
+    .element(dialog.getByRole("button", { name: /链路恢复 · 已归档/u }))
+    .toBeVisible();
+  expect(reads.at(-1)?.at).toBe(String(Date.UTC(2025, 4, 11, 10, 30, 42, 375)));
   await dialog.getByRole("button", { name: /链路恢复 · 已归档/u }).click();
   await expect.element(dialog).not.toBeInTheDocument();
   await expect.element(time).toHaveTextContent("2025-05-11 08:20:15Z");
@@ -66,4 +78,5 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   await expect.element(dialog).not.toBeInTheDocument();
   await expect.element(time).not.toBeInTheDocument();
   expect(router.currentRoute.value.fullPath).toBe("/nodes");
+  expect(reads.every(({ signal }) => signal?.aborted)).toBe(true);
 });

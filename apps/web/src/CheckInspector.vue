@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { checkHistorySchema } from "@enoki/core";
 import { X } from "@lucide/vue";
 import {
   DialogClose,
@@ -12,17 +11,18 @@ import {
 } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
+import { readCheckHistory } from "./api.ts";
 import { displayObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurface } from "./use-surface.ts";
+import { useSurfaceData } from "./use-surface.ts";
 
 const { checkId, name } = defineProps<{ checkId: string; name: string }>();
 const open = ref(false);
 const mode = ref<"source" | "diff">("source");
 const selected = ref<number>();
-const { data, failed, reload } = useSurface(
-  () => (open.value ? `/api/checks/${encodeURIComponent(checkId)}` : undefined),
-  (value) => checkHistorySchema.parse(value),
+const { data, failed, reload } = useSurfaceData(
+  () => (open.value ? checkId : undefined),
+  readCheckHistory,
 );
 watch(data, (history) => {
   selected.value = history?.revisions[0]?.revisionId;
