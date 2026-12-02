@@ -756,5 +756,5 @@ export function collectObservationGraph(
       }),
     };
   }
-  return { graph, scopeForBinding, project };
+  return { graph, scopeAliases, project };
 }
