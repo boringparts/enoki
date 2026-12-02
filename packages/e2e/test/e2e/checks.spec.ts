@@ -61,9 +61,14 @@ export default {
   const dialog = page.getByRole("dialog", { name: "观察时间线" });
   await expect(dialog.getByText("降级 → 通过 · 检查修订")).toBeVisible();
   const before = world.clock.now() - 1_000;
-  await dialog
-    .getByLabel(/观察时刻/u)
-    .fill(new Date(before).toISOString().slice(0, -1));
+  // Chromium omits trailing fractional zeros when serializing a datetime-local value.
+  const localTime = await page.evaluate((at) => {
+    const input = document.createElement("input");
+    input.type = "datetime-local";
+    input.value = new Date(at).toISOString().slice(0, -1);
+    return input.value;
+  }, before);
+  await dialog.getByLabel(/观察时刻/u).fill(localTime);
   await dialog.getByRole("button", { name: "应用" }).click();
   await expect(
     page.getByText("First assessment", { exact: true }),
