@@ -8,7 +8,7 @@ import {
 import { reviseHybridStandard } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
-import { connectCloudProxy } from "./hybrid-network.ts";
+import { connectCloudIPv6, connectCloudProxy } from "./hybrid-network.ts";
 import { phase } from "./lifecycle.ts";
 import type { LabRun } from "./run.ts";
 import type { createScenario } from "./scenario.ts";
@@ -96,7 +96,43 @@ cat >/etc/systemd/system/enoki-edge.service.d/network.conf <<'UNIT'
 ExecStartPre=/bin/sh -c 'until curl -sf --max-time 1 http://10.77.0.4:8080/egress; do sleep 0.2; done'
 UNIT`,
   );
-  await docker("restart", name);
+  // A provider reboot can restore IPv4 before IPv6 has a usable route. Hold each
+  // real state until the router reports both address families from one sample.
+  const probe = async (v4: boolean, v6: boolean, verdict: string) => {
+    const since = Date.now();
+    await trigger(run, "router", "home-probes");
+    await until(
+      "router sees backup proxy reachability " + [v4, v6],
+      lab.accepted,
+      (samples) =>
+        samples.some((e) => {
+          const a = e.output.attributes;
+          return (
+            e.observedAt >= since &&
+            e.observerId === "router" &&
+            e.collectorId === "home-probes" &&
+            a?.["probe.switch_http_status"] === 200 &&
+            a["probe.proxy-1.v4.region"] === "CN" &&
+            a["probe.proxy-1.v6.region"] === "CN" &&
+            a["probe.proxy-2.v4.reachable"] === v4 &&
+            a["probe.proxy-2.v6.reachable"] === v6 &&
+            a["probe.proxy-2.v4.region"] === (v4 ? "SG" : null) &&
+            a["probe.proxy-2.v6.region"] === (v6 ? "SG" : null)
+          );
+        }),
+    );
+    await until(
+      "backup proxy check reports " + verdict,
+      lab.topology,
+      (graph) =>
+        graph.checkLinks.some(
+          (l) => l.checkId === "proxy-2-region" && l.verdict.state === verdict,
+        ),
+    );
+  };
+  await docker("stop", name);
+  await probe(false, false, "down");
+  await docker("start", name);
   await connectCloudProxy(run, role);
   const low = (
     await until(
@@ -110,6 +146,9 @@ UNIT`,
     () => docker("exec", name, "systemctl", "is-active", "lab-proxy"),
     (s) => s === "active",
   );
+  await probe(true, false, "degraded");
+  await connectCloudIPv6(run, role);
+  await probe(true, true, "up");
   await burst();
   const later = (
     await until(

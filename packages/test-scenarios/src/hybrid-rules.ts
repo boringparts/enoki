@@ -10,10 +10,13 @@ export default {
   target: { node: ${JSON.stringify(target)} },
   ttlSeconds: 60, debounce: 1,
   evaluate(ctx) {
-    const v4 = ctx.self.attr<string>("probe.${target}.v4.region");
-    const v6 = ctx.self.attr<string>("probe.${target}.v6.region");
+    const v4up = ctx.self.attr<boolean>("probe.${target}.v4.reachable");
+    const v6up = ctx.self.attr<boolean>("probe.${target}.v6.reachable");
+    const v4 = v4up ? ctx.self.attr<string | null>("probe.${target}.v4.region") ?? "未知" : "不可达";
+    const v6 = v6up ? ctx.self.attr<string | null>("probe.${target}.v6.region") ?? "未知" : "不可达";
     const allowed = ${JSON.stringify(allowedRegions)};
     const detail = "IPv4 " + v4 + "，IPv6 " + v6;
+    if (!v4up && !v6up) return ctx.down(detail);
     return allowed.includes(v4) && allowed.includes(v6)
       ? ctx.up(detail)
       : ctx.degraded(detail);
@@ -103,9 +106,14 @@ export default {
     if (router) {
       const rows = [];
       for (const proxy of ["proxy-1", "proxy-2"]) {
-        const v4 = router.attr<string>("probe." + proxy + ".v4.region");
-        const v6 = router.attr<string>("probe." + proxy + ".v6.region");
-        if (v4 !== undefined && v6 !== undefined) rows.push({ proxy, v4, v6 });
+        const prefix = "probe." + proxy;
+        const v4up = router.attr<boolean>(prefix + ".v4.reachable");
+        const v6up = router.attr<boolean>(prefix + ".v6.reachable");
+        if (v4up !== undefined && v6up !== undefined) rows.push({
+          proxy,
+          v4: v4up ? router.attr<string>(prefix + ".v4.region") ?? "未知" : "不可达",
+          v6: v6up ? router.attr<string>(prefix + ".v6.region") ?? "未知" : "不可达",
+        });
       }
       if (rows.length) blocks.push(ctx.table({
         id: "proxy-regions",

@@ -16,12 +16,20 @@ export async function collect(ctx) {
       ["v4", "10.77.0.4"],
       ["v6", "[2001:db8:77::4]"],
     ]) {
-      const response = await ctx.net.httpRequest(`http://${host}:8080/egress`, {
-        proxy,
-      });
-      const peer = JSON.parse(response.bodyText);
-      attributes[`probe.${role}.${family}.address`] = peer.address;
-      attributes[`probe.${role}.${family}.region`] = peer.region;
+      const key = `probe.${role}.${family}`;
+      // A failed path is a probe result. Preserve the independent measurements
+      // and leave malformed witness payloads to the collector error boundary.
+      const response = await ctx.net
+        .httpRequest(`http://${host}:8080/egress`, {
+          proxy,
+          timeoutMs: 750,
+        })
+        .catch(() => undefined);
+      const reachable = response?.status === 200;
+      const peer = reachable ? JSON.parse(response.bodyText) : undefined;
+      attributes[key + ".reachable"] = reachable;
+      attributes[key + ".address"] = peer?.address ?? null;
+      attributes[key + ".region"] = peer?.region ?? null;
     }
   }
   return { attributes };
