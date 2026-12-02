@@ -3,8 +3,6 @@ import { posix } from "node:path";
 
 import {
   counterWindowStart,
-  projectRetiredNode,
-  projectNodeDetail,
   projectMetricWindowSurface,
   observationBatchSchema,
   observationEnvelopeSchema,
@@ -15,17 +13,16 @@ import {
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono, type Context } from "hono";
+import { Hono } from "hono";
 import { routePath } from "hono/route";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CheckService } from "./check-service.ts";
-import { atFor, failure, observedTime, readJson, type Env } from "./http.ts";
+import { failure, observedTime, readJson, type Env } from "./http.ts";
 import { knowledgeRouter } from "./knowledge-routes.ts";
-import { projectNodeLenses } from "./lens-data.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
-import { readCharts } from "./series-surface.ts";
+import { readNodeAt } from "./surface-routes.ts";
 import { webRouter } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
@@ -45,46 +42,6 @@ export function createApp(
   checks?: CheckService,
   notifications?: NotificationSink,
 ) {
-  function topologyFor(context: Context<Env>) {
-    if (checks === undefined)
-      return failure(context, 503, "database_unavailable");
-    const at = atFor(context, telemetry.clock.now());
-    if (at === undefined)
-      return failure(context, 400, "invalid_observation_time");
-    return checks.read(
-      at,
-      telemetry.clock.now(),
-      context.req.query("at") !== undefined,
-    );
-  }
-
-  function findNode(context: Context<Env>) {
-    const topology = topologyFor(context);
-    if (topology instanceof Response) return topology;
-    const requestedId = context.req.param("nodeId") ?? "";
-    const nodeId = database?.resolveNodeId(requestedId) ?? requestedId;
-    const retirement = database?.readRetirement(nodeId, topology.at);
-    if (retirement !== undefined) {
-      const snapshot = database!.readRetirementSnapshot(nodeId);
-      if (snapshot !== undefined) {
-        const node = projectRetiredNode(
-          snapshot,
-          retirement,
-          database!.readGuardrail(nodeId),
-        );
-        return {
-          node,
-          at: retirement.snapshotAt,
-          topology: { ...topology, at: retirement.snapshotAt, nodes: [node] },
-        };
-      }
-    }
-    const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
-    return node === undefined
-      ? failure(context, 404, "node_not_found")
-      : { node, at: topology.at, topology };
-  }
-
   const app = new Hono<Env>()
     .onError((_error, context) => {
       telemetry.internalError("request_failed", context.get("startedAt"));
@@ -234,62 +191,17 @@ export function createApp(
       return context.body(null, 204);
     })
     .route("/api", knowledgeRouter(database, checks, telemetry.clock))
-    .get("/api/topology", (context) => {
-      const topology = topologyFor(context);
-      return topology instanceof Response
-        ? topology
-        : context.json(
-            projectNodeLenses(database!, topology, telemetry).topology,
-          );
-    })
-    .get("/api/nodes/:nodeId", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const found = findNode(context);
-      if (found instanceof Response) return found;
-      const { node, at, topology } = found;
-      const lenses = projectNodeLenses(
-        database,
-        topology,
-        telemetry,
-        node.nodeId,
-      );
-      const projected = lenses.topology.nodes.find(
-        ({ nodeId }) => nodeId === node.nodeId,
-      )!;
-      const charts = readCharts(
-        database,
-        [projected],
-        projected.blocks,
-        lenses.consumed,
-        at,
-        telemetry.clock.now(),
-      );
-      const metrics = database.listMetricDescriptors(node.nodeId, at);
-      const uptime = node.checks.map((check) => ({
-        ...check,
-        ...database.readCheckUptime(`checks/${check.checkId}.ts`, at),
-      }));
-      const blame =
-        node.lifecycle === "retired"
-          ? {}
-          : database.readNodeBlame(node.nodeId, at);
-      return context.json(
-        projectNodeDetail(
-          { ...projected, ...blame },
-          at,
-          database.readCaseIndex(),
-          metrics,
-          lenses.consumed.get(node.nodeId),
-          uptime,
-          charts,
-        ),
-      );
-    })
     .get("/api/nodes/:nodeId/metrics/:key", (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
-      const found = findNode(context);
+      const found = readNodeAt(
+        context,
+        database,
+        checks,
+        telemetry.clock.now(),
+        context.req.param("nodeId"),
+        context.req.query("at"),
+      );
       if (found instanceof Response) return found;
       const { node, at } = found;
       const {

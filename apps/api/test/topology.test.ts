@@ -9,6 +9,81 @@ import {
 
 import { centerRequest, archivedObserver } from "./center.ts";
 
+void it("reads the topology at a single observation time", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const replay = await request("/api/topology?at=0");
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), {
+      at: 0,
+      nodes: [],
+      links: [],
+      lanScopes: [],
+      checkLinks: [],
+    });
+    for (const query of ["time=0", "at=0&at=0"]) {
+      const path = `/api/topology?${query}`;
+      assert.equal((await fetch(new URL(path, world.url))).status, 401);
+      const response = await request(path);
+      assert.equal(response.status, 400, path);
+      assert.deepEqual(await response.json(), { code: "invalid_query" });
+    }
+    const invalid = await request("/api/topology?at=now");
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), {
+      code: "invalid_observation_time",
+    });
+  });
+});
+
+void it("resolves a node at the requested time after checking its query", async () => {
+  const [sample] = readScenarioSamples("standard-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  assert.ok(sample);
+  await (
+    await createTestWorld({ now: sample.observedAt })
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    await archivedObserver(world)(sample);
+    const { nodes } = await (await request("/api/topology")).json();
+    const { nodeId, href } = nodes.find(
+      (node: { claimAuthority: string }) => node.claimAuthority === "self",
+    );
+    const detail = await request(`/api${href}?at=${sample.observedAt}`);
+    assert.equal(detail.status, 200);
+    assert.partialDeepStrictEqual(await detail.json(), {
+      nodeId,
+      blocks: [],
+      checks: [],
+    });
+    const missingPath = "/api/nodes/missing%2Fnode%3F%23%2B%25";
+    for (const query of ["time=0", "at=0&at=0"]) {
+      const path = `${missingPath}?${query}`;
+      assert.equal((await fetch(new URL(path, world.url))).status, 401);
+      const response = await request(path);
+      assert.equal(response.status, 400, path);
+      assert.deepEqual(await response.json(), { code: "invalid_query" });
+    }
+    const invalid = await request(`${missingPath}?at=now`);
+    assert.equal(invalid.status, 400);
+    assert.deepEqual(await invalid.json(), {
+      code: "invalid_observation_time",
+    });
+    for (const path of [
+      `${missingPath}?at=0`,
+      `/api${href}?at=${sample.observedAt - 1}`,
+    ]) {
+      const missing = await request(path);
+      assert.equal(missing.status, 404);
+      assert.deepEqual(await missing.json(), { code: "node_not_found" });
+    }
+  });
+});
+
 void it("rejects malformed observations and mixed-observer batches atomically", async () => {
   const [sample] = readScenarioSamples("standard-home", {
     observerId: "router",

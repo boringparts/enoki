@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { nodeSurfaceSchema } from "@enoki/core";
 import { ArrowLeft } from "@lucide/vue";
 import { RouterLink } from "vue-router";
 
+import { readNode } from "./api.ts";
 import NodeOverview from "./NodeOverview.vue";
 import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurface } from "./use-surface.ts";
+import { useSurfaceData } from "./use-surface.ts";
 
 const props = defineProps<{ nodeId: string }>();
 const { replayLink } = useObservationTime();
@@ -14,10 +14,7 @@ const {
   data: node,
   failed,
   reload,
-} = useSurface(
-  () => `/api/nodes/${encodeURIComponent(props.nodeId)}`,
-  (value) => nodeSurfaceSchema.parse(value),
-);
+} = useSurfaceData(() => props.nodeId, readNode);
 </script>
 
 <template>

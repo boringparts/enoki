@@ -6,8 +6,11 @@ import {
   nodeSurfaceSchema,
   type FleetSurface,
   type GlobalSurface,
+  type NodeSurface,
   checkHistorySchema,
   timelineSurfaceSchema,
+  topologySurfaceSchema,
+  type TopologySurface,
 } from "@enoki/core";
 import { hc } from "hono/client";
 import { readonly, ref } from "vue";
@@ -81,6 +84,27 @@ const globalResponseSchema = globalSurfaceSchema.extend({
   blocks: globalSurfaceSchema.shape.blocks.removeDefault(),
 });
 
+const topologyResponseSchema = topologySurfaceSchema.extend({
+  nodes: fleetResponseSchema.shape.nodes,
+  checkLinks: topologySurfaceSchema.shape.checkLinks.removeDefault(),
+});
+
+export async function readTopology(
+  at: number | undefined,
+  signal: AbortSignal,
+) {
+  const response = await api.topology.$get(
+    { query: { at: at?.toString() } },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Topology request failed");
+  }
+  const value = (await response.json()) satisfies TopologySurface;
+  return topologyResponseSchema.parse(value);
+}
+
 export async function readGlobal(at: number | undefined, signal: AbortSignal) {
   const response = await api.global.$get(
     { query: { at: at?.toString() } },
@@ -105,6 +129,26 @@ export async function readFleet(at: number | undefined, signal: AbortSignal) {
   }
   const value = (await response.json()) satisfies FleetSurface;
   return fleetResponseSchema.parse(value);
+}
+
+export async function readNode(
+  nodeId: string,
+  at: number | undefined,
+  signal: AbortSignal,
+) {
+  const response = await api.nodes[":nodeId"].$get(
+    {
+      param: { nodeId: encodeURIComponent(nodeId) },
+      query: { at: at?.toString() },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Node detail request failed");
+  }
+  const value = (await response.json()) satisfies NodeSurface;
+  return nodeResponseSchema.parse(value);
 }
 
 export async function readCases(

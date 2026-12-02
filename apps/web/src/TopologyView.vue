@@ -1,19 +1,16 @@
 <script setup lang="ts">
-import {
-  nodeSurfaceSchema,
-  topologySurfaceSchema,
-  type NodeSurface,
-} from "@enoki/core";
+import type { NodeSurface } from "@enoki/core";
 import { Maximize2, X } from "@lucide/vue";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "reka-ui";
 import { shallowRef } from "vue";
 import { RouterLink } from "vue-router";
 
+import { readNode, readTopology } from "./api.ts";
 import NodeOverview from "./NodeOverview.vue";
 import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import TopologyCanvas from "./TopologyCanvas.vue";
-import { useSurface } from "./use-surface.ts";
+import { useSurfaceData } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
 const selection = shallowRef<NodeSurface>();
@@ -32,21 +29,15 @@ const {
   data: topology,
   failed,
   reload,
-} = useSurface(
-  () => "/api/topology",
-  (value) => topologySurfaceSchema.parse(value),
+} = useSurfaceData(
+  () => true,
+  (_, at, signal) => readTopology(at, signal),
 );
 const {
   data: node,
   failed: nodeFailed,
   reload: reloadNode,
-} = useSurface(
-  () =>
-    selection.value === undefined
-      ? undefined
-      : `/api/nodes/${encodeURIComponent(selection.value.nodeId)}`,
-  (value) => nodeSurfaceSchema.parse(value),
-);
+} = useSurfaceData(() => selection.value?.nodeId, readNode);
 </script>
 
 <template>

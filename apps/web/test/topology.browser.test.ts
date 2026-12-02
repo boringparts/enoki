@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -231,4 +231,100 @@ it("spotlights direct paths and opens the selected node's whiteboard drawer", as
   await drawer.getByRole("button", { name: "关闭" }).click();
   await expect.element(drawer).not.toBeInTheDocument();
   await expect.element(gatewayTile).toHaveFocus();
+});
+
+it("retries a replay with missing check links or node fields and accepts empty links", async () => {
+  const { at, nodes } = networkSurface();
+  const node = nodes[0]!;
+  const topology = { at, links: [], lanScopes: [], nodes: [node] };
+  const path = `/api/topology?at=${at}`;
+  const responses: Record<string, unknown> = { [path]: topology };
+  await renderSurfaceView(TopologyView, `/topology?at=${at}`, responses);
+  const retry = page.getByRole("button", { name: "重试" });
+  await expect.element(retry).toBeVisible();
+  responses[path] = {
+    ...topology,
+    checkLinks: [],
+    nodes: [{ ...node, checks: undefined }],
+  };
+  await retry.click();
+  await expect.element(retry).toBeVisible();
+  responses[path] = { ...topology, checkLinks: [] };
+  await retry.click();
+  await expect
+    .element(page.getByRole("link", { name: node.title, exact: true }))
+    .toBeVisible();
+});
+
+it("cancels pending detail when switching or closing and keeps the latest drawer", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1100, 820);
+  const topology = networkSurface();
+  const first = topology.nodes.find((node) => node.nodeId === "west-0")!;
+  const second = topology.nodes.find((node) => node.nodeId === "west-1")!;
+  const pending: {
+    signal: AbortSignal | null | undefined;
+    resolve: (response: Response) => void;
+  }[] = [];
+  let attempted = false;
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      switch (url.pathname + url.search) {
+        case "/api/topology?at=0":
+          return Promise.resolve(Response.json({ ...topology, at: 0 }));
+        case "/api/nodes/west-0?at=0": {
+          const { promise, resolve } = Promise.withResolvers<Response>();
+          pending.push({ signal: init?.signal, resolve });
+          return promise;
+        }
+        case "/api/nodes/west-1?at=0": {
+          const node = attempted ? second : { ...second, checks: undefined };
+          attempted = true;
+          return Promise.resolve(Response.json(node));
+        }
+        default:
+          return originalFetch(input, init);
+      }
+    });
+  onTestFinished(() => transport.mockRestore());
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/topology", component: TopologyView }],
+  });
+  await router.push("/topology?at=0");
+  await render(TopologyView, { global: { plugins: [router] } });
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const firstTile = canvas.getByRole("link", {
+    name: first.title,
+    exact: true,
+  });
+  const secondTile = canvas.getByRole("link", {
+    name: second.title,
+    exact: true,
+  });
+  await firstTile.click();
+  await secondTile.click();
+  const secondDrawer = page.getByRole("dialog", { name: second.title });
+  await secondDrawer.getByRole("button", { name: "重试" }).click();
+  const heading = secondDrawer.getByRole("heading", { name: second.title });
+  await expect.element(heading).toBeVisible();
+  expect(pending[0]?.signal?.aborted).toBe(true);
+  pending[0]!.resolve(Response.json(first));
+  await new Promise(requestAnimationFrame);
+  await expect.element(heading).toBeVisible();
+
+  await firstTile.click();
+  const firstDrawer = page.getByRole("dialog", { name: first.title });
+  await firstDrawer.getByRole("button", { name: "关闭" }).click();
+  expect(pending[1]?.signal?.aborted).toBe(true);
+  pending[1]!.resolve(Response.json(first));
+  await new Promise(requestAnimationFrame);
+  await expect.element(firstDrawer).not.toBeInTheDocument();
 });

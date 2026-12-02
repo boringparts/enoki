@@ -3,6 +3,8 @@ import type {
   caseSurfaceSchema,
   FleetSurface,
   GlobalSurface,
+  NodeSurface,
+  TopologySurface,
   checkHistorySchema,
   timelineSurfaceSchema,
 } from "@enoki/core";
@@ -44,6 +46,28 @@ export async function readFleetSurfaces(
     // @ts-expect-error Only the global surface has its own blocks.
     void surface.blocks;
   }
+}
+
+export async function readTopologyAndNode(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const topology = await client.api.topology.$get({ query: { at: "0" } });
+  topology.status satisfies 200 | 400 | 401 | 500 | 503;
+  if (topology.status === 200)
+    (await topology.json()) satisfies TopologySurface;
+
+  const detail = await client.api.nodes[":nodeId"].$get({
+    param: { nodeId: "n1" },
+    query: { at: "0" },
+  });
+  detail.status satisfies 200 | 400 | 401 | 404 | 500 | 503;
+  if (detail.status === 200) (await detail.json()) satisfies NodeSurface;
+  if (detail.status === 404) (await detail.json()).code satisfies string;
+  await client.api.nodes[":nodeId"].$get({
+    // @ts-expect-error The node path parameter is named nodeId.
+    param: { nodeID: "n1" },
+    query: {},
+  });
 }
 
 export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
