@@ -80,7 +80,7 @@ const cidr = z.string().transform((value, context) => {
   if (
     parts.length !== 2 ||
     !address.success ||
-    !/^\d{1,3}$/u.test(parts[1] ?? "") ||
+    !/^(?:0|[1-9]\d{0,2})$/u.test(parts[1] ?? "") ||
     prefix > (v6 ? 128 : 32)
   ) {
     context.addIssue({ code: "custom", message: "Invalid CIDR" });
@@ -199,11 +199,16 @@ const key = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_-]+)+$/u);
 const interfaceName = z
   .string()
   .regex(/^[^\s/:\p{Cc}]+$/u)
-  .max(64);
+  .refine((name) => {
+    if (name === "." || name === ".." || !name.isWellFormed()) return false;
+    // Linux reserves the sixteenth byte of IFNAMSIZ for the terminator.
+    return encodeURIComponent(name).replace(/%[0-9A-F]{2}/gu, ".").length < 16;
+  }, "Invalid interface name");
 const anchor = z
   .string()
   .regex(/^[a-z][a-z0-9._-]*:[^\s\p{Cc}]+$/u)
-  .max(256);
+  .max(256)
+  .refine((value) => value.isWellFormed(), "Invalid identity anchor");
 const opaqueId = z
   .string()
   .min(1)
