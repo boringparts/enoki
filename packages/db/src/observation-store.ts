@@ -163,13 +163,12 @@ export function createObservationStore(
     COMMIT;
   `);
 
-  if (
-    !sqlite
-      .prepare(
-        "SELECT 1 FROM pragma_table_info('topology_intervals') WHERE name = 'collector_version'",
-      )
-      .get()
-  )
+  const migrateAnchorAttribution = !sqlite
+    .prepare(
+      "SELECT 1 FROM pragma_table_info('topology_intervals') WHERE name = 'collector_version'",
+    )
+    .get();
+  if (migrateAnchorAttribution)
     sqlite.exec(`
       BEGIN;
       ALTER TABLE topology_intervals ADD COLUMN collector_version TEXT;
@@ -177,7 +176,6 @@ export function createObservationStore(
         SELECT c.collector_version FROM attribute_confirmations c
         WHERE c.observer_id = t.observer_id AND c.envelope_id = t.envelope_id LIMIT 1
       ) WHERE json_array_length(output, '$.neighbors') > 0;
-      COMMIT;
     `);
   const findIdentity = sqlite.prepare(
     "SELECT node_id FROM topology_identities WHERE identity = ?",
@@ -400,7 +398,7 @@ export function createObservationStore(
     SELECT observer_id AS observerId, collector_id AS collectorId, envelope_id AS envelopeId,
       valid_from AS observedAt, collector_version AS collectorVersion, json_extract(output, '$.neighbors') AS peers
     FROM topology_intervals t
-    WHERE valid_from >= ? AND valid_from < ? AND NOT (observer_id = ? AND envelope_id = ?)
+    WHERE valid_from >= ? AND valid_from < ? AND NOT (observer_id IS ? AND envelope_id IS ?)
       AND EXISTS (
         SELECT 1 FROM json_each(t.output, '$.neighbors') p JOIN json_each(p.value, '$.anchors') a
         WHERE json_type(p.value, '$.attributes') = 'object' AND a.value IN (SELECT value FROM json_each(?))
@@ -433,17 +431,18 @@ export function createObservationStore(
   // A late self report changes ownership inside its lease and can shorten its predecessor's lease.
   // Replay only confirmations whose peer anchors intersect that change, preserving their provenance.
   function repairPeerSamples(
-    stamp: ObservationStamp,
+    from: number,
     until: number,
     anchors: readonly string[],
+    except?: Pick<ObservationStamp, "observerId" | "envelopeId">,
   ) {
     const corrections: NeighborCorrection[] = [];
     if (!anchors.length) return corrections;
     const samples = affectedPeerSamples.all(
-      stamp.observedAt,
+      from,
       until,
-      stamp.observerId,
-      stamp.envelopeId,
+      except?.observerId ?? null,
+      except?.envelopeId ?? null,
       JSON.stringify(anchors),
     ) as (ObservationStamp & { peers: string })[];
     for (const sample of samples) {
@@ -499,6 +498,22 @@ export function createObservationStore(
     return corrections;
   }
 
+  if (migrateAnchorAttribution) {
+    // Reassign historical confirmations for shared self anchors without moving
+    // the published identities or knowledge of either observer.
+    const collisions = sqlite
+      .prepare(`
+      SELECT a.value AS anchor FROM topology_intervals t JOIN json_each(t.output, '$.anchors') a
+      GROUP BY a.value HAVING count(DISTINCT observer_id) > 1
+    `)
+      .all() as { anchor: string }[];
+    repairPeerSamples(
+      Number.MIN_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER,
+      collisions.map((row) => row.anchor),
+    );
+    sqlite.exec("COMMIT");
+  }
   const readIntervals = sqlite.prepare(`
     SELECT observer_id AS observerId, valid_from AS observedAt, valid_to AS validTo, output
     FROM topology_intervals WHERE valid_to > ? AND valid_from <= ?
@@ -722,9 +737,10 @@ export function createObservationStore(
           ? (JSON.parse(previous.anchors) as string[])
           : [];
         corrections = repairPeerSamples(
-          envelope,
+          observedAt,
           Math.max(lease.validTo, previous?.valid_to ?? observedAt),
           [...previousAnchors, ...(topology.anchors ?? [])],
+          envelope,
         );
       }
       recordAttributes(envelope, nodeId, attributes, "self");
