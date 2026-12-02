@@ -25,6 +25,7 @@ export type CheckSignal = {
 export type CheckRuntime = {
   stable: { revisionId: number; verdict: CheckVerdict };
   latest: CheckVerdict;
+  needsRefresh?: true;
   pendingCount: number;
   lastObservationAt?: number;
   targetId?: string;
@@ -149,6 +150,10 @@ export function createCheckStore(sqlite: DatabaseSync) {
   const findSignals = sqlite.prepare(
     "SELECT path FROM check_dependencies WHERE node_id = ? AND kind = ? AND key = ?",
   );
+  const invalidateAttribute = sqlite.prepare(`
+    UPDATE check_runtime SET data = json_set(data, '$.needsRefresh', json('true'))
+    WHERE path IN (SELECT path FROM check_dependencies WHERE node_id = ? AND kind = 'attr' AND key = ?)
+  `);
   const setEvaluation = sqlite.prepare(`
     INSERT INTO check_evaluations VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(path, trigger) DO UPDATE SET state = excluded.state, detail = excluded.detail, signals = excluded.signals
@@ -214,6 +219,9 @@ export function createCheckStore(sqlite: DatabaseSync) {
   const done = sqlite.prepare("DELETE FROM notification_outbox WHERE id = ?");
 
   return {
+    invalidateAttributeChecks: (nodeId: string, key: string): void => {
+      invalidateAttribute.run(nodeId, key);
+    },
     readCheckRuntime(path: string): CheckRuntime | undefined {
       const row = runtime.get(path) as { data: string } | undefined;
       return row === undefined

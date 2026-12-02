@@ -119,6 +119,7 @@ export function createCheckService(
             incidentOpen: false,
           }
         : { ...previous, latest: verdict };
+    delete state.needsRefresh;
     const { nodeId: targetId } = checkTarget(rule, frame, database);
     if (targetId === undefined) delete state.targetId;
     else state.targetId = targetId;
@@ -458,14 +459,14 @@ export function createCheckService(
         const tick = Math.floor(now / sweepInterval) * sweepInterval;
         const trigger = `sweep:${tick}`;
         for (const rule of rules) {
-          if (
-            checkIsRetired(rule, frame, database) ||
-            database.hasCheckEvaluation(rule.path, trigger)
-          )
+          if (checkIsRetired(rule, frame, database)) continue;
+          const swept = database.hasCheckEvaluation(rule.path, trigger);
+          if (swept && !database.readCheckRuntime(rule.path)?.needsRefresh)
             continue;
           const result = run(rule, frame, now);
-          record(rule, trigger, now, result);
-          advance(rule, frame, now, result);
+          // A migrated dependency refreshes current state without adding a second heartbeat to this bucket.
+          if (!swept) record(rule, trigger, now, result);
+          advance(rule, frame, now, result, undefined, swept);
         }
       });
       lastSweep = now;

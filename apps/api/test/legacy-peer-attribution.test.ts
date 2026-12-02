@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { it } from "node:test";
+
+import { startCenter } from "@enoki/api";
+import type { TopologySurface } from "@enoki/core";
+
+import { centerRequest } from "./center.ts";
+
+void it("restores peer attribution and live checks on the first read of a legacy center", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-legacy-peer-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "center.db");
+  const old = new DatabaseSync(databasePath);
+  try {
+    old.exec(
+      await readFile(
+        new URL("./fixtures/legacy-peer-attribution.sql", import.meta.url),
+        "utf8",
+      ),
+    );
+  } finally {
+    old.close();
+  }
+  const at = Date.UTC(2025, 0, 1) + 7;
+  const options = {
+    adminToken: "legacy-peer-upgrade",
+    databasePath,
+    port: 0,
+    clock: { now: () => at },
+    log() {},
+  };
+  for (let boot = 0; boot < 2; boot++) {
+    const center = await startCenter(options);
+    try {
+      const request = centerRequest({
+        ...center,
+        adminToken: options.adminToken,
+      });
+      for (const suffix of ["", `?at=${at}`]) {
+        const { nodes } = (await (
+          await request(`/api/topology${suffix}`)
+        ).json()) as TopologySurface;
+        const first = nodes.find((node) => node.title === "first");
+        const second = nodes.find((node) => node.title === "second");
+        assert.equal(first?.attributes["test.peer_mark"], "initial");
+        assert.equal(second?.attributes["test.peer_mark"], "ok");
+        assert.equal(second.nodeCheckState, "up");
+        assert.equal(second.nodeIndicator, "healthy");
+      }
+      const earlier = (await (
+        await request(`/api/topology?at=${at - 3}`)
+      ).json()) as TopologySurface;
+      assert.equal(
+        earlier.nodes.find((node) => node.title === "second")?.attributes[
+          "test.peer_mark"
+        ],
+        "pending",
+      );
+      const { uptime } = await (await request("/api/global")).json();
+      assert.equal(uptime[0].verdict.state, "up");
+      assert.deepEqual(uptime[0].counts, {
+        up: 0,
+        degraded: 0,
+        down: 2,
+        unknown: 0,
+      });
+    } finally {
+      await center.close();
+    }
+  }
+});

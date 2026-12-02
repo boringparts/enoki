@@ -66,14 +66,15 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       COMMIT;
     `);
     const knowledge = createKnowledgeStore(sqlite);
+    const rules = createRuleStore(sqlite);
+    const checks = createCheckStore(sqlite);
     const observationsStore = createObservationStore(
       sqlite,
       knowledge.mergeNodeKnowledge,
+      checks.invalidateAttributeChecks,
     );
     const metrics = createMetricStore(sqlite);
-    const rules = createRuleStore(sqlite);
     const lenses = createLensStore(sqlite);
-    const checks = createCheckStore(sqlite);
     let writing = false;
     function transact<T>(write: () => T): T {
       sqlite.exec("BEGIN IMMEDIATE");

@@ -98,6 +98,7 @@ function publicNodeId(id: number): string {
 export function createObservationStore(
   sqlite: DatabaseSync,
   mergeNodeKnowledge: (nodeId: string, aliasId: string) => void,
+  invalidateAttributeChecks: (nodeId: string, key: string) => void,
 ) {
   sqlite.exec(`
     BEGIN;
@@ -163,14 +164,19 @@ export function createObservationStore(
     COMMIT;
   `);
 
-  const migrateAnchorAttribution = !sqlite
-    .prepare(
-      "SELECT 1 FROM pragma_table_info('topology_intervals') WHERE name = 'collector_version'",
-    )
-    .get();
-  if (migrateAnchorAttribution)
+  // Version 1 repairs both the original schema and centers that migrated only shared self claims.
+  sqlite.exec("BEGIN IMMEDIATE");
+  const migrateAnchorAttribution =
+    sqlite.prepare("PRAGMA user_version").get()?.user_version === 0;
+  if (
+    migrateAnchorAttribution &&
+    !sqlite
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('topology_intervals') WHERE name = 'collector_version'",
+      )
+      .get()
+  )
     sqlite.exec(`
-      BEGIN;
       ALTER TABLE topology_intervals ADD COLUMN collector_version TEXT;
       UPDATE topology_intervals AS t SET collector_version = (
         SELECT c.collector_version FROM attribute_confirmations c
@@ -499,21 +505,39 @@ export function createObservationStore(
   }
 
   if (migrateAnchorAttribution) {
-    // Reassign historical confirmations for shared self anchors without moving
-    // the published identities or knowledge of either observer.
-    const collisions = sqlite
+    // Legacy peer binding used the first anchor. Compare it with self claims that
+    // were live at the time, including anchors first introduced by another peer.
+    const mismatches = sqlite
       .prepare(`
-      SELECT a.value AS anchor FROM topology_intervals t JOIN json_each(t.output, '$.anchors') a
-      GROUP BY a.value HAVING count(DISTINCT observer_id) > 1
+      WITH claims AS MATERIALIZED (
+        SELECT a.value AS anchor, i.node_id AS owner, t.valid_from, t.valid_to
+        FROM topology_intervals t JOIN json_each(t.output, '$.anchors') a
+        JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+      )
+      SELECT DISTINCT c.anchor, c.owner, first.node_id AS prior, attr.key
+      FROM topology_intervals t JOIN json_each(t.output, '$.neighbors') p
+      JOIN topology_identities first ON first.identity = 'anchor:' || json_extract(p.value, '$.anchors[0]')
+      JOIN json_each(p.value, '$.anchors') a
+      JOIN claims c ON c.anchor = a.value AND c.owner <> first.node_id
+        AND c.valid_from <= t.valid_from AND c.valid_to > t.valid_from
+      JOIN json_each(p.value, '$.attributes') attr
+      WHERE NOT EXISTS (SELECT 1 FROM retirements r
+        WHERE r.node_id = printf('n%08d', c.owner) AND r.retired_at <= t.valid_from)
     `)
-      .all() as { anchor: string }[];
-    repairPeerSamples(
-      Number.MIN_SAFE_INTEGER,
-      Number.MAX_SAFE_INTEGER,
-      collisions.map((row) => row.anchor),
-    );
-    sqlite.exec("COMMIT");
+      .all() as { anchor: string; owner: number; prior: number; key: string }[];
+    const anchors = new Set<string>();
+    for (const { anchor, owner, prior, key } of mismatches) {
+      anchors.add(anchor);
+      // An earlier upgrade could already have moved the field without refreshing its checks.
+      invalidateAttributeChecks(publicNodeId(prior), key);
+      invalidateAttributeChecks(publicNodeId(owner), key);
+    }
+    repairPeerSamples(Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, [
+      ...anchors,
+    ]);
+    sqlite.exec("PRAGMA user_version = 1");
   }
+  sqlite.exec("COMMIT");
   const readIntervals = sqlite.prepare(`
     SELECT observer_id AS observerId, valid_from AS observedAt, valid_to AS validTo, output
     FROM topology_intervals WHERE valid_to > ? AND valid_from <= ?
