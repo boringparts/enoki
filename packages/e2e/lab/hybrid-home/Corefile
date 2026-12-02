@@ -1,0 +1,5 @@
+enoki.test {
+    hosts {
+        192.168.10.2 switch.enoki.test
+    }
+}

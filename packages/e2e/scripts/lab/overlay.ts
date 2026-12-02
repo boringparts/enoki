@@ -1,15 +1,26 @@
 import assert from "node:assert/strict";
-import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
 
 import { command, docker, secret, until } from "./command.ts";
 import type { LabRun } from "./run.ts";
 
-export async function overlay(run: LabRun) {
-  const control = run.container("switch");
-  const config = fileURLToPath(
+/** Host the isolated control plane and embedded DERP on one routed lab node. */
+export async function startTailnet(
+  run: LabRun,
+  controlRole: string,
+  address: string,
+  members: readonly string[],
+) {
+  const control = run.container(controlRole);
+  const config = await readFile(
     new URL("../../lab/headscale.yaml", import.meta.url),
+    "utf8",
   );
-  await docker("cp", config, `${control}:/tmp/headscale.yaml`);
+  await command(
+    "docker",
+    ["exec", "-i", control, "sh", "-ec", "cat >/tmp/headscale.yaml"],
+    config.replace("{{relayIPv4}}", address),
+  );
   await docker(
     "exec",
     control,
@@ -60,7 +71,7 @@ export async function overlay(run: LabRun) {
     ).key,
   );
   const cert = await docker("exec", control, "cat", "/tmp/control.crt");
-  for (const role of ["nas", "terminal"]) {
+  for (const role of members) {
     const node = run.container(role);
     await command(
       "docker",
@@ -70,7 +81,7 @@ export async function overlay(run: LabRun) {
         node,
         "sh",
         "-ec",
-        "cat >/tmp/control.crt; mkdir -p /var/run/tailscale; echo '192.168.10.2 control.enoki.test' >> /etc/hosts",
+        `cat >/tmp/control-ca.crt; mkdir -p /var/run/tailscale; echo '${address} control.enoki.test' >> /etc/hosts`,
       ],
       cert,
     );
@@ -78,7 +89,7 @@ export async function overlay(run: LabRun) {
       "exec",
       "-d",
       "-e",
-      "SSL_CERT_FILE=/tmp/control.crt",
+      "SSL_CERT_FILE=/tmp/control-ca.crt",
       "-e",
       "TS_NO_LOGS_NO_SUPPORT=true",
       node,
@@ -111,6 +122,10 @@ export async function overlay(run: LabRun) {
       "--timeout=25s",
     );
   }
+}
+
+export async function overlay(run: LabRun) {
+  await startTailnet(run, "switch", "192.168.10.2", ["nas", "terminal"]);
   const nas = run.container("nas");
   const terminal = run.container("terminal");
   const peer = JSON.parse(
