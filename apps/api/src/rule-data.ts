@@ -77,22 +77,42 @@ export function observationFrame(
 ) {
   const retired = database.readRetiredNodeIds(at, includeRetiredNode);
   const evidence = readGraph(database, at, retired);
-  const { graph, scopeForBinding } = evidence;
-  const snapshots = new Map([[at, graph]]);
-  function graphAt(time: number): ObservationGraph {
+  const { graph } = evidence;
+  const snapshots = new Map([[at, evidence]]);
+  function evidenceAt(time: number) {
     let snapshot = snapshots.get(time);
     if (snapshot === undefined) {
-      snapshot = readGraph(
-        database,
-        time,
-        database.readRetiredNodeIds(time),
-      ).graph;
+      snapshot = readGraph(database, time, database.readRetiredNodeIds(time));
       snapshots.set(time, snapshot);
     }
     return snapshot;
   }
-  function addressAtActivation(binding: CheckBinding, activatedAt?: number) {
-    return checkTargetAddress(binding, graphAt, activatedAt, database);
+  function graphAt(time: number): ObservationGraph {
+    return evidenceAt(time).graph;
+  }
+  function scopeForBinding(scopeKey: string, observedAt?: number) {
+    const current = evidence.scopeAliases.get(scopeKey);
+    if (current !== undefined) return current;
+    if (!scopeKey.startsWith("lan:") || observedAt === undefined)
+      return scopeKey;
+    // A representative port can expire. Only ports from the bound domain
+    // can attest continuity, and surviving witnesses must still agree.
+    const successors = new Set<string>();
+    for (const [port, domain] of evidenceAt(observedAt).scopeAliases) {
+      const successor = evidence.scopeAliases.get(port);
+      if (domain === scopeKey && successor !== undefined)
+        successors.add(successor);
+    }
+    return successors.size === 1 ? [...successors][0]! : scopeKey;
+  }
+  function boundAddress(binding: CheckBinding, activatedAt?: number) {
+    const target = checkTargetAddress(binding, graphAt, activatedAt, database);
+    return (
+      target && {
+        address: target.address,
+        scopeKey: scopeForBinding(target.scopeKey, activatedAt),
+      }
+    );
   }
   const current = new Set(graph.nodes.map(({ nodeId }) => nodeId));
   const guardrails = database.readGuardrails(at);
@@ -114,8 +134,8 @@ export function observationFrame(
       binding.targetId &&
       !retired.has(binding.targetId)
     ) {
-      const target = addressAtActivation(binding, activatedAt)!;
-      const scopeKey = scopeForBinding(target.scopeKey);
+      const target = boundAddress(binding, activatedAt)!;
+      const { scopeKey } = target;
       const owner = graph.nodes.find((n) =>
         n.addresses.some(
           (entry) =>
@@ -142,23 +162,18 @@ export function observationFrame(
     const address =
       storedTarget === undefined
         ? undefined
-        : addressAtActivation(storedTarget.binding, storedTarget.activatedAt);
+        : boundAddress(storedTarget.binding, storedTarget.activatedAt);
     if (address !== undefined) {
-      retainedNodes.push(
-        unobservedAddressNode(nodeId, {
-          ...address,
-          scopeKey: scopeForBinding(address.scopeKey),
-        }),
-      );
+      retainedNodes.push(unobservedAddressNode(nodeId, address));
       retained.add(nodeId);
       continue;
     }
     let peer: ObservationGraph["nodes"][number] | undefined;
+    let peerAt: number | undefined;
     const gateway = addressOfGatewayNode(nodeId);
     if (gateway === undefined) {
       const lastAt = database.lastObservedAt(nodeId, at);
-      if (lastAt !== undefined && lastAt !== at)
-        peer = graphAt(lastAt).nodes.find((node) => node.nodeId === nodeId);
+      if (lastAt !== undefined && lastAt !== at) peerAt = lastAt;
     } else {
       // A gateway ID alone carries no proof it existed in this broadcast domain at this time.
       for (const time of database.sharedGatewayObservationTimes(
@@ -167,18 +182,27 @@ export function observationFrame(
       )) {
         if (time === at) continue;
         peer = graphAt(time).nodes.find((node) => node.nodeId === nodeId);
-        if (peer !== undefined) break;
+        if (peer !== undefined) {
+          peerAt = time;
+          break;
+        }
       }
     }
+    if (peerAt === undefined) continue;
+    peer ??= graphAt(peerAt).nodes.find((node) => node.nodeId === nodeId);
     if (peer?.claimAuthority !== "neighbor") continue;
     // Keep the last known route and identity without asserting a live topology link or ownership.
     const { parentId: _parentId, ...node } = peer;
     retainedNodes.push({
       ...node,
-      lanScopes: [...new Set(node.lanScopes.map(scopeForBinding))],
+      lanScopes: [
+        ...new Set(
+          node.lanScopes.map((scope) => scopeForBinding(scope, peerAt)),
+        ),
+      ],
       addresses: node.addresses.map((entry) => ({
         ...entry,
-        scopeKey: scopeForBinding(entry.scopeKey),
+        scopeKey: scopeForBinding(entry.scopeKey, peerAt),
       })),
       onlineState: "unmanaged",
       topologyConflicts: [],
@@ -215,8 +239,9 @@ export function observationFrame(
     retired,
     retained,
     graphAt,
-    addressAtActivation,
+    boundAddress,
     scopeForBinding,
+    nodeIdForNeighbor: evidence.nodeIdForNeighbor,
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
   };
@@ -331,7 +356,7 @@ export function resolveCheckBinding(
       ...binding,
       targetId: previous.targetId,
       targetAddress: {
-        ...frame.addressAtActivation(previous, revision?.activatedAt)!,
+        ...frame.boundAddress(previous, revision?.activatedAt)!,
         scopeResolved: true,
       },
     };
@@ -417,11 +442,7 @@ export function checkTarget(
   database: CenterDatabase,
 ) {
   const { targetId } = binding;
-  const bound = frame.addressAtActivation(binding, activatedAt);
-  const targetAddress =
-    bound === undefined
-      ? undefined
-      : { ...bound, scopeKey: frame.scopeForBinding(bound.scopeKey) };
+  const targetAddress = frame.boundAddress(binding, activatedAt);
   if (targetAddress !== undefined) {
     const matched = [...frame.nodes.values()].filter(
       ({ nodeId, addresses }) =>

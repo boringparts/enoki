@@ -115,6 +115,32 @@ void it("applies the same observation contract to a local collector dry-run and 
   const link = { interface: "lan0", address: "10.0.0.1", cidr: "10.0.0.0/24" };
   const peer = { anchors: ["peer:a"] };
   const mac = "02:00:00:00:00:01";
+  for (const [accepted, name] of [
+    [true, "网口.1"],
+    [true, "界".repeat(5)],
+    [false, "界".repeat(5) + "a"],
+    [false, "bridge-device-name"],
+    [false, "."],
+    [false, ".."],
+    [false, "lan\uFEFF0"],
+  ] as const) {
+    cases.push([
+      accepted,
+      {
+        topology: {
+          hostAddresses: [{ address: "198.18.0.1", interface: name }],
+        },
+      },
+    ]);
+  }
+  cases.push(
+    [false, { topology: { anchors: ["peer:\uFEFFx"] } }],
+    [true, { topology: { anchors: ["peer:网络"] } }],
+    [
+      false,
+      { topology: { lanInterfaces: [{ ...link, cidr: "10.0.0.1/024" }] } },
+    ],
+  );
   for (const topology of [
     { hostAddresses: [{ address: "::1" }] },
     { neighbors: [{ ...peer, globalAddresses: ["fd00::1"] }] },

@@ -6,6 +6,7 @@ import {
   planTopologyLease,
   planIdentityPromotion,
   replayAttributeConfirmations,
+  resolveNeighborId,
   type AttributeConfirmation,
   type AttributeRevision,
   type AttributeTimelineEvent,
@@ -16,6 +17,21 @@ import {
   type StampedAttribute,
   type TopologyOutput,
 } from "@enoki/core";
+
+import type { CheckSignal } from "./check-store.ts";
+
+type ObservationStamp = Pick<
+  ObservationEnvelope,
+  | "observerId"
+  | "collectorId"
+  | "collectorVersion"
+  | "envelopeId"
+  | "observedAt"
+>;
+export type NeighborCorrection = Pick<
+  ObservationStamp,
+  "observerId" | "envelopeId" | "observedAt"
+> & { signals: CheckSignal[] };
 
 type IdentityRow = { nodeId: string };
 type DisconnectionRow = Omit<DisconnectionReport, "frozenSnapshot"> & {
@@ -109,8 +125,10 @@ export function createObservationStore(
       valid_from INTEGER NOT NULL,
       valid_to INTEGER NOT NULL,
       output TEXT NOT NULL,
+      collector_version TEXT,
       PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS topology_by_start ON topology_intervals(valid_from);
     CREATE INDEX IF NOT EXISTS topology_by_interval ON topology_intervals(valid_to, valid_from);
     CREATE TABLE IF NOT EXISTS self_observations (
       observer_id TEXT NOT NULL,
@@ -128,6 +146,7 @@ export function createObservationStore(
       envelope_id TEXT NOT NULL,
       observed_at INTEGER NOT NULL
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS confirmations_by_envelope ON attribute_confirmations(observer_id, envelope_id);
     CREATE INDEX IF NOT EXISTS confirmations_by_node ON attribute_confirmations(
       node_id, key, authority, observed_at, observer_id, collector_id, envelope_id
     );
@@ -144,6 +163,20 @@ export function createObservationStore(
     COMMIT;
   `);
 
+  const migrateAnchorAttribution = !sqlite
+    .prepare(
+      "SELECT 1 FROM pragma_table_info('topology_intervals') WHERE name = 'collector_version'",
+    )
+    .get();
+  if (migrateAnchorAttribution)
+    sqlite.exec(`
+      BEGIN;
+      ALTER TABLE topology_intervals ADD COLUMN collector_version TEXT;
+      UPDATE topology_intervals AS t SET collector_version = (
+        SELECT c.collector_version FROM attribute_confirmations c
+        WHERE c.observer_id = t.observer_id AND c.envelope_id = t.envelope_id LIMIT 1
+      ) WHERE json_array_length(output, '$.neighbors') > 0;
+    `);
   const findIdentity = sqlite.prepare(
     "SELECT node_id FROM topology_identities WHERE identity = ?",
   );
@@ -270,6 +303,26 @@ export function createObservationStore(
     return nodeId;
   }
 
+  const liveClaims = sqlite.prepare(`
+    SELECT DISTINCT a.value AS anchor, i.node_id AS nodeId
+    FROM topology_intervals t JOIN json_each(t.output, '$.anchors') a
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+    LEFT JOIN retirements r ON r.node_id = printf('n%08d', i.node_id) AND r.retired_at <= ?
+    WHERE t.valid_from <= ? AND t.valid_to > ? AND r.node_id IS NULL
+  `);
+  function anchorOwnersAt(at: number) {
+    const owners = new Map<string, Set<number>>();
+    for (const { anchor, nodeId } of liveClaims.all(at, at, at) as {
+      anchor: string;
+      nodeId: number;
+    }[]) {
+      const nodes = owners.get(anchor) ?? new Set<number>();
+      nodes.add(nodeId);
+      owners.set(anchor, nodes);
+    }
+    return owners;
+  }
+
   const addSelfObservation = sqlite.prepare(
     "INSERT INTO self_observations VALUES (?, ?) ON CONFLICT DO NOTHING",
   );
@@ -277,7 +330,7 @@ export function createObservationStore(
     "INSERT INTO attribute_confirmations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
   );
   function recordAttributes(
-    envelope: ObservationEnvelope,
+    envelope: ObservationStamp,
     nodeId: number,
     attributes: Record<string, AttributeValue> | undefined,
     authority: AttributeRevision["claimAuthority"],
@@ -329,7 +382,7 @@ export function createObservationStore(
     ORDER BY valid_from, envelope_id LIMIT 1
   `);
   const previousInterval = sqlite.prepare(`
-    SELECT valid_from, valid_to, envelope_id FROM topology_intervals
+    SELECT valid_from, valid_to, envelope_id, json_extract(output, '$.anchors') AS anchors FROM topology_intervals
     WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) < (?, ?)
     ORDER BY valid_from DESC, envelope_id DESC LIMIT 1
   `);
@@ -338,9 +391,129 @@ export function createObservationStore(
     WHERE observer_id = ? AND collector_id = ? AND valid_from = ? AND envelope_id = ?
   `);
   const addInterval = sqlite.prepare(
-    "INSERT INTO topology_intervals VALUES (?, ?, ?, ?, ?, ?)",
+    "INSERT INTO topology_intervals VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
 
+  const affectedPeerSamples = sqlite.prepare(`
+    SELECT observer_id AS observerId, collector_id AS collectorId, envelope_id AS envelopeId,
+      valid_from AS observedAt, collector_version AS collectorVersion, json_extract(output, '$.neighbors') AS peers
+    FROM topology_intervals t
+    WHERE valid_from >= ? AND valid_from < ? AND NOT (observer_id IS ? AND envelope_id IS ?)
+      AND EXISTS (
+        SELECT 1 FROM json_each(t.output, '$.neighbors') p JOIN json_each(p.value, '$.anchors') a
+        WHERE json_type(p.value, '$.attributes') = 'object' AND a.value IN (SELECT value FROM json_each(?))
+      )
+    ORDER BY valid_from, observer_id, envelope_id
+  `);
+  const previousPeerAttributes = sqlite.prepare(`
+    SELECT node_id AS id, key, value FROM attribute_confirmations
+    WHERE observer_id = ? AND envelope_id = ? AND authority = 'neighbor'
+  `);
+  const removePeerAttributes = sqlite.prepare(
+    "DELETE FROM attribute_confirmations WHERE observer_id = ? AND envelope_id = ? AND authority = 'neighbor'",
+  );
+
+  function resolvePeers(
+    stamp: ObservationStamp,
+    peers: NonNullable<TopologyOutput["neighbors"]>,
+  ) {
+    const owners = anchorOwnersAt(stamp.observedAt);
+    return peers.flatMap((peer) => {
+      const id = resolveNeighborId(peer.anchors, owners, () =>
+        bind(peer.anchors),
+      );
+      if (id === undefined) return [];
+      for (const anchor of peer.anchors)
+        addIdentity.run(`anchor:${anchor}`, id);
+      return [{ id, attributes: peer.attributes }];
+    });
+  }
+  // A late self report changes ownership inside its lease and can shorten its predecessor's lease.
+  // Replay only confirmations whose peer anchors intersect that change, preserving their provenance.
+  function repairPeerSamples(
+    from: number,
+    until: number,
+    anchors: readonly string[],
+    except?: Pick<ObservationStamp, "observerId" | "envelopeId">,
+  ) {
+    const corrections: NeighborCorrection[] = [];
+    if (!anchors.length) return corrections;
+    const samples = affectedPeerSamples.all(
+      from,
+      until,
+      except?.observerId ?? null,
+      except?.envelopeId ?? null,
+      JSON.stringify(anchors),
+    ) as (ObservationStamp & { peers: string })[];
+    for (const sample of samples) {
+      const resolved = resolvePeers(
+        sample,
+        JSON.parse(sample.peers) as NonNullable<TopologyOutput["neighbors"]>,
+      );
+      const old = previousPeerAttributes.all(
+        sample.observerId,
+        sample.envelopeId,
+      ) as { id: number; key: string; value: string }[];
+      const next = resolved.flatMap(({ id, attributes }) =>
+        Object.entries(attributes ?? {}).map(([key, value]) => ({
+          id,
+          key,
+          value: JSON.stringify(value),
+        })),
+      );
+      const differences = new Map<
+        string,
+        { id: number; key: string; count: number }
+      >();
+      for (const [rows, delta] of [
+        [old, -1],
+        [next, 1],
+      ] as const) {
+        for (const { id, key, value } of rows) {
+          const fingerprint = JSON.stringify([id, key, value]);
+          const field = differences.get(fingerprint) ?? { id, key, count: 0 };
+          field.count += delta;
+          differences.set(fingerprint, field);
+        }
+      }
+      const signals: CheckSignal[] = [...differences.values()]
+        .filter((field) => field.count !== 0)
+        .map(({ id, key }) => ({
+          nodeId: publicNodeId(id),
+          kind: "attr",
+          key,
+        }));
+      if (signals.length === 0) continue;
+      removePeerAttributes.run(sample.observerId, sample.envelopeId);
+      for (const { id, key } of old) rebuildRevisions(id, key, "neighbor");
+      for (const { id, attributes } of resolved)
+        recordAttributes(sample, id, attributes, "neighbor");
+      corrections.push({
+        observerId: sample.observerId,
+        envelopeId: sample.envelopeId,
+        observedAt: sample.observedAt,
+        signals,
+      });
+    }
+    return corrections;
+  }
+
+  if (migrateAnchorAttribution) {
+    // Reassign historical confirmations for shared self anchors without moving
+    // the published identities or knowledge of either observer.
+    const collisions = sqlite
+      .prepare(`
+      SELECT a.value AS anchor FROM topology_intervals t JOIN json_each(t.output, '$.anchors') a
+      GROUP BY a.value HAVING count(DISTINCT observer_id) > 1
+    `)
+      .all() as { anchor: string }[];
+    repairPeerSamples(
+      Number.MIN_SAFE_INTEGER,
+      Number.MAX_SAFE_INTEGER,
+      collisions.map((row) => row.anchor),
+    );
+    sqlite.exec("COMMIT");
+  }
   const readIntervals = sqlite.prepare(`
     SELECT observer_id AS observerId, valid_from AS observedAt, valid_to AS validTo, output
     FROM topology_intervals WHERE valid_to > ? AND valid_from <= ?
@@ -500,11 +673,13 @@ export function createObservationStore(
 
   return {
     /** Updates derived data only after the surrounding transaction accepts a new envelope ID. */
-    record(envelope: ObservationEnvelope): void {
+    record(envelope: ObservationEnvelope): NeighborCorrection[] {
+      let corrections: NeighborCorrection[] = [];
       const {
         observerId,
         collectorId,
         envelopeId,
+        collectorVersion,
         observedAt,
         leaseMs,
         output,
@@ -525,7 +700,12 @@ export function createObservationStore(
           observedAt,
           envelopeId,
         ) as
-          | { valid_from: number; valid_to: number; envelope_id: string }
+          | {
+              valid_from: number;
+              valid_to: number;
+              envelope_id: string;
+              anchors: string | null;
+            }
           | undefined;
         const lease = planTopologyLease(
           observedAt,
@@ -548,18 +728,26 @@ export function createObservationStore(
           observedAt,
           lease.validTo,
           JSON.stringify(topology),
+          collectorVersion,
         );
-        for (const neighbor of topology.neighbors ?? []) {
-          const peerId = bind(neighbor.anchors);
-          recordAttributes(envelope, peerId, neighbor.attributes, "neighbor");
-        }
+        if (topology.neighbors?.length)
+          for (const peer of resolvePeers(envelope, topology.neighbors))
+            recordAttributes(envelope, peer.id, peer.attributes, "neighbor");
+        const previousAnchors = previous?.anchors
+          ? (JSON.parse(previous.anchors) as string[])
+          : [];
+        corrections = repairPeerSamples(
+          observedAt,
+          Math.max(lease.validTo, previous?.valid_to ?? observedAt),
+          [...previousAnchors, ...(topology.anchors ?? [])],
+          envelope,
+        );
       }
       recordAttributes(envelope, nodeId, attributes, "self");
+      return corrections;
     },
     nodeIdForObserver: (observerId: string): string | undefined =>
       findObserver(`observer:${observerId}`),
-    nodeIdForAnchor: (anchor: string): string | undefined =>
-      findObserver(`anchor:${anchor}`),
     recordDisconnection(
       observerId: string,
       { startedAt, recoveredAt, frozenSnapshot }: DisconnectionReport,
