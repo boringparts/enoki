@@ -21,7 +21,7 @@
     "format:write": "oxfmt --write .",
     "lint": "oxlint --quiet --format=unix .",
     "lint:fix": "oxlint --format=unix . --fix",
-    "typecheck": "vue-tsc --build --noEmit --pretty false",
+    "typecheck": "vue-tsc --build --force --noEmit --pretty false",
     "browser:prepare": "playwright install chromium",
     "test:browser": "vitest run --project=browser --reporter=agent --silent=passed-only --fsModuleCachePath=node_modules/.vitest-cache/browser",
     "build": "vite build",

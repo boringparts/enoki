@@ -67,10 +67,6 @@ async function authenticatedFetch(
 
 const api = hc<WebAppType>(location.origin, { fetch: authenticatedFetch }).api;
 
-export function requestApi(path: `/api/${string}`, init?: RequestInit) {
-  return authenticatedFetch(path, init);
-}
-
 // HTTP responses must contain the collections the center projected, including empty ones.
 const nodeResponseSchema = nodeSurfaceSchema.extend({
   blocks: nodeSurfaceSchema.shape.blocks.removeDefault(),
