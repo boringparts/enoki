@@ -1,5 +1,9 @@
 import type { WebAppType } from "@enoki/api";
-import { caseSurfaceSchema } from "@enoki/core";
+import {
+  caseSurfaceSchema,
+  checkHistorySchema,
+  timelineSurfaceSchema,
+} from "@enoki/core";
 import { hc } from "hono/client";
 import { readonly, ref } from "vue";
 
@@ -87,6 +91,46 @@ export async function checkSession(): Promise<void> {
   } catch {
     status.value = "unavailable";
   }
+}
+
+export async function readCheckHistory(
+  checkId: string,
+  at: number | undefined,
+  signal: AbortSignal,
+) {
+  const response = await api.checks[":checkId"].$get(
+    {
+      param: { checkId: encodeURIComponent(checkId) },
+      query: { at: at?.toString() },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Check history request failed");
+  }
+  const value = (await response.json()) satisfies ReturnType<
+    typeof checkHistorySchema.parse
+  >;
+  return checkHistorySchema.parse(value);
+}
+
+export async function readTimeline(
+  at: number | undefined,
+  signal: AbortSignal,
+) {
+  const response = await api.timeline.$get(
+    { query: { at: at?.toString() } },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Timeline request failed");
+  }
+  const value = (await response.json()) satisfies ReturnType<
+    typeof timelineSurfaceSchema.parse
+  >;
+  return timelineSurfaceSchema.parse(value);
 }
 
 export async function unlockSession(

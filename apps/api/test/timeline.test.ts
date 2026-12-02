@@ -115,3 +115,40 @@ void it("backfills an earlier direct contact without replacing the peer's newer 
     }
   });
 });
+
+void it("validates timeline fields and window bounds after authentication", async () => {
+  await (
+    await createTestWorld({ now: 1234 })
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const [query, code] of [
+      ["before=0", "invalid_query"],
+      ["at=0&at=0", "invalid_query"],
+      ["from=1&from=2", "invalid_query"],
+      ["limit=1&limit=1", "invalid_query"],
+      ["at=1.5", "invalid_observation_time"],
+      ["from=bad", "invalid_timeline_window"],
+      ["at=0&from=1", "invalid_timeline_window"],
+      ["limit=1.5", "invalid_timeline_window"],
+      ["limit=0", "invalid_timeline_window"],
+      ["limit=1001", "invalid_timeline_window"],
+    ]) {
+      const response = await request(`/api/timeline?${query}`);
+      assert.equal(response.status, 400, query);
+      assert.deepEqual(await response.json(), { code });
+    }
+    const unauthorized = await fetch(
+      new URL("/api/timeline?before=0", world.url),
+    );
+    assert.equal(unauthorized.status, 401);
+    for (const [query, at] of [
+      ["", 1234],
+      ["?at=0&from=0&limit=1", 0],
+      ["?from=-1&limit=1000", 1234],
+    ] as const) {
+      const response = await request(`/api/timeline${query}`);
+      assert.equal(response.status, 200, query);
+      assert.deepEqual(await response.json(), { at, events: [] });
+    }
+  });
+});

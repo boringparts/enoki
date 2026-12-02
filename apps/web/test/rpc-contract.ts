@@ -1,5 +1,9 @@
 import type { WebAppType } from "@enoki/api";
-import type { caseSurfaceSchema } from "@enoki/core";
+import type {
+  caseSurfaceSchema,
+  checkHistorySchema,
+  timelineSurfaceSchema,
+} from "@enoki/core";
 import type { hc } from "hono/client";
 
 // Checked by vue-tsc against the API package's built declarations.
@@ -19,4 +23,31 @@ export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
   await client.api.cases.$get({ query: { nodde: "n" } });
   // @ts-expect-error Case writes are outside the Web read contract.
   await client.api.cases.$post({});
+}
+
+export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
+  const check = await client.api.checks[":checkId"].$get({
+    param: { checkId: "load" },
+    query: { at: "0" },
+  });
+  check.status satisfies 200 | 400 | 401 | 404 | 500 | 503;
+  if (check.status === 200)
+    (await check.json()) satisfies ReturnType<typeof checkHistorySchema.parse>;
+  if (check.status === 404) (await check.json()).code satisfies string;
+  await client.api.checks[":checkId"].$get({
+    // @ts-expect-error The path parameter is named checkId.
+    param: { id: "load" },
+    query: {},
+  });
+
+  const timeline = await client.api.timeline.$get({
+    query: { at: "0", from: "-1", limit: "100" },
+  });
+  timeline.status satisfies 200 | 400 | 401 | 500 | 503;
+  if (timeline.status === 200)
+    (await timeline.json()) satisfies ReturnType<
+      typeof timelineSurfaceSchema.parse
+    >;
+  // @ts-expect-error Timeline windows start at from.
+  await client.api.timeline.$get({ query: { since: "0" } });
 }

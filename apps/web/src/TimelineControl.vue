@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { timelineSurfaceSchema } from "@enoki/core";
 import { Clock3, FastForward, X } from "@lucide/vue";
 import {
   DialogClose,
@@ -13,6 +12,7 @@ import {
 import { ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 
+import { readTimeline } from "./api.ts";
 import { checkLabels } from "./node-indicator.ts";
 import {
   dateTimeInput,
@@ -21,7 +21,7 @@ import {
   useObservationTime,
 } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurface } from "./use-surface.ts";
+import { useSurfaceData } from "./use-surface.ts";
 
 const causeLabels = {
   realityChange: "现实变化",
@@ -31,9 +31,9 @@ const causeLabels = {
 const open = ref(false);
 const selection = ref("");
 const { at, changeObservationTime, replayLink } = useObservationTime();
-const { data, failed, reload } = useSurface(
-  () => (open.value ? "/api/timeline" : undefined),
-  (value) => timelineSurfaceSchema.parse(value),
+const { data, failed, reload } = useSurfaceData(
+  () => open.value || undefined,
+  (_open, at, signal) => readTimeline(at, signal),
 );
 watch(
   () => at.value ?? data.value?.at,

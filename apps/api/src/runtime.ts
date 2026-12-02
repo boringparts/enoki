@@ -14,7 +14,6 @@ import {
   observerIdSchema,
   workspacePushSchema,
   notificationSinkSchema,
-  rulePathSchema,
   type TopologySurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
@@ -286,27 +285,6 @@ export function createApp(
       database.setNotificationSink(sink.data.url);
       return context.body(null, 204);
     })
-    .get("/api/checks/:checkId", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const checkId = context.req.param("checkId");
-      const path = `checks/${checkId}.ts`;
-      const at = atFor(context, telemetry.clock.now());
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      if (!rulePathSchema.safeParse(path).success)
-        return failure(context, 404, "check_not_found");
-      const revisions = database
-        .readRuleHistory(path, at)
-        .map(({ revisionId, activatedAt, source }) => ({
-          revisionId,
-          activatedAt,
-          source,
-        }));
-      return revisions.length === 0
-        ? failure(context, 404, "check_not_found")
-        : context.json({ checkId, revisions });
-    })
     .route("/api", knowledgeRouter(database, checks, telemetry.clock))
     .get("/api/topology", (context) => {
       const topology = topologyFor(context);
@@ -413,31 +391,6 @@ export function createApp(
         return failure(context, 404, "metric_not_found");
       if (view !== "chart") return context.json(result);
       return context.json(projectMetricWindowSurface(node.nodeId, result, at));
-    })
-    .get("/api/timeline", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const at = atFor(context, telemetry.clock.now());
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      const { from: fromQuery, limit: limitQuery } = context.req.query();
-      const from =
-        fromQuery === undefined
-          ? -8_640_000_000_000_000
-          : observedTime(fromQuery);
-      const limit = limitQuery === undefined ? 100 : Number(limitQuery);
-      if (
-        from === undefined ||
-        from > at ||
-        !Number.isInteger(limit) ||
-        limit < 1 ||
-        limit > 1000
-      )
-        return failure(context, 400, "invalid_timeline_window");
-      return context.json({
-        at,
-        events: database.readTimeline(from, at, limit),
-      });
     })
     .post("/api/ingest", async (context) => {
       if (database === undefined)
