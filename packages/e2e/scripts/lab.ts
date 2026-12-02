@@ -8,8 +8,8 @@ import { LabRun } from "./lab/run.ts";
 
 type Resident = Pick<
   Awaited<ReturnType<typeof hybridHome>>,
-  "center" | "adminToken" | "roles"
->;
+  "center" | "adminToken"
+> & { roles: readonly string[] };
 const scenarios = new Map<string, (run: LabRun) => Promise<Resident>>([
   ["hybrid-home", hybridHome],
   ["bypass-gateway", bypassGateway],

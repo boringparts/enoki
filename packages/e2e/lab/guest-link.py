@@ -4,8 +4,10 @@ import fcntl
 import os
 from pathlib import Path
 import select
+import socket
 import stat
 import struct
+import time
 
 major, minor = next(Path("/sys/class/net/macvtap0").glob("tap*/dev")).read_text().split(":")
 os.mknod("/tmp/macvtap", stat.S_IFCHR | 0o600, os.makedev(int(major), int(minor)))
@@ -20,6 +22,12 @@ with open("/guest-net", "rb", buffering=0) as guest:
 tap = os.open("/dev/net/tun", os.O_RDWR)
 # TUNSETIFF with IFF_TAP | IFF_NO_PI delivers one Ethernet frame per read.
 fcntl.ioctl(tap, 0x400454ca, struct.pack("16sH", b"lan0", 0x1002))
+# TUNSETIFF creates lan0 down. A frame arriving from macvtap before the
+# orchestrator sets IFF_UP would make the TAP write fail with EIO.
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as control:
+    request = struct.pack("16sH14x", b"lan0", 0)
+    while not struct.unpack_from("H", fcntl.ioctl(control, 0x8913, request), 16)[0] & 1:
+        time.sleep(0.02)
 while True:
     for source in select.select([macvtap, tap], [], [])[0]:
         frame = os.read(source, 65536)

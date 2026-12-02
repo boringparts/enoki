@@ -204,7 +204,10 @@ export async function enrollHybridNode(
   await lab.install(role, {
     title: role,
     config: config.join("\n"),
-    collectors: role in collectors ? [{id: collectors[role as keyof typeof collectors]}] : [],
+    collectors:
+      role in collectors
+        ? [{ id: collectors[role as keyof typeof collectors] }]
+        : [],
     attributes,
   });
 }

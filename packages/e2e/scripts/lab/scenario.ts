@@ -303,7 +303,11 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       );
       await docker("exec", name, "mkdir", "-p", dir);
       // OpenWrt pivots to its small disk after boot. Write through the live root.
-      await command("docker", ["exec", "-i", name, "sh", "-ec", `cat >${dir}/${id}.js`], await readFile(path));
+      await command(
+        "docker",
+        ["exec", "-i", name, "sh", "-ec", `cat >${dir}/${id}.js`],
+        await readFile(path),
+      );
       collectorConfig.push(
         "[[collectors]]",
         `id = "${id}"`,
@@ -436,7 +440,10 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
           | Envelope
           | { envelopes: Envelope[]; disconnectionRecord?: Recovery },
     );
-  const archive = async (name: string, sleeping: readonly string[] = []): Promise<ScenarioArchive> => {
+  const archive = async (
+    name: string,
+    sleeping: readonly string[] = [],
+  ): Promise<ScenarioArchive> => {
     // CPU utilization needs two kernel samples from each enrolled observer.
     await until(
       "a fresh CPU measurement from every enrolled observer",
@@ -447,13 +454,17 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
           .flatMap(({ body }) =>
             "envelopes" in body ? body.envelopes : [body],
           );
-        return [...installed].every((role) =>
-          (sleeping.includes(role) ? batches.flatMap(({body}) => "envelopes" in body ? body.envelopes : [body]) : fresh).some(
+        const all = batches.flatMap(({ body }) =>
+          "envelopes" in body ? body.envelopes : [body],
+        );
+        return [...installed].every((role) => {
+          const samples = sleeping.includes(role) ? all : fresh;
+          return samples.some(
             (e) =>
               e.observerId === role &&
               e.output.metrics?.some((m) => m.key === "sys.cpu_usage_pct"),
-          ),
-        );
+          );
+        });
       },
     );
     await checkpoint(name);
