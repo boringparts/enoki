@@ -86,7 +86,7 @@ impl Config {
         }
         for (index, address) in config.announce_addresses.iter_mut().enumerate() {
             *address = endpoint(address).ok_or_else(|| {
-                format!("announce_addresses[{index}]: Expected an IP address or hostname")
+                format!("announce_addresses[{index}]: Expected a global address or hostname")
             })?;
         }
         normalize(json!({ "attributes": config.attributes })).map_err(|error| error.to_string())?;

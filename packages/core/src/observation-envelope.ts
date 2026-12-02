@@ -23,7 +23,13 @@ export const networkAddressSchema = z.union([ipAddressSchema, hostname]);
 const mac = z
   .string()
   .regex(/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/iu)
-  .transform((value) => value.toLowerCase());
+  .transform((value) => value.toLowerCase())
+  .refine(
+    (value) =>
+      value !== "00:00:00:00:00:00" &&
+      (Number.parseInt(value.slice(0, 2), 16) & 1) === 0,
+    "Expected a nonzero unicast MAC",
+  );
 
 function addressWords(value: string): number[] {
   if (!value.includes(":")) return value.split(".").map(Number);
@@ -108,6 +114,87 @@ export function isAddressInCidr(address: string, network: string): boolean {
   });
 }
 
+// Classify normalized topology IPs. Explicit overlay claims and the original
+// RFC documentation networks are admitted alongside globally reachable unicast.
+function classifyIp(
+  address: string,
+): "global" | "overlay" | "local" | "unusable" {
+  const words = addressWords(address);
+  const [a = 0, b = 0, c = 0, d = 0] = words;
+  if (words.length === 4) {
+    if (
+      a === 127 ||
+      address === "0.0.0.0" ||
+      isLinkLocal(address) ||
+      (a >= 224 && a < 240) ||
+      address === "255.255.255.255"
+    )
+      return "unusable";
+    if (a === 100 && (b & 0xc0) === 64) return "overlay";
+    if (
+      a === 10 ||
+      (a === 172 && b >= 16 && b < 32) ||
+      (a === 192 && b === 168) ||
+      a === 0 ||
+      a >= 240 ||
+      (a === 198 && (b & 0xfe) === 18) ||
+      (a === 192 && b === 0 && c === 0 && d !== 9 && d !== 10) ||
+      (a === 192 && b === 88 && c === 99)
+    )
+      return "local";
+    return "global";
+  }
+  if (
+    address === "::" ||
+    address === "::1" ||
+    isLinkLocal(address) ||
+    a >> 8 === 0xff
+  )
+    return "unusable";
+  if (
+    address.startsWith("::ffff:") &&
+    words.slice(0, 5).every((word) => word === 0) &&
+    words[5] === 0xffff
+  ) {
+    const [high = 0, low = 0] = words.slice(6);
+    return classifyIp(
+      [high >> 8, high & 255, low >> 8, low & 255].join("."),
+    ) === "unusable"
+      ? "unusable"
+      : "local";
+  }
+  if (a === 0xfd7a && b === 0x115c && c === 0xa1e0) return "overlay";
+  if (
+    a === 0x64 &&
+    b === 0xff9b &&
+    words.slice(2, 6).every((word) => word === 0)
+  )
+    return "global";
+  if (a === 0x2001 && b < 0x200) {
+    return ["2001:1::1", "2001:1::2", "2001:1::3"].includes(address) ||
+      b === 3 ||
+      (b === 4 && c === 0x112) ||
+      (b >= 0x20 && b <= 0x3f)
+      ? "global"
+      : "local";
+  }
+  return a >> 13 === 1 && a !== 0x2002 && !(a === 0x3fff && b < 0x1000)
+    ? "global"
+    : "local";
+}
+
+const topologyIp = ipAddressSchema.refine(
+  (value) => classifyIp(value) !== "unusable",
+  "Expected a usable topology IP",
+);
+const globalEndpoint = z.union([
+  ipAddressSchema.refine((value) => {
+    const kind = classifyIp(value);
+    return kind === "global" || kind === "overlay";
+  }, "Expected a global address or hostname"),
+  hostname,
+]);
+
 const key = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_-]+)+$/u);
 const interfaceName = z
   .string()
@@ -131,53 +218,110 @@ export const attributeValueSchema = z.union([
 ]);
 export type AttributeValue = z.infer<typeof attributeValueSchema>;
 const attributes = z.record(key, attributeValueSchema);
-const lanAddress = z.strictObject({
-  interface: interfaceName,
-  address: ipAddressSchema,
-  cidr,
-  mac: mac.optional(),
-});
+const lanAddress = z
+  .strictObject({
+    interface: interfaceName,
+    address: topologyIp,
+    cidr,
+    mac: mac.optional(),
+  })
+  .refine(({ address, cidr }) => isAddressInCidr(address, cidr), {
+    path: ["address"],
+    message: "Address must belong to the declared CIDR",
+  });
 
-export const topologyOutputSchema = z.strictObject({
-  anchors: z.array(anchor).optional(),
-  globalAddresses: z
-    .array(
-      z.strictObject({
-        address: networkAddressSchema,
-        role: z.enum(["owned", "egress"]),
-        interface: interfaceName.optional(),
-      }),
-    )
-    .optional(),
-  lanInterfaces: z
-    .array(
-      lanAddress.extend({
-        gatewayIp: ipAddressSchema.optional(),
-        neighbors: z.array(z.tuple([ipAddressSchema, mac])).optional(),
-      }),
-    )
-    .optional(),
-  neighbors: z
-    .array(
-      z.strictObject({
-        anchors: z.array(anchor).min(1),
-        globalAddresses: z
-          .array(z.union([ipAddressSchema, hostname]))
-          .optional(),
-        lanAddresses: z.array(lanAddress).optional(),
-        attributes: attributes.optional(),
-      }),
-    )
-    .optional(),
-  hostedGuestMacs: z
-    .array(
-      z.strictObject({
-        mac,
-        interface: interfaceName,
-      }),
-    )
-    .optional(),
-});
+export const topologyOutputSchema = z
+  .strictObject({
+    anchors: z.array(anchor).optional(),
+    globalAddresses: z
+      .array(
+        z.strictObject({
+          address: globalEndpoint,
+          role: z.enum(["owned", "egress"]),
+          interface: interfaceName.optional(),
+        }),
+      )
+      .optional(),
+    hostAddresses: z
+      .array(
+        z.strictObject({
+          address: topologyIp,
+          interface: interfaceName.optional(),
+        }),
+      )
+      .optional(),
+    lanInterfaces: z
+      .array(
+        lanAddress
+          .safeExtend({
+            bridge: z.boolean().optional(),
+            gatewayIp: topologyIp.optional(),
+            neighbors: z.array(z.tuple([topologyIp, mac])).optional(),
+          })
+          .superRefine((lan, context) => {
+            if (
+              lan.gatewayIp !== undefined &&
+              lan.address.includes(":") !== lan.gatewayIp.includes(":")
+            ) {
+              context.addIssue({
+                code: "custom",
+                path: ["gatewayIp"],
+                message: "Gateway IP family must match interface address",
+              });
+            }
+            for (const [i, [ip]] of (lan.neighbors ?? []).entries()) {
+              if (!isAddressInCidr(ip, lan.cidr))
+                context.addIssue({
+                  code: "custom",
+                  path: ["neighbors", i, 0],
+                  message: "Address must belong to the declared CIDR",
+                });
+            }
+          }),
+      )
+      .optional(),
+    neighbors: z
+      .array(
+        z.strictObject({
+          anchors: z.array(anchor).min(1),
+          globalAddresses: z.array(globalEndpoint).optional(),
+          lanAddresses: z.array(lanAddress).optional(),
+          attributes: attributes.optional(),
+        }),
+      )
+      .optional(),
+    hostedGuestMacs: z
+      .array(
+        z.strictObject({
+          mac,
+          interface: interfaceName,
+        }),
+      )
+      .optional(),
+  })
+  .superRefine((topology, context) => {
+    const roles = new Map<string, "owned" | "egress">();
+    for (const [i, { address, role }] of (
+      topology.globalAddresses ?? []
+    ).entries()) {
+      const previous = roles.get(address);
+      if (previous !== undefined && role !== previous)
+        context.addIssue({
+          code: "custom",
+          path: ["globalAddresses", i, "role"],
+          message: "Address cannot be both owned and egress",
+        });
+      roles.set(address, role);
+    }
+    for (const [i, { address }] of (topology.hostAddresses ?? []).entries()) {
+      if (roles.get(address) === "owned")
+        context.addIssue({
+          code: "custom",
+          path: ["hostAddresses", i, "address"],
+          message: "Address is already owned globally",
+        });
+    }
+  });
 
 export const metricUnitSchema = z.enum([
   "bytes",
@@ -201,7 +345,27 @@ export type MetricSample = z.infer<typeof metricSampleSchema>;
 export const collectorOutputSchema = z.strictObject({
   topology: topologyOutputSchema.optional(),
   attributes: attributes.optional(),
-  metrics: z.array(metricSampleSchema).optional(),
+  metrics: z
+    .array(metricSampleSchema)
+    .superRefine((metrics, context) => {
+      const keys = new Set<string>();
+      for (const [i, metric] of metrics.entries()) {
+        if (keys.has(metric.key))
+          context.addIssue({
+            code: "custom",
+            path: [i, "key"],
+            message: "Duplicate metric key",
+          });
+        keys.add(metric.key);
+        if (metric.kind === "counter" && metric.value < 0)
+          context.addIssue({
+            code: "custom",
+            path: [i, "value"],
+            message: "Counter must be nonnegative",
+          });
+      }
+    })
+    .optional(),
 });
 export type TopologyOutput = z.infer<typeof topologyOutputSchema>;
 export type CollectorOutput = z.infer<typeof collectorOutputSchema>;
