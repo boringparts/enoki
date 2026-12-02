@@ -1,3 +1,4 @@
+export { loadScenarioContent } from "./scenario-content.ts";
 export {
   createScenarioClient,
   type ScenarioContext,

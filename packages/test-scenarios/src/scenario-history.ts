@@ -1,4 +1,4 @@
-import { fleetSurfaceSchema, workspacePullSchema } from "@enoki/core";
+import { fleetSurfaceSchema } from "@enoki/core";
 
 import { readScenarioSamples } from "./archive.ts";
 import {
@@ -7,34 +7,8 @@ import {
   type NetworkScenarioContext,
 } from "./network-scenarios.ts";
 import { scenarioRequest } from "./scenario-client.ts";
+import { pushScenarioRules } from "./scenario-content.ts";
 import { loadScenarioKnowledge } from "./scenario-knowledge.ts";
-
-async function pushRules(
-  { url, adminToken }: NetworkScenarioContext,
-  additions: Record<string, string>,
-): Promise<void> {
-  const headers = {
-    Authorization: `Bearer ${adminToken}`,
-    "Content-Type": "application/json",
-  };
-  const pull = await fetch(new URL("/api/workspace/pull", url), { headers });
-  if (!pull.ok) {
-    await pull.body?.cancel();
-    throw new Error(`Workspace pull failed with HTTP ${pull.status}`);
-  }
-  const { state, files } = workspacePullSchema.parse(await pull.json());
-  const push = await fetch(new URL("/api/workspace/push", url), {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ state, files: { ...files, ...additions } }),
-  });
-  if (!push.ok) {
-    throw new Error(
-      `Workspace push failed with HTTP ${push.status}: ${await push.text()}`,
-    );
-  }
-  await push.body?.cancel();
-}
 
 /** Populate history from accepted uploads. Workspace revisions and knowledge use ordinary administrator writes. */
 export async function loadScenarioHistory(
@@ -71,7 +45,7 @@ export default {name:"系统负载",source:${JSON.stringify(source)},ttlSeconds:
       (e.output.metrics ?? []).filter((m) => m.key === key).map((m) => m.value),
     ),
   );
-  await pushRules(context, {
+  await pushScenarioRules(context, {
     "checks/system-load.ts": check(peak + 1),
     "lenses/fleet-load.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {scope:"global",project(ctx) {return [ctx.series({id:"load",title:"一分钟负载",unit:"count",lines:${JSON.stringify(lines)}})];}} satisfies LensDefinition;`,
@@ -86,7 +60,7 @@ export default {scope:"node",project(ctx) {if (!ctx.self.listMetrics("sys.").som
     timeline.push(at);
   if (name === "vps-fleet") {
     timeline.push(context.clock.advance(1));
-    await pushRules(context, { "checks/system-load.ts": check(-1) });
+    await pushScenarioRules(context, { "checks/system-load.ts": check(-1) });
   }
   await loadScenarioKnowledge(context, name);
   return timeline;
