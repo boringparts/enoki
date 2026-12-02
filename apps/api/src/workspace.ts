@@ -291,7 +291,7 @@ export function pushWorkspace(
             binding: resolveCheckBinding(
               runner.header(now),
               live,
-              previous?.binding.kind === "check" ? previous.binding : undefined,
+              previous && "activatedAt" in previous ? previous : undefined,
             ),
           };
           candidates.set(path, candidate);

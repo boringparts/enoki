@@ -1,4 +1,5 @@
 import {
+  isAddressInCidr,
   isLinkLocal,
   networkAddressSchema,
   type LanInterface,
@@ -77,6 +78,7 @@ type NodeDraft = {
   active: boolean;
   hasSelfGlobal: boolean;
   hasSelfLan: boolean;
+  lanScopes: Set<string>;
   addresses: ScopedAddress[];
   revisions: Record<string, AttributeRevision>;
   parentId?: string;
@@ -90,10 +92,6 @@ type LanPort = {
   observedAt: number;
   witnesses: readonly (readonly [string, string])[];
 };
-
-function isHostInterface(name: string): boolean {
-  return /^(?:lo$|br-[a-f0-9]{12}$|docker|veth|tun)/iu.test(name);
-}
 
 function lanPort(
   nodeId: string,
@@ -111,7 +109,7 @@ function lanPort(
   };
 }
 
-/** Connects interfaces only through a common IP/MAC witness; CIDR overlap alone is ambiguous. */
+/** Keep legacy node/interface/CIDR keys as representatives while joining all subnets on each port. */
 function broadcastDomains(ports: readonly LanPort[]) {
   const roots = new Map<string, string>();
   function root(key: string): string {
@@ -124,26 +122,47 @@ function broadcastDomains(ports: readonly LanPort[]) {
     if (key !== current) roots.set(key, current);
     return current;
   }
-  const seen = new Map<string, string>();
-  for (const { key, value, witnesses } of ports) {
+  function join(left: string, right: string): void {
+    const first = root(left);
+    const second = root(right);
+    if (first !== second)
+      roots.set(
+        first < second ? second : first,
+        first < second ? first : second,
+      );
+  }
+  const interfaces = new Map<string, string>();
+  const witnessesByObserver = new Map<string, Map<string, string | null>>();
+  for (const { nodeId, key, value, witnesses } of ports) {
+    const local = JSON.stringify([nodeId, value.interface]);
+    const representative = interfaces.get(local) ?? key;
+    interfaces.set(local, representative);
+    join(key, representative);
     const pairs =
-      value.mac !== undefined
-        ? [...witnesses, [value.address, value.mac] as const]
-        : witnesses;
+      value.mac === undefined
+        ? witnesses
+        : [...witnesses, [value.address, value.mac] as const];
     for (const [ip, mac] of pairs) {
-      const witness = `${ip}/${mac}`;
-      const other = seen.get(witness);
-      if (other === undefined) {
-        seen.set(witness, key);
-      } else {
-        const first = root(key);
-        const second = root(other);
-        if (first !== second)
-          roots.set(
-            first < second ? second : first,
-            first < second ? first : second,
-          );
-      }
+      const pair = `${ip}/${mac}`;
+      const observers =
+        witnessesByObserver.get(pair) ?? new Map<string, string | null>();
+      const previous = observers.get(nodeId);
+      // A repeated pair on separate local VLANs cannot identify either port to other observers.
+      observers.set(
+        nodeId,
+        previous === undefined || previous === representative
+          ? representative
+          : null,
+      );
+      witnessesByObserver.set(pair, observers);
+    }
+  }
+  for (const observers of witnessesByObserver.values()) {
+    let first: string | undefined;
+    for (const port of observers.values()) {
+      if (port === null) continue;
+      if (first === undefined) first = port;
+      else join(first, port);
     }
   }
   function scopeFor(port: LanPort): string {
@@ -161,7 +180,15 @@ function broadcastDomains(ports: readonly LanPort[]) {
     cidrs: [...cidrs].sort(),
   }));
   lanScopes.sort((left, right) => left.scopeKey.localeCompare(right.scopeKey));
-  return { scopeFor, lanScopes };
+  const displayScopes = lanScopes.map(({ scopeKey, cidrs }) => {
+    const local = cidrs.filter((cidr) =>
+      ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"].some(
+        (range) => isAddressInCidr(cidr.split("/")[0]!, range),
+      ),
+    );
+    return { scopeKey, cidrs: local.length ? local : cidrs };
+  });
+  return { scopeFor, lanScopes, displayScopes };
 }
 
 export function stringAttribute(
@@ -212,13 +239,7 @@ function observeNode(
     ...(observerId === undefined ? {} : { observerId }),
     ...(anchor === undefined ? {} : { identityAnchor: anchor }),
     claimAuthority: lastSelfAt === undefined ? "neighbor" : "self",
-    lanScopes: [
-      ...new Set(
-        addresses
-          .filter((entry) => entry.scope === "lan")
-          .map((entry) => entry.scopeKey),
-      ),
-    ].sort(),
+    lanScopes: [...draft.lanScopes].sort(),
     ...(parentId === undefined ? {} : { parentId }),
     addresses,
     attributeRevisions: revisions,
@@ -341,6 +362,15 @@ export function buildObservationGraph(
   observed: ObservedTopology,
   retired: ReadonlySet<string> = new Set(),
 ): ObservationGraph {
+  return collectObservationGraph(at, observed, retired).project();
+}
+
+/** Retain all observed subnets for address binding before user references determine bridge visibility. */
+export function collectObservationGraph(
+  at: number,
+  observed: ObservedTopology,
+  retired: ReadonlySet<string>,
+) {
   const nodes = new Map<string, NodeDraft>();
   function node(id: string): NodeDraft {
     let draft = nodes.get(id);
@@ -351,6 +381,7 @@ export function buildObservationGraph(
         active: false,
         hasSelfGlobal: false,
         hasSelfLan: false,
+        lanScopes: new Set(),
         addresses: [],
         revisions: Object.create(null) as Record<string, AttributeRevision>,
       };
@@ -418,20 +449,19 @@ export function buildObservationGraph(
         claimAuthority: "self",
       });
     }
+    for (const { address } of topology.hostAddresses ?? []) {
+      addAddress(draft, {
+        address,
+        addressRole: "owned",
+        scope: "host",
+        scopeKey: `host:${draft.id}`,
+        claimAuthority: "self",
+      });
+    }
     for (const value of topology.lanInterfaces ?? []) {
       addMacOwner(value.mac, draft.id);
-      if (isLinkLocal(value.address)) continue;
-      if (isHostInterface(value.interface)) {
-        addAddress(draft, {
-          address: value.address,
-          addressRole: "owned",
-          scope: "host",
-          scopeKey: `host:${draft.id}`,
-          claimAuthority: "self",
-        });
-      } else {
+      if (!isLinkLocal(value.address))
         ports.push(lanPort(draft.id, value, observedAt));
-      }
     }
     for (const { mac } of topology.hostedGuestMacs ?? []) {
       const hosts = hostsByMac.get(mac) ?? new Set<string>();
@@ -443,9 +473,11 @@ export function buildObservationGraph(
     if (owners.size > 1)
       report({ kind: "anchor", anchor, nodeIds: [...owners].sort() });
   }
-  const { scopeFor, lanScopes } = broadcastDomains(ports);
+  const { scopeFor, lanScopes, displayScopes } = broadcastDomains(ports);
   const portsByNode = new Map<string, LanPort[]>();
   const lanOwners = new Map<string, Set<string>>();
+  const routable = new Set<string>();
+  const scopeAliases = new Map<string, string>();
   for (const port of ports) {
     const scopeKey = scopeFor(port);
     const { address } = port.value;
@@ -453,13 +485,25 @@ export function buildObservationGraph(
     const owners = lanOwners.get(ownersKey) ?? new Set<string>();
     owners.add(port.nodeId);
     lanOwners.set(ownersKey, owners);
-    addAddress(node(port.nodeId), {
-      address,
-      addressRole: "owned",
-      scope: "lan",
-      scopeKey,
-      claimAuthority: "self",
-    });
+    const owner = node(port.nodeId);
+    owner.lanScopes.add(scopeKey);
+    const global = owner.addresses.some(
+      (entry) =>
+        entry.address === address &&
+        entry.scope === "global" &&
+        entry.addressRole === "owned",
+    );
+    scopeAliases.set(`lan:${port.key}`, scopeKey);
+    if (port.value.gatewayIp !== undefined || (!port.value.bridge && !global))
+      routable.add(scopeKey);
+    if (!global)
+      addAddress(owner, {
+        address,
+        addressRole: "owned",
+        scope: "lan",
+        scopeKey,
+        claimAuthority: "self",
+      });
     const matching = portsByNode.get(port.nodeId) ?? [];
     matching.push(port);
     portsByNode.set(port.nodeId, matching);
@@ -569,6 +613,11 @@ export function buildObservationGraph(
     }
     for (const sourceId of sources) addLink(sourceId, targetId, "gateway");
   }
+  for (const draft of nodes.values()) {
+    for (const entry of draft.addresses) {
+      if (entry.scope === "lan") draft.lanScopes.add(entry.scopeKey);
+    }
+  }
   const parents = new Map<string, { hosts: Set<string>; macs: Set<string> }>();
   const ambiguous = new Set<string>();
   for (const [mac, hosts] of hostsByMac) {
@@ -637,7 +686,7 @@ export function buildObservationGraph(
     }
   }
   reconcileAddresses(nodes);
-  return {
+  const graph: ObservationGraph = {
     at,
     nodes: [...nodes.values()]
       .sort((left, right) => left.id.localeCompare(right.id))
@@ -654,4 +703,58 @@ export function buildObservationGraph(
       left.linkId.localeCompare(right.linkId),
     ),
   };
+  // A witnessed neighbor address alone does not promote its owner to a graph node.
+  const solitary = new Map<string, string>();
+  for (const member of graph.nodes) {
+    for (const scopeKey of member.lanScopes) {
+      if (solitary.has(scopeKey)) routable.add(scopeKey);
+      else solitary.set(scopeKey, member.nodeId);
+    }
+  }
+  for (const scopeKey of routable) solitary.delete(scopeKey);
+  function scopeForBinding(scopeKey: string) {
+    return scopeAliases.get(scopeKey) ?? scopeKey;
+  }
+  function project(
+    references: Iterable<Pick<ObservedNode, "nodeId" | "lanScopes">> = [],
+  ): ObservationGraph {
+    const hidden = new Map(solitary);
+    for (const ref of references) {
+      for (const scope of ref.lanScopes) {
+        const scopeKey = scopeForBinding(scope);
+        if (hidden.get(scopeKey) !== ref.nodeId) hidden.delete(scopeKey);
+      }
+    }
+    return {
+      ...graph,
+      lanScopes: displayScopes.filter((scope) => !hidden.has(scope.scopeKey)),
+      nodes: graph.nodes.map((node) => {
+        if (!node.lanScopes.some((scope) => hidden.has(scope))) return node;
+        const addresses = new Map<string, ScopedAddress>();
+        for (const entry of node.addresses) {
+          const address = hidden.has(entry.scopeKey)
+            ? {
+                ...entry,
+                scope: "host" as const,
+                scopeKey: `host:${node.nodeId}`,
+              }
+            : entry;
+          addresses.set(
+            JSON.stringify([
+              address.scopeKey,
+              address.addressRole,
+              address.address,
+            ]),
+            address,
+          );
+        }
+        return {
+          ...node,
+          lanScopes: node.lanScopes.filter((scope) => !hidden.has(scope)),
+          addresses: [...addresses.values()],
+        };
+      }),
+    };
+  }
+  return { graph, scopeForBinding, project };
 }

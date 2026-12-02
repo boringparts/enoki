@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-import { workspacePullSchema } from "@enoki/core";
+import { nodeSurfaceSchema, workspacePullSchema } from "@enoki/core";
 import { loadNetworkScenario } from "@enoki/test-scenarios";
 
 import type { CliJourney } from "../journey.ts";
@@ -172,10 +172,22 @@ export default {
     ]) {
       assert.ok(brief.stdout.includes(item), item);
     }
-    assert.doesNotMatch(brief.stdout, /172\.18\.0\.1/u);
     const allAddresses = await command(["brief", "--include-host"]);
     assert.equal(allAddresses.exitCode, 0, allAddresses.stderr);
-    assert.match(allAddresses.stdout, /172\.18\.0\.1/u);
+    const hostDetail = nodeSurfaceSchema.parse(
+      await (
+        await fetch(new URL(`/api/nodes/${id}`, world.url), { headers })
+      ).json(),
+    );
+    const privateBridge = hostDetail.addresses.find(
+      (entry) => entry.address === "172.18.0.1",
+    );
+    assert.ok(privateBridge);
+    assert.equal(
+      brief.stdout.includes(privateBridge.address),
+      privateBridge.scope !== "host",
+    );
+    assert.ok(allAddresses.stdout.includes(privateBridge.address));
     const structured = await command(["brief", "--output=structured"]);
     assert.equal(structured.exitCode, 0, structured.stderr);
     assert.partialDeepStrictEqual(JSON.parse(structured.stdout).data.cases, [

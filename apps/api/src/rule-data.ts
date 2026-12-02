@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import {
   addressOfGatewayNode,
-  buildObservationGraph,
+  collectObservationGraph,
   counterWindowStart,
   isAddressInCidr,
   networkAddressSchema,
@@ -15,7 +15,12 @@ import {
   type ObservationGraph,
   type ScopedAddress,
 } from "@enoki/core";
-import type { CenterDatabase, CheckBinding, RuleActivation } from "@enoki/db";
+import type {
+  CenterDatabase,
+  CheckBinding,
+  RuleActivation,
+  RuleRevision,
+} from "@enoki/db";
 import {
   attributeType,
   createCheckRunner,
@@ -58,7 +63,11 @@ function readGraph(
         ),
     );
   }
-  return buildObservationGraph(at, { ...observations, peerContacts }, retired);
+  return collectObservationGraph(
+    at,
+    { ...observations, peerContacts },
+    retired,
+  );
 }
 
 export function observationFrame(
@@ -67,30 +76,62 @@ export function observationFrame(
   includeRetiredNode?: string,
 ) {
   const retired = database.readRetiredNodeIds(at, includeRetiredNode);
-  const graph = readGraph(database, at, retired);
+  const evidence = readGraph(database, at, retired);
+  const { graph, scopeForBinding } = evidence;
   const snapshots = new Map([[at, graph]]);
   function graphAt(time: number): ObservationGraph {
     let snapshot = snapshots.get(time);
     if (snapshot === undefined) {
-      snapshot = readGraph(database, time, database.readRetiredNodeIds(time));
+      snapshot = readGraph(
+        database,
+        time,
+        database.readRetiredNodeIds(time),
+      ).graph;
       snapshots.set(time, snapshot);
     }
     return snapshot;
   }
+  function addressAtActivation(binding: CheckBinding, activatedAt?: number) {
+    return checkTargetAddress(binding, graphAt, activatedAt, database);
+  }
   const current = new Set(graph.nodes.map(({ nodeId }) => nodeId));
-  const guardrails = database.readGuardrails();
+  const guardrails = database.readGuardrails(at);
   const referenced = new Set(guardrails.keys());
   if (includeRetiredNode !== undefined) referenced.add(includeRetiredNode);
   for (const file of database.readCaseIndex()) {
     if (file.createdAt <= at) for (const id of file.nodeIds) referenced.add(id);
   }
-  for (const { binding } of database.readRules(at)) {
+  const targetMembers: Pick<
+    ObservationGraph["nodes"][number],
+    "nodeId" | "lanScopes"
+  >[] = [];
+  for (const { binding, activatedAt } of database.readRules(at)) {
     referenced.add(binding.sourceId);
     if (binding.targetId !== undefined && binding.targetAddress === undefined)
       referenced.add(binding.targetId);
+    if (
+      binding.targetAddress &&
+      binding.targetId &&
+      !retired.has(binding.targetId)
+    ) {
+      const target = addressAtActivation(binding, activatedAt)!;
+      const scopeKey = scopeForBinding(target.scopeKey);
+      const owner = graph.nodes.find((n) =>
+        n.addresses.some(
+          (entry) =>
+            entry.addressRole === "owned" &&
+            entry.scopeKey === scopeKey &&
+            entry.address === target.address,
+        ),
+      );
+      targetMembers.push({
+        nodeId: owner?.nodeId ?? binding.targetId,
+        lanScopes: [scopeKey],
+      });
+    }
   }
   const retained = new Set<string>();
-  const observedNodes = [...graph.nodes];
+  const retainedNodes: ObservationGraph["nodes"] = [];
   for (const id of referenced) {
     const nodeId = database.resolveNodeId(id);
     if (current.has(nodeId) || retained.has(nodeId) || retired.has(nodeId))
@@ -101,14 +142,14 @@ export function observationFrame(
     const address =
       storedTarget === undefined
         ? undefined
-        : checkTargetAddress(
-            storedTarget.binding,
-            graphAt,
-            storedTarget.activatedAt,
-            database,
-          );
+        : addressAtActivation(storedTarget.binding, storedTarget.activatedAt);
     if (address !== undefined) {
-      observedNodes.push(unobservedAddressNode(nodeId, address));
+      retainedNodes.push(
+        unobservedAddressNode(nodeId, {
+          ...address,
+          scopeKey: scopeForBinding(address.scopeKey),
+        }),
+      );
       retained.add(nodeId);
       continue;
     }
@@ -125,28 +166,30 @@ export function observationFrame(
         at,
       )) {
         if (time === at) continue;
-        const snapshot = readGraph(
-          database,
-          time,
-          database.readRetiredNodeIds(time),
-        );
-        peer = snapshot.nodes.find((node) => node.nodeId === nodeId);
+        peer = graphAt(time).nodes.find((node) => node.nodeId === nodeId);
         if (peer !== undefined) break;
       }
     }
     if (peer?.claimAuthority !== "neighbor") continue;
     // Keep the last known route and identity without asserting a live topology link or ownership.
     const { parentId: _parentId, ...node } = peer;
-    observedNodes.push({
+    retainedNodes.push({
       ...node,
+      lanScopes: [...new Set(node.lanScopes.map(scopeForBinding))],
+      addresses: node.addresses.map((entry) => ({
+        ...entry,
+        scopeKey: scopeForBinding(entry.scopeKey),
+      })),
       onlineState: "unmanaged",
       topologyConflicts: [],
     });
     retained.add(nodeId);
   }
+  const projected = evidence.project([...targetMembers, ...retainedNodes]);
+  const observedNodes = [...projected.nodes, ...retainedNodes];
   observedNodes.sort((left, right) => left.nodeId.localeCompare(right.nodeId));
   const topology = projectTopologySurface(
-    { ...graph, nodes: observedNodes },
+    { ...projected, nodes: observedNodes },
     undefined,
     guardrails,
   );
@@ -172,6 +215,8 @@ export function observationFrame(
     retired,
     retained,
     graphAt,
+    addressAtActivation,
+    scopeForBinding,
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
   };
@@ -207,7 +252,7 @@ function checkAddressScopes(
         scopes.add(entry.scopeKey);
     }
   }
-  if (scope === undefined && scopes.size === 0) {
+  if ((scope === undefined || scope === "lan") && scopes.size === 0) {
     for (const lan of lanScopes) {
       if (
         sourceScopes.includes(lan.scopeKey) &&
@@ -245,8 +290,9 @@ export function observedCatalog(
 export function resolveCheckBinding(
   header: CheckHeader,
   frame: ObservationFrame,
-  previous?: CheckBinding,
+  revision?: RuleRevision,
 ): CheckBinding {
+  const previous = revision?.binding;
   function resolve(ref: string): string {
     if (Object.hasOwn(frame.refs, ref)) return frame.refs[ref]!;
     throw new Error(`Unknown or ambiguous node reference: ${ref}.`);
@@ -271,17 +317,34 @@ export function resolveCheckBinding(
   }
 
   const address = networkAddressSchema.parse(header.target.address);
-  const source = frame.retained.has(sourceId)
-    ? undefined
-    : frame.nodes.get(sourceId);
+  const oldTarget = previous?.header.target;
+  if (
+    previous?.targetAddress &&
+    previous.targetId &&
+    sourceId === previous.sourceId &&
+    oldTarget &&
+    "address" in oldTarget &&
+    address === previous.targetAddress.address &&
+    oldTarget.scope === header.target.scope
+  )
+    return {
+      ...binding,
+      targetId: previous.targetId,
+      targetAddress: {
+        ...frame.addressAtActivation(previous, revision?.activatedAt)!,
+        scopeResolved: true,
+      },
+    };
+  const evidence = frame.graphAt(frame.topology.at);
+  const sourceScopes =
+    evidence.nodes.find((node) => node.nodeId === sourceId)?.lanScopes ?? [];
   const scope = header.target.scope;
-  const sourceScopes = source?.lanScopes ?? [];
   const knownScopes = checkAddressScopes(
     address,
-    scope,
+    scope === undefined ? undefined : frame.scopeForBinding(scope),
     sourceId,
     sourceScopes,
-    frame.topology.lanScopes,
+    evidence.lanScopes,
     [...frame.nodes.values()].filter(
       ({ nodeId }) => !frame.retained.has(nodeId),
     ),
@@ -354,12 +417,11 @@ export function checkTarget(
   database: CenterDatabase,
 ) {
   const { targetId } = binding;
-  const targetAddress = checkTargetAddress(
-    binding,
-    frame.graphAt,
-    activatedAt,
-    database,
-  );
+  const bound = frame.addressAtActivation(binding, activatedAt);
+  const targetAddress =
+    bound === undefined
+      ? undefined
+      : { ...bound, scopeKey: frame.scopeForBinding(bound.scopeKey) };
   if (targetAddress !== undefined) {
     const matched = [...frame.nodes.values()].filter(
       ({ nodeId, addresses }) =>

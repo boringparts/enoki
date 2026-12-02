@@ -147,8 +147,11 @@ export async function layoutTopology(
     : "[top=36,left=20,bottom=20,right=20]";
   const nodeById = new Map(surface.nodes.map((node) => [node.nodeId, node]));
   const scopeBoxes = new Map<string, ElkNode>();
+  const memberCount = new Map<string, number>();
   const hosted = new Map<string, NodeSurface[]>();
   for (const node of surface.nodes) {
+    for (const scope of node.lanScopes)
+      memberCount.set(scope, (memberCount.get(scope) ?? 0) + 1);
     if (node.parentId === undefined || !nodeById.has(node.parentId)) continue;
     const children = hosted.get(node.parentId) ?? [];
     children.push(node);
@@ -195,13 +198,14 @@ export async function layoutTopology(
   }
   const children: ElkNode[] = [];
   for (const scope of surface.lanScopes) {
+    if ((memberCount.get(scope.scopeKey) ?? 0) < 2) continue;
     const box = compound(scope.scopeKey, "lan", scope.cidrs.join(", "), []);
     scopeBoxes.set(scope.scopeKey, box);
     children.push(box);
   }
   for (const node of surface.nodes) {
     if (node.parentId !== undefined && nodeById.has(node.parentId)) continue;
-    const scope = node.lanScopes[0];
+    const scope = node.lanScopes.find((key) => scopeBoxes.has(key));
     const box = scope === undefined ? undefined : scopeBoxes.get(scope);
     (box?.children ?? children).push(nodeGroup(node, scope));
   }
@@ -219,8 +223,10 @@ export async function layoutTopology(
   const edges = links.map(({ linkId, sourceId, targetId }) => {
     const common = nodeById
       .get(sourceId)
-      ?.lanScopes.find((scope) =>
-        nodeById.get(targetId)?.lanScopes.includes(scope),
+      ?.lanScopes.find(
+        (scope) =>
+          scopeBoxes.has(scope) &&
+          nodeById.get(targetId)?.lanScopes.includes(scope),
       );
     return {
       id: linkId,
