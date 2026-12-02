@@ -5,7 +5,7 @@ import type { NetworkScenario } from "./network-scenarios.ts";
 import type { ScenarioContext } from "./scenario-client.ts";
 import { loadScenarioKnowledge } from "./scenario-knowledge.ts";
 
-async function pushScenarioRules(
+export async function pushScenarioRules(
   { url, adminToken }: Pick<ScenarioContext, "url" | "adminToken">,
   additions: Record<string, string>,
 ): Promise<void> {

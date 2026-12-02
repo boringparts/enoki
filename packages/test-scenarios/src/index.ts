@@ -22,3 +22,4 @@ export {
   type ScenarioArchive,
 } from "./archive.ts";
 export { cloneScenarioArchive } from "./clone-archive.ts";
+export { loadHighCardinalityNetwork } from "./high-cardinality.ts";

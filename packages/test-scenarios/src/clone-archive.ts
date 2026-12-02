@@ -60,6 +60,8 @@ export function cloneScenarioArchive(
         if (typeof value !== "string") return value;
         if (key === "observerId" || key === "envelopeId")
           return value + "-" + copy;
+        if (key === "sys.name" || key === "sys.hostname")
+          return value + "-" + copy;
         if (key === "mac") return mac(value);
         if (key === "cidr") {
           const [network, prefix] = value.split("/");

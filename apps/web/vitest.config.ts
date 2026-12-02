@@ -24,6 +24,7 @@ export default defineConfig((configEnv) =>
           },
           test: {
             name: "browser",
+            globalSetup: ["test/recorded-topology.ts"],
             include: ["test/**/*.browser.test.ts"],
             browser: {
               enabled: true,

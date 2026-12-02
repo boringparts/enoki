@@ -373,6 +373,9 @@ importers:
       '@enoki/api':
         specifier: workspace:*
         version: link:../api
+      '@enoki/test-scenarios':
+        specifier: workspace:*
+        version: link:../../packages/test-scenarios
       '@enoki/tooling-config':
         specifier: workspace:*
         version: link:../../packages/tooling-config
