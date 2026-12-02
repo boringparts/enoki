@@ -40,7 +40,7 @@ const knowledge = {
 
 /** Seeds one node guardrail plus open and archived cases through the public center API after the scenario baseline is loaded. */
 export async function loadScenarioKnowledge(
-  { url, adminToken }: ScenarioContext,
+  { url, adminToken }: Pick<ScenarioContext, "url" | "adminToken">,
   name: NetworkScenario,
 ) {
   const scenario = knowledge[name];

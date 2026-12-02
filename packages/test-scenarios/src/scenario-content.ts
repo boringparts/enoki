@@ -1,0 +1,258 @@
+import { workspacePullSchema } from "@enoki/core";
+
+import type { NetworkScenario } from "./network-scenarios.ts";
+import type { ScenarioContext } from "./scenario-client.ts";
+import { loadScenarioKnowledge } from "./scenario-knowledge.ts";
+
+async function pushScenarioRules(
+  { url, adminToken }: Pick<ScenarioContext, "url" | "adminToken">,
+  additions: Record<string, string>,
+): Promise<void> {
+  const headers = {
+    Authorization: `Bearer ${adminToken}`,
+    "Content-Type": "application/json",
+  };
+  const pull = await fetch(new URL("/api/workspace/pull", url), { headers });
+  if (!pull.ok) {
+    await pull.body?.cancel();
+    throw new Error(`Workspace pull failed with HTTP ${pull.status}`);
+  }
+  const { state, files } = workspacePullSchema.parse(await pull.json());
+  const push = await fetch(new URL("/api/workspace/push", url), {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ state, files: { ...files, ...additions } }),
+  });
+  if (!push.ok) {
+    throw new Error(
+      `Workspace push failed with HTTP ${push.status}: ${await push.text()}`,
+    );
+  }
+  await push.body?.cancel();
+}
+
+function connectivity(
+  name: string,
+  source: string,
+  key: string,
+  target?: string,
+  ttlSeconds = 5,
+) {
+  return `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: ${JSON.stringify(name)}, source: ${JSON.stringify(source)},
+  ${target ? `target: { address: ${JSON.stringify(target)} },` : ""}
+  ttlSeconds: ${ttlSeconds}, debounce: 1,
+  evaluate(ctx) { return ctx.self.metric(${JSON.stringify(key)}) === 1 ? ctx.up() : ctx.down("未连通"); },
+} satisfies CheckDefinition;`;
+}
+
+const bypassRules = {
+  "checks/carrier.ts": connectivity(
+    "分流客户端载波",
+    "Bypass client",
+    "lan.stable_carrier",
+  ),
+  "checks/upstream.ts": connectivity(
+    "分流客户端上游通路",
+    "Bypass client",
+    "lan.upstream_connected",
+    "10.77.0.3",
+  ),
+  "lenses/client-routes.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  project(ctx) {
+    const clients = ctx
+      .nodes()
+      .filter(
+        (n) => n.title === "Primary client" || n.title === "Bypass client",
+      );
+    const split = clients.find((n) => n.title === "Bypass client");
+    if (!split) return [];
+    const gateway = split.attr("lan.default_gateway");
+    return [
+      ctx.table({
+        id: "routes",
+        title: "客户端默认网关",
+        columns: [
+          { key: "client", label: "客户端" },
+          { key: "gateway", label: "下一跳" },
+        ],
+        rows: clients.map((n) => ({
+          client: n.title,
+          gateway: String(n.attr("lan.default_gateway") ?? "未知"),
+        })),
+      }),
+      ctx.stat({
+        id: "split-gateway",
+        title: "分流客户端下一跳",
+        value: String(gateway ?? "未知"),
+      }),
+      ctx.series({
+        id: "connectivity",
+        title: "分流客户端连通性",
+        unit: "count",
+        lines: [
+          { node: split.id, label: "载波", metricKey: "lan.stable_carrier" },
+          {
+            node: split.id,
+            label: "上游 TCP",
+            metricKey: "lan.upstream_connected",
+          },
+        ],
+      }),
+    ];
+  },
+} satisfies LensDefinition;`,
+  "lenses/gateway-flash.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  project(ctx) {
+    const router = ctx.nodes().find((node) => node.title === "Primary router");
+    const current = router?.metric("sys.disk_used_bytes");
+    const max = router?.metric("sys.disk_total_bytes");
+    if (current === undefined || max === undefined) return [];
+    return [
+      ctx.meter({
+        id: "flash",
+        title: "主路由闪存",
+        current,
+        max,
+        unit: "bytes",
+      }),
+    ];
+  },
+} satisfies LensDefinition;`,
+  "checks/gateway-vip.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "虚拟网关归属",
+  source: "Primary client",
+  target: { address: "192.168.2.254", scope: "lan" },
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    const owner = ctx.target;
+    if (owner?.onlineState !== "up") return ctx.unknown("无法确认虚拟网关归属");
+    if (owner.id === ctx.node("Primary router").id)
+      return ctx.up("主路由持有虚拟网关地址");
+    if (owner.id === ctx.node("Bypass router").id)
+      return ctx.degraded("旁路由已接管虚拟网关地址");
+    return ctx.unknown("虚拟网关归属不明");
+  },
+} satisfies CheckDefinition;`,
+};
+
+function guestOnline(name: string, target: string) {
+  return `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: ${JSON.stringify(name)},
+  source: "Virtualization host",
+  target: { node: ${JSON.stringify(target)} },
+  ttlSeconds: 30,
+  evaluate(ctx) {
+    if (ctx.target?.onlineState !== "up") return ctx.unknown("尚未收到来宾的在线观测");
+    return ctx.up("来宾在线");
+  },
+} satisfies CheckDefinition;`;
+}
+
+const virtualizationRules = {
+  "checks/host-upstream.ts": connectivity(
+    "宿主机上游通路",
+    "Virtualization host",
+    "lan.upstream_connected",
+    "10.77.0.3",
+    30,
+  ),
+  "lenses/host-memory.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  project(ctx) {
+    if (ctx.self.title !== "Virtualization host") return [];
+    const available = ctx.self.metric("sys.mem_avail_bytes");
+    const total = ctx.self.metric("sys.mem_total_bytes");
+    const cpus = ctx.self.metric("sys.cpu_count");
+    if (available === undefined || total === undefined || cpus === undefined)
+      return [];
+    return [
+      ctx.stat({ id: "cpus", title: "宿主机逻辑 CPU", value: String(cpus) }),
+      ctx.meter({
+        id: "memory",
+        title: "宿主机内存占用",
+        current: total - available,
+        max: total,
+        unit: "bytes",
+      }),
+    ];
+  },
+} satisfies LensDefinition;`,
+  "checks/host-memory.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "宿主机可用内存",
+  source: "Virtualization host",
+  ttlSeconds: 30,
+  evaluate(ctx) {
+    const available = ctx.self.metric("sys.mem_avail_bytes");
+    const total = ctx.self.metric("sys.mem_total_bytes");
+    if (total <= 0) return ctx.unknown("内存总量无效");
+    return available < total * 0.1
+      ? ctx.degraded("可用内存不足 10%")
+      : ctx.up();
+  },
+} satisfies CheckDefinition;`,
+  "checks/router-guest.ts": guestOnline("软路由来宾在线", "Virtual router"),
+  "checks/storage-guest.ts": guestOnline("存储来宾在线", "Virtual NAS"),
+  "lenses/guest-resources.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  project(ctx) {
+    const members = ctx
+      .nodes()
+      .filter((node) =>
+        ["Virtualization host", "Virtual router", "Virtual NAS"].includes(
+          node.title,
+        ),
+      );
+    const rows = members.map((node) => ({
+      node: node.title,
+      cpus: node.metric("sys.cpu_count") ?? "未知",
+      memoryAvailable: node.metric("sys.mem_avail_bytes") ?? "未知",
+    }));
+    return [
+      ctx.table({
+        id: "resources",
+        title: "宿主与来宾资源",
+        rows,
+        columns: [
+          { key: "node", label: "节点" },
+          { key: "cpus", label: "逻辑 CPU", align: "right" },
+          { key: "memoryAvailable", label: "可用内存（字节）", align: "right" },
+        ],
+      }),
+      ctx.series({
+        id: "memory-series",
+        title: "宿主与来宾可用内存",
+        unit: "bytes",
+        lines: members.map((n) => ({
+          node: n.id,
+          label: n.title,
+          metricKey: "sys.mem_avail_bytes",
+        })),
+      }),
+    ];
+  },
+} satisfies LensDefinition;`,
+};
+
+/** Install rules and troubleshooting memory once the scenario's baseline nodes have reported. */
+export async function loadScenarioContent(
+  context: Pick<ScenarioContext, "url" | "adminToken">,
+  name: NetworkScenario,
+) {
+  if (name === "bypass-gateway" || name === "all-in-one")
+    await pushScenarioRules(
+      context,
+      name === "bypass-gateway" ? bypassRules : virtualizationRules,
+    );
+  return loadScenarioKnowledge(context, name);
+}

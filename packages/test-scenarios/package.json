@@ -4,7 +4,8 @@
   "private": true,
   "files": [
     "dist",
-    "archives.ndjson"
+    "archives.ndjson",
+    "collectors"
   ],
   "type": "module",
   "exports": {
@@ -12,7 +13,8 @@
       "source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    }
+    },
+    "./collectors/*.js": "./collectors/*.js"
   },
   "scripts": {
     "format:check": "oxfmt --list-different .",

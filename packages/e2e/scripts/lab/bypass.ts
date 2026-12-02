@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
+import { loadScenarioContent } from "@enoki/test-scenarios";
+
 import { docker, until } from "./command.ts";
 import { bridge, connect } from "./network.ts";
 import { verifyOutage } from "./outage.ts";
@@ -76,27 +78,19 @@ export async function bypassGateway(run: LabRun) {
       "5",
       "http://10.77.0.3:3000/",
     );
-    if (role === "split") {
-      const source = fileURLToPath(
-        new URL("../../lab/carrier.js", import.meta.url),
+    const collectors = [];
+    if (role === "split" || role === "client")
+      collectors.push({ id: "default-route", allowExec: ["/usr/bin/cat"] });
+    if (role === "split")
+      collectors.push(
+        { id: "carrier", allowExec: ["/usr/bin/cat", "/usr/bin/sleep"] },
+        { id: "upstream" },
       );
-      await docker("exec", run.container(role), "mkdir", "-p", "/etc/enoki");
-      await docker(
-        "cp",
-        source,
-        run.container(role) + ":/etc/enoki/carrier.js",
-      );
-      await lab.install(role, {
-        title,
-        intervalMs: 1000,
-        config: [
-          "[[collectors]]",
-          'id = "carrier"',
-          'path = "carrier.js"',
-          'allow_exec = ["/usr/bin/cat", "/usr/bin/sleep"]',
-        ].join("\n"),
-      });
-    } else await lab.install(role, { title, intervalMs: 4000 });
+    await lab.install(role, {
+      title,
+      intervalMs: role === "split" ? 1000 : 4000,
+      collectors,
+    });
   }
   const surface = await until(
     "both clients attributed to their gateways on one LAN",
@@ -168,10 +162,49 @@ export async function bypassGateway(run: LabRun) {
     );
   };
   await ownership([primary], false);
+  await until(
+    "both next hops, carrier, and upstream TCP samples",
+    lab.accepted,
+    (entries) =>
+      ["client", "split"].every((role) =>
+        entries.some(
+          (e) =>
+            e.observerId === role &&
+            typeof e.output.attributes?.["lan.default_gateway"] === "string",
+        ),
+      ) &&
+      ["lan.upstream_connected", "lan.stable_carrier"].every((key) =>
+        entries.some(
+          (e) =>
+            e.observerId === "split" &&
+            e.output.metrics?.some((m) => m.key === key && m.value === 1),
+        ),
+      ),
+  );
   await lab.checkpoint("initial");
+  await loadScenarioContent(
+    { url: lab.center.url, adminToken: lab.adminToken },
+    "bypass-gateway",
+  );
+  await until("VIP check follows the primary router", lab.topology, (graph) =>
+    graph.checkLinks.some(
+      (l) =>
+        l.checkId === "gateway-vip" &&
+        l.targetId === primary &&
+        l.verdict.state === "up",
+    ),
+  );
   await run.ns("router", "ip", "addr", "del", vip + "/24", "dev", "lan0");
   await run.ns("bypass", "ip", "addr", "add", vip + "/24", "dev", "lan0");
   await ownership([secondary], false);
+  await until("VIP check follows the standby router", lab.topology, (graph) =>
+    graph.checkLinks.some(
+      (l) =>
+        l.checkId === "gateway-vip" &&
+        l.targetId === secondary &&
+        l.verdict.state === "degraded",
+    ),
+  );
   await lab.checkpoint("handoff");
   await run.ns("router", "ip", "addr", "add", vip + "/24", "dev", "lan0");
   await ownership([primary, secondary], true);

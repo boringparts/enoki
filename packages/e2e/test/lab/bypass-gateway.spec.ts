@@ -1,12 +1,7 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import { expect, test } from "@playwright/test";
 
 import { bypassGateway } from "../../scripts/lab/bypass.ts";
 import { withLab } from "../../scripts/lab/lifecycle.ts";
-import { packedCli } from "../../scripts/lab/production.ts";
 import { verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
 
@@ -22,24 +17,8 @@ test("split gateways recover VIP conflicts and replay real offline observations 
       "bypass-gateway",
       async (context, rememberToken) => {
         const lab = await bypassGateway(run);
-        await verifyArchive("bypass-gateway", await lab.capture());
+        const archive = await lab.capture();
         rememberToken(lab.adminToken);
-        const workspace = await mkdtemp(
-          join(tmpdir(), "enoki-carrier-workspace-"),
-        );
-        try {
-          await packedCli(lab.center.url, lab.adminToken, ["pull", workspace]);
-          await mkdir(join(workspace, "checks"), { recursive: true });
-          await writeFile(
-            join(workspace, "checks", "carrier.ts"),
-            `import type { CheckDefinition } from "@enoki/sdk";
-export default { name:"Bypass uplink", source:${JSON.stringify(lab.splitId)}, ttlSeconds:60, evaluate(ctx) { return ctx.up(); } } satisfies CheckDefinition;
-`,
-          );
-          await packedCli(lab.center.url, lab.adminToken, ["push", workspace]);
-        } finally {
-          await rm(workspace, { recursive: true, force: true });
-        }
         const page = await context.newPage();
         await page.goto(lab.center.url + "/nodes/" + lab.splitId);
         const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
@@ -49,7 +28,7 @@ export default { name:"Bypass uplink", source:${JSON.stringify(lab.splitId)}, tt
           page.getByRole("heading", { name: "Bypass client" }),
         ).toBeVisible();
         await expect(
-          page.getByText("Bypass uplink", { exact: true }).first(),
+          page.getByText("分流客户端载波", { exact: true }).first(),
         ).toBeVisible();
         await page.getByRole("button", { name: "时间线" }).click();
         const timeline = page.getByRole("dialog", { name: "观察时间线" });
@@ -102,7 +81,11 @@ export default { name:"Bypass uplink", source:${JSON.stringify(lab.splitId)}, tt
           await expect(page).toHaveURL(lab.center.url + path + "?at=" + at);
           await expect(link).toHaveAttribute("aria-current", "page");
           if (api === "cases")
-            expect((await response.json()).cases).toEqual([]);
+            expect((await response.json()).cases).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ title: "旁路切换时网关冲突" }),
+              ]),
+            );
           else
             expect((await response.json()).nodes).toEqual(
               expect.arrayContaining([
@@ -113,6 +96,7 @@ export default { name:"Bypass uplink", source:${JSON.stringify(lab.splitId)}, tt
               ]),
             );
         }
+        await verifyArchive("bypass-gateway", archive);
       },
     );
   });
