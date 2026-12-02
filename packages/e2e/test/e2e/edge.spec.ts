@@ -574,6 +574,15 @@ test("hot reloads local collectors, isolates failures and replays the original b
     return { attributes: { "script.healthy": true } };
   }`,
   );
+  await writeFile(
+    join(directory, "invalid.js"),
+    `export async function collect() {
+      return {
+        metrics: [{ key: "net.packet_count", kind: "counter", unit: "count", value: -1 }],
+        topology: { anchors: ["machine:invalid"] },
+      };
+    }`,
+  );
   let connected = false;
   const attempted = new Map<string, ObservationEnvelope>();
   const accepted = new Map<string, ObservationEnvelope>();
@@ -609,7 +618,11 @@ path = "primary.js"
 [[collectors]]
 id = "fault"
 path = "fault.js"
-timeout_ms = 80`,
+timeout_ms = 80
+
+[[collectors]]
+id = "invalid"
+path = "invalid.js"`,
   });
   try {
     const first = () =>
@@ -647,10 +660,21 @@ path = "healthy.js"`,
             (item) =>
               item.output.attributes?.["script.healthy"] === true ||
               item.output.attributes?.["script.result"] === "updated script" ||
-              item.collectorId === "fault",
+              item.collectorId === "fault" ||
+              item.collectorId === "invalid",
           ).length,
       )
-      .toBe(3);
+      .toBe(4);
+    const invalid = [...accepted.values()].find(
+      (item) => item.collectorId === "invalid",
+    );
+    expect(invalid?.output).toEqual({
+      attributes: {
+        "edge.collector.invalid.last_error": expect.stringMatching(
+          /output\.metrics\[0\]\.value.+nonnegative/u,
+        ),
+      },
+    });
     expect(accepted.get(initial.envelopeId)).toEqual(initial);
     expect(initial.collectorVersion).toBe(
       createHash("sha256").update(source).digest("hex"),
@@ -682,6 +706,8 @@ path = "healthy.js"`,
     expect(observed.attributes).toMatchObject({
       "script.result": "updated script",
       "script.healthy": true,
+      "edge.collector.invalid.last_error":
+        expect.stringMatching(/nonnegative/u),
       "edge.collector.fault.last_error": expect.stringMatching(/timed out/),
     });
 
