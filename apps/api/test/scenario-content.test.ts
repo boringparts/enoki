@@ -50,6 +50,16 @@ void it("follows the gateway VIP and retains its investigation through failover 
         const dashboard = globalSurfaceSchema.parse(
           await (await request("/api/global")).json(),
         );
+        const routes = dashboard.blocks.find(
+          (b) => b.title === "客户端默认网关",
+        );
+        assert.ok(routes?.kind === "table");
+        assert.deepEqual(
+          Object.fromEntries(
+            routes.rows.map((row) => [row.client, row.gateway]),
+          ),
+          { "Primary client": "192.168.2.1", "Bypass client": "192.168.2.2" },
+        );
         assert.partialDeepStrictEqual(
           dashboard.blocks.find((b) => b.title === "主路由闪存"),
           {
@@ -79,6 +89,19 @@ void it("follows the gateway VIP and retains its investigation through failover 
           (c) => c.kind === "address" && c.address === "192.168.2.254",
         ),
       );
+    }
+    for (const expected of ["up", "unknown", "up"]) {
+      assert.ok(await scenario.advance());
+      const current = await topology();
+      const client = current.nodes.find((n) => n.title === "Bypass client");
+      assert.ok(client);
+      assert.equal(
+        client.checks.find((c) => c.checkId === "carrier")?.verdict.state,
+        expected,
+      );
+      const upstream = current.checkLinks.find((l) => l.checkId === "upstream");
+      assert.equal(upstream?.sourceId, client.nodeId);
+      assert.equal(upstream?.verdict.state, expected);
     }
     const bypass = graph.nodes.find((n) => n.title === "Bypass router");
     assert.ok(bypass?.guardrail?.pointer.length);
@@ -148,7 +171,7 @@ void it("checks host memory and both guests and compares their observed resource
       "unknown",
     );
     const links = expired.checkLinks.filter((l) => l.sourceId === host.nodeId);
-    assert.equal(links.length, 2);
+    assert.equal(links.length, 3);
     assert.ok(links.every((l) => l.verdict.state === "unknown"));
   });
 });

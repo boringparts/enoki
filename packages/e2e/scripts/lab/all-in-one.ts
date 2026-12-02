@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 
-import { docker, until } from "./command.ts";
+import { loadScenarioContent } from "@enoki/test-scenarios";
+
+import { until } from "./command.ts";
 import { bridge, connect, guestLink } from "./network.ts";
 import type { LabRun } from "./run.ts";
 import { createScenario } from "./scenario.ts";
@@ -15,7 +17,7 @@ export async function allInOne(run: LabRun) {
   await connect(run, "hypervisor", "lan", "uplink", undefined);
   await connect(run, "hypervisor", "lan", "guest-uplink", undefined);
   const host = (...args: string[]) => run.ns("hypervisor", ...args);
-  const internal = "br-0123456789ab";
+  const internal = "br-isolated";
   for (const [name, addr] of [
     ["br-lan", "10.8.10.2/24"],
     [internal, "172.18.0.1/24"],
@@ -37,9 +39,10 @@ export async function allInOne(run: LabRun) {
     routerMac,
     "hypervisor",
   );
+  // An unmanaged endpoint produces real FDB traffic without enrolling a second node in the island.
   const hiddenPort = await connect(
     run,
-    "router",
+    "switch",
     internal,
     "private0",
     "172.18.0.2/24",
@@ -79,15 +82,11 @@ export async function allInOne(run: LabRun) {
       "http://10.77.0.3:3000/",
     );
   }
-  await docker(
-    "exec",
-    run.container("router"),
-    "ping",
+  await run.ns(
+    "switch",
+    "python3",
     "-c",
-    "1",
-    "-W",
-    "1",
-    "172.18.0.1",
+    'import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"hello", ("172.18.0.1", 9))',
   );
   assert.match(
     await host("bridge", "fdb", "show", "dev", guestPort),
@@ -102,9 +101,13 @@ export async function allInOne(run: LabRun) {
     ["router", "Virtual router"],
     ["nas", "Virtual NAS"],
   ] as const)
-    await lab.install(role, { title, intervalMs: 4000 });
+    await lab.install(role, {
+      title,
+      intervalMs: 4000,
+      collectors: role === "hypervisor" ? [{ id: "upstream" }] : [],
+    });
   await until(
-    "LAN bridge FDB and macvtap guest MACs; container FDB excluded",
+    "kernel FDB on both bridges and the macvtap guest MAC",
     lab.accepted,
     (envelopes) =>
       envelopes.some((e) => {
@@ -119,9 +122,7 @@ export async function allInOne(run: LabRun) {
             (g) => g.interface === guestPort && g.mac === routerMac,
           ) &&
           guests.some((g) => g.interface === "macvtap0" && g.mac === nasMac) &&
-          guests.every(
-            (g) => g.interface !== hiddenPort && g.mac !== privateMac,
-          )
+          guests.some((g) => g.interface === hiddenPort && g.mac === privateMac)
         );
       }),
   );
@@ -143,7 +144,20 @@ export async function allInOne(run: LabRun) {
       );
     },
   );
+  await until("host can reach the upstream service", lab.accepted, (entries) =>
+    entries.some(
+      (e) =>
+        e.observerId === "hypervisor" &&
+        e.output.metrics?.some(
+          (m) => m.key === "lan.upstream_connected" && m.value === 1,
+        ),
+    ),
+  );
   await lab.checkpoint("guests");
+  await loadScenarioContent(
+    { url: lab.center.url, adminToken: lab.adminToken },
+    "all-in-one",
+  );
   return {
     capture: () => lab.archive("sampled"),
     center: lab.center,

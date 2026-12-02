@@ -20,15 +20,23 @@ export async function verifyOutage(
     ).data.nodes[0] as { disconnectionRecords: Recovery[] };
   const carrier = (up: boolean) =>
     run.ns("switch", "ip", "link", "set", "split-lan0", up ? "up" : "down");
-  await until("live carrier measurement", lab.accepted, (entries) =>
-    entries.some(
-      (e) =>
-        e.observerId === "split" &&
-        e.output.metrics?.some(
-          (m) => m.key === "lan.stable_carrier" && m.value === 1,
+  const connectivity = (state: "up" | "unknown") =>
+    until(
+      `carrier and upstream checks are ${state}`,
+      lab.topology,
+      ({ nodes, checkLinks }) =>
+        nodes
+          .find((n) => n.nodeId === nodeId)
+          ?.checks.find((c) => c.checkId === "carrier")?.verdict.state ===
+          state &&
+        checkLinks.some(
+          (l) =>
+            l.checkId === "upstream" &&
+            l.sourceId === nodeId &&
+            l.verdict.state === state,
         ),
-    ),
-  );
+    );
+  await connectivity("up");
   const start = Date.now();
   await carrier(false);
   assert.match(
@@ -38,18 +46,24 @@ export async function verifyOutage(
   // A sample taken while nsenter was starting could still reach the center.
   const unplugged = Date.now();
   // Another active observer supplies a center-visible time watermark while
-  // the disconnected node continues sampling independently.
+  // the disconnected node continues sampling independently. Cover the full
+  // 30-second sweep period after the five-second TTL so a replay with a
+  // different sweep phase also sees expiry before any backfill arrives.
   const online = await until(
     "other gateway uploads during the unplugged interval",
     lab.accepted,
     (entries) =>
       entries.some(
-        (e) => e.observerId === "router" && e.observedAt > unplugged + 5500,
+        (e) => e.observerId === "router" && e.observedAt > unplugged + 36_000,
       ),
   );
   assert.ok(
     !online.some((e) => e.observerId === "split" && e.observedAt > unplugged),
   );
+  // The center expires inputs on its maintenance cadence. Keep the cable
+  // unplugged until both public verdicts have actually changed.
+  await connectivity("unknown");
+  await lab.checkpoint("unplugged");
   const restored = Date.now();
   await carrier(true);
   const record = (
@@ -102,10 +116,6 @@ export async function verifyOutage(
     ),
   );
   assert.ok(
-    offline.length >= 2,
-    "Expected repeated carrier observations during disconnection",
-  );
-  assert.ok(
     offline.some((e) =>
       buffered
         .slice(0, buffered.indexOf(e))
@@ -113,24 +123,34 @@ export async function verifyOutage(
     ),
     "A faster built-in measurement should precede a slow, earlier observation on replay",
   );
-  const response = await fetch(
-    `${lab.center.url}/api/nodes/${nodeId}/metrics/lan.stable_carrier?from=${start}&at=${restored}`,
-    { headers: { authorization: `Bearer ${lab.adminToken}` } },
-  );
-  assert.equal(response.status, 200);
-  const window = (await response.json()) as {
-    segments: {
-      granularity: string;
-      points: { observedAt: number; value: number }[];
-    }[];
-  };
-  const points = window.segments
-    .filter((s) => s.granularity === "raw")
-    .flatMap((s) => s.points);
-  for (const e of offline)
-    assert.ok(
-      points.some((p) => p.observedAt === e.observedAt && p.value === 0),
+  for (const key of ["lan.stable_carrier", "lan.upstream_connected"]) {
+    const response = await fetch(
+      `${lab.center.url}/api/nodes/${nodeId}/metrics/${key}?from=${start}&at=${restored}`,
+      { headers: { authorization: `Bearer ${lab.adminToken}` } },
     );
+    assert.equal(response.status, 200);
+    const window = (await response.json()) as {
+      segments: {
+        granularity: string;
+        points: { observedAt: number; value: number }[];
+      }[];
+    };
+    const points = window.segments
+      .filter((s) => s.granularity === "raw")
+      .flatMap((s) => s.points);
+    const observations = buffered.filter((e) =>
+      e.output.metrics?.some((m) => m.key === key && m.value === 0),
+    );
+    assert.ok(
+      observations.length >= 2,
+      `Expected repeated buffered readings for ${key}`,
+    );
+    for (const e of observations)
+      assert.ok(
+        points.some((p) => p.observedAt === e.observedAt && p.value === 0),
+      );
+  }
+  await connectivity("up");
   const lostRoute = Date.now();
   await run.ns("split", "ip", "route", "del", "default", "via", "192.168.2.2");
   assert.equal(await run.ns("split", "ip", "route", "show", "default"), "");
@@ -149,7 +169,7 @@ export async function verifyOutage(
           ),
       ),
   );
-  // This client has no script in flight. Lose and restore its route between
+  // Lose and restore the primary client route between
   // periodic collections, then request exactly one measurement. On the first
   // acknowledgement the buffer is empty, leaving recovery as its own request.
   const nextSample = Date.now();

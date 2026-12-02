@@ -68,6 +68,7 @@
       "dependsOn": [
         "//#lab:center:prepare",
         "@enoki/enoki#lab:cli:prepare",
+        "@enoki/test-scenarios#build",
         "@enoki/enoki-edge#test:release",
         "lab:images:prepare"
       ],

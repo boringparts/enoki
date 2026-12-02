@@ -21,9 +21,13 @@ for (const [scenario, title, caseTitle] of [
     await unlock.getByLabel("访问密钥").fill(world.adminToken);
     await unlock.getByRole("button", { name: "解锁" }).click();
     const home = page.getByRole("main");
-    await expect(
-      home.getByRole("figure", { name: "一分钟负载" }).locator("canvas"),
-    ).toBeVisible();
+    if (scenario === "all-in-one" || scenario === "bypass-gateway") {
+      const figure =
+        scenario === "all-in-one" ? "宿主与来宾可用内存" : "分流客户端连通性";
+      await expect(
+        home.getByRole("figure", { name: figure }).locator("canvas"),
+      ).toBeVisible();
+    }
 
     const nav = page.getByRole("navigation", { name: "主导航" });
     await nav.getByRole("link", { name: "案卷" }).click();
@@ -56,7 +60,7 @@ for (const [scenario, title, caseTitle] of [
 
     await expect(
       page
-        .getByRole("figure", { name: /sys\.(?:uptime_seconds|cpu_count)/u })
+        .getByRole("figure", { name: "sys.load_5m" })
         .first()
         .locator("canvas"),
     ).toBeVisible();

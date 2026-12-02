@@ -19,6 +19,7 @@ export interface BriefNode {
 }
 export interface NodeView extends BriefNode {
   nodeIndicator: string;
+  checks: { checkId: string; verdict: { state: string } }[];
   parentId?: string;
   topologyConflicts: (
     | { kind: "address"; address: string; nodeIds: string[] }
@@ -256,6 +257,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     options: {
       title: string;
       config?: string;
+      collectors?: { id: string; allowExec?: string[] }[];
       intervalMs?: number;
       attributes?: Record<string, string | number>;
     },
@@ -291,12 +293,27 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       role,
     );
     const dir = system === "volatile-init" ? "/boot/enoki" : "/etc/enoki";
+    const collectorConfig: string[] = [];
+    for (const { id, allowExec = [] } of options.collectors ?? []) {
+      const path = fileURLToPath(
+        import.meta.resolve(`@enoki/test-scenarios/collectors/${id}.js`),
+      );
+      await docker("exec", name, "mkdir", "-p", dir);
+      await docker("cp", path, `${name}:${dir}/${id}.js`);
+      collectorConfig.push(
+        "[[collectors]]",
+        `id = "${id}"`,
+        `path = "${id}.js"`,
+        `allow_exec = ${JSON.stringify(allowExec)}`,
+      );
+    }
     const config = [
       `observer_id = "${role}"`,
       `edge_token = "${edgeToken}"`,
       'center_url = "http://10.77.0.3:3000"',
       `interval_ms = ${options.intervalMs ?? 10000}`,
       options.config ?? "",
+      ...collectorConfig,
       "[attributes]",
       `"sys.name" = ${JSON.stringify(options.title)}`,
       ...Object.entries(options.attributes ?? {}).map(
@@ -375,6 +392,12 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     assert.equal(response.status, 200);
     return (await response.json()) as {
       nodes: NodeView[];
+      checkLinks: {
+        checkId: string;
+        sourceId: string;
+        targetId: string;
+        verdict: { state: string };
+      }[];
       links: { sourceId: string; targetId: string; kind: string }[];
     };
   };

@@ -71,7 +71,7 @@ export default {
   await expect(
     page
       .getByRole("link", { name: /terminal/u })
-      .getByRole("img", { name: "状态未知" }),
+      .getByRole("img", { name: "未设检查" }),
   ).toBeVisible();
   await page
     .getByRole("navigation", { name: "主导航" })
@@ -84,7 +84,7 @@ export default {
   await expect(box.getByText("根分区")).toBeVisible();
   await expect(box.getByText("Load headroom")).toHaveCount(0);
   await expect(box.getByTitle("全部通过")).toBeVisible();
-  await expect(peer.getByTitle("状态未知")).toBeVisible();
+  await expect(peer.getByTitle("未设检查")).toBeVisible();
   await box.click();
   const drawer = page.getByRole("dialog", { name: "Home NAS" });
   await expect(
@@ -107,6 +107,7 @@ export default {
   );
   await expect(page).toHaveURL(/\/topology$/u);
 
+  await drawer.getByRole("button", { name: "关闭" }).click();
   await peer.click();
   const peerDrawer = page.getByRole("dialog", { name: "terminal" });
   await expect(
@@ -117,6 +118,7 @@ export default {
     peerDrawer.getByRole("figure", { name: "Load averages" }),
   ).toHaveCount(0);
   await expect(peerDrawer.getByRole("table")).toHaveCount(0);
+  await peerDrawer.getByRole("button", { name: "关闭" }).click();
   await box.click();
   await drawer.getByRole("link", { name: "打开完整白板" }).click();
   await expect(page).toHaveURL(/\/nodes\/n\d+$/u);
