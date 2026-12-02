@@ -52,6 +52,12 @@ void it("previews a node lens across the live fleet before its blocks appear on 
       assert.ok(system);
       await send(system);
     }
+    const [routerNetwork] = readScenarioSamples("hybrid-home", {
+      observerId: "router",
+      collectorId: "builtin:network",
+    });
+    assert.ok(routerNetwork);
+    await send(routerNetwork);
     const probe = readScenarioSamples("hybrid-home", {
       observerId: "router",
       collectorId: "home-probes",
