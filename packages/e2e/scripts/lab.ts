@@ -2,20 +2,18 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { allInOne } from "./lab/all-in-one.ts";
 import { bypassGateway } from "./lab/bypass.ts";
-import { home } from "./lab/home.ts";
+import { hybridHome } from "./lab/hybrid-home.ts";
 import { withLab, phase } from "./lab/lifecycle.ts";
 import { LabRun } from "./lab/run.ts";
-import { vps } from "./lab/vps.ts";
 
 type Resident = Pick<
-  Awaited<ReturnType<typeof home>>,
+  Awaited<ReturnType<typeof hybridHome>>,
   "center" | "adminToken" | "roles"
 >;
 const scenarios = new Map<string, (run: LabRun) => Promise<Resident>>([
-  ["standard-home", home],
+  ["hybrid-home", hybridHome],
   ["bypass-gateway", bypassGateway],
   ["all-in-one", allInOne],
-  ["vps-fleet", vps],
 ]);
 const [action, scenario, ...extra] = process.argv.slice(2);
 const start = scenario && scenarios.get(scenario);

@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import { command, docker, secret, until } from "./command.ts";
@@ -122,43 +121,4 @@ export async function startTailnet(
       "--timeout=25s",
     );
   }
-}
-
-export async function overlay(run: LabRun) {
-  await startTailnet(run, "switch", "192.168.10.2", ["nas", "terminal"]);
-  const nas = run.container("nas");
-  const terminal = run.container("terminal");
-  const peer = JSON.parse(
-    await docker("exec", terminal, "tailscale", "status", "--json"),
-  ).Self;
-  const ip = peer.TailscaleIPs[0] as string;
-  const derp = JSON.parse(
-    await docker("exec", nas, "tailscale", "debug", "derp-map"),
-  );
-  assert.deepEqual(Object.keys(derp.Regions), ["999"]);
-  assert.equal(derp.Regions["999"].Nodes[0].HostName, "control.enoki.test");
-  await until(
-    "direct WireGuard path",
-    async () => {
-      await docker(
-        "exec",
-        nas,
-        "tailscale",
-        "ping",
-        "--c=3",
-        "--timeout=1s",
-        ip,
-      );
-      const status = JSON.parse(
-        await docker("exec", nas, "tailscale", "status", "--json"),
-      );
-      return (
-        (Object.values(status.Peer) as { ID: string; CurAddr: string }[]).find(
-          (p) => p.ID === peer.ID,
-        )?.CurAddr ?? ""
-      );
-    },
-    (addr) => addr.startsWith("192.168.10.50:"),
-  );
-  return { ip, anchor: `tailnet:${peer.ID}` };
 }

@@ -1,7 +1,6 @@
-import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import { command, docker, until } from "./command.ts";
+import { docker, until } from "./command.ts";
 import { connect } from "./network.ts";
 import type { LabRun } from "./run.ts";
 import type { createScenario } from "./scenario.ts";
@@ -187,7 +186,6 @@ const collectors = {
 
 /** Enroll one hybrid host only after its business endpoints are reachable. */
 export async function enrollHybridNode(
-  run: LabRun,
   lab: HybridLab,
   role:
     | "router"
@@ -200,30 +198,13 @@ export async function enrollHybridNode(
 ) {
   const config: string[] = [];
   if (role === "proxy-2") config.push('announce_addresses = ["203.0.113.8"]');
-  if (role === "router" || role === "proxy-2" || role === "relay-cn") {
-    const id = collectors[role];
-    const name = run.container(role);
-    // Docker cp addresses the original root after OpenWrt has pivoted to its small disk.
-    await command(
-      "docker",
-      [
-        "exec",
-        "-i",
-        name,
-        "sh",
-        "-ec",
-        `mkdir -p /etc/enoki && cat >/etc/enoki/${id}.js`,
-      ],
-      await readFile(fixture(id + ".js")),
-    );
-    config.push("[[collectors]]", `id = "${id}"`, `path = "${id}.js"`);
-  }
   const attributes: Record<string, string | number> = {};
   if (role === "proxy-2") attributes["billing.reset_day"] = 7;
   if (role === "laptop") attributes["sys.lifecycle"] = "ephemeral";
   await lab.install(role, {
     title: role,
     config: config.join("\n"),
+    collectors: role in collectors ? [{id: collectors[role as keyof typeof collectors]}] : [],
     attributes,
   });
 }

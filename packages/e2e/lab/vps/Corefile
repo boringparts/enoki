@@ -1,4 +1,0 @@
-vps.test {
-    file /lab/vps.test
-    errors
-}
