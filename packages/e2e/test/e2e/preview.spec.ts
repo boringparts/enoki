@@ -2,17 +2,22 @@ import { loadScenarioHistory } from "@enoki/test-scenarios";
 
 import { expect, test } from "./fixtures.ts";
 
-for (const [scenario, title, caseTitle] of [
-  ["standard-home", "Home router", "无线漫游后偶发断网"],
-  ["bypass-gateway", "Bypass router", "旁路切换时网关冲突"],
-  ["all-in-one", "Virtualization host", "宿主升级后存储来宾失联"],
-  ["vps-fleet", "VPS 1", "云主机间歇性断联"],
+for (const [scenario, title, caseTitle, figure] of [
+  ["hybrid-home", "router", "交换机管理页失联", "灾备代理流量"],
+  ["bypass-gateway", "Bypass router", "旁路切换时网关冲突", "分流客户端连通性"],
+  [
+    "all-in-one",
+    "Virtualization host",
+    "宿主升级后存储来宾失联",
+    "宿主与来宾可用内存",
+  ],
 ] as const) {
   test(`opens the live and historical views of ${scenario}`, async ({
     page,
     world,
   }) => {
-    const [baseline] = await loadScenarioHistory(world, scenario);
+    const timeline = await loadScenarioHistory(world, scenario);
+    const baseline = timeline[scenario === "hybrid-home" ? 1 : 0];
     if (baseline === undefined)
       throw new Error("Scenario is missing its baseline");
 
@@ -21,13 +26,9 @@ for (const [scenario, title, caseTitle] of [
     await unlock.getByLabel("访问密钥").fill(world.adminToken);
     await unlock.getByRole("button", { name: "解锁" }).click();
     const home = page.getByRole("main");
-    if (scenario === "all-in-one" || scenario === "bypass-gateway") {
-      const figure =
-        scenario === "all-in-one" ? "宿主与来宾可用内存" : "分流客户端连通性";
-      await expect(
-        home.getByRole("figure", { name: figure }).locator("canvas"),
-      ).toBeVisible();
-    }
+    await expect(
+      home.getByRole("figure", { name: figure }).locator("canvas"),
+    ).toBeVisible();
 
     const nav = page.getByRole("navigation", { name: "主导航" });
     await nav.getByRole("link", { name: "案卷" }).click();
@@ -39,7 +40,23 @@ for (const [scenario, title, caseTitle] of [
       page.getByRole("heading", { name: "管理地址迁移" }),
     ).toBeVisible();
     await investigation.getByText("排障过程", { exact: true }).click();
-    await investigation.getByRole("link", { name: title, exact: true }).click();
+    if (scenario === "hybrid-home") {
+      await investigation
+        .getByRole("link", { name: "家庭交换机", exact: true })
+        .click();
+      await expect(page.getByRole("group", { name: "节点在线态" })).toHaveText(
+        "无代理",
+      );
+      await expect(page.getByRole("group", { name: "节点检查态" })).toHaveText(
+        "全部通过",
+      );
+      await nav.getByRole("link", { name: "节点" }).click();
+      await page.getByRole("link", { name: /\brouter\b/u }).click();
+    } else {
+      await investigation
+        .getByRole("link", { name: title, exact: true })
+        .click();
+    }
     const heading = page.getByRole("heading", { name: title, exact: true });
     await expect(heading).toBeVisible();
     await page.getByRole("tab", { name: "护栏与属性" }).click();

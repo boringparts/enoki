@@ -6,23 +6,25 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   page,
   world,
 }) => {
-  await loadNetworkScenario(world, "standard-home");
+  await loadNetworkScenario(world, "all-in-one");
   await page.setViewportSize({ width: 1100, height: 820 });
   await page.goto(new URL("/nodes", world.url).href);
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
   await unlock.getByLabel("访问密钥").fill(world.adminToken);
   await unlock.getByRole("button", { name: "解锁" }).click();
 
-  const homeCard = page.getByRole("link", { name: /Home NAS/u });
-  await expect(homeCard).toBeVisible();
-  const href = await homeCard.getAttribute("href");
+  const hostCard = page.getByRole("link", { name: /Virtualization host/u });
+  await expect(hostCard).toBeVisible();
+  const href = await hostCard.getAttribute("href");
   expect(href).toMatch(/^\/nodes\//u);
-  await homeCard.click();
-  await expect(page.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await hostCard.click();
+  await expect(
+    page.getByRole("heading", { name: "Virtualization host" }),
+  ).toBeVisible();
   await expect(page.getByRole("group", { name: "节点在线态" })).toHaveText(
     "在线",
   );
-  await expect(page.getByText("192.168.10.20", { exact: true })).toBeVisible();
+  await expect(page.getByText("10.8.10.2", { exact: true })).toBeVisible();
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("link", { name: "拓扑" })
@@ -30,11 +32,14 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
 
   const canvas = page.getByRole("group", { name: "网络拓扑", exact: true });
   const fit = page.getByRole("button", { name: "适应画布" });
-  const nas = canvas.getByRole("link", { name: "Home NAS", exact: true });
-  const guest = canvas.getByRole("link", { name: "Home guest", exact: true });
-  await expect(nas).toHaveAttribute("href", href!);
+  const host = canvas.getByRole("link", {
+    name: "Virtualization host",
+    exact: true,
+  });
+  const guest = canvas.getByRole("link", { name: "Virtual NAS", exact: true });
+  await expect(host).toHaveAttribute("href", href!);
   const nodePositions = () =>
-    Promise.all([nas.boundingBox(), guest.boundingBox()]);
+    Promise.all([host.boundingBox(), guest.boundingBox()]);
   await fit.click();
   const fitted = await nodePositions();
   const viewport = await canvas.boundingBox();
@@ -49,29 +54,31 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await page.mouse.move(viewport.x + 12, viewport.y + 12);
   await page.mouse.wheel(0, -240);
   await expect
-    .poll(async () => (await nas.boundingBox())?.width ?? 0)
+    .poll(async () => (await host.boundingBox())?.width ?? 0)
     .toBeGreaterThan(fitted[0]!.width);
-  const zoomed = (await nas.boundingBox())!;
+  const zoomed = (await host.boundingBox())!;
   await page.mouse.move(viewport.x + 12, viewport.y + 12);
   await page.mouse.down();
   await page.mouse.move(viewport.x + 75, viewport.y + 68, { steps: 4 });
   await page.mouse.up();
   await expect
-    .poll(async () => (await nas.boundingBox())?.x ?? 0)
+    .poll(async () => (await host.boundingBox())?.x ?? 0)
     .toBeGreaterThan(zoomed.x + 10);
-  expect((await nas.boundingBox())?.width).toBeCloseTo(zoomed.width);
+  expect((await host.boundingBox())?.width).toBeCloseTo(zoomed.width);
   await fit.click();
   await expect.poll(nodePositions).toEqual(fitted);
 
   await page.mouse.move(viewport.x + 500, viewport.y + 350);
   await page.mouse.wheel(0, -90);
   await expect
-    .poll(async () => (await nas.boundingBox())?.width ?? 0)
+    .poll(async () => (await host.boundingBox())?.width ?? 0)
     .toBeGreaterThan(fitted[0]!.width);
   const camera = await nodePositions();
-  await nas.click();
-  const drawer = page.getByRole("dialog", { name: "Home NAS" });
-  await expect(drawer.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await host.click();
+  const drawer = page.getByRole("dialog", { name: "Virtualization host" });
+  await expect(
+    drawer.getByRole("heading", { name: "Virtualization host" }),
+  ).toBeVisible();
   await expect(drawer.getByRole("group", { name: "节点在线态" })).toHaveText(
     "在线",
   );
@@ -80,13 +87,13 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await expect.poll(nodePositions).toEqual(camera);
 
   await guest.click();
-  const guestDrawer = page.getByRole("dialog", { name: "Home guest" });
+  const guestDrawer = page.getByRole("dialog", { name: "Virtual NAS" });
   await expect(
-    guestDrawer.getByRole("heading", { name: "Home guest" }),
+    guestDrawer.getByRole("heading", { name: "Virtual NAS" }),
   ).toBeVisible();
   await expect(drawer).toBeHidden();
   await expect(guest).toHaveAttribute("aria-expanded", "true");
-  await expect(nas).toHaveAttribute("aria-expanded", "false");
+  await expect(host).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
   await expect(guestDrawer).toBeHidden();
   await expect(guest).toBeFocused();
@@ -94,16 +101,18 @@ test("opens the same node from the grid and from the fitted interactive LAN topo
   await expect.poll(nodePositions).toEqual(camera);
 
   await page.setViewportSize({ width: 390, height: 820 });
-  await expect(nas).toBeInViewport();
+  await expect(host).toBeInViewport();
   await expect(guest).toBeInViewport();
   await fit.click();
   const narrowViewport = await canvas.boundingBox();
   const narrowCamera = await nodePositions();
-  await nas.click();
-  await expect(drawer.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await host.click();
+  await expect(
+    drawer.getByRole("heading", { name: "Virtualization host" }),
+  ).toBeVisible();
   await guest.click();
   await expect(
-    guestDrawer.getByRole("heading", { name: "Home guest" }),
+    guestDrawer.getByRole("heading", { name: "Virtual NAS" }),
   ).toBeVisible();
   await guestDrawer.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(guestDrawer).toBeHidden();
@@ -115,7 +124,7 @@ test("keeps the shared cloud gateway label readable at both viewport sizes", asy
   page,
   world,
 }) => {
-  await loadNetworkScenario(world, "vps-fleet");
+  await loadNetworkScenario(world, "hybrid-home");
   await page.goto(new URL("/topology", world.url).href);
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
   await unlock.getByLabel("访问密钥").fill(world.adminToken);

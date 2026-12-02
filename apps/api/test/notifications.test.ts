@@ -42,7 +42,7 @@ void it("retries a rejected transition with the same idempotency key and drains 
     },
   });
   await world.run(async () => {
-    await loadNetworkScenario(world, "standard-home");
+    await loadNetworkScenario(world, "bypass-gateway");
     const headers = {
       Authorization: `Bearer ${world.adminToken}`,
       "Content-Type": "application/json",
@@ -64,7 +64,7 @@ void it("retries a rejected transition with the same idempotency key and drains 
       ).json();
       files["checks/route.ts"] =
         `import type { CheckDefinition } from "@enoki/sdk";
-export default { name: "Route", source: "Home router", ttlSeconds: 60,
+export default { name: "Route", source: "Primary router", ttlSeconds: 60,
   evaluate(ctx) { return ${verdict}; }
 } satisfies CheckDefinition;`;
       const response = await fetch(new URL("/api/workspace/push", world.url), {

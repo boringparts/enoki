@@ -7,7 +7,7 @@ import { readScenarioSamples } from "@enoki/test-scenarios";
 import { archivedObserver, centerRequest, metric } from "./center.ts";
 
 void it("maps the requested HTTP window to recorded counters, boundary gaps and counter deltas", async () => {
-  const [first, last] = readScenarioSamples("standard-home", {
+  const [first, last] = readScenarioSamples("all-in-one", {
     observerId: "nas",
     collectorId: "builtin:network",
   });
@@ -63,8 +63,8 @@ void it("maps the requested HTTP window to recorded counters, boundary gaps and 
 void it("uses the reset day effective at the requested time for the HTTP monthly counter window", async () => {
   const startAt = Date.UTC(2025, 0, 8, 12);
   const samples = readScenarioSamples(
-    "vps-fleet",
-    { observerId: "vps-1" },
+    "hybrid-home",
+    { observerId: "proxy-2" },
     startAt,
   );
   const first = samples.find(
@@ -88,7 +88,7 @@ void it("uses the reset day effective at the requested time for the HTTP monthly
       await send(sample);
     const request = centerRequest(world);
     const { nodes } = await (await request("/api/nodes")).json();
-    const node = nodes.find((n: { title: string }) => n.title === "VPS 1");
+    const node = nodes.find((n: { title: string }) => n.title === "proxy-2");
     const key = "net.lan0.rx_bytes";
     const path = `/api${node.href}/metrics/${key}`;
     // The first attribute can precede the network sample from the same collection cycle.

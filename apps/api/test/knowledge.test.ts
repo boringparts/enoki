@@ -13,10 +13,15 @@ import {
   readScenarioSamples,
 } from "@enoki/test-scenarios";
 
-import { archivedObserver, centerRequest, metric } from "./center.ts";
+import {
+  archivedObserver,
+  centerRequest,
+  laptopPeer,
+  metric,
+} from "./center.ts";
 
 function homeSamples(observerId: string, collectorId: string) {
-  return readScenarioSamples("standard-home", { observerId, collectorId });
+  return readScenarioSamples("hybrid-home", { observerId, collectorId });
 }
 void it("keeps the latest bounded guardrail and uses manual naming for a discovered node", async () => {
   const world = await createTestWorld();
@@ -246,14 +251,10 @@ void it("keeps knowledge and a named check on the anchored device, then retires 
   const world = await createTestWorld();
   await world.run(async () => {
     const request = centerRequest(world);
-    const scenario = await loadNetworkScenario(world, "standard-home");
+    const scenario = await loadNetworkScenario(world, "hybrid-home");
     const { nodes: initial } = await (await request("/api/topology")).json();
-    const peer = initial.find((n: { addresses: { address: string }[] }) =>
-      n.addresses.some((a) => a.address === "192.168.10.50"),
-    );
-    const home = initial.find(
-      (n: { title: string }) => n.title === "Home router",
-    );
+    const peer = initial.find((n: { title: string }) => n.title === "laptop");
+    const home = initial.find((n: { title: string }) => n.title === "router");
     assert.equal(peer.claimAuthority, "neighbor");
     assert.ok(home);
     const nodePath = `/api${peer.href}`;
@@ -299,15 +300,13 @@ export default {
     assert.partialDeepStrictEqual(await (await request(nodePath)).json(), {
       nodeId: peer.nodeId,
       href: peer.href,
-      title: "Living room",
+      title: "laptop",
       claimAuthority: "self",
       guardrail: note,
       checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       openCaseCount: 1,
     });
-    const other = initial.find(
-      (n: { title: string }) => n.title === "Home NAS",
-    );
+    const other = initial.find((n: { title: string }) => n.title === "nas");
     assert.ok(other);
     assert.equal(other.guardrail, undefined);
     assert.deepEqual(other.checks, []);
@@ -326,8 +325,8 @@ export default {
     await world.restart();
     world.clock.advance(60_000);
     const later = readScenarioSamples(
-      "standard-home",
-      { observerId: "terminal", collectorId: "builtin:system" },
+      "hybrid-home",
+      { observerId: "laptop", collectorId: "builtin:system" },
       scenario.startAt,
     ).find((s) => s.observedAt > retiredAt);
     assert.ok(later);
@@ -357,12 +356,12 @@ export default {
       nodeIndicator: "unknown",
       lifecycle: "retired",
       retiredAt,
-      title: "Living room",
+      title: "laptop",
     });
     assert.partialDeepStrictEqual(
       await (await request(`${nodePath}?at=${beforeRetirement}`)).json(),
       {
-        lifecycle: "alwaysOn",
+        lifecycle: "ephemeral",
         onlineState: "up",
         checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       },
@@ -427,7 +426,7 @@ void it("accepts late observations without running checks on a retired source or
     const peer = nodes.find(
       (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
     );
-    const router = nodes.find((n: { title: string }) => n.title === "Home NAS");
+    const router = nodes.find((n: { title: string }) => n.title === "nas");
     assert.ok(peer && router);
     const { files, state } = await (
       await request("/api/workspace/pull")
@@ -578,21 +577,21 @@ void it("captures a timestamp-only retirement when an older database first reope
 void it("preserves the retired guest's missing parent when its former host later confirms a known identity", async (t) => {
   const world = await legacyRetirementWorld(t);
   const request = centerRequest(world);
-  const [terminal] = homeSamples("terminal", "builtin:tailscale");
-  assert.ok(terminal);
+  const [laptop] = homeSamples("laptop", "builtin:tailscale");
+  assert.ok(laptop);
   const host = homeSamples("nas", "builtin:network").find(
-    (s) => s.observedAt > terminal.observedAt,
+    (s) => s.observedAt > laptop.observedAt,
   );
-  const guest = homeSamples("guest", "builtin:network").find(
-    (s) => s.observedAt > terminal.observedAt,
+  const guest = homeSamples("dns", "builtin:network").find(
+    (s) => s.observedAt > laptop.observedAt,
   );
   const identity = homeSamples("nas", "builtin:tailscale").find(
     (s) =>
-      s.observedAt > terminal.observedAt && s.output.topology?.anchors?.length,
+      s.observedAt > laptop.observedAt && s.output.topology?.anchors?.length,
   );
   assert.ok(host && guest && identity);
   const send = archivedObserver(world);
-  for (const sample of [terminal, host, guest]) await send(sample);
+  for (const sample of [laptop, host, guest]) await send(sample);
   const { nodes } = await (await request("/api/topology")).json();
   const formerHost = nodes.find((n: { addresses: { address: string }[] }) =>
     n.addresses.some((a) => a.address === "192.168.10.20"),
@@ -711,9 +710,9 @@ export default {name:"Peer",source:"${observer.nodeId}",target:{node:"${peer.nod
 });
 
 void it("retains knowledge on a shared gateway when both observers' routes expire", async () => {
-  const routes = ["vps-1", "vps-4"].map(
+  const routes = ["proxy-1", "proxy-2"].map(
     (observerId) =>
-      readScenarioSamples("vps-fleet", {
+      readScenarioSamples("hybrid-home", {
         observerId,
         collectorId: "builtin:network",
       })[0]!,
@@ -763,19 +762,17 @@ void it("retains knowledge on a shared gateway when both observers' routes expir
 });
 
 void it("reports offline Tailnet peers with and without a previous online contact", async () => {
-  const polls = homeSamples("terminal", "builtin:tailscale");
-  const online = polls.find((s) =>
-    s.output.topology?.neighbors?.some(
-      (n) => n.attributes?.["overlay.tailnet.online"] === true,
-    ),
+  const polls = homeSamples("nas", "builtin:tailscale");
+  const online = polls.find(
+    (s) => laptopPeer(s)?.attributes?.["overlay.tailnet.online"] === true,
   );
-  const offline = polls.find((s) =>
-    s.output.topology?.neighbors?.some(
-      (n) =>
-        n.attributes?.["overlay.tailnet.online"] === false &&
-        n.attributes["overlay.tailnet.last_seen_at"] === null,
-    ),
-  );
+  const offline = polls.find((s) => {
+    const attrs = laptopPeer(s)?.attributes;
+    return (
+      attrs?.["overlay.tailnet.online"] === false &&
+      attrs["overlay.tailnet.last_seen_at"] === null
+    );
+  });
   assert.ok(online && offline && offline.observedAt > online.observedAt);
   for (const sawOnline of [false, true]) {
     await (
@@ -788,7 +785,7 @@ void it("reports offline Tailnet peers with and without a previous online contac
       for (const elapsed of [0, 1000]) {
         world.clock.advance(elapsed);
         const { nodes } = await (await request("/api/brief")).json();
-        const peer = nodes.find((n: { title: string }) => n.title === "nas");
+        const peer = nodes.find((n: { title: string }) => n.title === "laptop");
         assert.ok(peer);
         assert.equal(
           peer.lastSeenAt,
@@ -804,18 +801,14 @@ void it("reports offline Tailnet peers with and without a previous online contac
 });
 
 void it("honors an explicit last contact timestamp from an offline Tailnet peer", async () => {
-  const offline = homeSamples("terminal", "builtin:tailscale").find((s) =>
-    s.output.topology?.neighbors?.some(
-      (n) => n.attributes?.["overlay.tailnet.online"] === false,
-    ),
+  const offline = homeSamples("nas", "builtin:tailscale").find(
+    (s) => laptopPeer(s)?.attributes?.["overlay.tailnet.online"] === false,
   );
-  assert.ok(offline?.output.topology?.neighbors);
+  assert.ok(offline);
   const lastSeen = offline.observedAt - 2 * 86_400_000;
-  // Older LocalAPI peers can supply LastSeen. The lab peer reports null, so vary only this optional value.
+  // Older LocalAPI peers can supply LastSeen. Vary that field on the recorded offline peer.
   const sample = structuredClone(offline);
-  const peer = sample.output.topology!.neighbors!.find(
-    (n) => n.attributes?.["overlay.tailnet.online"] === false,
-  );
+  const peer = laptopPeer(sample);
   assert.ok(peer?.attributes);
   peer.attributes["overlay.tailnet.last_seen_at"] = lastSeen;
   await (
@@ -826,7 +819,9 @@ void it("honors an explicit last contact timestamp from an offline Tailnet peer"
     for (const elapsed of [0, 1000]) {
       world.clock.advance(elapsed);
       const { nodes } = await (await request("/api/brief")).json();
-      const observed = nodes.find((n: { title: string }) => n.title === "nas");
+      const observed = nodes.find(
+        (n: { title: string }) => n.title === "laptop",
+      );
       assert.partialDeepStrictEqual(observed, {
         lastSeenAt: lastSeen,
         offlineForMs: world.clock.now() - lastSeen,

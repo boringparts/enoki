@@ -59,7 +59,7 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
     const [router, nas] = ["router", "nas"].map(
       (observerId) =>
         readScenarioSamples(
-          "standard-home",
+          "all-in-one",
           { observerId, collectorId: "builtin:system" },
           clock.now(),
         )[0]!,
@@ -260,7 +260,7 @@ void it("retains an issued edge credential when the center restarts on the same 
     port: 0,
     log() {},
   };
-  const [sample] = readScenarioSamples("standard-home", {
+  const [sample] = readScenarioSamples("all-in-one", {
     observerId: "router",
     collectorId: "builtin:system",
   });

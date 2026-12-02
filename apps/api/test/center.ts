@@ -40,3 +40,10 @@ export function metric(sample: ObservationEnvelope, key: string) {
   assert.ok(reading, `Missing recorded metric ${key} on ${sample.observerId}`);
   return reading.value;
 }
+
+/** Select the roaming peer from a NAS Tailnet poll containing several independent peers. */
+export function laptopPeer(sample: ObservationEnvelope) {
+  return sample.output.topology?.neighbors?.find(
+    (n) => n.attributes?.["overlay.dns_name"] === "laptop.home.enoki.test",
+  );
+}

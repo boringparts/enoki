@@ -432,16 +432,16 @@ export default {name:"VIP",source:"Primary client",target:{address:"192.168.2.25
 });
 
 void it("reattaches unscoped global and LAN checks to new owners while keeping the old black-box guardrail", async () => {
-  const [source] = readScenarioSamples("vps-fleet", {
-    observerId: "vps-1",
+  const [source] = readScenarioSamples("hybrid-home", {
+    observerId: "router",
     collectorId: "builtin:network",
   });
-  const [remote] = readScenarioSamples("vps-fleet", {
-    observerId: "vps-8",
+  const [remote] = readScenarioSamples("hybrid-home", {
+    observerId: "proxy-2",
     collectorId: "builtin:network",
   });
-  const [local] = readScenarioSamples("vps-fleet", {
-    observerId: "vps-4",
+  const [local] = readScenarioSamples("hybrid-home", {
+    observerId: "dns",
     collectorId: "builtin:network",
   });
   assert.ok(source && remote && local);
@@ -460,7 +460,7 @@ void it("reattaches unscoped global and LAN checks to new owners while keeping t
     ).json();
     for (const [name, address] of [
       ["global", "203.0.113.8"],
-      ["lan", "10.12.0.13"],
+      ["lan", "192.168.10.31"],
     ]) {
       files[`checks/${name}.ts`] =
         `import type {CheckDefinition} from "@enoki/sdk";
@@ -489,7 +489,7 @@ export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"
     const after = await graph();
     for (const [name, address, scope, previous] of [
       ["global", "203.0.113.8", "global", blackbox],
-      ["lan", "10.12.0.13", "lan", temporary],
+      ["lan", "192.168.10.31", "lan", temporary],
     ]) {
       const target = after.checkLinks.find(
         (l: { name: string }) => l.name === name,
@@ -561,14 +561,14 @@ export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evalu
 });
 
 void it("rejects an unscoped check target that matches two of the source's broadcast domains", async () => {
-  const [router] = readScenarioSamples("standard-home", {
+  const [router] = readScenarioSamples("hybrid-home", {
     observerId: "router",
     collectorId: "builtin:network",
   });
   assert.ok(router);
   const sample = structuredClone(router);
   const wan = sample.output.topology?.lanInterfaces?.find(
-    (p) => p.interface === "wan0",
+    (p) => p.interface === "wan0" && p.address === "10.77.0.10",
   );
   assert.ok(wan);
   // Broaden only the recorded WAN prefix so an unclaimed LAN address belongs to both scopes.

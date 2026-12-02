@@ -7,14 +7,14 @@ test("opens a rule revision diff and replays the verdict before the edit", async
   page,
   world,
 }) => {
-  await loadNetworkScenario(world, "standard-home");
+  await loadNetworkScenario(world, "all-in-one");
   const headers = {
     Authorization: `Bearer ${world.adminToken}`,
     "Content-Type": "application/json",
   };
   const source = `import type { CheckDefinition } from "@enoki/sdk";
 export default {
-  name: "NAS load", source: "Home NAS", ttlSeconds: 120,
+  name: "NAS load", source: "Virtual NAS", ttlSeconds: 120,
   evaluate(ctx) { return ctx.degraded("First assessment"); }
 } satisfies CheckDefinition;`;
   for (const content of [
@@ -53,7 +53,7 @@ export default {
 
   const nav = page.getByRole("navigation", { name: "主导航" });
   await nav.getByRole("link", { name: "节点" }).click();
-  await page.getByRole("link", { name: /Home NAS/u }).click();
+  await page.getByRole("link", { name: /Virtual NAS/u }).click();
   await expect(
     page.getByText("Revised assessment", { exact: true }),
   ).toBeVisible();
