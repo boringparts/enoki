@@ -1,5 +1,6 @@
 import { workspacePullSchema } from "@enoki/core";
 
+import { hybridRules, revisedHybridStandard } from "./hybrid-rules.ts";
 import type { NetworkScenario } from "./network-scenarios.ts";
 import type { ScenarioContext } from "./scenario-client.ts";
 import { loadScenarioKnowledge } from "./scenario-knowledge.ts";
@@ -249,10 +250,18 @@ export async function loadScenarioContent(
   context: Pick<ScenarioContext, "url" | "adminToken">,
   name: NetworkScenario,
 ) {
-  if (name === "bypass-gateway" || name === "all-in-one")
-    await pushScenarioRules(
-      context,
-      name === "bypass-gateway" ? bypassRules : virtualizationRules,
-    );
+  const rules = {
+    "hybrid-home": hybridRules,
+    "bypass-gateway": bypassRules,
+    "all-in-one": virtualizationRules,
+  };
+  await pushScenarioRules(context, rules[name]);
   return loadScenarioKnowledge(context, name);
+}
+
+/** Accept the primary proxy's CN exit after its observed region drift. */
+export async function reviseHybridStandard(
+  context: Pick<ScenarioContext, "url" | "adminToken">,
+) {
+  await pushScenarioRules(context, revisedHybridStandard);
 }

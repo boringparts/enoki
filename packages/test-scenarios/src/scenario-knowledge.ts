@@ -1,16 +1,17 @@
-import { fleetSurfaceSchema } from "@enoki/core";
+import { topologySurfaceSchema } from "@enoki/core";
 
 import type { NetworkScenario } from "./network-scenarios.ts";
 import { scenarioRequest, type ScenarioContext } from "./scenario-client.ts";
 
 const knowledge = {
-  "standard-home": {
-    node: "Home router",
-    pointer: "从家庭局域网用 ops 账号连接，查看 /etc/config/network。",
-    taboo: "保留现有防火墙规则。",
-    title: "无线漫游后偶发断网",
-    verdict: "先对照路由器租约和终端切换接入点的时间。",
-    finding: "有线设备同期仍可解析域名。",
+  "hybrid-home": {
+    targetCheck: "switch-http",
+    name: "家庭交换机",
+    pointer: "在家庭局域网访问 http://switch.enoki.test:8080 查看管理页。",
+    taboo: "保留交换机的管理地址 192.168.10.2。",
+    title: "交换机管理页失联",
+    verdict: "先核对 DNS 虚拟地址的归属，再从家庭路由器访问管理页。",
+    finding: "家庭路由器记录了解析地址和管理页的 HTTP 状态。",
   },
   "bypass-gateway": {
     node: "Bypass router",
@@ -28,14 +29,6 @@ const knowledge = {
     verdict: "正在核对宿主网桥和来宾接口的映射。",
     finding: "管理网可达，存储来宾仍在运行。",
   },
-  "vps-fleet": {
-    node: "VPS 1",
-    pointer: "从维护跳板用 ops 账号连接，查看 /etc/systemd/network/。",
-    taboo: "保留公网管理入口所在的接口。",
-    title: "云主机间歇性断联",
-    verdict: "暂时集中排查共享网关与组网路径。",
-    finding: "三个站点的断联时刻并不一致。",
-  },
 } satisfies Record<NetworkScenario, object>;
 
 /** Seeds one node guardrail plus open and archived cases through the public center API after the scenario baseline is loaded. */
@@ -44,12 +37,16 @@ export async function loadScenarioKnowledge(
   name: NetworkScenario,
 ) {
   const scenario = knowledge[name];
-  const response = await scenarioRequest(url, "GET", "nodes", adminToken);
-  const fleet = fleetSurfaceSchema.parse(await response.json());
-  const node = fleet.nodes.find(({ title }) => title === scenario.node);
-  if (node === undefined)
-    throw new Error(`Scenario node is missing: ${scenario.node}`);
-  const { nodeId } = node;
+  const response = await scenarioRequest(url, "GET", "topology", adminToken);
+  const topology = topologySurfaceSchema.parse(await response.json());
+  const nodeId =
+    "targetCheck" in scenario
+      ? topology.checkLinks.find(
+          (link) => link.checkId === scenario.targetCheck,
+        )?.targetId
+      : topology.nodes.find((node) => node.title === scenario.node)?.nodeId;
+  if (nodeId === undefined)
+    throw new Error(`Missing knowledge target in scenario: ${name}`);
   const openCaseId = `${name}-investigation`;
   const archivedCaseId = `${name}-migration`;
   async function write(
@@ -61,6 +58,7 @@ export async function loadScenarioKnowledge(
     await reply.body?.cancel();
   }
   await write("PUT", `nodes/${encodeURIComponent(nodeId)}/guardrail`, {
+    ...("name" in scenario ? { name: scenario.name } : {}),
     pointer: [scenario.pointer],
     taboo: [scenario.taboo],
   });

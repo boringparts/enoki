@@ -1,4 +1,7 @@
-export { loadScenarioContent } from "./scenario-content.ts";
+export {
+  loadScenarioContent,
+  reviseHybridStandard,
+} from "./scenario-content.ts";
 export {
   createScenarioClient,
   type ScenarioContext,
