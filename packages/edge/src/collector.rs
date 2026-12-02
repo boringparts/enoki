@@ -1,8 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Display};
 use std::future::Future;
 use std::net::IpAddr;
+
+use crate::uplink::is_shared_ipv4;
 use std::pin::Pin;
 
 use ipnet::IpNet;
@@ -55,29 +57,36 @@ pub fn normalize(value: Value) -> Result<Value, InvalidOutput> {
         } else {
             format!("output.{path}")
         };
-        invalid(path, "Invalid collector field")
+        // Keep semantic diagnostics, but never echo arbitrary script values from serde errors.
+        let reason = match error.inner().to_string().as_str() {
+            "Expected a usable topology IP" => "Expected a usable topology IP",
+            "Expected a global address or hostname" => "Expected a global address or hostname",
+            "Expected a nonzero unicast MAC" => "Expected a nonzero unicast MAC",
+            _ => "Invalid collector field",
+        };
+        invalid(path, reason)
     })?;
     if let Some(attributes) = &output.attributes {
         validate_attributes(attributes, "output.attributes")?;
     }
-    if let Some(neighbors) = output
-        .topology
-        .as_ref()
-        .and_then(|topology| topology.neighbors.as_ref())
-    {
-        for (index, neighbor) in neighbors.iter().enumerate() {
-            if neighbor.anchors.is_empty() {
-                return Err(invalid(
-                    format!("output.topology.neighbors[{index}].anchors"),
-                    "A neighbor needs an identity anchor",
-                ));
-            }
-            if let Some(attributes) = &neighbor.attributes {
-                validate_attributes(
-                    attributes,
-                    &format!("output.topology.neighbors[{index}].attributes"),
-                )?;
-            }
+    if let Some(topology) = &output.topology {
+        topology.validate()?;
+    }
+    let mut keys = BTreeSet::new();
+    for (index, metric) in output.metrics.iter().flatten().enumerate() {
+        if !keys.insert(&metric.key.0) {
+            return Err(invalid(
+                format!("output.metrics[{index}].key"),
+                "Duplicate metric key",
+            ));
+        }
+        if matches!(metric.kind, MetricKind::Counter)
+            && metric.value.as_f64().is_some_and(|value| value < 0.0)
+        {
+            return Err(invalid(
+                format!("output.metrics[{index}].value"),
+                "Counter must be nonnegative",
+            ));
         }
     }
     serde_json::to_value(output)
@@ -160,6 +169,12 @@ struct Topology {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    host_addresses: Option<Vec<HostAddress>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     lan_interfaces: Option<Vec<LanInterface>>,
     #[serde(
         default,
@@ -173,6 +188,66 @@ struct Topology {
         skip_serializing_if = "Option::is_none"
     )]
     hosted_guest_macs: Option<Vec<HostedGuestMac>>,
+}
+
+impl Topology {
+    fn validate(&self) -> Result<(), InvalidOutput> {
+        let mut roles = BTreeMap::new();
+        for (i, global) in self.global_addresses.iter().flatten().enumerate() {
+            if roles
+                .insert(&global.address.0, global.role)
+                .is_some_and(|role| role != global.role)
+            {
+                return Err(invalid(
+                    format!("output.topology.globalAddresses[{i}].role"),
+                    "Address cannot be both owned and egress",
+                ));
+            }
+        }
+        for (i, host) in self.host_addresses.iter().flatten().enumerate() {
+            if roles.get(&format_ip(host.address.0)) == Some(&AddressRole::Owned) {
+                return Err(invalid(
+                    format!("output.topology.hostAddresses[{i}].address"),
+                    "Address is already owned globally",
+                ));
+            }
+        }
+        for (i, lan) in self.lan_interfaces.iter().flatten().enumerate() {
+            let path = format!("output.topology.lanInterfaces[{i}]");
+            lan.cidr
+                .check_contains(lan.address, &format!("{path}.address"))?;
+            if lan
+                .gateway_ip
+                .is_some_and(|gateway| gateway.0.is_ipv4() != lan.address.0.is_ipv4())
+            {
+                return Err(invalid(
+                    format!("{path}.gatewayIp"),
+                    "Gateway IP family must match interface address",
+                ));
+            }
+            for (j, (address, _)) in lan.neighbors.iter().flatten().enumerate() {
+                lan.cidr
+                    .check_contains(*address, &format!("{path}.neighbors[{j}][0]"))?;
+            }
+        }
+        for (i, neighbor) in self.neighbors.iter().flatten().enumerate() {
+            let path = format!("output.topology.neighbors[{i}]");
+            if neighbor.anchors.is_empty() {
+                return Err(invalid(
+                    format!("{path}.anchors"),
+                    "A neighbor needs an identity anchor",
+                ));
+            }
+            if let Some(attributes) = &neighbor.attributes {
+                validate_attributes(attributes, &format!("{path}.attributes"))?;
+            }
+            for (j, lan) in neighbor.lan_addresses.iter().flatten().enumerate() {
+                lan.cidr
+                    .check_contains(lan.address, &format!("{path}.lanAddresses[{j}].address"))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,6 +264,18 @@ struct GlobalAddress {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HostAddress {
+    address: IpAddress,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    interface: Option<InterfaceName>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum AddressRole {
     Owned,
@@ -207,6 +294,12 @@ struct LanInterface {
         skip_serializing_if = "Option::is_none"
     )]
     mac: Option<MacAddress>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    bridge: Option<bool>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -313,16 +406,141 @@ macro_rules! normalized_string {
     };
 }
 
-normalized_string!(IpAddress, ip, "Invalid IP address");
-normalized_string!(Network, network, "Invalid CIDR");
-normalized_string!(MacAddress, mac, "Invalid MAC address");
-normalized_string!(Endpoint, endpoint, "Invalid address or hostname");
+normalized_string!(MacAddress, mac, "Expected a nonzero unicast MAC");
+normalized_string!(Endpoint, endpoint, "Expected a global address or hostname");
 normalized_string!(InterfaceName, interface, "Invalid interface name");
 normalized_string!(IdentityAnchor, anchor, "Invalid identity anchor");
 normalized_string!(Key, key, "Invalid or reserved key");
 
-fn ip(raw: &str) -> Option<String> {
-    raw.parse().ok().map(format_ip)
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct IpAddress(IpAddr);
+
+impl TryFrom<String> for IpAddress {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value
+            .parse::<IpAddr>()
+            .ok()
+            .filter(|&ip| classify_ip(ip) != AddressClass::Unusable)
+            .map(Self)
+            .ok_or("Expected a usable topology IP")
+    }
+}
+
+impl From<IpAddress> for String {
+    fn from(ip: IpAddress) -> Self {
+        format_ip(ip.0)
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+struct Network(IpNet);
+
+impl TryFrom<String> for Network {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value
+            .parse::<IpNet>()
+            .map(|net| Self(net.trunc()))
+            .map_err(|_| "Invalid CIDR")
+    }
+}
+
+impl From<Network> for String {
+    fn from(net: Network) -> Self {
+        format!("{}/{}", format_ip(net.0.network()), net.0.prefix_len())
+    }
+}
+
+impl Network {
+    fn check_contains(self, address: IpAddress, path: &str) -> Result<(), InvalidOutput> {
+        if self.0.contains(&address.0) {
+            Ok(())
+        } else {
+            Err(invalid(
+                path.to_owned(),
+                "Address must belong to the declared CIDR",
+            ))
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AddressClass {
+    Unusable,
+    Local,
+    Overlay,
+    Global,
+}
+
+/// Topology accepts documentation networks as public stand-ins. Overlay addresses
+/// require an explicit or protocol claim and stay out of kernel LAN evidence.
+pub fn classify_ip(address: IpAddr) -> AddressClass {
+    match address {
+        IpAddr::V4(ip) => {
+            let [a, b, c, d] = ip.octets();
+            if ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+            {
+                AddressClass::Unusable
+            } else if is_shared_ipv4(ip) {
+                AddressClass::Overlay
+            } else if ip.is_private()
+                || a == 0
+                || a >= 240
+                || (a == 198 && b & 0xfe == 18)
+                || ([a, b, c] == [192, 0, 0] && !matches!(d, 9 | 10))
+                || [a, b, c] == [192, 88, 99]
+            {
+                AddressClass::Local
+            } else {
+                AddressClass::Global
+            }
+        }
+        IpAddr::V6(ip) => {
+            let words = ip.segments();
+            if ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unicast_link_local()
+                || ip.is_multicast()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| classify_ip(v4.into()) == AddressClass::Unusable)
+            {
+                AddressClass::Unusable
+            } else if words[..3] == [0xfd7a, 0x115c, 0xa1e0] {
+                AddressClass::Overlay
+            } else if public_ipv6(words) {
+                AddressClass::Global
+            } else {
+                AddressClass::Local
+            }
+        }
+    }
+}
+
+fn public_ipv6(words: [u16; 8]) -> bool {
+    if words[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return true;
+    }
+    let [a, b, ..] = words;
+    if a == 0x2001 && b < 0x0200 {
+        // Globally reachable exceptions inside the IETF protocol assignments.
+        return matches!(
+            words,
+            [0x2001, 1, 0, 0, 0, 0, 0, 1..=3]
+                | [0x2001, 3 | 0x20..=0x3f, ..]
+                | [0x2001, 4, 0x112, ..]
+        );
+    }
+    a >> 13 == 1 && a != 0x2002 && !(a == 0x3fff && b < 0x1000)
 }
 
 pub fn format_ip(address: IpAddr) -> String {
@@ -333,11 +551,6 @@ pub fn format_ip(address: IpAddr) -> String {
         return format!("::ffff:{:x}:{:x}", segments[6], segments[7]);
     }
     address.to_string()
-}
-
-fn network(raw: &str) -> Option<String> {
-    let net = raw.parse::<IpNet>().ok()?.trunc();
-    Some(format!("{}/{}", format_ip(net.network()), net.prefix_len()))
 }
 
 fn mac(raw: &str) -> Option<String> {
@@ -351,10 +564,23 @@ fn mac(raw: &str) -> Option<String> {
             }
         }))
     .then(|| raw.to_ascii_lowercase())
+    .filter(|value| {
+        value != "00:00:00:00:00:00"
+            && u8::from_str_radix(&value[..2], 16).is_ok_and(|first| first & 1 == 0)
+    })
 }
 
 pub fn endpoint(raw: &str) -> Option<String> {
-    ip(raw).or_else(|| hostname(raw))
+    raw.parse::<IpAddr>().map_or_else(
+        |_| hostname(raw),
+        |ip| {
+            matches!(
+                classify_ip(ip),
+                AddressClass::Global | AddressClass::Overlay
+            )
+            .then(|| format_ip(ip))
+        },
+    )
 }
 
 pub fn hostname(raw: &str) -> Option<String> {

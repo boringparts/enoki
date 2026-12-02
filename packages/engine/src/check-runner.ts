@@ -10,7 +10,7 @@ import { createRuleScript } from "./rule-vm.ts";
 
 export type CheckNode = {
   id: string;
-  healthState: "up" | "asleep" | "unknown";
+  onlineState: "up" | "asleep" | "offline" | "unmanaged";
 };
 
 export type CheckRead = {
@@ -141,7 +141,7 @@ function checkProgram(
     }
     return Object.freeze({
       id: node.id,
-      get healthState() {
+      get onlineState() {
         return readValue(node, "health", "").value;
       },
       attr,

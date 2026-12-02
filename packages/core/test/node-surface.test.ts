@@ -19,13 +19,13 @@ void test("node indicators and coverage follow independent precedence across con
   );
   const cases: [
     CheckState[],
-    NodeSurface["coverageState"],
+    NodeSurface["nodeCheckState"],
     NodeSurface["nodeIndicator"][],
   ][] = [
-    [[], "unchecked", ["unchecked", "asleep", "unknown"]],
-    [["up"], "verified", ["healthy", "asleep", "unknown"]],
-    [["unknown"], "unknown", ["unknown", "asleep", "unknown"]],
-    [["up", "unknown"], "unknown", ["unknown", "asleep", "unknown"]],
+    [[], "unchecked", ["unchecked", "asleep", "unknown", "unchecked"]],
+    [["up"], "up", ["healthy", "asleep", "unknown", "healthy"]],
+    [["unknown"], "unknown", ["unknown", "asleep", "unknown", "unknown"]],
+    [["up", "unknown"], "unknown", ["unknown", "asleep", "unknown", "unknown"]],
     ...(
       [
         ["degraded"],
@@ -35,8 +35,8 @@ void test("node indicators and coverage follow independent precedence across con
       ] satisfies CheckState[][]
     ).map((states): (typeof cases)[number] => [
       states,
-      "violated",
-      ["warning", "warning", "warning"],
+      "degraded",
+      ["warning", "warning", "warning", "warning"],
     ]),
     ...(
       [
@@ -51,13 +51,13 @@ void test("node indicators and coverage follow independent precedence across con
       ] satisfies CheckState[][]
     ).map((states): (typeof cases)[number] => [
       states,
-      "violated",
-      ["critical", "critical", "critical"],
+      "down",
+      ["critical", "critical", "critical", "critical"],
     ]),
   ];
   for (const [states, coverage, indicators] of cases) {
-    for (const [index, healthState] of (
-      ["up", "asleep", "unknown"] as const
+    for (const [index, onlineState] of (
+      ["up", "asleep", "offline", "unmanaged"] as const
     ).entries()) {
       const checks = states.map((state, i) => ({
         checkId: String(i),
@@ -67,9 +67,10 @@ void test("node indicators and coverage follow independent precedence across con
         verdict: { state, detail: state },
       }));
       for (const conflicted of [false, true]) {
-        const addressConflicts = conflicted
+        const topologyConflicts = conflicted
           ? [
               {
+                kind: "address" as const,
                 address: "192.0.2.1",
                 scopeKey: "global",
                 nodeIds: ["node", "peer"],
@@ -77,10 +78,10 @@ void test("node indicators and coverage follow independent precedence across con
             ]
           : [];
         const node = withCheckIndicators(
-          { ...endpoint, healthState, addressConflicts },
+          { ...endpoint, onlineState, topologyConflicts },
           checks,
         );
-        assert.equal(node.coverageState, coverage);
+        assert.equal(node.nodeCheckState, coverage);
         assert.equal(
           node.nodeIndicator,
           conflicted ? "critical" : indicators[index],
@@ -110,9 +111,9 @@ void test("retirement preserves the observed snapshot and clears all current che
     retiredAt: 30,
   });
   assert.equal(archived.lifecycle, "retired");
-  assert.equal(archived.healthState, "unknown");
-  assert.equal(archived.nodeIndicator, "unknown");
-  assert.equal(archived.coverageState, "unchecked");
+  assert.equal(archived.onlineState, "unmanaged");
+  assert.equal(archived.nodeIndicator, "unchecked");
+  assert.equal(archived.nodeCheckState, "unchecked");
   assert.deepEqual(archived.checks, []);
   assert.deepEqual(archived.addresses, observed.addresses);
   assert.equal(observed.nodeIndicator, "critical");

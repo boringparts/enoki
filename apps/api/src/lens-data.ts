@@ -23,8 +23,8 @@ function lensNode(node: NodeSurface): LensNode {
   return {
     id: node.nodeId,
     title: node.title,
-    healthState: node.healthState,
-    coverageState: node.coverageState,
+    onlineState: node.onlineState,
+    nodeCheckState: node.nodeCheckState,
   };
 }
 
@@ -41,7 +41,7 @@ export function createLensProjection(
   function read({ kind, nodeId, key, ...rest }: LensRead) {
     const expired = (observedAt: number): boolean =>
       at - observedAt > freshnessMs ||
-      frame.nodes.get(nodeId)?.healthState !== "up";
+      frame.nodes.get(nodeId)?.onlineState !== "up";
     if (kind === "list")
       return database.readLatestMetrics(nodeId, at, now).map((metric) => ({
         ...metric,

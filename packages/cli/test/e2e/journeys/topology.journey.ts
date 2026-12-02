@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 
-import { loadNetworkScenario } from "@enoki/test-scenarios";
+import {
+  loadNetworkScenario,
+  readScenarioSamples,
+} from "@enoki/test-scenarios";
 
 import type { CliJourney } from "../journey.ts";
 
@@ -52,6 +55,65 @@ const journey: CliJourney = {
     assert.equal(text.stderr, "");
     assert.match(text.stdout, /Home NAS[\s\S]*Home router/u);
 
+    const sample = readScenarioSamples("standard-home", {
+      observerId: "nas",
+      collectorId: "builtin:tailscale",
+    }).find((s) => s.output.topology?.anchors?.length)!;
+    const observedAt = world.clock.advance(1);
+    await scenario.ingest({
+      ...sample,
+      observedAt,
+      envelopeId: crypto.randomUUID(),
+    });
+    const anchor = sample.output.topology!.anchors![0]!;
+    const errorKey = "edge.collector.route.last_error";
+    await scenario.ingest({
+      ...sample,
+      observedAt,
+      envelopeId: crypto.randomUUID(),
+      observerId: "copy",
+      output: {
+        ...sample.output,
+        attributes: {
+          ...sample.output.attributes,
+          "sys.name": "Cloned NAS",
+          [errorKey]: "Invalid gateway",
+        },
+      },
+    });
+    const brief = await command(["brief", "--output=structured"]);
+    const clone = JSON.parse(brief.stdout).data.nodes.find(
+      (n: { title: string }) => n.title === "Cloned NAS",
+    );
+    for (const args of [["brief"], ["node", clone.nodeId]]) {
+      const summary = await command([...args, "--output=structured"]);
+      assert.equal(summary.exitCode, 0, summary.stderr);
+      const n = JSON.parse(summary.stdout).data.nodes.find(
+        (n: { nodeId: string }) => n.nodeId === clone.nodeId,
+      );
+      assert.partialDeepStrictEqual(n, {
+        onlineState: "up",
+        nodeCheckState: "unchecked",
+        nodeIndicator: "critical",
+        collectorErrors: { [errorKey]: "Invalid gateway" },
+      });
+      assert.ok(
+        n.topologyConflicts.some(
+          (c: { kind: string; anchor?: string }) =>
+            c.kind === "anchor" && c.anchor === anchor,
+        ),
+      );
+      const details = await command(args);
+      assert.equal(details.exitCode, 0, details.stderr);
+      assert.match(details.stdout, /Cloned NAS[^\n]*critical/u);
+      assert.ok(details.stdout.includes(anchor));
+      assert.match(details.stdout, /Collector.*route.*Invalid gateway/u);
+      if (args[0] === "node")
+        assert.match(
+          details.stdout,
+          /Online state: up.*Check state: unchecked/u,
+        );
+    }
     const missing = await command(["node", "missing", "--output=structured"]);
     assert.equal(missing.exitCode, 1);
     assert.equal(missing.stdout, "");

@@ -203,8 +203,8 @@ export function createBrief(
         nodeId,
         title,
         role,
-        healthState,
-        coverageState,
+        onlineState,
+        nodeCheckState,
         claimAuthority,
         nodeIndicator,
         lanScopes,
@@ -220,13 +220,19 @@ export function createBrief(
         nodeId,
         title,
         role,
-        healthState,
-        coverageState,
+        onlineState,
+        nodeCheckState,
         claimAuthority,
         nodeIndicator,
         lanScopes,
         lastSeenAt,
         guardrail,
+        ...(node.topologyConflicts.length
+          ? { topologyConflicts: node.topologyConflicts }
+          : {}),
+        ...(node.collectorErrors
+          ? { collectorErrors: node.collectorErrors }
+          : {}),
         addresses: addresses
           .filter(
             ({ addressRole, scope }) =>
@@ -238,7 +244,7 @@ export function createBrief(
             ...(scope === "lan" && lanScopes.length > 1 ? { scopeKey } : {}),
           })),
         checks: checks.filter(({ verdict }) => verdict.state !== "up"),
-        ...(healthState !== "up" && lastSeenAt !== undefined
+        ...(onlineState !== "up" && lastSeenAt !== undefined
           ? { offlineForMs: Math.max(0, at - lastSeenAt) }
           : {}),
         ...(openCases.length === 0 ? {} : { openCases }),

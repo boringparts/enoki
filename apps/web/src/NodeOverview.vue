@@ -4,7 +4,6 @@ import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed } from "vue";
 
 import CheckList from "./CheckList.vue";
-import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
@@ -28,8 +27,13 @@ const onlineStates = {
     tone: "border-sky-200 bg-sky-50 text-sky-800",
     dot: "bg-sky-700",
   },
-  unknown: {
-    label: "失联未知",
+  unmanaged: {
+    label: "无代理",
+    tone: "border-line bg-paper text-muted",
+    dot: "bg-slate-500",
+  },
+  offline: {
+    label: "失联",
     tone: "border-line bg-paper text-muted",
     dot: "bg-slate-500",
   },
@@ -41,8 +45,26 @@ const onlineStates = {
 };
 const online = computed(
   () =>
-    onlineStates[node.lifecycle === "retired" ? "retired" : node.healthState],
+    onlineStates[node.lifecycle === "retired" ? "retired" : node.onlineState],
 );
+const checkStates = {
+  up: {
+    label: "全部通过",
+    tone: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  },
+  degraded: {
+    label: "检查降级",
+    tone: "border-amber-200 bg-amber-50 text-amber-800",
+  },
+  down: { label: "检查故障", tone: "border-rose-200 bg-rose-50 text-rose-800" },
+  unknown: { label: "检查未知", tone: "border-line bg-paper text-muted" },
+  unchecked: { label: "未设检查", tone: "border-line bg-paper text-muted" },
+};
+const parentReasons = {
+  multipleMacOwners: "来宾 MAC 有多个持有者",
+  multipleHosts: "多个宿主机声明同一来宾",
+  cycle: "宿生关系形成环路",
+};
 const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" };
 </script>
 
@@ -69,17 +91,20 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           />
           {{ online.label }}
         </span>
-        <p
-          v-if="online.label !== indicatorLabels[node.nodeIndicator]"
-          class="flex items-center gap-1.5 text-xs text-muted"
-        >
+        <template v-if="node.lifecycle !== 'retired'">
           <span
-            class="size-2 rounded-full"
-            :class="indicatorClasses[node.nodeIndicator]"
-            aria-hidden="true"
-          />
-          {{ indicatorLabels[node.nodeIndicator] }}
-        </p>
+            role="group"
+            aria-label="节点检查态"
+            class="rounded-full border px-2 py-0.5 text-xs font-semibold"
+            :class="checkStates[node.nodeCheckState].tone"
+            >{{ checkStates[node.nodeCheckState].label }}</span
+          >
+          <span
+            v-if="node.topologyConflicts.length"
+            class="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-800"
+            >拓扑冲突</span
+          >
+        </template>
       </div>
       <ul
         v-if="node.addresses.length"
@@ -121,6 +146,38 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         >
       </TabsList>
       <TabsContent value="overview" class="space-y-5">
+        <section v-if="node.topologyConflicts.length">
+          <h2 class="font-semibold">拓扑冲突明细</h2>
+          <ul class="mt-2 space-y-1 text-sm wrap-anywhere">
+            <li
+              v-for="conflict in node.topologyConflicts"
+              :key="JSON.stringify(conflict)"
+            >
+              <template v-if="conflict.kind === 'address'"
+                >地址归属冲突 · {{ conflict.address }} ·
+                {{ conflict.scopeKey }}</template
+              >
+              <template v-else-if="conflict.kind === 'anchor'"
+                >身份锚点重复 · {{ conflict.anchor }}</template
+              >
+              <template v-else
+                >{{ parentReasons[conflict.reason]
+                }}<template v-if="conflict.mac">
+                  · {{ conflict.mac }}</template
+                ></template
+              >
+              · {{ conflict.nodeIds.join("、") }}
+            </li>
+          </ul>
+        </section>
+        <section v-if="node.collectorErrors">
+          <h2 class="font-semibold">采集器故障</h2>
+          <ul class="mt-2 space-y-1 text-sm wrap-anywhere">
+            <li v-for="(detail, key) in node.collectorErrors" :key="key">
+              {{ key }} · {{ detail }}
+            </li>
+          </ul>
+        </section>
         <WhiteboardBlocks
           :blocks="node.blocks"
           :uptime="node.uptime"

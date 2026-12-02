@@ -147,6 +147,9 @@ export function createObservationStore(
   const findIdentity = sqlite.prepare(
     "SELECT node_id FROM topology_identities WHERE identity = ?",
   );
+  const boundObserver = sqlite.prepare(
+    "SELECT 1 FROM topology_identities WHERE node_id = ? AND identity GLOB 'observer:*' LIMIT 1",
+  );
   const addIdentity = sqlite.prepare(
     "INSERT INTO topology_identities(identity, node_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
   );
@@ -236,7 +239,17 @@ export function createObservationStore(
       identities.push(identity);
       observerNodeId = lookup(identity);
     }
-    const plan = planIdentityPromotion(anchorsFound, observerNodeId);
+    // Only self attestation can promote a provisional peer. A foreign observer
+    // retains its node, revisions and knowledge even if an anchor collides.
+    const plan =
+      observerId === undefined
+        ? { nodeId: anchorsFound[0], aliases: [] }
+        : planIdentityPromotion(
+            anchorsFound.filter(
+              (id) => id === observerNodeId || !boundObserver.get(id),
+            ),
+            observerNodeId,
+          );
     const nodeId = plan.nodeId ?? Number(addNode.run().lastInsertRowid);
     for (const obsolete of plan.aliases) {
       mergeIdentities.run(nodeId, obsolete);
@@ -541,11 +554,7 @@ export function createObservationStore(
           recordAttributes(envelope, peerId, neighbor.attributes, "neighbor");
         }
       }
-      // A peer claim can connect newly linked anchors, so resolve the final observer binding.
-      const self = findIdentity.get(`observer:${observerId}`) as
-        | { node_id: number }
-        | undefined;
-      recordAttributes(envelope, self?.node_id ?? nodeId, attributes, "self");
+      recordAttributes(envelope, nodeId, attributes, "self");
     },
     nodeIdForObserver: (observerId: string): string | undefined =>
       findObserver(`observer:${observerId}`),

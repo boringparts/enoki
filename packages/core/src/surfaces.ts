@@ -55,12 +55,26 @@ export const scopedAddressSchema = z.object({
 });
 export type ScopedAddress = z.infer<typeof scopedAddressSchema>;
 
-export const addressConflictSchema = z.object({
-  address: z.string(),
-  scopeKey: z.string(),
-  nodeIds: z.array(z.string()),
-});
-export type AddressConflict = z.infer<typeof addressConflictSchema>;
+export const topologyConflictSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("address"),
+    address: z.string(),
+    scopeKey: z.string(),
+    nodeIds: z.array(z.string()),
+  }),
+  z.object({
+    kind: z.literal("anchor"),
+    anchor: z.string(),
+    nodeIds: z.array(z.string()),
+  }),
+  z.object({
+    kind: z.literal("parent"),
+    reason: z.enum(["multipleMacOwners", "multipleHosts", "cycle"]),
+    mac: z.string().optional(),
+    nodeIds: z.array(z.string()),
+  }),
+]);
+export type TopologyConflict = z.infer<typeof topologyConflictSchema>;
 
 export const nodeSurfaceSchema = z.object({
   nodeId: z.string(),
@@ -70,8 +84,8 @@ export const nodeSurfaceSchema = z.object({
   guardrail: guardrailSchema.optional(),
   openCaseCount: z.number().int().positive().optional(),
   retiredAt: z.number().optional(),
-  healthState: z.enum(["up", "asleep", "unknown"]),
-  coverageState: z.enum(["verified", "violated", "unknown", "unchecked"]),
+  onlineState: z.enum(["up", "asleep", "offline", "unmanaged"]),
+  nodeCheckState: z.enum(["up", "degraded", "down", "unknown", "unchecked"]),
   nodeIndicator: z.enum([
     "critical",
     "warning",
@@ -91,7 +105,8 @@ export const nodeSurfaceSchema = z.object({
     .record(z.string(), z.array(attributeRevisionSchema))
     .optional(),
   disconnectionRecords: z.array(disconnectionRecordSchema).optional(),
-  addressConflicts: z.array(addressConflictSchema),
+  topologyConflicts: z.array(topologyConflictSchema),
+  collectorErrors: z.record(z.string(), z.string()).optional(),
   lastSelfAt: z.number().optional(),
   lastSeenAt: z.number().optional(),
   metrics: z.array(metricDescriptorSchema).optional(),
@@ -148,6 +163,19 @@ export type TopologySurface = z.infer<typeof topologySurfaceSchema>;
 /** Reserved for server-side filtering and ordering across presentation surfaces. */
 export type SurfaceQuery = Readonly<Record<string, never>>;
 
+/** A successful collector clears its previous diagnostic by confirming null. */
+export function collectorErrors(
+  attributes: NodeSurface["attributes"],
+): Pick<NodeSurface, "collectorErrors"> {
+  const entries = Object.entries(attributes).filter(
+    (entry): entry is [string, string] =>
+      /^edge\.collector\..+\.last_error$/u.test(entry[0]) &&
+      typeof entry[1] === "string" &&
+      entry[1].trim() !== "",
+  );
+  return entries.length ? { collectorErrors: Object.fromEntries(entries) } : {};
+}
+
 /** Shares one presentation policy with the Web and CLI. */
 export function projectNodeSurface(
   { observerId, identityAnchor, ...node }: ObservedNode,
@@ -158,8 +186,8 @@ export function projectNodeSurface(
     addresses,
     attributeRevisions,
     claimAuthority,
-    healthState,
-    addressConflicts,
+    onlineState,
+    topologyConflicts,
   } = node;
   const protocolName =
     stringAttribute(attributeRevisions, "overlay.dns_name")?.split(".")[0] ||
@@ -172,6 +200,12 @@ export function projectNodeSurface(
       ? (stringAttribute(attributeRevisions, "sys.name", "self") ??
         stringAttribute(attributeRevisions, "sys.hostname", "self"))
       : undefined;
+  const attributes = Object.fromEntries(
+    Object.entries(attributeRevisions).map(([key, revision]) => [
+      key,
+      revision.value,
+    ]),
+  );
   const role = stringAttribute(attributeRevisions, "sys.role", "self");
   return {
     ...node,
@@ -184,16 +218,12 @@ export function projectNodeSurface(
       identityAnchor ??
       nodeId,
     ...(role === undefined ? {} : { role }),
-    coverageState: "unchecked",
-    nodeIndicator: nodeIndicator(healthState, addressConflicts, []),
+    nodeCheckState: "unchecked",
+    nodeIndicator: nodeIndicator(onlineState, topologyConflicts, "unchecked"),
     checks: [],
     blocks: [],
-    attributes: Object.fromEntries(
-      Object.entries(attributeRevisions).map(([key, revision]) => [
-        key,
-        revision.value,
-      ]),
-    ),
+    attributes,
+    ...collectorErrors(attributes),
   };
 }
 
@@ -235,45 +265,34 @@ export function withCheckIndicators(
   node: NodeSurface,
   checks: CheckSurface[],
 ): NodeSurface {
+  const states = new Set(checks.map(({ verdict }) => verdict.state));
+  const nodeCheckState =
+    (["down", "degraded", "unknown", "up"] as const).find((state) =>
+      states.has(state),
+    ) ?? "unchecked";
   return {
     ...node,
     checks,
-    coverageState: checks.some(
-      ({ verdict }) => verdict.state === "down" || verdict.state === "degraded",
-    )
-      ? "violated"
-      : checks.some(({ verdict }) => verdict.state === "unknown")
-        ? "unknown"
-        : checks.length > 0
-          ? "verified"
-          : "unchecked",
+    nodeCheckState,
     nodeIndicator: nodeIndicator(
-      node.healthState,
-      node.addressConflicts,
-      checks,
+      node.onlineState,
+      node.topologyConflicts,
+      nodeCheckState,
     ),
   };
 }
 
 function nodeIndicator(
-  healthState: NodeSurface["healthState"],
-  conflicts: readonly AddressConflict[],
-  checks: readonly CheckSurface[],
+  onlineState: NodeSurface["onlineState"],
+  conflicts: readonly TopologyConflict[],
+  nodeCheckState: NodeSurface["nodeCheckState"],
 ): NodeSurface["nodeIndicator"] {
-  if (
-    conflicts.length > 0 ||
-    checks.some(({ verdict }) => verdict.state === "down")
-  )
-    return "critical";
-  if (checks.some(({ verdict }) => verdict.state === "degraded"))
-    return "warning";
-  if (healthState === "asleep") return "asleep";
-  if (
-    healthState === "unknown" ||
-    checks.some(({ verdict }) => verdict.state === "unknown")
-  )
+  if (conflicts.length > 0 || nodeCheckState === "down") return "critical";
+  if (nodeCheckState === "degraded") return "warning";
+  if (onlineState === "asleep") return "asleep";
+  if (onlineState === "offline" || nodeCheckState === "unknown")
     return "unknown";
-  return checks.length > 0 ? "healthy" : "unchecked";
+  return nodeCheckState === "up" ? "healthy" : "unchecked";
 }
 
 /** Retirement preserves observation evidence and ends current check responsibility. */
@@ -289,6 +308,7 @@ export function projectRetiredNode(
     role,
     ...observations
   } = node;
+  const onlineState = node.claimAuthority === "self" ? "offline" : "unmanaged";
   const archivedRole =
     node.claimAuthority === "neighbor" && oldGuardrail?.role !== undefined
       ? guardrail?.role
@@ -302,9 +322,13 @@ export function projectRetiredNode(
     title,
     retiredAt,
     lifecycle: "retired",
-    healthState: "unknown",
-    coverageState: "unchecked",
-    nodeIndicator: "unknown",
+    onlineState,
+    nodeCheckState: "unchecked",
+    nodeIndicator: nodeIndicator(
+      onlineState,
+      node.topologyConflicts,
+      "unchecked",
+    ),
     checks: [],
   };
 }
@@ -320,8 +344,8 @@ export const briefNodeSchema = nodeSurfaceSchema
     nodeId: true,
     title: true,
     role: true,
-    healthState: true,
-    coverageState: true,
+    onlineState: true,
+    nodeCheckState: true,
     claimAuthority: true,
     nodeIndicator: true,
     lanScopes: true,
@@ -338,6 +362,8 @@ export const briefNodeSchema = nodeSurfaceSchema
       }),
     ),
 
+    topologyConflicts: nodeSurfaceSchema.shape.topologyConflicts.optional(),
+    collectorErrors: nodeSurfaceSchema.shape.collectorErrors,
     offlineForMs: z.number().nonnegative().optional(),
     openCases: z.array(briefCaseSchema).optional(),
   });

@@ -287,7 +287,7 @@ export default {
   source: "${home.nodeId}",
   target: { node: "${peer.nodeId}" },
   ttlSeconds: 60,
-  evaluate(ctx) { return ctx.target?.healthState === "unknown" ? ctx.down("Peer unavailable") : ctx.degraded("Route is flapping"); }
+  evaluate(ctx) { return ctx.target?.onlineState === "unmanaged" ? ctx.down("Peer unavailable") : ctx.degraded("Route is flapping"); }
 } satisfies CheckDefinition;`;
     const push = await request("/api/workspace/push", "POST", {
       state,
@@ -352,8 +352,8 @@ export default {
     assert.deepEqual(archived.attributeHistory, frozen.attributeHistory);
     assert.deepEqual(archived.attributes, frozen.attributes);
     assert.partialDeepStrictEqual(archived, {
-      healthState: "unknown",
-      coverageState: "unchecked",
+      onlineState: "offline",
+      nodeCheckState: "unchecked",
       nodeIndicator: "unknown",
       lifecycle: "retired",
       retiredAt,
@@ -363,7 +363,7 @@ export default {
       await (await request(`${nodePath}?at=${beforeRetirement}`)).json(),
       {
         lifecycle: "alwaysOn",
-        healthState: "up",
+        onlineState: "up",
         checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       },
     );
@@ -372,7 +372,7 @@ export default {
       guardrail: note,
       openCaseCount: 1,
     });
-    assert.deepEqual(reused.addressConflicts, []);
+    assert.deepEqual(reused.topologyConflicts, []);
     assert.deepEqual(reused.checks, []);
     assert.deepEqual(
       (await (await request(`/api/cases/${caseId}`)).json()).nodeIds,
@@ -520,12 +520,14 @@ async function legacyRetirementWorld(t: TestContext) {
     get url() {
       return center.url;
     },
-    async reopenLegacyDatabase() {
+    async reopenLegacyDatabase(
+      downgrade = (old: DatabaseSync) =>
+        old.exec("ALTER TABLE retirements DROP COLUMN snapshot"),
+    ) {
       await center.close();
-      // Older databases kept the title and observation time without the materialized snapshot.
       const old = new DatabaseSync(databasePath);
       try {
-        old.exec("ALTER TABLE retirements DROP COLUMN snapshot");
+        downgrade(old);
       } finally {
         old.close();
       }
@@ -568,7 +570,7 @@ void it("captures a timestamp-only retirement when an older database first reope
     assert.equal(archived.title, node.title);
     assert.deepEqual(archived.attributes, node.attributes);
     assert.deepEqual(archived.addresses, node.addresses);
-    assert.equal(archived.coverageState, "unchecked");
+    assert.equal(archived.nodeCheckState, "unchecked");
     assert.deepEqual(archived.checks, []);
   }
 });
@@ -751,7 +753,7 @@ void it("retains knowledge on a shared gateway when both observers' routes expir
       (n: { nodeId: string }) => n.nodeId === gateway.nodeId,
     );
     assert.partialDeepStrictEqual(retained, {
-      healthState: "unknown",
+      onlineState: "unmanaged",
       guardrail,
       offlineForMs: expiredAt - lastAt,
       lastSeenAt: lastAt,
@@ -831,4 +833,57 @@ void it("honors an explicit last contact timestamp from an offline Tailnet peer"
       });
     }
   });
+});
+
+void it("migrates a materialized retirement without losing its frozen conflicts or collector error", async (t) => {
+  const world = await legacyRetirementWorld(t);
+  const [network] = homeSamples("nas", "builtin:network");
+  assert.ok(network);
+  const request = centerRequest(world);
+  await archivedObserver(world)(network);
+  const {
+    nodes: [node],
+  } = await (await request("/api/nodes")).json();
+  assert.equal(
+    (await request(`/api${node.href}/retire`, "POST", {})).status,
+    200,
+  );
+  const address = node.addresses[0]!;
+  const conflict = {
+    address: address.address,
+    scopeKey: address.scopeKey,
+    nodeIds: [node.nodeId, "copy"],
+  };
+  await world.reopenLegacyDatabase((old) => {
+    const { snapshot } = old.prepare("SELECT snapshot FROM retirements").get()!;
+    const frozen = JSON.parse(String(snapshot));
+    delete frozen.onlineState;
+    delete frozen.nodeCheckState;
+    delete frozen.topologyConflicts;
+    Object.assign(frozen, {
+      healthState: "up",
+      coverageState: "unchecked",
+      addressConflicts: [conflict],
+    });
+    frozen.attributes["edge.collector.network.last_error"] =
+      "Gateway disappeared";
+    old
+      .prepare("UPDATE retirements SET snapshot = ?")
+      .run(JSON.stringify(frozen));
+  });
+  const response = await request(`/api${node.href}`);
+  assert.equal(response.status, 200);
+  const archived = await response.json();
+  assert.partialDeepStrictEqual(archived, {
+    onlineState: "offline",
+    nodeCheckState: "unchecked",
+    nodeIndicator: "critical",
+    attributes: node.attributes,
+    topologyConflicts: [{ kind: "address", ...conflict }],
+    collectorErrors: {
+      "edge.collector.network.last_error": "Gateway disappeared",
+    },
+  });
+  for (const key of ["healthState", "coverageState", "addressConflicts"])
+    assert.equal(Object.hasOwn(archived, key), false);
 });

@@ -6,7 +6,7 @@ import {
 } from "./observation-envelope.ts";
 import { topologyLeaseContains } from "./observation-state.ts";
 import type {
-  AddressConflict,
+  TopologyConflict,
   AttributeRevision,
   LanScope,
   NodeSurface,
@@ -36,14 +36,14 @@ export type ObservedNode = {
   nodeId: string;
   observerId?: string;
   identityAnchor?: string;
-  healthState: NodeSurface["healthState"];
+  onlineState: NodeSurface["onlineState"];
   claimAuthority: NodeSurface["claimAuthority"];
   lifecycle: NodeSurface["lifecycle"];
   lanScopes: string[];
   parentId?: string;
   addresses: ScopedAddress[];
   attributeRevisions: Record<string, AttributeRevision>;
-  addressConflicts: AddressConflict[];
+  topologyConflicts: TopologyConflict[];
   lastSelfAt?: number;
   lastSeenAt?: number;
 };
@@ -80,6 +80,7 @@ type NodeDraft = {
   addresses: ScopedAddress[];
   revisions: Record<string, AttributeRevision>;
   parentId?: string;
+  conflicts: TopologyConflict[];
 };
 
 type LanPort = {
@@ -180,7 +181,7 @@ export function stringAttribute(
 
 function observeNode(
   draft: NodeDraft,
-  conflicts: AddressConflict[],
+  conflicts: TopologyConflict[],
 ): ObservedNode {
   const {
     id,
@@ -196,14 +197,17 @@ function observeNode(
   const declaredLifecycle = stringAttribute(revisions, "sys.lifecycle", "self");
   const lifecycle =
     declaredLifecycle === "ephemeral" ? declaredLifecycle : "alwaysOn";
-  const healthState = active
-    ? "up"
-    : lifecycle === "ephemeral"
-      ? "asleep"
-      : "unknown";
+  const onlineState =
+    lastSelfAt === undefined
+      ? "unmanaged"
+      : active
+        ? "up"
+        : lifecycle === "ephemeral"
+          ? "asleep"
+          : "offline";
   return {
     nodeId: id,
-    healthState,
+    onlineState,
     lifecycle,
     ...(observerId === undefined ? {} : { observerId }),
     ...(anchor === undefined ? {} : { identityAnchor: anchor }),
@@ -218,7 +222,7 @@ function observeNode(
     ...(parentId === undefined ? {} : { parentId }),
     addresses,
     attributeRevisions: revisions,
-    addressConflicts: conflicts,
+    topologyConflicts: conflicts,
     ...(lastSelfAt === undefined ? {} : { lastSelfAt }),
     ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
   };
@@ -241,7 +245,7 @@ export function unobservedAddressNode(
   return {
     nodeId,
     identityAnchor: address,
-    healthState: "unknown",
+    onlineState: "unmanaged",
     claimAuthority: "neighbor",
     lifecycle: "alwaysOn",
     lanScopes: scope === "lan" ? [scopeKey] : [],
@@ -255,7 +259,7 @@ export function unobservedAddressNode(
       },
     ],
     attributeRevisions: {},
-    addressConflicts: [],
+    topologyConflicts: [],
   };
 }
 
@@ -280,9 +284,7 @@ function addAddress(node: NodeDraft, entry: ScopedAddress): void {
   if (!isLinkLocal(entry.address)) node.addresses.push(entry);
 }
 
-function reconcileAddresses(
-  nodes: ReadonlyMap<string, NodeDraft>,
-): Map<string, AddressConflict[]> {
+function reconcileAddresses(nodes: ReadonlyMap<string, NodeDraft>): void {
   const owners = new Map<string, Set<string>>();
   for (const node of nodes.values()) {
     for (const {
@@ -298,7 +300,6 @@ function reconcileAddresses(
       owners.set(key, ids);
     }
   }
-  const result = new Map<string, AddressConflict[]>();
   for (const node of nodes.values()) {
     const addresses = new Map<string, ScopedAddress>();
     for (const entry of node.addresses) {
@@ -324,16 +325,14 @@ function reconcileAddresses(
       if (entry.addressRole !== "owned") continue;
       const ids = owners.get(addressKey(entry.scopeKey, entry.address));
       if (ids === undefined || ids.size < 2) continue;
-      const conflicts = result.get(node.id) ?? [];
-      conflicts.push({
+      node.conflicts.push({
+        kind: "address",
         address: entry.address,
         scopeKey: entry.scopeKey,
         nodeIds: [...ids].sort(),
       });
-      result.set(node.id, conflicts);
     }
   }
-  return result;
 }
 
 /** Stitches the effective declarations at one observation time into the observation graph. */
@@ -348,6 +347,7 @@ export function buildObservationGraph(
     if (draft === undefined) {
       draft = {
         id,
+        conflicts: [],
         active: false,
         hasSelfGlobal: false,
         hasSelfLan: false,
@@ -387,8 +387,12 @@ export function buildObservationGraph(
       ? []
       : [{ draft: node(id), topology, observedAt }];
   });
+  function report(conflict: TopologyConflict) {
+    for (const id of conflict.nodeIds) node(id).conflicts.push(conflict);
+  }
+  const anchorOwners = new Map<string, Set<string>>();
   const ports: LanPort[] = [];
-  const hostClaims: { host: string; mac: string }[] = [];
+  const hostsByMac = new Map<string, Set<string>>();
   const macOwners = new Map<string, Set<string>>();
   function addMacOwner(mac: string | undefined, owner: string): void {
     if (mac === undefined) return;
@@ -398,6 +402,11 @@ export function buildObservationGraph(
   }
   for (const { draft, topology, observedAt } of active) {
     draft.active = true;
+    for (const anchor of topology.anchors ?? []) {
+      const owners = anchorOwners.get(anchor) ?? new Set<string>();
+      owners.add(draft.id);
+      anchorOwners.set(anchor, owners);
+    }
     draft.hasSelfGlobal ||= topology.globalAddresses !== undefined;
     draft.hasSelfLan ||= topology.lanInterfaces !== undefined;
     for (const { address, role } of topology.globalAddresses ?? []) {
@@ -424,8 +433,15 @@ export function buildObservationGraph(
         ports.push(lanPort(draft.id, value, observedAt));
       }
     }
-    for (const { mac } of topology.hostedGuestMacs ?? [])
-      hostClaims.push({ host: draft.id, mac });
+    for (const { mac } of topology.hostedGuestMacs ?? []) {
+      const hosts = hostsByMac.get(mac) ?? new Set<string>();
+      hosts.add(draft.id);
+      hostsByMac.set(mac, hosts);
+    }
+  }
+  for (const [anchor, owners] of anchorOwners) {
+    if (owners.size > 1)
+      report({ kind: "anchor", anchor, nodeIds: [...owners].sort() });
   }
   const { scopeFor, lanScopes } = broadcastDomains(ports);
   const portsByNode = new Map<string, LanPort[]>();
@@ -553,23 +569,58 @@ export function buildObservationGraph(
     }
     for (const sourceId of sources) addLink(sourceId, targetId, "gateway");
   }
-  const parents = new Map<string, Set<string>>();
-  for (const { host, mac } of hostClaims) {
+  const parents = new Map<string, { hosts: Set<string>; macs: Set<string> }>();
+  const ambiguous = new Set<string>();
+  for (const [mac, hosts] of hostsByMac) {
     const owners = macOwners.get(mac);
-    if (owners?.size !== 1) continue;
-    const child = owners.values().next().value;
-    if (child === undefined || child === host) continue;
-    const candidates = parents.get(child) ?? new Set<string>();
-    candidates.add(host);
-    parents.set(child, candidates);
+    if (!owners?.size) continue;
+    if (owners.size > 1) {
+      for (const owner of owners) ambiguous.add(owner);
+      report({
+        kind: "parent",
+        reason: "multipleMacOwners",
+        mac,
+        nodeIds: [...new Set([...hosts, ...owners])].sort(),
+      });
+      continue;
+    }
+    const [child] = owners;
+    const candidates = parents.get(child!) ?? {
+      hosts: new Set<string>(),
+      macs: new Set<string>(),
+    };
+    for (const host of hosts) candidates.hosts.add(host);
+    candidates.macs.add(mac);
+    parents.set(child!, candidates);
   }
-  for (const [child, candidates] of parents) {
-    const parent = candidates.values().next().value;
-    if (parent === undefined || candidates.size !== 1) continue;
-    let ancestor: string | undefined = parent;
-    while (ancestor !== undefined && ancestor !== child)
-      ancestor = nodes.get(ancestor)?.parentId;
-    if (ancestor !== child) node(child).parentId = parent;
+  for (const [child, { hosts, macs }] of parents) {
+    if (hosts.size > 1) {
+      report({
+        kind: "parent",
+        reason: "multipleHosts",
+        ...(macs.size === 1 ? { mac: [...macs][0]! } : {}),
+        nodeIds: [...new Set([child, ...hosts])].sort(),
+      });
+    } else if (!ambiguous.has(child)) {
+      node(child).parentId = [...hosts][0]!;
+    }
+  }
+  // Trace each unique-parent chain once, removing every edge inside a cycle.
+  const visited = new Set<string>();
+  for (const child of parents.keys()) {
+    const path = new Set<string>();
+    let current: string | undefined = child;
+    while (current !== undefined && !visited.has(current)) {
+      visited.add(current);
+      path.add(current);
+      current = nodes.get(current)?.parentId;
+    }
+    if (current !== undefined && path.has(current)) {
+      const chain = [...path];
+      const nodeIds = chain.slice(chain.indexOf(current)).sort();
+      for (const id of nodeIds) delete node(id).parentId;
+      report({ kind: "parent", reason: "cycle", nodeIds });
+    }
   }
   for (const { nodeId, key, revision } of observed.attributeRevisions) {
     const draft = nodes.get(nodeId);
@@ -585,12 +636,19 @@ export function buildObservationGraph(
       draft.lastSeenAt = Math.max(draft.lastSelfAt ?? contactAt, contactAt);
     }
   }
-  const conflicts = reconcileAddresses(nodes);
+  reconcileAddresses(nodes);
   return {
     at,
     nodes: [...nodes.values()]
       .sort((left, right) => left.id.localeCompare(right.id))
-      .map((draft) => observeNode(draft, conflicts.get(draft.id) ?? [])),
+      .map((draft) =>
+        observeNode(
+          draft,
+          draft.conflicts.sort((a, b) =>
+            JSON.stringify(a).localeCompare(JSON.stringify(b)),
+          ),
+        ),
+      ),
     lanScopes,
     links: [...links.values()].sort((left, right) =>
       left.linkId.localeCompare(right.linkId),

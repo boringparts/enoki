@@ -139,8 +139,8 @@ export function observationFrame(
     const { parentId: _parentId, ...node } = peer;
     observedNodes.push({
       ...node,
-      healthState: "unknown",
-      addressConflicts: [],
+      onlineState: "unmanaged",
+      topologyConflicts: [],
     });
     retained.add(nodeId);
   }
@@ -428,8 +428,8 @@ export function evaluateCheck(
       const nodeId = database.resolveNodeId(id);
       return {
         id: nodeId,
-        healthState:
-          frame.nodes.get(nodeId)?.healthState ?? ("unknown" as const),
+        onlineState:
+          frame.nodes.get(nodeId)?.onlineState ?? ("unmanaged" as const),
       };
     };
     return runner.evaluate(
@@ -471,7 +471,7 @@ export function readObservedValue(
   const at = frame.topology.at;
   const node: NodeSurface | undefined = frame.nodes.get(nodeId);
   if (kind === "health")
-    return { value: node?.healthState ?? "unknown", observedAt: at };
+    return { value: node?.onlineState ?? "unmanaged", observedAt: at };
   if (
     (kind === "attr" || kind === "fresh") &&
     node !== undefined &&

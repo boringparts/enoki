@@ -118,6 +118,23 @@ function nodeLine(node: z.infer<typeof briefNodeSchema> | NodeSurface): string {
     .join("\t");
 }
 
+function diagnosticLines(
+  node: BriefSurface["nodes"][number] | NodeSurface,
+): string[] {
+  const lines = (node.topologyConflicts ?? []).map((conflict) => {
+    const detail =
+      conflict.kind === "address"
+        ? `${conflict.address} in ${conflict.scopeKey}`
+        : conflict.kind === "anchor"
+          ? conflict.anchor
+          : [conflict.reason, conflict.mac].filter(Boolean).join(" ");
+    return `  Topology conflict (${conflict.kind}): ${detail} [${conflict.nodeIds.join(", ")}]`;
+  });
+  for (const [key, detail] of Object.entries(node.collectorErrors ?? {}))
+    lines.push(`  Collector error: ${key} — ${detail}`);
+  return lines;
+}
+
 function formatDuration(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1000);
   const units = [
@@ -148,6 +165,8 @@ function briefLines({
     described.add(node.nodeId);
     return [
       nodeLine(node),
+      ...diagnosticLines(node),
+      `  Online state: ${node.onlineState}\tCheck state: ${node.nodeCheckState}`,
       ...(node.guardrail?.pointer.map((value) => `  Pointer: ${value}`) ?? []),
       ...(node.guardrail?.taboo.map((value) => `  Taboo: ${value}`) ?? []),
       ...node.checks.map(
@@ -379,14 +398,18 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
               success: {
                 nodes: ({ nodes }) => {
                   const [first, ...rest] = nodes.flatMap((node) => [
-                    `${nodeLine(node)}\tOnline state: ${node.healthState}`,
+                    `${nodeLine(node)}\tOnline state: ${node.onlineState}\tCheck state: ${node.nodeCheckState}`,
+                    ...diagnosticLines(node),
                     ...node.checks.map(
                       ({ name, verdict }) =>
                         `  ${name}: ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
                     ),
-                    ...Object.entries(node.attributes).map(
-                      ([key, value]) => `  ${key}: ${String(value)}`,
-                    ),
+                    ...Object.entries(node.attributes)
+                      .filter(
+                        ([key]) =>
+                          !Object.hasOwn(node.collectorErrors ?? {}, key),
+                      )
+                      .map(([key, value]) => `  ${key}: ${String(value)}`),
                     ...(node.metricWindow === undefined
                       ? []
                       : metricLines(node.metricWindow)),

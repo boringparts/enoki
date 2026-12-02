@@ -199,7 +199,7 @@ void it("expires one collector lease while another collector still owns its over
     world.clock.advance(expiry - world.clock.now());
     const after = await read();
     assert.equal(after.nodeId, before.nodeId);
-    assert.equal(after.healthState, "up");
+    assert.equal(after.onlineState, "up");
     assert.ok(
       !after.addresses.some(
         (a: { address: string }) => a.address === "192.168.10.20",
@@ -228,7 +228,7 @@ void it("records the lost self lease during a scheduled sweep without another up
     files["checks/online.ts"] =
       `import type {CheckDefinition} from "@enoki/sdk";
 export default {name:"Online",source:"nas",ttlSeconds:3600,evaluate(ctx){
- return ctx.self.healthState==="up"?ctx.up():ctx.unknown("The self lease expired");
+ return ctx.self.onlineState==="up"?ctx.up():ctx.unknown("The self lease expired");
 }} satisfies CheckDefinition;`;
     const pushed = await request("/api/workspace/push", "POST", {
       state,
@@ -254,5 +254,79 @@ export default {name:"Online",source:"nas",ttlSeconds:3600,evaluate(ctx){
         },
       ],
     );
+  });
+});
+
+void it("preserves promoted neighbor identity and node knowledge through a shared anchor claim", async () => {
+  const sample = (observerId: string) =>
+    readScenarioSamples("standard-home", {
+      observerId,
+      collectorId: "builtin:tailscale",
+    }).find((s) => s.output.topology?.anchors?.length)!;
+  const nas = sample("nas");
+  const terminal = sample("terminal");
+  const anchor = nas.output.topology!.anchors![0]!;
+  await (
+    await createTestWorld({ now: nas.observedAt })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    await send(nas);
+    const read = async () =>
+      (await (await request("/api/topology")).json())
+        .nodes as import("@enoki/core").NodeSurface[];
+    const initial = await read();
+    const host = initial.find((n) => n.claimAuthority === "self")!;
+    const guest = initial.find((n) => n.claimAuthority === "neighbor")!;
+    const guardrail = { pointer: ["Terminal console"], taboo: [] };
+    assert.equal(
+      (await request(`/api${guest.href}/guardrail`, "PUT", guardrail)).status,
+      200,
+    );
+    const observedAt = nas.observedAt + 1;
+    await send({
+      ...terminal,
+      observedAt,
+      output: {
+        ...terminal.output,
+        topology: {
+          ...terminal.output.topology,
+          anchors: [...terminal.output.topology!.anchors!, anchor],
+        },
+      },
+    });
+    const conflicting = await read();
+    assert.deepEqual(
+      conflicting.map((n) => n.nodeId),
+      initial.map((n) => n.nodeId),
+    );
+    for (const n of conflicting) {
+      assert.equal(n.claimAuthority, "self");
+      assert.deepEqual(n.topologyConflicts, [
+        { kind: "anchor", anchor, nodeIds: [host.nodeId, guest.nodeId].sort() },
+      ]);
+      assert.equal(n.nodeIndicator, "critical");
+      assert.deepEqual(
+        n.guardrail,
+        n.nodeId === guest.nodeId ? guardrail : undefined,
+      );
+      assert.equal(
+        n.attributes["overlay.dns_name"],
+        (n.nodeId === guest.nodeId ? terminal : nas).output.attributes![
+          "overlay.dns_name"
+        ],
+      );
+    }
+    await send({
+      ...terminal,
+      observedAt: observedAt + 1,
+      envelopeId: crypto.randomUUID(),
+    });
+    const resolved = await read();
+    assert.deepEqual(
+      resolved.map((n) => n.nodeId),
+      initial.map((n) => n.nodeId),
+    );
+    for (const node of resolved) assert.deepEqual(node.topologyConflicts, []);
   });
 });
