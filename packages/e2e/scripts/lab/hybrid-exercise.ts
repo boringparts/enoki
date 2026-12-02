@@ -289,6 +289,7 @@ export async function exerciseHybridHome(
   await lab.checkpoint("counter-reset");
 
   await phase(run, "Roaming off the direct WireGuard path");
+  const roamingAt = Date.now();
   for (const tool of ["iptables", "ip6tables"]) {
     for (const chain of ["INPUT", "OUTPUT"])
       await run.ns(
@@ -342,6 +343,7 @@ export async function exerciseHybridHome(
       entries.some(
         (e) =>
           e.observerId === "nas" &&
+          e.observedAt >= roamingAt &&
           e.output.topology?.neighbors?.some(
             (n) =>
               n.anchors.includes(ids.anchor) &&
