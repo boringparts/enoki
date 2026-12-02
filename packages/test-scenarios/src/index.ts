@@ -21,3 +21,4 @@ export {
   replaceScenarioArchives,
   type ScenarioArchive,
 } from "./archive.ts";
+export { cloneScenarioArchive } from "./clone-archive.ts";
