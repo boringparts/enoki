@@ -12,11 +12,11 @@ export const ipAddressSchema = z
 
 const hostname = z
   .string()
-  .max(254)
   .regex(
-    /^(?=.*[a-z])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.?$/iu,
+    /^(?=.*[A-Za-z])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?$/u,
   )
-  .transform((value) => value.toLowerCase().replace(/\.$/u, ""));
+  .transform((value) => value.toLowerCase().replace(/\.$/u, ""))
+  .pipe(z.string().max(253));
 
 export const networkAddressSchema = z.union([ipAddressSchema, hostname]);
 

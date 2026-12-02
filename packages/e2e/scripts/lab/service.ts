@@ -138,7 +138,14 @@ export async function verifyServices(run: LabRun) {
   const scenario = await createScenario(run);
   for (const [index, system] of (["systemd", "openwrt"] as const).entries()) {
     await phase(run, `Installing the edge release under ${system}`);
-    await scenario.startNode(system, system);
+    const memoryRoot = "/mnt/service-root";
+    await scenario.startNode(
+      system,
+      system,
+      system === "openwrt"
+        ? ["--cap-add=SYS_ADMIN", `--tmpfs=${memoryRoot}:exec`]
+        : [],
+    );
     const link = () =>
       connect(run, system, "services", "lab0", `10.77.0.${20 + index}/24`);
     await link();
@@ -162,6 +169,25 @@ export async function verifyServices(run: LabRun) {
         'request_timeout_ms = 500\n[[collectors]]\nid = "sample"\npath = "sample.js"',
       intervalMs: 2000,
     });
+    if (system === "openwrt") {
+      await exec("mkdir", "-p", memoryRoot + "/proc", memoryRoot + "/etc");
+      await exec("mount", "-t", "proc", "proc", memoryRoot + "/proc");
+      await exec("cp", "/etc/rc.common", memoryRoot + "/etc/");
+      await exec("cp", binary, memoryRoot + "/edge");
+      const files = () => exec("find", memoryRoot, "-xdev");
+      const before = await files();
+      for (const args of [
+        ["install"],
+        ["upgrade", "--from", "/edge"],
+        ["uninstall", "--purge"],
+      ]) {
+        await assert.rejects(
+          exec("chroot", memoryRoot, "/edge", "service", ...args),
+          /volatile root filesystem/u,
+        );
+        assert.equal(await files(), before);
+      }
+    }
     const configHash = await digest(name, config + "/edge.toml");
     const scriptHash = await digest(name, script);
     const active = async (hash: string) => {

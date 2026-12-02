@@ -9,6 +9,12 @@ import { fileURLToPath } from "node:url";
 import { observationEnvelopeSchema } from "@enoki/core";
 
 const edge = fileURLToPath(import.meta.resolve("@enoki/enoki-edge/binary"));
+const longestHostname = [
+  "A".repeat(63),
+  "b".repeat(63),
+  "c".repeat(63),
+  "d".repeat(61),
+].join(".");
 // Each literal has the same meaning in globalAddresses and in edge.toml.
 const globalEndpoints: [boolean, string][] = [
   ...[
@@ -22,11 +28,15 @@ const globalEndpoints: [boolean, string][] = [
     "100.127.255.255",
     "fd7a:115c:a1e0::5",
     "router.example.",
+    longestHostname,
+    longestHostname + ".",
     "192.0.0.9",
     "2001:3::1",
     "64:ff9b::808:808",
   ].map((address): [boolean, string] => [true, address]),
   ...[
+    "\u212A.example",
+    longestHostname + "e",
     "0.0.0.0",
     "0.3.4.5",
     "127.0.0.12",

@@ -31,11 +31,19 @@ pub struct Service {
 }
 
 impl Service {
-    /// Discovers the service manager on the running system.
+    /// Discovers the native manager and verifies that its installation can survive a reboot.
     pub fn detect() -> io::Result<Self> {
-        Ok(Self {
-            init: InitSystem::detect()?,
-        })
+        use nix::sys::statfs::{FsType, TMPFS_MAGIC, statfs};
+
+        const RAMFS_MAGIC: FsType = FsType(0x8584_58f6_u32 as _);
+        let init = InitSystem::detect()?;
+        if matches!(statfs("/")?.filesystem_type(), TMPFS_MAGIC | RAMFS_MAGIC) {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "Native services cannot be managed on a volatile root filesystem; supervise enoki-edge run instead",
+            ));
+        }
+        Ok(Self { init })
     }
 
     /// Installs the current executable. Build daemon arguments using the resolved managed paths.

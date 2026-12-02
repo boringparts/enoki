@@ -328,8 +328,13 @@ export function createCheckService(
         envelope.envelopeId,
       ]);
       const historical = new Set<string>();
-      if (at !== now && at >= now - checkHourRetentionMs) {
-        const hourly = at < now - checkRawRetentionMs;
+      const hourly = at < now - checkRawRetentionMs;
+      // Hourly counts have no trigger IDs. Only a first-seen envelope can add a heartbeat there.
+      if (
+        at !== now &&
+        at >= now - checkHourRetentionMs &&
+        (!hourly || "output" in envelope)
+      ) {
         for (const rule of database.readRules(at)) {
           if (skipHistorical(rule, at)) continue;
           const result = run(rule, frame(at), now, hourly);

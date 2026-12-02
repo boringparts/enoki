@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
 import {
   loadNetworkScenario,
@@ -10,8 +12,39 @@ import type { CliJourney } from "../journey.ts";
 const journey: CliJourney = {
   name: "topology",
   modes: ["source", "packed"],
-  async run({ command, world }) {
+  async run({ command, world, workDir }) {
     const scenario = await loadNetworkScenario(world, "hybrid-home");
+    const rules = join(workDir, "peer-check");
+    const pulled = await command(["pull", rules]);
+    assert.equal(pulled.exitCode, 0, pulled.stderr);
+    await writeFile(
+      join(rules, "checks/laptop-online.ts"),
+      `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Laptop Tailnet status", source: "router", target: { address: "100.64.0.2" }, ttlSeconds: 60,
+  evaluate(ctx) { return ctx.target?.attr("overlay.tailnet.online") === true ? ctx.up() : ctx.down("Peer unavailable"); },
+} satisfies CheckDefinition;`,
+    );
+    const pushed = await command(["push", rules]);
+    assert.equal(pushed.exitCode, 0, pushed.stderr);
+    const discovery = await command(["brief"]);
+    assert.equal(discovery.exitCode, 0, discovery.stderr);
+    const laptopLine = discovery.stdout
+      .split("\n")
+      .find((line) => line.startsWith("laptop\t"));
+    assert.ok(laptopLine);
+    assert.match(laptopLine, /\bhealthy\b/u);
+    assert.doesNotMatch(laptopLine, /\boffline\b/u);
+    const discoveryData = await command(["brief", "--output=structured"]);
+    assert.equal(discoveryData.exitCode, 0, discoveryData.stderr);
+    const laptop = JSON.parse(discoveryData.stdout).data.nodes.find(
+      (node: { title: string }) => node.title === "laptop",
+    );
+    assert.partialDeepStrictEqual(laptop, {
+      onlineState: "unmanaged",
+      nodeCheckState: "up",
+    });
+    assert.equal(laptop.offlineForMs, undefined);
     await scenario.advance(); // Enrollment adds the laptop self claim before roaming.
     const compact = await command(["brief"]);
     assert.equal(compact.exitCode, 0);

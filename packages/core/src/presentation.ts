@@ -185,6 +185,7 @@ export function createBrief(
   includeHost: boolean,
 ): BriefSurface {
   const { at, lanScopes, checkLinks } = topology;
+  const witnessed = new Set(topology.links.map((link) => link.targetId));
   const open = caseIndex.filter(({ archivedAt }) => archivedAt === undefined);
   const recent = caseIndex
     .filter(
@@ -244,7 +245,11 @@ export function createBrief(
             ...(scope === "lan" && lanScopes.length > 1 ? { scopeKey } : {}),
           })),
         checks: checks.filter(({ verdict }) => verdict.state !== "up"),
-        ...(onlineState !== "up" && lastSeenAt !== undefined
+        ...(lastSeenAt !== undefined &&
+        onlineState !== "up" &&
+        (onlineState !== "unmanaged" ||
+          !witnessed.has(nodeId) ||
+          node.attributes["overlay.tailnet.online"] === false)
           ? { offlineForMs: Math.max(0, at - lastSeenAt) }
           : {}),
         ...(openCases.length === 0 ? {} : { openCases }),

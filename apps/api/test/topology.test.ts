@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
+import type { ObservationEnvelope, TopologySurface } from "@enoki/core";
 import {
   createScenarioClient,
   readScenarioSamples,
@@ -336,15 +337,28 @@ void it("preserves promoted neighbor identity and node knowledge through a share
 });
 
 void it("attributes peer observations and check signals to the unique live anchor owner at observation time", async () => {
-  const nas = readScenarioSamples("hybrid-home", {
+  const [nas] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
-    collectorId: "builtin:tailscale",
-  }).find((s) => s.output.topology?.anchors?.length)!;
-  const laptop = readScenarioSamples("hybrid-home", {
+    collectorId: "builtin:network",
+  });
+  const [laptop] = readScenarioSamples("hybrid-home", {
     observerId: "laptop",
+    collectorId: "builtin:network",
+  });
+  const router = readScenarioSamples("hybrid-home", {
+    observerId: "router",
     collectorId: "builtin:tailscale",
-  }).find((s) => s.output.topology?.anchors?.length)!;
-  const anchor = nas.output.topology!.anchors![0]!;
+  }).find((report) =>
+    report.output.topology?.neighbors?.some(
+      (peer) => peer.attributes?.["overlay.dns_name"] === "nas.home.enoki.test",
+    ),
+  );
+  assert.ok(nas && laptop && router);
+  const nasPeer = router.output.topology!.neighbors!.find(
+    (peer) => peer.attributes?.["overlay.dns_name"] === "nas.home.enoki.test",
+  )!;
+  const anchor = nasPeer.anchors[0]!;
+  const transport = "overlay.tailnet.transport";
   const t = nas.observedAt;
   for (const end of ["correction", "expiry", "late correction"]) {
     await (
@@ -352,55 +366,62 @@ void it("attributes peer observations and check signals to the unique live ancho
     ).run(async (world) => {
       const ingest = archivedObserver(world);
       const request = centerRequest(world);
-      const send = (
-        id: string,
-        step: number,
-        anchors: string[],
-        mark?: string,
-        leaseMs = 100,
-        peerAnchor = anchor,
-      ) =>
-        ingest({
-          ...laptop,
-          observerId: id,
-          observedAt: t + step,
-          envelopeId: crypto.randomUUID(),
-          leaseMs,
-          output: {
-            topology: {
-              anchors,
-              neighbors:
-                mark === undefined
-                  ? []
-                  : [
-                      {
-                        anchors: [peerAnchor],
-                        attributes: { "test.peer_mark": mark },
-                      },
-                    ],
-            },
-            attributes: { "sys.name": id },
-          },
-        });
+      function report(sample: ObservationEnvelope, step: number) {
+        const copy = structuredClone(sample);
+        copy.observedAt = t + step;
+        copy.envelopeId = crypto.randomUUID();
+        return copy;
+      }
+      function peerReport(step: number, path: string) {
+        const copy = report(router!, step);
+        const peer = copy.output.topology!.neighbors!.find((peer) =>
+          peer.anchors.includes(anchor),
+        )!;
+        peer.attributes![transport] = path;
+        return copy;
+      }
       const graph = async (step: number) =>
         (await (
           await request("/api/topology?at=" + (t + step))
-        ).json()) as import("@enoki/core").TopologySurface;
-      await send("nas", 0, [anchor], undefined, end === "expiry" ? 4 : 100);
-      await send("third", 1, ["peer:third"], "initial");
+        ).json()) as TopologySurface;
+      const owner = report(nas, 0);
+      owner.output.topology!.anchors = [anchor];
+      if (end === "expiry") owner.leaseMs = 4;
+      await ingest(owner);
+      await ingest(report(router, 1));
       const initial = await graph(1);
-      const host = initial.nodes.find((n) => n.title === "nas")!;
-      const third = initial.nodes.find((n) => n.title === "third")!;
-      assert.equal(host.attributes["test.peer_mark"], "initial");
-      await send("laptop", 2, [...laptop.output.topology!.anchors!, anchor]);
-      await send(
-        "third",
-        2,
-        ["peer:third"],
-        "pending",
-        100,
-        laptop.output.topology!.anchors![0],
-      );
+      const host = initial.nodes.find((n) =>
+        n.addresses.some((a) => a.address === "192.168.10.20"),
+      )!;
+      const third = initial.nodes.find((n) => n.title === "router")!;
+      const witnessed = (graph: TopologySurface, targetId: string) =>
+        graph.links.some(
+          (link) =>
+            link.kind === "neighbor" &&
+            link.sourceId === third.nodeId &&
+            link.targetId === targetId,
+        );
+      assert.ok(witnessed(initial, host.nodeId));
+      assert.equal(host.attributes[transport], "unknown");
+      const clone = report(laptop, 2);
+      const guestMac = clone.output.topology!.lanInterfaces!.find(
+        (port) => port.address === "192.168.10.50",
+      )!.mac!;
+      const guestAnchor = "mac:" + guestMac;
+      clone.output.topology!.anchors = [anchor, guestAnchor];
+      await ingest(clone);
+      const initialLaptop = report(router, 2);
+      const laptopPeer = initialLaptop.output.topology!.neighbors!.find(
+        (peer) =>
+          peer.attributes?.["overlay.dns_name"] === "laptop.home.enoki.test",
+      )!;
+      laptopPeer.anchors.push(guestAnchor);
+      await ingest(initialLaptop);
+      const guest = (await graph(2)).nodes.find(
+        (n) =>
+          n.claimAuthority === "self" &&
+          n.addresses.some((a) => a.address === "192.168.10.50"),
+      )!;
       const { state, files } = await (
         await request("/api/workspace/pull")
       ).json();
@@ -408,47 +429,112 @@ void it("attributes peer observations and check signals to the unique live ancho
         state,
         files: {
           ...files,
-          "checks/peer.ts":
-            'import type {CheckDefinition} from "@enoki/sdk"; export default {name:"Peer mark",source:"laptop",ttlSeconds:60,evaluate(ctx){return ctx.self.attr("test.peer_mark") === "resolved" ? ctx.up() : ctx.down("Missing peer mark");}} satisfies CheckDefinition;',
+          "checks/peer.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Peer transport", source: "${guest.nodeId}", ttlSeconds: 60,
+  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "relay" ? ctx.up() : ctx.down("No relay observation"); },
+} satisfies CheckDefinition;`,
         },
       });
       assert.equal(push.status, 200, await push.clone().text());
-      await send("third", 3, ["peer:third"], "ambiguous");
-      if (end === "correction") await send("nas", 4, ["peer:corrected"]);
-      await send("third", 5, ["peer:third"], "resolved");
-      if (end === "late correction") await send("nas", 4, ["peer:corrected"]);
+      await ingest(peerReport(3, "direct"));
+      if (end === "correction") await ingest(report(nas, 4));
+      await ingest(peerReport(5, "relay"));
+      if (end === "late correction") await ingest(report(nas, 4));
       const result = await graph(5);
-      const guest = result.nodes.find((n) => n.title === "laptop")!;
-      assert.deepEqual(
-        result.links
-          .filter((l) => l.kind === "neighbor")
-          .map((l) => [l.sourceId, l.targetId]),
-        [[third.nodeId, guest.nodeId]],
+      assert.ok(witnessed(result, guest.nodeId));
+      assert.equal(witnessed(result, host.nodeId), false);
+      assert.equal(
+        result.nodes.find((n) => n.nodeId === guest.nodeId)!.attributes[
+          transport
+        ],
+        "relay",
       );
-      assert.equal(guest.attributes["test.peer_mark"], "resolved");
       assert.equal(
         result.nodes.find((n) => n.nodeId === host.nodeId)!.attributes[
-          "test.peer_mark"
+          transport
         ],
-        "initial",
+        "unknown",
       );
       const global = await (await request("/api/global")).json();
       assert.equal(global.uptime[0].verdict.state, "up");
       assert.equal(global.uptime[0].counts.up, 1);
       const ambiguous = await graph(3);
-      assert.equal(ambiguous.links.length, 0);
-      assert.ok(
-        ambiguous.nodes.every(
-          (n) => n.attributes["test.peer_mark"] !== "ambiguous",
-        ),
-      );
-      assert.equal(
-        ambiguous.nodes.filter((n) =>
-          n.topologyConflicts.some((c) => c.kind === "anchor"),
-        ).length,
-        2,
-      );
+      for (const id of [host.nodeId, guest.nodeId]) {
+        assert.equal(witnessed(ambiguous, id), false);
+        const node = ambiguous.nodes.find((n) => n.nodeId === id)!;
+        assert.ok(
+          node.topologyConflicts.some(
+            (c) => c.kind === "anchor" && c.anchor === anchor,
+          ),
+        );
+        assert.notEqual(node.attributes[transport], "direct");
+      }
       assert.deepEqual((await graph(1)).links, initial.links);
+    });
+  }
+});
+
+void it("preserves compacted check counts when a late anchor claim changes a recorded peer's owner", async () => {
+  const overlay = (observerId: string) =>
+    readScenarioSamples("hybrid-home", {
+      observerId,
+      collectorId: "builtin:tailscale",
+    }).find((sample) => sample.output.topology?.anchors?.length)!;
+  const nas = overlay("nas");
+  const router = overlay("router");
+  const laptop = overlay("laptop");
+  const day = 86_400_000;
+  const start = Date.UTC(2025, 0, 2);
+  const t = start + day / 2;
+  for (const late of [false, true]) {
+    await (
+      await createTestWorld({ now: t })
+    ).run(async (world) => {
+      const request = centerRequest(world);
+      const send = archivedObserver(world);
+      await send({ ...nas, observedAt: t });
+      await send({ ...laptop, observedAt: t + 1 });
+      await send({ ...router, observedAt: t + 2 });
+      const { state, files } = await (
+        await request("/api/workspace/pull")
+      ).json();
+      const push = await request("/api/workspace/push", "POST", {
+        state,
+        files: {
+          ...files,
+          "checks/transport.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "NAS transport", source: "nas", ttlSeconds: 86400,
+  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "unknown" ? ctx.up() : ctx.down("Missing transport"); },
+} satisfies CheckDefinition;`,
+        },
+      });
+      assert.equal(push.status, 200, await push.clone().text());
+      const collision = structuredClone(laptop);
+      collision.output.topology!.anchors!.push(
+        nas.output.topology!.anchors![0]!,
+      );
+      collision.envelopeId = crypto.randomUUID();
+      collision.observedAt = t + 4;
+      if (!late) await send(collision);
+      await send({
+        ...router,
+        envelopeId: crypto.randomUUID(),
+        observedAt: t + 5,
+      });
+      const oldDay = async () => {
+        const { uptime } = (await (
+          await request("/api/global")
+        ).json()) as TopologySurface;
+        return uptime![0]!.days.find((day) => day.from === start)!.counts;
+      };
+      const expected = { up: late ? 2 : 1, degraded: 0, down: 0, unknown: 0 };
+      assert.deepEqual(await oldDay(), expected);
+      world.clock.advance(8 * day);
+      assert.deepEqual(await oldDay(), expected);
+      if (late) await send(collision);
+      assert.deepEqual(await oldDay(), expected);
     });
   }
 });
