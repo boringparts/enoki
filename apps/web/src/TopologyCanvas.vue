@@ -12,11 +12,8 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import {
-  checkLabels,
-  indicatorClasses,
-  indicatorLabels,
-} from "./node-indicator.ts";
+import { checkLabels } from "./node-indicator.ts";
+import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
 import { layoutTopology, type TopologyPath } from "./topology-layout.ts";
 import { compactBlocks, meterCurrent } from "./view-blocks.ts";
@@ -353,11 +350,7 @@ function tileOpacity(nodeId: string): number {
             @blur="hoveredNode = undefined"
           >
             <span class="flex min-w-0 items-center gap-2">
-              <span
-                class="size-2 shrink-0 rounded-full"
-                :class="indicatorClasses[tile.node.nodeIndicator]"
-                :title="indicatorLabels[tile.node.nodeIndicator]"
-              />
+              <NodeIndicatorDot :indicator="tile.node.nodeIndicator" />
               <span
                 class="truncate text-sm font-semibold"
                 :title="tile.node.title"

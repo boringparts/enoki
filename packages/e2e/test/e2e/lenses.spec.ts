@@ -66,10 +66,12 @@ export default {
   await expect(boxCard.getByText("One-minute load")).toBeVisible();
   await expect(boxCard.getByText("Current load")).toBeVisible();
   await expect(boxCard.getByText("Load headroom")).toBeVisible();
-  await expect(boxCard.getByText("全部通过")).toBeVisible();
+  await expect(boxCard.getByRole("img", { name: "全部通过" })).toBeVisible();
   await expect(boxCard.getByText("Host details")).toHaveCount(0);
   await expect(
-    page.getByRole("link", { name: /terminal/u }).getByText("状态未知"),
+    page
+      .getByRole("link", { name: /terminal/u })
+      .getByRole("img", { name: "状态未知" }),
   ).toBeVisible();
   await page
     .getByRole("navigation", { name: "主导航" })

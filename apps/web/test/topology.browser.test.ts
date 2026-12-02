@@ -68,7 +68,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   const positions = () =>
     tiles.elements().map((link) => link.getBoundingClientRect().toJSON());
   const before = positions();
-  const routes = canvas.getByRole("img");
+  const routes = canvas.getByRole("img", { name: / → /u });
   const probe = canvas.getByRole("img", {
     name: "north-0 → south-0 · Probe south-0",
   });

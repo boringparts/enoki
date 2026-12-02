@@ -3,7 +3,7 @@ import { fleetSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
 import CompactBlocks from "./CompactBlocks.vue";
-import { indicatorClasses, indicatorLabels } from "./node-indicator.ts";
+import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useSurface } from "./use-surface.ts";
@@ -40,30 +40,23 @@ const {
         >
           <div class="grow space-y-3 px-4 py-4">
             <div>
-              <h2 class="font-semibold wrap-break-word">{{ node.title }}</h2>
+              <div class="flex items-center gap-2">
+                <NodeIndicatorDot :indicator="node.nodeIndicator" />
+                <h2 class="min-w-0 font-semibold wrap-break-word">
+                  {{ node.title }}
+                </h2>
+                <span
+                  v-if="node.checks.length"
+                  class="ml-auto shrink-0 text-xs text-muted tabular-nums"
+                  >{{ node.checks.length }} 项检查</span
+                >
+              </div>
               <p v-if="node.role" class="mt-1 text-sm text-muted">
                 {{ node.role }}
               </p>
             </div>
             <CompactBlocks :blocks="node.blocks" />
           </div>
-          <p
-            class="flex items-center gap-2 border-t border-line px-4 py-2.5 text-xs text-muted"
-          >
-            <span
-              v-if="
-                node.nodeIndicator !== 'unchecked' &&
-                node.nodeIndicator !== 'healthy'
-              "
-              class="size-2 shrink-0 rounded-full"
-              :class="indicatorClasses[node.nodeIndicator]"
-              aria-hidden="true"
-            />
-            {{ indicatorLabels[node.nodeIndicator] }}
-            <span v-if="node.checks.length" class="ml-auto tabular-nums"
-              >{{ node.checks.length }} 项检查</span
-            >
-          </p>
         </RouterLink>
       </li>
     </ul>
