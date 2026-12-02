@@ -24,15 +24,6 @@ export async function connectCloudProxy(
   );
   if (role === "proxy-1")
     await run.ns(role, "ip", "addr", "add", "203.0.113.10/24", "dev", "lan0");
-  await run.ns(role, "ip", "route", "add", "default", "via", "10.12.0.1");
-}
-
-/** Restore the overseas IPv6 path after its interface is attached. */
-export async function connectCloudIPv6(
-  run: LabRun,
-  role: "proxy-1" | "proxy-2",
-) {
-  const host = role === "proxy-1" ? 10 : 11;
   await run.ns(
     role,
     "ip",
@@ -54,6 +45,9 @@ export async function connectCloudIPv6(
     "dev",
     "lan0",
   );
+  // The edge service waits for IPv4 connectivity after reboot. Complete the
+  // routing table before this last route allows its first upload.
+  await run.ns(role, "ip", "route", "add", "default", "via", "10.12.0.1");
 }
 
 /** Wire the seven hosts before enrollment so discovery can record the unmanaged laptop. */
@@ -194,10 +188,8 @@ export async function createHybridHomeNetwork(run: LabRun) {
     "via",
     "2001:db8:11::1",
   );
-  for (const role of ["proxy-1", "proxy-2"] as const) {
+  for (const role of ["proxy-1", "proxy-2"] as const)
     await connectCloudProxy(run, role);
-    await connectCloudIPv6(run, role);
-  }
   await startTailnet(run, "relay-cn", "192.0.2.10", [
     "nas",
     "laptop",

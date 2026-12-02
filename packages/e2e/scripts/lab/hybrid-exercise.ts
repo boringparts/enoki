@@ -8,7 +8,7 @@ import {
 import { reviseHybridStandard } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
-import { connectCloudIPv6, connectCloudProxy } from "./hybrid-network.ts";
+import { connectCloudProxy } from "./hybrid-network.ts";
 import { phase } from "./lifecycle.ts";
 import type { LabRun } from "./run.ts";
 import type { createScenario } from "./scenario.ts";
@@ -96,7 +96,7 @@ cat >/etc/systemd/system/enoki-edge.service.d/network.conf <<'UNIT'
 ExecStartPre=/bin/sh -c 'until curl -sf --max-time 1 http://10.77.0.4:8080/egress; do sleep 0.2; done'
 UNIT`,
   );
-  // A provider reboot can restore IPv4 before IPv6 has a usable route. Hold each
+  // The provider can restore IPv4 service before it forwards IPv6. Hold each
   // real state until the router reports both address families from one sample.
   const probe = async (v4: boolean, v6: boolean, verdict: string) => {
     const since = Date.now();
@@ -132,6 +132,16 @@ UNIT`,
   };
   await docker("stop", name);
   await probe(false, false, "down");
+  const backupIPv6Path = [
+    "FORWARD",
+    "-s",
+    "2001:db8:12::11",
+    "-d",
+    "2001:db8:77::4",
+    "-j",
+    "REJECT",
+  ];
+  await run.ns("switch", "ip6tables", "-I", ...backupIPv6Path);
   await docker("start", name);
   await connectCloudProxy(run, role);
   const low = (
@@ -147,7 +157,7 @@ UNIT`,
     (s) => s === "active",
   );
   await probe(true, false, "degraded");
-  await connectCloudIPv6(run, role);
+  await run.ns("switch", "ip6tables", "-D", ...backupIPv6Path);
   await probe(true, true, "up");
   await burst();
   const later = (
