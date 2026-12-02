@@ -722,3 +722,114 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
     });
   }
 });
+
+void it("keeps a bound check and its guardrail on the surviving bridge when a LAN representative expires", async () => {
+  const samples = (id: string) =>
+    readScenarioSamples("all-in-one", {
+      observerId: id,
+      collectorId: "builtin:network",
+    })[0]!;
+  const guest = samples("router");
+  const host = samples("hypervisor");
+  const at = host.observedAt;
+  const port = (sample: typeof host) =>
+    sample.output.topology!.lanInterfaces!.find(
+      (p) => p.cidr === "172.18.0.0/24",
+    )!;
+  const bridge = { ...port(host), bridge: true };
+  await (
+    await createTestWorld({ now: at })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    const graph = async (time = world.clock.now()) =>
+      (await (
+        await request("/api/topology?at=" + time)
+      ).json()) as import("@enoki/core").TopologySurface;
+    await send({
+      ...guest,
+      observedAt: at,
+      leaseMs: 10,
+      output: { topology: { lanInterfaces: [port(guest)] } },
+    });
+    await send({
+      ...host,
+      observedAt: at + 1,
+      leaseMs: 100,
+      output: { topology: { lanInterfaces: [bridge] } },
+    });
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const source =
+      'import type { CheckDefinition } from "@enoki/sdk"; export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies CheckDefinition;';
+    const pushed = await request("/api/workspace/push", "POST", {
+      state,
+      files: { ...files, "checks/appliance.ts": source },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    const initial = await graph();
+    const target = initial.checkLinks[0]!.targetId;
+    const guardrail = { pointer: ["Management port"], taboo: [] };
+    assert.equal(
+      (await request(`/api/nodes/${target}/guardrail`, "PUT", guardrail))
+        .status,
+      200,
+    );
+    world.clock.advance(10);
+    // Another local VLAN uses the same prefix without evidence joining its broadcast domain.
+    const other = {
+      ...bridge,
+      interface: "vlan22",
+      address: "172.18.0.3",
+      mac: "02:00:00:00:00:22",
+      neighbors: [],
+    };
+    await send({
+      ...host,
+      observedAt: world.clock.now(),
+      envelopeId: crypto.randomUUID(),
+      leaseMs: 100,
+      output: { topology: { lanInterfaces: [bridge, other] } },
+    });
+    for (const active of [true, false]) {
+      if (!active) {
+        world.clock.advance(1);
+        const current = await (await request("/api/workspace/pull")).json();
+        assert.equal(
+          (
+            await request("/api/workspace/push", "POST", {
+              state: current.state,
+              files,
+            })
+          ).status,
+          200,
+        );
+      }
+      const surface = await graph();
+      assert.equal(
+        surface.checkLinks[0]?.targetId,
+        active ? target : undefined,
+      );
+      const device = surface.nodes.find((n) => n.nodeId === target)!;
+      assert.deepEqual(device.guardrail, guardrail);
+      const addresses = surface.nodes.find(
+        (n) => n.nodeId === initial.checkLinks[0]!.sourceId,
+      )!.addresses;
+      const shared = addresses.find((a) => a.address === bridge.address)!;
+      assert.equal(shared.scope, "lan");
+      assert.deepEqual(device.lanScopes, [shared.scopeKey]);
+      assert.deepEqual(
+        surface.lanScopes.map((s) => s.scopeKey),
+        [shared.scopeKey],
+      );
+      assert.equal(
+        addresses.find((a) => a.address === other.address)?.scope,
+        "host",
+      );
+    }
+    const historical = await graph(at + 1);
+    assert.deepEqual(historical.lanScopes, initial.lanScopes);
+    assert.equal(historical.checkLinks[0]?.targetId, target);
+  });
+});

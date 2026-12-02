@@ -598,6 +598,11 @@ pub fn hostname(raw: &str) -> Option<String> {
     valid.then(|| host.to_ascii_lowercase())
 }
 
+// ECMAScript also treats the byte order mark as whitespace in topology labels.
+const fn invalid_identity_char(item: char) -> bool {
+    item.is_whitespace() || item.is_control() || item == '\u{feff}'
+}
+
 pub fn interface(raw: &str) -> Option<String> {
     const IFNAMSIZ: usize = 16;
     (!raw.is_empty()
@@ -605,7 +610,7 @@ pub fn interface(raw: &str) -> Option<String> {
         && !matches!(raw, "." | "..")
         && !raw
             .chars()
-            .any(|item| item.is_whitespace() || item.is_control() || matches!(item, '/' | ':')))
+            .any(|item| invalid_identity_char(item) || matches!(item, '/' | ':')))
     .then(|| raw.to_owned())
 }
 
@@ -617,9 +622,7 @@ fn anchor(raw: &str) -> Option<String> {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
         })
         && !id.is_empty()
-        && !id
-            .chars()
-            .any(|item| item.is_whitespace() || item.is_control()))
+        && !id.chars().any(invalid_identity_char))
     .then(|| raw.to_owned())
 }
 
