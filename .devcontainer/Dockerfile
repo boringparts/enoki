@@ -17,6 +17,7 @@ RUN apt-get update \
         procps \
         python-is-python3 \
         python3 \
+        python3-venv \
         ripgrep \
         unzip \
     && rm -rf /var/lib/apt/lists/* \
@@ -53,7 +54,14 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
     sh -s -- -y --profile minimal --default-toolchain none \
     && "${CARGO_HOME}/bin/rustup" toolchain install ${RUST_TOOLCHAIN} --profile minimal --component rustfmt --component clippy \
     && "${CARGO_HOME}/bin/rustup" default ${RUST_TOOLCHAIN} \
+    && "${CARGO_HOME}/bin/rustup" target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
     && find -L "${CARGO_HOME}/bin" -maxdepth 1 -type f -exec ln -sf -t /usr/local/bin/ {} + \
     && cargo --version \
     && rustc --version \
     && chmod -R a+w ${RUSTUP_HOME} ${CARGO_HOME}
+
+COPY packages/edge/release-requirements.txt /tmp/enoki-edge-release-requirements.txt
+RUN python3 -m venv /opt/enoki-edge-tools \
+    && /opt/enoki-edge-tools/bin/python -m pip install --no-cache-dir --only-binary=:all: -r /tmp/enoki-edge-release-requirements.txt \
+    && ln -s /opt/enoki-edge-tools/bin/cargo-zigbuild /usr/local/bin/cargo-zigbuild
+ENV CARGO_ZIGBUILD_PYTHON_PATH="/opt/enoki-edge-tools/bin/python"

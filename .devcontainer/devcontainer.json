@@ -2,6 +2,7 @@
   "name": "enoki",
   "build": {
     "dockerfile": "Dockerfile",
+    "context": "..",
     "args": {
       "PLAYWRIGHT_CLI_PACKAGE": "@playwright/test@1.64.0",
       "RUST_TOOLCHAIN": "1.100.0"
