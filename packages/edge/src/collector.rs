@@ -599,7 +599,7 @@ pub fn hostname(raw: &str) -> Option<String> {
 }
 
 // ECMAScript also treats the byte order mark as whitespace in topology labels.
-fn invalid_identity_char(item: char) -> bool {
+const fn invalid_identity_char(item: char) -> bool {
     item.is_whitespace() || item.is_control() || item == '\u{feff}'
 }
 
