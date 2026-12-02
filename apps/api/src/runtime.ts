@@ -23,7 +23,7 @@ import { knowledgeRouter } from "./knowledge-routes.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
 import { readNodeAt } from "./surface-routes.ts";
-import { webRouter } from "./web-routes.ts";
+import { mountWebRoutes } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
 function isObserverId(input: unknown): input is string {
@@ -42,7 +42,7 @@ export function createApp(
   checks?: CheckService,
   notifications?: NotificationSink,
 ) {
-  const app = new Hono<Env>()
+  const middleware = new Hono<Env>()
     .onError((_error, context) => {
       telemetry.internalError("request_failed", context.get("startedAt"));
       return failure(context, 500, "internal_error");
@@ -84,7 +84,8 @@ export function createApp(
         return failure(context, 401, "unauthorized");
       }
       return await next();
-    })
+    });
+  const app = mountWebRoutes(middleware, database, checks, telemetry)
     .get("/api/health", (context) => {
       context.header("Cache-Control", "no-store");
       try {
@@ -103,7 +104,6 @@ export function createApp(
       telemetry.diagnostics();
       return context.json({ ok: false }, 503);
     })
-    .route("/", webRouter(database, checks, telemetry))
     .post("/api/edge-tokens", async (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");

@@ -35,8 +35,17 @@ export function atFor(context: Context<Env>, now: number) {
   return query === undefined ? now : observedTime(query);
 }
 
-/** Exposes the same optional, single-valued query fields to the handler and the RPC client. */
-export function scalarQuery<Field extends string>(...fields: Field[]) {
+export const emptyQuery = validator("query", (_value, context) => {
+  if (new URL(context.req.url).searchParams.size > 0)
+    return failure(context, 400, "invalid_query");
+  const query: Record<string, undefined> = {};
+  return query;
+});
+
+/** Exposes optional, single-valued fields to the handler and the RPC client. Use emptyQuery for fieldless routes. */
+export function scalarQuery<Field extends string>(
+  ...fields: [Field, ...Field[]]
+) {
   return validator("query", (_value, context) => {
     const query: Partial<Record<Field, string | undefined>> = {};
     // URLSearchParams retains empty field names, which Hono omits from req.queries().

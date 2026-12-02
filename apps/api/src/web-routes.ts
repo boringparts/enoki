@@ -1,28 +1,27 @@
 import { projectCaseSurface, rulePathSchema } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
-import { validator } from "hono/validator";
 
 import type { CheckService } from "./check-service.ts";
-import { failure, observedTime, scalarQuery, type Env } from "./http.ts";
+import {
+  emptyQuery,
+  failure,
+  observedTime,
+  scalarQuery,
+  type Env,
+} from "./http.ts";
 import type { Observability } from "./observability.ts";
 import { surfaceRouter } from "./surface-routes.ts";
 
-const emptyQuery = validator("query", (_value, context) => {
-  if (new URL(context.req.url).searchParams.size > 0)
-    return failure(context, 400, "invalid_query");
-  const query: Record<string, undefined> = {};
-  return query;
-});
-
-export function webRouter(
+/** Mount the Web reads before other endpoints so their RPC contract includes only these routes. */
+export function mountWebRoutes(
+  app: Hono<Env>,
   database: CenterDatabase | undefined,
   checks: CheckService | undefined,
   telemetry: Observability,
 ) {
   const { clock } = telemetry;
-  return new Hono<Env>()
-    .basePath("/api")
+  const routes = new Hono<Env>()
     .route("/", surfaceRouter(database, checks, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
     .get("/checks/:checkId", scalarQuery("at"), (context) => {
@@ -105,4 +104,5 @@ export function webRouter(
         200,
       );
     });
+  return app.route("/api", routes);
 }
