@@ -31,6 +31,7 @@ import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
 import { observationFrame } from "./rule-data.ts";
 import { readCharts } from "./series-surface.ts";
+import { webRouter } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
 function isObserverId(input: unknown): input is string {
@@ -198,7 +199,7 @@ export function createApp(
       telemetry.diagnostics();
       return context.json({ ok: false }, 503);
     })
-    .get("/api/session", (context) => context.body(null, 204))
+    .route("/", webRouter(database, checks, telemetry.clock))
     .post("/api/edge-tokens", async (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");

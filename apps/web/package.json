@@ -32,12 +32,14 @@
     "@enoki/core": "workspace:*",
     "@lucide/vue": "catalog:",
     "elkjs": "catalog:",
+    "hono": "catalog:",
     "reka-ui": "catalog:",
     "uplot": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"
   },
   "devDependencies": {
+    "@enoki/api": "workspace:*",
     "@enoki/tooling-config": "workspace:*",
     "@tailwindcss/vite": "catalog:",
     "@types/node": "catalog:",

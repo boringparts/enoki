@@ -1,7 +1,6 @@
 import {
   archiveCaseSchema,
   createBrief,
-  projectCaseSurface,
   caseEntryInputSchema,
   createCaseSchema,
   guardrailSchema,
@@ -68,32 +67,6 @@ export function knowledgeRouter(
       return "code" in result
         ? failure(context, result.status, result.code)
         : context.json(result);
-    })
-    .get("/cases", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const at = atFor(context, clock.now());
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      const all = database.readCases();
-      const node = context.req.query("node");
-      const nodeId =
-        node === undefined ? undefined : database.resolveNodeId(node);
-      const titles = new Map<string, string>();
-      for (const id of new Set(all.flatMap((file) => file.nodeIds))) {
-        const retirement = database.readRetirement(id, at);
-        if (retirement !== undefined) titles.set(id, retirement.title);
-      }
-      return context.json(
-        projectCaseSurface(
-          all,
-          nodeId,
-          checks?.read(at, clock.now(), context.req.query("at") !== undefined)
-            .nodes ?? [],
-          titles,
-          database.readGuardrails(),
-        ),
-      );
     })
     .post("/cases", async (context) => {
       if (database === undefined)

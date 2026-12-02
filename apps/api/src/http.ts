@@ -1,6 +1,7 @@
 import { observedAtSchema } from "@enoki/core";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { validator } from "hono/validator";
 
 export type Env = {
   Variables: { observerId: string; errorCode: string; startedAt: number };
@@ -32,4 +33,19 @@ export function observedTime(input: string | undefined) {
 export function atFor(context: Context<Env>, now: number) {
   const query = context.req.query("at");
   return query === undefined ? now : observedTime(query);
+}
+
+/** Exposes the same optional, single-valued query fields to the handler and the RPC client. */
+export function scalarQuery<Field extends string>(...fields: Field[]) {
+  return validator("query", (_value, context) => {
+    const query: Partial<Record<Field, string | undefined>> = {};
+    // URLSearchParams retains empty field names, which Hono omits from req.queries().
+    for (const [name, value] of new URL(context.req.url).searchParams) {
+      const field = fields.find((key) => key === name);
+      if (field === undefined || Object.hasOwn(query, field))
+        return failure(context, 400, "invalid_query");
+      query[field] = value;
+    }
+    return query;
+  });
 }

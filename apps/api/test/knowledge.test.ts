@@ -67,6 +67,58 @@ void it("keeps the latest bounded guardrail and uses manual naming for a discove
   });
 });
 
+void it("validates single case filters and replay times after authentication", async () => {
+  const world = await createTestWorld();
+  await world.run(async () => {
+    const request = centerRequest(world);
+    const [discovery] = homeSamples("nas", "builtin:tailscale");
+    assert.ok(discovery);
+    await archivedObserver(world)(discovery);
+    const graph = await (await request("/api/topology")).json();
+    const nas = graph.nodes.find(
+      (node: { title: string }) => node.title === "nas",
+    );
+    assert.ok(nas);
+    const file = {
+      caseId: "incident",
+      title: "Incident",
+      verdict: "Open",
+      nodeIds: [nas.nodeId],
+    };
+    assert.equal((await request("/api/cases", "POST", file)).status, 201);
+    for (const query of ["nodde=a", "at=0&at=0", "node=a&node=b", "=unknown"]) {
+      const path = `/api/cases?${query}`;
+      const rejected = await request(path);
+      assert.equal(rejected.status, 400, query);
+      assert.deepEqual(await rejected.json(), { code: "invalid_query" });
+      const anonymous = await fetch(new URL(path, world.url));
+      assert.equal(anonymous.status, 401, query);
+      assert.deepEqual(await anonymous.json(), { code: "unauthorized" });
+    }
+    const invalidTime = await request("/api/cases?at=0.5");
+    assert.equal(invalidTime.status, 400);
+    assert.deepEqual(await invalidTime.json(), {
+      code: "invalid_observation_time",
+    });
+    const path = `/api/cases?node=${encodeURIComponent(nas.nodeId)}`;
+    const live = await request(path);
+    assert.equal(live.status, 200);
+    assert.partialDeepStrictEqual(await live.json(), {
+      cases: [file],
+      nodes: [{ nodeId: nas.nodeId, title: "nas" }],
+    });
+    const replay = await request(`${path}&at=0`);
+    assert.equal(replay.status, 200);
+    assert.partialDeepStrictEqual(await replay.json(), {
+      cases: [file],
+      nodes: [{ nodeId: nas.nodeId, title: nas.nodeId }],
+    });
+    const filtered = await request("/api/cases?node=absent&at=0");
+    assert.equal(filtered.status, 200);
+    assert.deepEqual(await filtered.json(), { cases: [], nodes: [] });
+  });
+});
+
 void it("archives a case only with a final verdict and a real guarding check or exemption", async () => {
   const world = await createTestWorld();
   await world.run(async () => {

@@ -31,6 +31,8 @@ void it("requires the admin bearer for every non-health API route before routing
       ["/api", "GET", undefined, 401],
       ["/api/unknown", "GET", adminToken, 404],
       ["/api/session", "GET", adminToken, 204],
+      ["/api/session?at=0", "GET", adminToken, 400],
+      ["/api/session?at=0", "GET", "wrong-token", 401],
       ["/api/health", "GET", undefined, 200],
     ] as const) {
       const response = await fetch(new URL(path, url), {
@@ -41,7 +43,8 @@ void it("requires the admin bearer for every non-health API route before routing
             : { Authorization: `Bearer ${candidate}` },
       });
       assert.equal(response.status, status, `${method} ${path}`);
-      await response.text();
+      if (status === 204) assert.equal(await response.text(), "");
+      else await response.text();
     }
   });
 });

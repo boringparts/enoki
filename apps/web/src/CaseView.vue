@@ -1,24 +1,23 @@
 <script setup lang="ts">
-import { caseSurfaceSchema } from "@enoki/core";
 import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
+import { readCases } from "./api.ts";
 import CheckInspector from "./CheckInspector.vue";
 import {
   displayObservationTime,
   useObservationTime,
 } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurface } from "./use-surface.ts";
+import { useSurfaceData } from "./use-surface.ts";
 
 const route = useRoute();
 const { replayLink } = useObservationTime();
-const { data, failed, reload } = useSurface(
-  () =>
-    typeof route.query.node === "string"
-      ? `/api/cases?node=${encodeURIComponent(route.query.node)}`
-      : "/api/cases",
-  (value) => caseSurfaceSchema.parse(value),
+const { data, failed, reload } = useSurfaceData(
+  () => ({
+    node: typeof route.query.node === "string" ? route.query.node : undefined,
+  }),
+  readCases,
 );
 const groups = computed(() => [
   {

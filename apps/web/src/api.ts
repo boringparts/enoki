@@ -1,3 +1,6 @@
+import type { WebAppType } from "@enoki/api";
+import { caseSurfaceSchema } from "@enoki/core";
+import { hc } from "hono/client";
 import { readonly, ref } from "vue";
 
 const storageKey = "enoki.adminToken";
@@ -31,30 +34,54 @@ export function lockSession(): void {
 }
 
 function send(
-  path: `/api/${string}`,
-  init: RequestInit,
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
   bearer: string | undefined,
 ): Promise<Response> {
-  const headers = new Headers(init.headers);
+  const headers = new Headers(init?.headers);
   if (bearer !== undefined) headers.set("Authorization", `Bearer ${bearer}`);
-  return fetch(path, { ...init, headers, redirect: "error" });
+  return fetch(input, { ...init, headers, redirect: "error" });
 }
 
-/** Sends a same-origin API request using the current token and locks on a 401. */
-export async function requestApi(
-  path: `/api/${string}`,
+async function authenticatedFetch(
+  input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
   const credential = token;
-  const response = await send(path, init, credential);
+  const response = await send(input, init, credential);
   if (response.status === 401 && credential === token) lockSession();
   return response;
+}
+
+const api = hc<WebAppType>(location.origin, { fetch: authenticatedFetch }).api;
+
+export function requestApi(path: `/api/${string}`, init?: RequestInit) {
+  return authenticatedFetch(path, init);
+}
+
+export async function readCases(
+  { node }: { node?: string | undefined },
+  at: number | undefined,
+  signal: AbortSignal,
+) {
+  const response = await api.cases.$get(
+    { query: { node, at: at?.toString() } },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Case request failed");
+  }
+  const value = (await response.json()) satisfies ReturnType<
+    typeof caseSurfaceSchema.parse
+  >;
+  return caseSurfaceSchema.parse(value);
 }
 
 export async function checkSession(): Promise<void> {
   status.value = "checking";
   try {
-    const response = await requestApi("/api/session");
+    const response = await api.session.$get({ query: {} });
     if (response.status === 204) status.value = "unlocked";
     else if (response.status !== 401) status.value = "unavailable";
   } catch {
@@ -66,7 +93,13 @@ export async function unlockSession(
   candidate: string,
 ): Promise<"accepted" | "rejected" | "unavailable"> {
   try {
-    const response = await send("/api/session", {}, candidate);
+    const response = await api.session.$get(
+      { query: {} },
+      {
+        fetch: (input: RequestInfo | URL, init?: RequestInit) =>
+          send(input, init, candidate),
+      },
+    );
     if (response.status === 401) return "rejected";
     if (response.status !== 204) return "unavailable";
     setToken(candidate);
