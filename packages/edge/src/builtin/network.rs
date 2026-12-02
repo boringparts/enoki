@@ -8,7 +8,7 @@ use rtnetlink::packet_core::{
 };
 use rtnetlink::packet_route::{
     AddressFamily, RouteNetlinkMessage,
-    address::{AddressAttribute, AddressHeaderFlags, AddressMessage, AddressScope},
+    address::{AddressAttribute, AddressHeaderFlags, AddressMessage},
     link::{InfoKind, LinkAttribute, LinkFlags, LinkInfo, LinkMessage},
     neighbour::{NeighbourAddress, NeighbourAttribute, NeighbourMessage, NeighbourState},
     route::{RouteAddress, RouteAttribute, RouteMessage, RouteType, RouteVia},
@@ -30,8 +30,7 @@ pub(super) struct Interface {
     pub carrier_up: bool,
     /// Underlying link in the same namespace, such as a macvtap parent.
     pub lower_link_index: Option<u32>,
-    /// A kernel bridge other than a Docker bridge, independent of host address filtering.
-    pub guest_bridge: bool,
+    pub broadcast: bool,
     /// Only tun/tap and cross-namespace veth ports can attest hosted guests.
     pub guest_port_controller: Option<u32>,
     pub forwarding_macs: BTreeSet<[u8; 6]>,
@@ -43,8 +42,7 @@ pub(super) struct Interface {
 pub(super) enum InterfaceKind {
     Loopback,
     Bridge,
-    DockerBridge,
-    HostVirtual,
+    RemoteVeth,
     MacVtap,
     Other,
 }
@@ -52,7 +50,6 @@ pub(super) enum InterfaceKind {
 pub(super) struct InterfaceAddress {
     pub address: IpAddr,
     pub prefix_len: u8,
-    pub scope: AddressScope,
 }
 
 #[derive(Clone, Copy)]
@@ -182,9 +179,10 @@ fn record(sample: &mut NetworkSample, message: RouteNetlinkMessage) {
         RouteNetlinkMessage::NewNeighbour(entry)
             if entry.header.family == AddressFamily::Bridge =>
         {
-            let permanent =
-                u16::from(entry.header.state) & u16::from(NeighbourState::Permanent) != 0;
-            if !permanent
+            // Linux reports a static bridge entry as NUD_NOARP and a local entry as NUD_PERMANENT.
+            let static_flags =
+                u16::from(NeighbourState::Permanent) | u16::from(NeighbourState::Noarp);
+            if u16::from(entry.header.state) & static_flags == 0
                 && let Some(port) = sample.interfaces.get_mut(&entry.header.ifindex)
                 && port.guest_port_controller.is_some()
                 && let Some(mac) = entry.attributes.iter().find_map(|attr| match attr {
@@ -241,8 +239,14 @@ fn read_link(link: LinkMessage) -> Option<Interface> {
     let name = name?;
     let flags = link.header.flags;
     Some(Interface {
-        guest_bridge: info_kind == Some(InfoKind::Bridge) && !is_docker_bridge_name(&name),
-        kind: classify_link(&name, flags, info_kind.as_ref()),
+        broadcast: flags.contains(LinkFlags::Broadcast),
+        kind: match info_kind {
+            _ if flags.contains(LinkFlags::Loopback) => InterfaceKind::Loopback,
+            Some(InfoKind::Bridge) => InterfaceKind::Bridge,
+            Some(InfoKind::MacVtap) => InterfaceKind::MacVtap,
+            Some(InfoKind::Veth) if lower_link_is_remote => InterfaceKind::RemoteVeth,
+            _ => InterfaceKind::Other,
+        },
         name,
         mac,
         carrier_up: flags.contains(LinkFlags::LowerUp),
@@ -260,32 +264,6 @@ fn read_link(link: LinkMessage) -> Option<Interface> {
         addresses: Vec::new(),
         counters,
     })
-}
-
-fn classify_link(name: &str, flags: LinkFlags, kind: Option<&InfoKind>) -> InterfaceKind {
-    if flags.contains(LinkFlags::Loopback) {
-        return InterfaceKind::Loopback;
-    }
-    match kind {
-        Some(InfoKind::MacVtap) => InterfaceKind::MacVtap,
-        Some(InfoKind::Bridge) if is_docker_bridge_name(name) => InterfaceKind::DockerBridge,
-        // An edge agent can see its own uplink as eth0 with the kernel veth kind.
-        _ if ["docker", "veth", "tun"]
-            .iter()
-            .any(|prefix| name.starts_with(prefix)) =>
-        {
-            InterfaceKind::HostVirtual
-        }
-        Some(InfoKind::Bridge) => InterfaceKind::Bridge,
-        _ => InterfaceKind::Other,
-    }
-}
-
-fn is_docker_bridge_name(name: &str) -> bool {
-    name == "docker0"
-        || name.strip_prefix("br-").is_some_and(|suffix| {
-            suffix.len() == 12 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
 }
 
 fn read_address(message: &AddressMessage) -> Option<InterfaceAddress> {
@@ -309,7 +287,6 @@ fn read_address(message: &AddressMessage) -> Option<InterfaceAddress> {
         // A point-to-point link's IFA_ADDRESS can be the peer's address.
         address: local.or(address)?,
         prefix_len: header.prefix_len,
-        scope: header.scope,
     })
 }
 

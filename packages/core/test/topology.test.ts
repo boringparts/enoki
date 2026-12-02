@@ -276,3 +276,166 @@ void it("reports ambiguous guest MACs, competing hosts and cycles on every impli
     }
   }
 });
+
+void it("joins all addresses on one interface and retains global-only members proven by L2 witnesses", () => {
+  const witness: [string, string] = ["198.51.100.9", "02:00:00:00:00:09"];
+  const graph = buildObservationGraph(10, {
+    identities: new Map([
+      ["observer:a", "a"],
+      ["observer:b", "b"],
+    ]),
+    observations: [],
+    intervals: [
+      {
+        observerId: "a",
+        observedAt: 9,
+        validTo: 20,
+        topology: {
+          globalAddresses: [{ address: "198.51.100.1", role: "owned" }],
+          hostAddresses: [{ address: "198.18.0.1", interface: "singtun0" }],
+          lanInterfaces: [
+            {
+              interface: "tun-lan.1",
+              address: "198.51.100.1",
+              cidr: "198.51.100.0/24",
+              neighbors: [witness],
+            },
+            { interface: "tun-lan.1", address: "fd00::1", cidr: "fd00::/64" },
+            {
+              interface: "tun-lan.1",
+              address: "10.0.0.1",
+              cidr: "10.0.0.0/24",
+            },
+            {
+              interface: "tun-lan.1",
+              address: "10.0.0.2",
+              cidr: "10.0.0.0/24",
+            },
+            {
+              interface: "tun-lan.2",
+              address: "10.0.0.3",
+              cidr: "10.0.0.0/24",
+            },
+          ],
+        },
+      },
+      {
+        observerId: "b",
+        observedAt: 9,
+        validTo: 20,
+        topology: {
+          globalAddresses: [{ address: "198.51.100.2", role: "owned" }],
+          lanInterfaces: [
+            {
+              interface: "uplink",
+              address: "198.51.100.2",
+              cidr: "198.51.100.0/24",
+              neighbors: [witness],
+            },
+          ],
+        },
+      },
+    ],
+    attributeRevisions: [],
+  });
+  const [a, b] = graph.nodes;
+  assert.equal(graph.lanScopes.length, 2);
+  assert.equal(b!.lanScopes.length, 1);
+  assert.equal(a!.lanScopes.length, 2);
+  assert.deepEqual(
+    graph.lanScopes.find((scope) => scope.scopeKey === b!.lanScopes[0])?.cidrs,
+    ["10.0.0.0/24", "fd00::/64"],
+  );
+  for (const n of graph.nodes)
+    assert.deepEqual(
+      n.addresses
+        .filter((e) => e.address.startsWith("198.51.100."))
+        .map((e) => e.scope),
+      ["global"],
+    );
+  assert.equal(
+    a!.addresses.find((e) => e.address === "198.18.0.1")?.scopeKey,
+    "host:a",
+  );
+});
+
+void it("folds solitary bridges into the host and omits solitary public memberships", () => {
+  const graph = buildObservationGraph(10, {
+    identities: new Map([["observer:host", "host"]]),
+    observations: [],
+    attributeRevisions: [],
+    intervals: [
+      {
+        observerId: "host",
+        observedAt: 9,
+        validTo: 20,
+        topology: {
+          lanInterfaces: [
+            {
+              interface: "private",
+              bridge: true,
+              address: "10.1.0.1",
+              cidr: "10.1.0.0/24",
+              neighbors: [["10.1.0.4", "02:00:00:00:00:04"]],
+            },
+            {
+              interface: "private",
+              bridge: true,
+              address: "fd00::1",
+              cidr: "fd00::/64",
+            },
+            {
+              interface: "docker-lan",
+              bridge: true,
+              address: "10.2.0.1",
+              cidr: "10.2.0.0/24",
+              gatewayIp: "10.2.0.254",
+            },
+            {
+              interface: "eth0",
+              address: "198.51.100.1",
+              cidr: "198.51.100.0/24",
+            },
+          ],
+          globalAddresses: [{ address: "198.51.100.1", role: "owned" }],
+        },
+      },
+    ],
+  });
+  assert.deepEqual(
+    graph.lanScopes.map((s) => s.cidrs),
+    [["10.2.0.0/24"]],
+  );
+  assert.deepEqual(
+    graph.nodes[0]!.addresses.filter((e) => e.scopeKey === "host:host").map(
+      (e) => e.address,
+    ),
+    ["10.1.0.1", "fd00::1"],
+  );
+  assert.deepEqual(graph.nodes[0]!.lanScopes, [graph.lanScopes[0]!.scopeKey]);
+});
+
+void it("keeps overlapping VLANs separate when a witness occurs on two ports of the same observer", () => {
+  const neighbor: [string, string] = ["10.0.0.8", "02:00:00:00:00:08"];
+  const graph = buildObservationGraph(10, {
+    identities: new Map([["observer:router", "router"]]),
+    observations: [],
+    attributeRevisions: [],
+    intervals: [
+      {
+        observerId: "router",
+        observedAt: 9,
+        validTo: 20,
+        topology: {
+          lanInterfaces: ["eth0.5", "eth0.8"].map((name) => ({
+            interface: name,
+            address: "10.0.0.1",
+            cidr: "10.0.0.0/24",
+            neighbors: [neighbor],
+          })),
+        },
+      },
+    ],
+  });
+  assert.equal(graph.nodes[0]!.lanScopes.length, 2);
+});

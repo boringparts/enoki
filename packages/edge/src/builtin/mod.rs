@@ -10,15 +10,15 @@ use std::path::Path;
 use std::rc::Rc;
 
 use ipnet::IpNet;
-use rtnetlink::packet_route::{AddressFamily, address::AddressScope};
+use rtnetlink::packet_route::AddressFamily;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::collector::{
-    Attribute, Attributes, Collection, CollectionContext, Collector, format_ip,
+    AddressClass, Attribute, Attributes, Collection, CollectionContext, Collector, classify_ip,
+    format_ip,
 };
 use crate::config::Config;
-use crate::uplink::is_shared_ipv4;
 
 use self::network::{Interface, InterfaceAddress, InterfaceKind, NetworkSample};
 
@@ -128,6 +128,7 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
             )
         })
         .collect();
+    let mut host_addresses = Vec::new();
     let mut lan_interfaces = Vec::new();
     let mut metrics = Vec::new();
     for (&index, link) in &sample.interfaces {
@@ -147,37 +148,45 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
                 ));
             }
         }
-        if matches!(link.kind, InterfaceKind::Loopback | InterfaceKind::MacVtap) {
+        if !sample.reports_addresses(link) {
             continue;
         }
         for address in &link.addresses {
             let ip = address.address;
-            if !topology_address(address) {
-                continue;
-            }
-            if !is_internal(link) && !is_lan(ip) {
-                let address = format_ip(ip);
-                let owned = json!({ "address": address, "role": "owned", "interface": link.name });
-                global_addresses.entry(address).or_insert(owned);
+            let class = classify_ip(ip);
+            match class {
+                AddressClass::Unusable | AddressClass::Overlay => continue,
+                AddressClass::Global => {
+                    let address = format_ip(ip);
+                    let owned =
+                        json!({ "address": address, "role": "owned", "interface": link.name });
+                    global_addresses.entry(address).or_insert(owned);
+                }
+                AddressClass::Local if !link.broadcast => {
+                    host_addresses
+                        .push(json!({ "address": format_ip(ip), "interface": link.name }));
+                }
+                AddressClass::Local => {}
             }
             if let Some(cidr) = lan_subnet(link, address) {
                 let mut port = lan_address(link, ip, cidr, link.mac);
-                if !is_internal(link) {
-                    if let Some(gateway) = sample.gateway(index, ip) {
-                        port["gatewayIp"] = Value::from(format_ip(gateway));
-                    }
-                    let neighbors: Vec<_> = sample
-                        .neighbors
-                        .iter()
-                        .filter(|peer| {
-                            peer.interface_index == index
-                                && !link_local(peer.address)
-                                && cidr.contains(&peer.address)
-                        })
-                        .map(|peer| [format_ip(peer.address), format_mac(peer.mac)])
-                        .collect();
-                    port["neighbors"] = json!(neighbors);
+                if link.kind == InterfaceKind::Bridge {
+                    port["bridge"] = Value::Bool(true);
                 }
+                if let Some(gateway) = sample.gateway(index, ip) {
+                    port["gatewayIp"] = Value::from(format_ip(gateway));
+                }
+                let neighbors: Vec<_> = sample
+                    .neighbors
+                    .iter()
+                    .filter(|peer| {
+                        peer.interface_index == index
+                            && kernel_unicast(peer.address)
+                            && cidr.contains(&peer.address)
+                    })
+                    .map(|peer| [format_ip(peer.address), format_mac(peer.mac)])
+                    .collect();
+                port["neighbors"] = json!(neighbors);
                 lan_interfaces.push(port);
             }
         }
@@ -185,6 +194,7 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
     json!({
         "topology": {
             "globalAddresses": global_addresses.into_values().collect::<Vec<_>>(),
+            "hostAddresses": host_addresses,
             "lanInterfaces": lan_interfaces,
             "hostedGuestMacs": hosted_guest_macs(sample)
         },
@@ -211,7 +221,7 @@ fn hosted_guest_macs(sample: &NetworkSample) -> Vec<Value> {
         if link
             .guest_port_controller
             .and_then(|index| sample.interfaces.get(&index))
-            .is_some_and(|master| master.guest_bridge)
+            .is_some_and(|master| master.kind == InterfaceKind::Bridge)
         {
             for &mac in link.forwarding_macs.difference(&local_macs) {
                 guests.push(json!({ "mac": format_mac(mac), "interface": link.name }));
@@ -225,16 +235,15 @@ fn direct_lan_addresses(sample: &NetworkSample, endpoint: IpAddr) -> Vec<Value> 
     sample
         .neighbors
         .iter()
-        .filter(|peer| peer.address == endpoint && !link_local(peer.address))
+        .filter(|peer| peer.address == endpoint && kernel_unicast(endpoint))
         .filter_map(|peer| {
             let link = sample.interfaces.get(&peer.interface_index)?;
-            if is_internal(link) {
+            if !sample.reports_addresses(link) {
                 return None;
             }
             let cidr = link
                 .addresses
                 .iter()
-                .filter(|address| topology_address(address))
                 .filter_map(|address| lan_subnet(link, address))
                 .filter(|cidr| cidr.contains(&peer.address))
                 .max_by_key(IpNet::prefix_len)?;
@@ -243,11 +252,16 @@ fn direct_lan_addresses(sample: &NetworkSample, endpoint: IpAddr) -> Vec<Value> 
         .collect()
 }
 
+// Overlay ownership comes from the protocol collector or an explicit announcement.
+fn kernel_unicast(address: IpAddr) -> bool {
+    matches!(
+        classify_ip(address),
+        AddressClass::Global | AddressClass::Local
+    )
+}
+
 fn lan_subnet(link: &Interface, address: &InterfaceAddress) -> Option<IpNet> {
-    // Public Ethernet addresses can still have an on-link broadcast domain.
-    if is_overlay(address.address)
-        || (!is_lan(address.address) && link.mac.is_none() && !is_internal(link))
-    {
+    if !link.broadcast || !kernel_unicast(address.address) {
         return None;
     }
     IpNet::new(address.address, address.prefix_len)
@@ -268,45 +282,6 @@ fn format_mac(bytes: [u8; 6]) -> String {
     bytes.map(|byte| format!("{byte:02x}")).join(":")
 }
 
-fn topology_address(address: &InterfaceAddress) -> bool {
-    address.scope != AddressScope::Host
-        && !link_local(address.address)
-        && !address.address.is_loopback()
-        && !address.address.is_unspecified()
-        && !address.address.is_multicast()
-}
-
-const fn link_local(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => ip.is_link_local(),
-        IpAddr::V6(ip) => ip.is_unicast_link_local(),
-    }
-}
-
-fn is_lan(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => ip.is_private(),
-        IpAddr::V6(ip) => ip.is_unique_local() && !is_overlay(address),
-    }
-}
-
-fn is_overlay(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(ip) => is_shared_ipv4(ip),
-        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-    }
-}
-
-const fn is_internal(interface: &Interface) -> bool {
-    matches!(
-        interface.kind,
-        InterfaceKind::Loopback
-            | InterfaceKind::DockerBridge
-            | InterfaceKind::HostVirtual
-            | InterfaceKind::MacVtap
-    )
-}
-
 fn metric(key: &str, kind: &str, value: impl Serialize, unit: &str) -> Value {
     json!({ "key": key, "kind": kind, "value": value, "unit": unit })
 }
@@ -325,6 +300,17 @@ fn metric_interface(interface: &str) -> String {
 }
 
 impl NetworkSample {
+    fn reports_addresses(&self, link: &Interface) -> bool {
+        match link.kind {
+            InterfaceKind::Loopback | InterfaceKind::MacVtap => false,
+            InterfaceKind::RemoteVeth => !link
+                .guest_port_controller
+                .and_then(|index| self.interfaces.get(&index))
+                .is_some_and(|master| master.kind == InterfaceKind::Bridge),
+            InterfaceKind::Bridge | InterfaceKind::Other => true,
+        }
+    }
+
     fn gateway(&self, interface: u32, address: IpAddr) -> Option<IpAddr> {
         let family = if address.is_ipv4() {
             AddressFamily::Inet
@@ -344,7 +330,12 @@ impl NetworkSample {
                 route
                     .next_hops
                     .iter()
-                    .find(|hop| hop.interface_index == interface && hop.gateway.is_some())
+                    .find(|hop| {
+                        hop.interface_index == interface
+                            && hop.gateway.is_some_and(|gateway| {
+                                gateway.is_ipv4() == address.is_ipv4() && kernel_unicast(gateway)
+                            })
+                    })
                     .and_then(|hop| {
                         hop.gateway
                             .map(|gateway| (route.table != 254, route.priority, gateway))

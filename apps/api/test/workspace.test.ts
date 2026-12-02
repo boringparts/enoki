@@ -619,3 +619,106 @@ void it("validates check history queries after authentication", async () => {
     assert.equal(unauthorized.status, 401);
   });
 });
+
+void it("keeps a bridge shared only while another endpoint is referenced at observation time", async () => {
+  const [host] = readScenarioSamples("all-in-one", {
+    observerId: "hypervisor",
+    collectorId: "builtin:network",
+  });
+  assert.ok(host);
+  const sample = structuredClone(host);
+  const bridge = sample.output.topology?.lanInterfaces?.find(
+    (p) => p.cidr === "172.18.0.0/24",
+  );
+  assert.ok(bridge);
+  // The original hypervisor archive predates the kernel bridge flag.
+  bridge.bridge = true;
+  for (const knowledge of ["guardrail", "case"] as const) {
+    await (
+      await createTestWorld({ now: sample.observedAt })
+    ).run(async (world) => {
+      await archivedObserver(world)(sample);
+      const request = centerRequest(world);
+      const graph = async (at?: number) =>
+        await (
+          await request(
+            at === undefined ? "/api/topology" : "/api/topology?at=" + at,
+          )
+        ).json();
+      const hostAddress = (surface: Awaited<ReturnType<typeof graph>>) =>
+        surface.nodes
+          .flatMap(
+            (node: { addresses: { address: string; scope: string }[] }) =>
+              node.addresses,
+          )
+          .find((e: { address: string }) => e.address === bridge.address);
+      assert.equal(hostAddress(await graph()).scope, "host");
+      world.clock.advance(1);
+      const { state, files } = await (
+        await request("/api/workspace/pull")
+      ).json();
+      const path = "checks/appliance.ts";
+      const source = `import type {CheckDefinition} from "@enoki/sdk";
+export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies CheckDefinition;`;
+      const push = await request("/api/workspace/push", "POST", {
+        state,
+        files: { ...files, [path]: source },
+      });
+      assert.equal(push.status, 200, await push.clone().text());
+      const shared = await graph();
+      assert.equal(hostAddress(shared).scope, "lan");
+      const target = shared.checkLinks[0].targetId;
+      assert.deepEqual(
+        shared.nodes.find((n: { nodeId: string }) => n.nodeId === target)
+          .lanScopes,
+        [hostAddress(shared).scopeKey],
+      );
+      world.clock.advance(1);
+      const gap = world.clock.now();
+      const performPush = async (nextFiles: Record<string, string>) => {
+        const current = await (await request("/api/workspace/pull")).json();
+        const result = await request("/api/workspace/push", "POST", {
+          state: current.state,
+          files: nextFiles,
+        });
+        assert.equal(result.status, 200, await result.clone().text());
+      };
+      await performPush(files);
+      assert.equal(hostAddress(await graph()).scope, "host");
+      world.clock.advance(1);
+      await performPush({ ...files, [path]: source });
+      assert.equal((await graph()).checkLinks[0].targetId, target);
+      world.clock.advance(1);
+      if (knowledge === "guardrail") {
+        assert.equal(
+          (
+            await request(`/api/nodes/${target}/guardrail`, "PUT", {
+              pointer: ["Check endpoint"],
+              taboo: [],
+            })
+          ).status,
+          200,
+        );
+      } else {
+        assert.equal(
+          (
+            await request("/api/cases", "POST", {
+              caseId: "endpoint",
+              title: "Appliance",
+              verdict: "Inspect device",
+              nodeIds: [target],
+            })
+          ).status,
+          201,
+        );
+      }
+      world.clock.advance(1);
+      await performPush(files);
+      const retained = await graph();
+      assert.equal(retained.checkLinks.length, 0);
+      assert.equal(hostAddress(retained).scope, "lan");
+      assert.equal(hostAddress(await graph(sample.observedAt)).scope, "host");
+      assert.equal(hostAddress(await graph(gap)).scope, "host");
+    });
+  }
+});

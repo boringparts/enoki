@@ -13,6 +13,10 @@ import { renderSurfaceView } from "./surface-view.ts";
 it("fits nested LAN and host frames and routes the dense graph around its tiles", async () => {
   await page.viewport(1100, 820);
   const topology = networkSurface();
+  topology.lanScopes.push({ scopeKey: "single", cidrs: ["192.168.70.0/24"] });
+  topology.nodes
+    .find((node) => node.nodeId === "north-0")!
+    .lanScopes.unshift("single");
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: "/:pathMatch(.*)*", component: TopologyCanvas }],
@@ -28,6 +32,9 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   await expect.element(toggle).toBeVisible();
   const tiles = canvas.getByRole("link");
   expect(tiles.elements()).toHaveLength(24);
+  await expect
+    .element(canvas.getByRole("group", { name: "192.168.70.0/24" }))
+    .not.toBeInTheDocument();
   const frame = (name: string) =>
     canvas
       .getByRole("group", { name, exact: true })

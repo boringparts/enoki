@@ -1,3 +1,4 @@
+use rtnetlink::packet_route::address::AddressScope;
 use serde_json::json;
 
 use super::*;
@@ -11,6 +12,7 @@ fn link(
 ) -> RouteNetlinkMessage {
     let mut link = LinkMessage::default();
     link.header.index = index;
+    link.header.flags = LinkFlags::Broadcast;
     link.attributes = vec![LinkAttribute::IfName(name.to_owned())];
     if let Some(kind) = kind {
         link.attributes
@@ -96,6 +98,7 @@ fn bridge_fdb_attributes_guests_only_to_virtual_guest_ports() {
         (4, [1, 0, 0, 0, 0, 42], NeighbourState::Reachable),
         (4, [0; 6], NeighbourState::Reachable),
         (4, [2, 0, 0, 0, 0, 43], NeighbourState::Permanent),
+        (4, [2, 0, 0, 0, 0, 44], NeighbourState::Noarp),
     ] {
         let mut fdb = NeighbourMessage::default();
         fdb.header.family = AddressFamily::Bridge;
@@ -110,76 +113,84 @@ fn bridge_fdb_attributes_guests_only_to_virtual_guest_ports() {
         network_output(&sample, &[])["topology"]["hostedGuestMacs"],
         json!([
             {"interface": "tap-guest", "mac": "02:00:00:00:00:29"},
-            {"interface": "guest-peer", "mac": "02:00:00:00:00:33"}
+            {"interface": "guest-peer", "mac": "02:00:00:00:00:33"},
+            {"interface": "tap-docker", "mac": "02:00:00:00:00:51"},
+            {"interface": "tap-container", "mac": "02:00:00:00:00:5b"}
         ])
     );
 }
 
 #[test]
-fn link_local_and_host_virtual_addresses_do_not_create_global_or_neighbor_claims() {
+fn broadcast_flags_and_bridge_controllers_determine_address_scopes() {
     let mut sample = NetworkSample::default();
-    for (index, name, kind) in [
-        (1, "br-lan", InfoKind::Bridge),
-        (2, "br-012345abcdef", InfoKind::Bridge),
-        (3, "veth-host", InfoKind::Veth),
-        (4, "eth0", InfoKind::Veth),
+    for (index, name, kind, broadcast, attrs) in [
+        (1, "br-012345abcdef", InfoKind::Bridge, true, vec![]),
+        (2, "singtun0", InfoKind::Tun, false, vec![]),
+        (
+            3,
+            "uplink",
+            InfoKind::Veth,
+            true,
+            vec![LinkAttribute::Controller(1), LinkAttribute::LinkNetNsId(0)],
+        ),
+        (
+            4,
+            "tun-public",
+            InfoKind::Veth,
+            true,
+            vec![LinkAttribute::LinkNetNsId(0)],
+        ),
     ] {
-        record(
-            &mut sample,
-            link(
-                index,
-                name,
-                Some(kind),
-                vec![LinkAttribute::Address(vec![2, 0, 0, 0, 0, 1])],
-            ),
-        );
+        let RouteNetlinkMessage::NewLink(mut message) = link(index, name, Some(kind), attrs) else {
+            unreachable!()
+        };
+        if !broadcast {
+            message.header.flags = LinkFlags::empty();
+        }
+        record(&mut sample, RouteNetlinkMessage::NewLink(message));
         let public = format!("198.51.100.{index}");
-        for address in [public.as_str(), "169.254.7.8", "fe80::1"] {
+        for address in [
+            public.as_str(),
+            "198.18.0.1",
+            "169.254.7.8",
+            "fe80::1",
+            "100.64.5.7",
+            "fd7a:115c:a1e0::5",
+        ] {
             let mut message = AddressMessage::default();
             message.header.index = index;
-            message.header.prefix_len = if address.contains(':') { 64 } else { 0 };
+            message.header.prefix_len = if address.contains(':') { 64 } else { 24 };
             message.header.scope = AddressScope::Universe;
             message
                 .attributes
                 .push(AddressAttribute::Local(address.parse().unwrap()));
             record(&mut sample, RouteNetlinkMessage::NewAddress(message));
         }
-        for address in [
-            Ipv4Addr::new(198, 51, 100, 99),
-            Ipv4Addr::new(169, 254, 1, 1),
-        ] {
-            let mut neighbor = NeighbourMessage::default();
-            neighbor.header.ifindex = index;
-            neighbor.header.family = AddressFamily::Inet;
-            neighbor.header.state = NeighbourState::Reachable;
-            neighbor.attributes = vec![
-                NeighbourAttribute::Destination(address.into()),
-                NeighbourAttribute::LinkLayerAddress(vec![2, 0, 0, 0, 0, 99]),
-            ];
-            record(&mut sample, RouteNetlinkMessage::NewNeighbour(neighbor));
-        }
     }
     let topology = &network_output(&sample, &[])["topology"];
     assert_eq!(
+        topology["hostAddresses"],
+        json!([{"address":"198.18.0.1","interface":"singtun0"}])
+    );
+    assert_eq!(
         topology["globalAddresses"],
         json!([
-            {"address":"198.51.100.1","interface":"br-lan","role":"owned"},
-            {"address":"198.51.100.4","interface":"eth0","role":"owned"}
+            {"address":"198.51.100.1","interface":"br-012345abcdef","role":"owned"},
+            {"address":"198.51.100.2","interface":"singtun0","role":"owned"},
+            {"address":"198.51.100.4","interface":"tun-public","role":"owned"}
         ])
     );
     let ports = topology["lanInterfaces"].as_array().unwrap();
     assert_eq!(ports.len(), 4);
     for port in ports {
-        assert_eq!(port["cidr"], "0.0.0.0/0");
-        let is_lan = matches!(port["interface"].as_str(), Some("br-lan" | "eth0"));
-        if is_lan {
-            assert_eq!(
-                port["neighbors"],
-                json!([["198.51.100.99", "02:00:00:00:00:63"]])
-            );
-        } else {
-            assert!(port.get("neighbors").is_none());
-        }
+        assert!(matches!(
+            port["interface"].as_str(),
+            Some("br-012345abcdef" | "tun-public")
+        ));
+        assert_eq!(
+            port["bridge"].as_bool().unwrap_or(false),
+            port["interface"] == "br-012345abcdef"
+        );
     }
 }
 

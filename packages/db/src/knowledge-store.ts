@@ -57,6 +57,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS guardrails (
       node_id TEXT NOT NULL PRIMARY KEY,
       value TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     ) STRICT;
     CREATE TABLE IF NOT EXISTS retirements (
@@ -154,21 +155,35 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   const setSnapshot = sqlite.prepare(
     "UPDATE retirements SET snapshot = ? WHERE node_id = ? AND snapshot IS NULL",
   );
+  if (
+    !sqlite
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('guardrails') WHERE name = 'created_at'",
+      )
+      .get()
+  ) {
+    // Previous databases retained only the latest edit time as evidence of a reference.
+    sqlite.exec(
+      "BEGIN; ALTER TABLE guardrails ADD COLUMN created_at INTEGER; UPDATE guardrails SET created_at = updated_at; COMMIT",
+    );
+  }
   const getGuardrail = sqlite.prepare(
     "SELECT value FROM guardrails WHERE node_id = ?",
   );
   const listGuardrails = sqlite.prepare(
-    "SELECT node_id AS nodeId, value FROM guardrails ORDER BY node_id",
+    "SELECT node_id AS nodeId, value FROM guardrails WHERE created_at <= ? ORDER BY node_id",
   );
   const setGuardrail = sqlite.prepare(`
-    INSERT INTO guardrails(node_id, value, updated_at) VALUES (?, ?, ?)
+    INSERT INTO guardrails(node_id, value, created_at, updated_at) VALUES (?, ?, ?, ?)
     ON CONFLICT(node_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
   `);
   const mergeGuardrail = sqlite.prepare(`
-    INSERT INTO guardrails(node_id, value, updated_at)
-    SELECT ?, value, updated_at FROM guardrails WHERE node_id = ?
-    ON CONFLICT(node_id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-    WHERE excluded.updated_at > guardrails.updated_at
+    INSERT INTO guardrails(node_id, value, created_at, updated_at)
+    SELECT ?, value, created_at, updated_at FROM guardrails WHERE node_id = ?
+    ON CONFLICT(node_id) DO UPDATE SET
+      value = CASE WHEN excluded.updated_at > guardrails.updated_at THEN excluded.value ELSE guardrails.value END,
+      updated_at = max(guardrails.updated_at, excluded.updated_at),
+      created_at = min(guardrails.created_at, excluded.created_at)
   `);
   const deleteGuardrail = sqlite.prepare(
     "DELETE FROM guardrails WHERE node_id = ?",
@@ -334,7 +349,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       at: number,
     ): void {
       if (guardrail !== undefined)
-        setGuardrail.run(to, JSON.stringify(guardrail), at);
+        setGuardrail.run(to, JSON.stringify(guardrail), at, at);
       deleteGuardrail.run(from);
       rebindCaseKnowledge(to, from);
     },
@@ -387,15 +402,15 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       const row = getGuardrail.get(nodeId) as { value: string } | undefined;
       return row === undefined ? undefined : parseGuardrail(row.value);
     },
-    readGuardrails(): Map<string, Guardrail> {
+    readGuardrails(at = Number.MAX_SAFE_INTEGER): Map<string, Guardrail> {
       return new Map(
-        (listGuardrails.all() as { nodeId: string; value: string }[]).map(
+        (listGuardrails.all(at) as { nodeId: string; value: string }[]).map(
           ({ nodeId, value }) => [nodeId, parseGuardrail(value)],
         ),
       );
     },
     writeGuardrail(nodeId: string, guardrail: Guardrail, at: number): void {
-      setGuardrail.run(nodeId, JSON.stringify(guardrail), at);
+      setGuardrail.run(nodeId, JSON.stringify(guardrail), at, at);
     },
     /** A confirmed identity merge carries knowledge to the remaining canonical node. */
     mergeNodeKnowledge(this: void, nodeId: string, aliasId: string): void {
