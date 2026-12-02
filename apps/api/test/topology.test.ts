@@ -330,3 +330,123 @@ void it("preserves promoted neighbor identity and node knowledge through a share
     for (const node of resolved) assert.deepEqual(node.topologyConflicts, []);
   });
 });
+
+void it("attributes peer observations and check signals to the unique live anchor owner at observation time", async () => {
+  const nas = readScenarioSamples("standard-home", {
+    observerId: "nas",
+    collectorId: "builtin:tailscale",
+  }).find((s) => s.output.topology?.anchors?.length)!;
+  const terminal = readScenarioSamples("standard-home", {
+    observerId: "terminal",
+    collectorId: "builtin:tailscale",
+  }).find((s) => s.output.topology?.anchors?.length)!;
+  const anchor = nas.output.topology!.anchors![0]!;
+  const t = nas.observedAt;
+  for (const end of ["correction", "expiry"]) {
+    await (
+      await createTestWorld({ now: t })
+    ).run(async (world) => {
+      const ingest = archivedObserver(world);
+      const request = centerRequest(world);
+      const send = (
+        id: string,
+        step: number,
+        anchors: string[],
+        mark?: string,
+        leaseMs = 100,
+        peerAnchor = anchor,
+      ) =>
+        ingest({
+          ...terminal,
+          observerId: id,
+          observedAt: t + step,
+          envelopeId: crypto.randomUUID(),
+          leaseMs,
+          output: {
+            topology: {
+              anchors,
+              neighbors:
+                mark === undefined
+                  ? []
+                  : [
+                      {
+                        anchors: [peerAnchor],
+                        attributes: { "test.peer_mark": mark },
+                      },
+                    ],
+            },
+            attributes: { "sys.name": id },
+          },
+        });
+      const graph = async (step: number) =>
+        (await (
+          await request("/api/topology?at=" + (t + step))
+        ).json()) as import("@enoki/core").TopologySurface;
+      await send("nas", 0, [anchor], undefined, end === "expiry" ? 4 : 100);
+      await send("third", 1, ["peer:third"], "initial");
+      const initial = await graph(1);
+      const host = initial.nodes.find((n) => n.title === "nas")!;
+      const third = initial.nodes.find((n) => n.title === "third")!;
+      assert.equal(host.attributes["test.peer_mark"], "initial");
+      await send("terminal", 2, [
+        ...terminal.output.topology!.anchors!,
+        anchor,
+      ]);
+      await send(
+        "third",
+        2,
+        ["peer:third"],
+        "pending",
+        100,
+        terminal.output.topology!.anchors![0],
+      );
+      const { state, files } = await (
+        await request("/api/workspace/pull")
+      ).json();
+      const push = await request("/api/workspace/push", "POST", {
+        state,
+        files: {
+          ...files,
+          "checks/peer.ts":
+            'import type {CheckDefinition} from "@enoki/sdk"; export default {name:"Peer mark",source:"terminal",ttlSeconds:60,evaluate(ctx){return ctx.self.attr("test.peer_mark") === "resolved" ? ctx.up() : ctx.down("Missing peer mark");}} satisfies CheckDefinition;',
+        },
+      });
+      assert.equal(push.status, 200, await push.clone().text());
+      await send("third", 3, ["peer:third"], "ambiguous");
+      if (end === "correction") await send("nas", 4, ["peer:corrected"]);
+      await send("third", 5, ["peer:third"], "resolved");
+      const result = await graph(5);
+      const guest = result.nodes.find((n) => n.title === "terminal")!;
+      assert.deepEqual(
+        result.links
+          .filter((l) => l.kind === "neighbor")
+          .map((l) => [l.sourceId, l.targetId]),
+        [[third.nodeId, guest.nodeId]],
+      );
+      assert.equal(guest.attributes["test.peer_mark"], "resolved");
+      assert.equal(
+        result.nodes.find((n) => n.nodeId === host.nodeId)!.attributes[
+          "test.peer_mark"
+        ],
+        "initial",
+      );
+      const global = await (await request("/api/global")).json();
+      assert.equal(global.uptime[0].verdict.state, "up");
+      assert.equal(global.uptime[0].counts.up, 1);
+      const ambiguous = await graph(3);
+      assert.equal(ambiguous.links.length, 0);
+      assert.ok(
+        ambiguous.nodes.every(
+          (n) => n.attributes["test.peer_mark"] !== "ambiguous",
+        ),
+      );
+      assert.equal(
+        ambiguous.nodes.filter((n) =>
+          n.topologyConflicts.some((c) => c.kind === "anchor"),
+        ).length,
+        2,
+      );
+      assert.deepEqual((await graph(1)).links, initial.links);
+    });
+  }
+});

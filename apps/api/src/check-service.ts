@@ -205,7 +205,10 @@ export function createCheckService(
     });
   }
 
-  function envelopeSignals(envelope: ObservationEnvelope): CheckSignal[] {
+  function envelopeSignals(
+    envelope: ObservationEnvelope,
+    observed: ObservationFrame,
+  ): CheckSignal[] {
     const signals: CheckSignal[] = [];
     const source = database.nodeIdForObserver(envelope.observerId);
     if (source !== undefined) {
@@ -216,9 +219,7 @@ export function createCheckService(
         signals.push({ nodeId: source, kind: "metric", key });
     }
     for (const neighbor of envelope.output.topology?.neighbors ?? []) {
-      const first = neighbor.anchors[0];
-      const nodeId =
-        first === undefined ? undefined : database.nodeIdForAnchor(first);
+      const nodeId = observed.nodeIdForNeighbor(neighbor.anchors);
       if (nodeId === undefined) continue;
       signals.push({ nodeId, kind: "health", key: "" });
       for (const key of Object.keys(neighbor.attributes ?? {}))
@@ -279,7 +280,7 @@ export function createCheckService(
     for (const envelope of envelopes) {
       const at = envelope.observedAt;
       if (liveRules.length === 0 && at === now) continue;
-      const signals = envelopeSignals(envelope);
+      const signals = envelopeSignals(envelope, frame(at));
       const touched = new Set(signals.map(signalKey));
       const matches = (entries: readonly CheckSignal[]) =>
         entries.some((entry) =>

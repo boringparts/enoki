@@ -241,6 +241,7 @@ export function observationFrame(
     graphAt,
     boundAddress,
     scopeForBinding,
+    nodeIdForNeighbor: evidence.nodeIdForNeighbor,
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
   };

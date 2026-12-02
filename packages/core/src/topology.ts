@@ -49,6 +49,21 @@ export type ObservedNode = {
   lastSeenAt?: number;
 };
 
+/** A peer with live self claims needs one distinct owner across all its anchors.
+ * Without any current self claim, keep its previously discovered identity. */
+export function resolveNeighborId<T>(
+  anchors: readonly string[],
+  owners: ReadonlyMap<string, ReadonlySet<T>>,
+  fallback: () => T | undefined,
+): T | undefined {
+  const candidates = new Set<T>();
+  for (const anchor of anchors) {
+    for (const owner of owners.get(anchor) ?? []) candidates.add(owner);
+  }
+  if (candidates.size === 0) return fallback();
+  return candidates.size === 1 ? candidates.values().next().value : undefined;
+}
+
 /** Shared anchors keep the earliest anchored node ID, even if an observer was enrolled earlier. */
 export function planIdentityPromotion(
   anchorIds: readonly number[],
@@ -469,6 +484,11 @@ export function collectObservationGraph(
       hostsByMac.set(mac, hosts);
     }
   }
+  function nodeIdForNeighbor(anchors: readonly string[]) {
+    return resolveNeighborId(anchors, anchorOwners, () =>
+      observed.identities.get(`anchor:${anchors[0]}`),
+    );
+  }
   for (const [anchor, owners] of anchorOwners) {
     if (owners.size > 1)
       report({ kind: "anchor", anchor, nodeIds: [...owners].sort() });
@@ -511,7 +531,7 @@ export function collectObservationGraph(
   for (const { draft, topology, observedAt } of active) {
     for (const peer of topology.neighbors ?? []) {
       const anchor = peer.anchors[0];
-      const id = observed.identities.get(`anchor:${anchor}`);
+      const id = nodeIdForNeighbor(peer.anchors);
       if (id === undefined || id === draft.id || retired.has(id)) continue;
       const discovered = node(id);
       discovered.lastSeenAt = Math.max(
@@ -756,5 +776,5 @@ export function collectObservationGraph(
       }),
     };
   }
-  return { graph, scopeAliases, project };
+  return { graph, scopeAliases, project, nodeIdForNeighbor };
 }

@@ -253,7 +253,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         return metrics.readMetricWindow(nodeId, key, window);
       },
       nodeIdForObserver: observationsStore.nodeIdForObserver,
-      nodeIdForAnchor: observationsStore.nodeIdForAnchor,
       resolveNodeId: (nodeId: string) =>
         observationsStore.resolveNodeId(nodeId),
     };

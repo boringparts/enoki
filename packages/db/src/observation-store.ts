@@ -6,6 +6,7 @@ import {
   planTopologyLease,
   planIdentityPromotion,
   replayAttributeConfirmations,
+  resolveNeighborId,
   type AttributeConfirmation,
   type AttributeRevision,
   type AttributeTimelineEvent,
@@ -268,6 +269,26 @@ export function createObservationStore(
     }
     for (const identity of identities) addIdentity.run(identity, nodeId);
     return nodeId;
+  }
+
+  const liveClaims = sqlite.prepare(`
+    SELECT DISTINCT a.value AS anchor, i.node_id AS nodeId
+    FROM topology_intervals t JOIN json_each(t.output, '$.anchors') a
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+    LEFT JOIN retirements r ON r.node_id = printf('n%08d', i.node_id) AND r.retired_at <= ?
+    WHERE t.valid_from <= ? AND t.valid_to > ? AND r.node_id IS NULL
+  `);
+  function anchorOwnersAt(at: number) {
+    const owners = new Map<string, Set<number>>();
+    for (const { anchor, nodeId } of liveClaims.all(at, at, at) as {
+      anchor: string;
+      nodeId: number;
+    }[]) {
+      const nodes = owners.get(anchor) ?? new Set<number>();
+      nodes.add(nodeId);
+      owners.set(anchor, nodes);
+    }
+    return owners;
   }
 
   const addSelfObservation = sqlite.prepare(
@@ -549,17 +570,23 @@ export function createObservationStore(
           lease.validTo,
           JSON.stringify(topology),
         );
-        for (const neighbor of topology.neighbors ?? []) {
-          const peerId = bind(neighbor.anchors);
-          recordAttributes(envelope, peerId, neighbor.attributes, "neighbor");
+        if (topology.neighbors?.length) {
+          const owners = anchorOwnersAt(observedAt);
+          for (const neighbor of topology.neighbors) {
+            const peerId = resolveNeighborId(neighbor.anchors, owners, () =>
+              bind(neighbor.anchors),
+            );
+            if (peerId === undefined) continue;
+            for (const anchor of neighbor.anchors)
+              addIdentity.run(`anchor:${anchor}`, peerId);
+            recordAttributes(envelope, peerId, neighbor.attributes, "neighbor");
+          }
         }
       }
       recordAttributes(envelope, nodeId, attributes, "self");
     },
     nodeIdForObserver: (observerId: string): string | undefined =>
       findObserver(`observer:${observerId}`),
-    nodeIdForAnchor: (anchor: string): string | undefined =>
-      findObserver(`anchor:${anchor}`),
     recordDisconnection(
       observerId: string,
       { startedAt, recoveredAt, frozenSnapshot }: DisconnectionReport,
