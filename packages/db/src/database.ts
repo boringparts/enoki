@@ -16,7 +16,10 @@ import { createCheckStore } from "./check-store.ts";
 import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
-import { createObservationStore } from "./observation-store.ts";
+import {
+  createObservationStore,
+  type NeighborCorrection,
+} from "./observation-store.ts";
 import { createRuleStore } from "./rule-store.ts";
 
 const edgeTokens = sqliteTable("edge_tokens", {
@@ -121,7 +124,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       envelopes: readonly ObservationEnvelope[],
       at = now(),
       recovery?: { observerId: string; report: DisconnectionReport },
-      onAccepted?: (observations: readonly ObservationEnvelope[]) => void,
+      onAccepted?: (
+        observations: readonly ObservationEnvelope[],
+        corrections: readonly NeighborCorrection[],
+      ) => void,
     ): ObservationEnvelope[] {
       return transact(() => {
         if (metrics.needsMaintenance(at)) metrics.maintain(at);
@@ -142,8 +148,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
                 Buffer.from(right.envelopeId),
               ),
           );
+        const corrections: NeighborCorrection[] = [];
         for (const observation of accepted) {
-          observationsStore.record(observation);
+          corrections.push(...observationsStore.record(observation));
           metrics.record(observation, at);
         }
         if (recovery !== undefined)
@@ -151,7 +158,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
             recovery.observerId,
             recovery.report,
           );
-        if (accepted.length > 0) onAccepted?.(accepted);
+        if (accepted.length > 0) onAccepted?.(accepted, corrections);
         return accepted;
       });
     }

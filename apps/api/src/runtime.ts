@@ -276,12 +276,14 @@ export function createApp(
         batch.disconnectionRecord === undefined
           ? undefined
           : { observerId, report: batch.disconnectionRecord },
-        (observations) =>
+        (observations, corrections) =>
           checks?.accept(
             observations,
             now,
             batch.disconnectionRecord !== undefined ||
-              batch.envelopes.length > 1,
+              batch.envelopes.length > 1 ||
+              corrections.length > 0,
+            corrections,
           ),
       );
       if (accepted.length > 0) notifications?.flush();

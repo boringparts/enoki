@@ -342,7 +342,7 @@ void it("attributes peer observations and check signals to the unique live ancho
   }).find((s) => s.output.topology?.anchors?.length)!;
   const anchor = nas.output.topology!.anchors![0]!;
   const t = nas.observedAt;
-  for (const end of ["correction", "expiry"]) {
+  for (const end of ["correction", "expiry", "late correction"]) {
     await (
       await createTestWorld({ now: t })
     ).run(async (world) => {
@@ -415,6 +415,7 @@ void it("attributes peer observations and check signals to the unique live ancho
       await send("third", 3, ["peer:third"], "ambiguous");
       if (end === "correction") await send("nas", 4, ["peer:corrected"]);
       await send("third", 5, ["peer:third"], "resolved");
+      if (end === "late correction") await send("nas", 4, ["peer:corrected"]);
       const result = await graph(5);
       const guest = result.nodes.find((n) => n.title === "terminal")!;
       assert.deepEqual(

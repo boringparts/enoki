@@ -13,3 +13,5 @@ export {
   type Notification,
 } from "./check-store.ts";
 export type { LensActivation } from "./lens-store.ts";
+
+export type { NeighborCorrection } from "./observation-store.ts";

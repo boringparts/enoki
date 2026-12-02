@@ -11,6 +11,7 @@ import {
   checkRawRetentionMs,
   type CenterDatabase,
   type CheckEvaluation,
+  type NeighborCorrection,
   type CheckRuntime,
   type CheckSignal,
   type RuleRevision,
@@ -232,6 +233,7 @@ export function createCheckService(
     envelopes: readonly ObservationEnvelope[],
     now: number,
     replay: boolean,
+    corrections: readonly NeighborCorrection[],
   ): void {
     const frames = new Map<number, ObservationFrame>();
     const frame = (time: number) => {
@@ -277,10 +279,19 @@ export function createCheckService(
       .readRules()
       .filter((rule) => !checkIsRetired(rule, frame(now), database));
     const pendingReplay = new Map<string, LiveTrigger>();
-    for (const envelope of envelopes) {
+    const changes: readonly (ObservationEnvelope | NeighborCorrection)[] =
+      corrections.length === 0
+        ? envelopes
+        : [...envelopes, ...corrections].sort(
+            (a, b) => a.observedAt - b.observedAt,
+          );
+    for (const envelope of changes) {
       const at = envelope.observedAt;
       if (liveRules.length === 0 && at === now) continue;
-      const signals = envelopeSignals(envelope, frame(at));
+      const signals =
+        "signals" in envelope
+          ? envelope.signals
+          : envelopeSignals(envelope, frame(at));
       const touched = new Set(signals.map(signalKey));
       const matches = (entries: readonly CheckSignal[]) =>
         entries.some((entry) =>
@@ -345,6 +356,7 @@ export function createCheckService(
       for (const rule of liveRules) {
         const movedTarget =
           rule.binding.targetAddress !== undefined &&
+          "output" in envelope &&
           envelope.output.topology !== undefined &&
           database.readCheckRuntime(rule.path)?.targetId !==
             checkTarget(rule, frame(now), database).nodeId;
