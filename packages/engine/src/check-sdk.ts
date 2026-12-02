@@ -38,7 +38,7 @@ ${attributes}
   export type CheckVerdict = { state: "up" | "degraded" | "down" | "unknown"; detail: string };
   export interface CheckNodeReader<A = Attributes, M extends string = MetricKey> {
     readonly id: string;
-    readonly healthState: "up" | "asleep" | "unknown";
+    readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
     attr<K extends keyof A & string>(key: K): A[K];
     attr<T = unknown>(key: string): T;
     metric(key: M | (string & {})): number;
@@ -71,8 +71,8 @@ ${attributes}
   export interface LensNodeReader<A = Attributes, M extends string = MetricKey, N extends string = NodeRef> {
     readonly id: N;
     readonly title: string;
-    readonly healthState: "up" | "asleep" | "unknown";
-    readonly coverageState: "verified" | "violated" | "unknown" | "unchecked";
+    readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
+    readonly nodeCheckState: "up" | "degraded" | "down" | "unknown" | "unchecked";
     attr<K extends keyof A & string>(key: K): A[K] | undefined;
     attr<T = unknown>(key: string): T | undefined;
     metric(key: M | (string & {})): number | undefined;

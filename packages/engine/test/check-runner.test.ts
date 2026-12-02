@@ -5,7 +5,7 @@ import { createCheckRunner, type CheckInvocation } from "@enoki/engine";
 
 const invocation: CheckInvocation = {
   at: 120_000,
-  self: { id: "router", healthState: "up" },
+  self: { id: "router", onlineState: "up" },
   target: null,
   nodes: {},
   ttlSeconds: 30,

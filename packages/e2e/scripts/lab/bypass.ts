@@ -143,7 +143,9 @@ export async function bypassGateway(run: LabRun) {
           ),
         );
         const conflicts = nodes.filter((n) =>
-          n.addressConflicts.some((c) => c.address === vip),
+          n.topologyConflicts.some(
+            (c) => c.kind === "address" && c.address === vip,
+          ),
         );
         return (
           holders.length === owners.length &&
@@ -153,8 +155,9 @@ export async function bypassGateway(run: LabRun) {
               conflicts.every(
                 (n) =>
                   n.nodeIndicator === "critical" &&
-                  n.addressConflicts.some(
+                  n.topologyConflicts.some(
                     (c) =>
+                      c.kind === "address" &&
                       c.address === vip &&
                       owners.every((id) => c.nodeIds.includes(id)),
                   ),

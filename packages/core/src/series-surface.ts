@@ -77,7 +77,7 @@ export function fallbackGroups(
         blockId: JSON.stringify([node.nodeId, metric.key]),
         title: metric.key,
         unit: metric.unit,
-        stale: node.healthState !== "up" || at - metric.observedAt > 300_000,
+        stale: node.onlineState !== "up" || at - metric.observedAt > 300_000,
         lines: [
           {
             label: metric.key,

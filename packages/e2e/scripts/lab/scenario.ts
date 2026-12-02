@@ -20,7 +20,10 @@ export interface BriefNode {
 export interface NodeView extends BriefNode {
   nodeIndicator: string;
   parentId?: string;
-  addressConflicts: { address: string; nodeIds: string[] }[];
+  topologyConflicts: (
+    | { kind: "address"; address: string; nodeIds: string[] }
+    | { kind: "anchor" | "parent"; nodeIds: string[] }
+  )[];
   addresses: {
     address: string;
     scope: string;

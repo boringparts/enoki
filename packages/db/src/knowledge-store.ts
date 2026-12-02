@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
+import { collectorErrors, withCheckIndicators } from "@enoki/core";
 import type {
   CaseEntryInput,
   CaseFile,
@@ -98,6 +99,51 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       .get()
   ) {
     sqlite.exec("ALTER TABLE retirements ADD COLUMN snapshot TEXT");
+  }
+  // A retired snapshot can outlive the observations it came from. Upgrade its
+  // frozen evidence in place so later declarations cannot change its history.
+  const oldSnapshots = sqlite.prepare(
+    "SELECT node_id, snapshot FROM retirements WHERE json_type(snapshot, '$.addressConflicts') = 'array'",
+  );
+  const replaceSnapshot = sqlite.prepare(
+    "UPDATE retirements SET snapshot = ? WHERE node_id = ? AND snapshot = ?",
+  );
+  for (const row of oldSnapshots.all()) {
+    const {
+      healthState,
+      coverageState: _coverage,
+      addressConflicts,
+      ...node
+    } = JSON.parse(String(row.snapshot)) as Omit<
+      NodeSurface,
+      "onlineState" | "nodeCheckState" | "topologyConflicts"
+    > & {
+      healthState: "up" | "asleep" | "unknown";
+      coverageState: string;
+      addressConflicts: Omit<
+        Extract<NodeSurface["topologyConflicts"][number], { kind: "address" }>,
+        "kind"
+      >[];
+    };
+    const snapshot = withCheckIndicators(
+      {
+        ...node,
+        onlineState:
+          node.claimAuthority === "neighbor"
+            ? "unmanaged"
+            : healthState === "unknown"
+              ? "offline"
+              : healthState,
+        nodeCheckState: "unchecked",
+        topologyConflicts: addressConflicts.map((entry) => ({
+          kind: "address",
+          ...entry,
+        })),
+        ...collectorErrors(node.attributes),
+      },
+      node.checks,
+    );
+    replaceSnapshot.run(JSON.stringify(snapshot), row.node_id!, row.snapshot!);
   }
   const getSnapshot = sqlite.prepare(
     "SELECT snapshot FROM retirements WHERE node_id = ?",

@@ -12,8 +12,8 @@ import { createRuleScript } from "./rule-vm.ts";
 export type LensNode = {
   id: string;
   title: string;
-  healthState: "up" | "asleep" | "unknown";
-  coverageState: "verified" | "violated" | "unknown" | "unchecked";
+  onlineState: "up" | "asleep" | "offline" | "unmanaged";
+  nodeCheckState: "up" | "degraded" | "down" | "unknown" | "unchecked";
 };
 export type LensRead = (
   | (CheckRead & { kind: "attr" | "metric" | "counter" })
@@ -175,8 +175,8 @@ function runLens(
   const emptySelf: LensNode = {
     id: "",
     title: "",
-    healthState: "unknown",
-    coverageState: "unchecked",
+    onlineState: "unmanaged",
+    nodeCheckState: "unchecked",
   };
   const ctx = Object.freeze({
     at: new Date(at).toISOString(),

@@ -510,7 +510,7 @@ export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"
     }
     assert.partialDeepStrictEqual(
       await (await request(`/api/nodes/${blackbox}`)).json(),
-      { guardrail, healthState: "unknown", checks: [] },
+      { guardrail, onlineState: "unmanaged", checks: [] },
     );
     assert.equal((await request(`/api/nodes/${temporary}`)).status, 404);
   });

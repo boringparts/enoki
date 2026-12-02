@@ -29,3 +29,52 @@ it("retries incomplete node detail at the same encoded path and observation time
     .element(page.getByRole("heading", { name: node.title }))
     .toBeVisible();
 });
+
+it.each(["alwaysOn", "retired"] as const)(
+  "presents independent status and diagnostics for a %s node",
+  async (lifecycle) => {
+    const node = {
+      ...networkSurface().nodes[0]!,
+      lifecycle,
+      onlineState: "unmanaged" as const,
+      nodeCheckState: "up" as const,
+      topologyConflicts: [
+        {
+          kind: "parent" as const,
+          reason: "multipleHosts" as const,
+          nodeIds: ["nas", "vm", "router"],
+          mac: "02:00:00:00:00:01",
+        },
+      ],
+      collectorErrors: {
+        "edge.collector.temperature.last_error": "Probe timed out",
+      },
+    };
+    await renderSurfaceView(
+      () => h(NodeView, { nodeId: node.nodeId }),
+      node.href,
+      { [`/api${node.href}`]: node },
+    );
+    await expect
+      .element(page.getByRole("heading", { name: node.title }))
+      .toBeVisible();
+    const header = page
+      .getByRole("heading", { name: node.title })
+      .element()
+      .closest("header")!;
+    if (lifecycle === "retired") {
+      expect(header.textContent).toContain("已退役");
+      for (const hidden of ["无代理", "全部通过", "拓扑冲突"])
+        expect(header.textContent).not.toContain(hidden);
+    } else {
+      for (const pill of ["无代理", "全部通过", "拓扑冲突"])
+        expect(header.textContent).toContain(pill);
+      await expect
+        .element(page.getByText(/多个宿主机.*02:00:00:00:00:01/u))
+        .toBeVisible();
+      await expect
+        .element(page.getByText(/temperature.*Probe timed out/u))
+        .toBeVisible();
+    }
+  },
+);

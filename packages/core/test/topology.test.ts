@@ -59,7 +59,7 @@ void it("accepts only active lifecycle declarations and prefers self-attested na
     assert.equal(node.claimAuthority, "self");
     assert.equal(node.title, "Storage");
     assert.equal(node.lifecycle, lifecycle);
-    assert.equal(node.healthState, "up");
+    assert.equal(node.onlineState, "up");
   }
 });
 
@@ -119,7 +119,7 @@ void it("stitches transitive witnesses while isolating a remote identical CIDR a
     assert.equal(scopes.b, scopes.c);
     assert.notEqual(scopes.c, scopes.d);
     assert.deepEqual(
-      graph.nodes.flatMap((node) => node.addressConflicts),
+      graph.nodes.flatMap((node) => node.topologyConflicts),
       [],
     );
   }
@@ -176,9 +176,103 @@ void it("prefers self-owned addresses to neighbor claims and reports conflicts o
       [["192.0.2.10", "neighbor"]],
     );
     assert.deepEqual(
-      primaryNode.addressConflicts,
-      competing ? [{ address, scopeKey: "global", nodeIds: ["n1", "n2"] }] : [],
+      primaryNode.topologyConflicts,
+      competing
+        ? [
+            {
+              kind: "address",
+              address,
+              scopeKey: "global",
+              nodeIds: ["n1", "n2"],
+            },
+          ]
+        : [],
     );
-    assert.deepEqual(peer.addressConflicts, []);
+    assert.deepEqual(peer.topologyConflicts, []);
+  }
+});
+
+void it("reports ambiguous guest MACs, competing hosts and cycles on every implicated node", () => {
+  const macA = "02:00:00:00:00:01";
+  const macB = "02:00:00:00:00:02";
+  const macC = "02:00:00:00:00:03";
+  for (const { declarations, reason, mac, members } of [
+    {
+      declarations: [
+        [macA, [macB]],
+        [macB, []],
+        [macB, []],
+      ],
+      reason: "multipleMacOwners",
+      mac: macB,
+      members: ["a", "b", "c"],
+    },
+    {
+      declarations: [
+        [macA, [macC]],
+        [macB, [macC]],
+        [macC, []],
+      ],
+      reason: "multipleHosts",
+      mac: macC,
+      members: ["a", "b", "c"],
+    },
+    {
+      declarations: [
+        [macA, [macB]],
+        [macB, [macC]],
+        [macC, [macA]],
+      ],
+      reason: "cycle",
+      mac: undefined,
+      members: ["a", "b", "c"],
+    },
+  ] as const) {
+    const intervals = declarations.map(([mac, guests], i) => ({
+      observerId: "abc"[i]!,
+      observedAt: 0,
+      validTo: 10,
+      topology: {
+        lanInterfaces: [
+          {
+            interface: "eth0",
+            cidr: "10.1.0.0/24",
+            address: `10.1.0.${i + 1}`,
+            mac,
+          },
+        ],
+        hostedGuestMacs: guests.map((guest) => ({
+          interface: "tap1",
+          mac: guest,
+        })),
+      },
+    }));
+    for (const order of [intervals, [...intervals].reverse()]) {
+      const graph = buildObservationGraph(1, {
+        identities: new Map(
+          intervals.map(({ observerId }) => [
+            `observer:${observerId}`,
+            observerId,
+          ]),
+        ),
+        observations: intervals.map(({ observerId }) => ({
+          observerId,
+          lastSelfAt: 0,
+        })),
+        intervals: order,
+        attributeRevisions: [],
+      });
+      for (const node of graph.nodes) {
+        assert.equal(node.parentId, undefined);
+        assert.deepEqual(node.topologyConflicts, [
+          {
+            kind: "parent",
+            reason,
+            ...(mac ? { mac } : {}),
+            nodeIds: members,
+          },
+        ]);
+      }
+    }
   }
 });

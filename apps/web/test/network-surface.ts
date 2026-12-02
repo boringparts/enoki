@@ -1,11 +1,11 @@
 import type { TopologySurface } from "@enoki/core";
 
 const indicators = [
-  ["critical", "up", "violated", "down"],
-  ["warning", "up", "violated", "degraded"],
+  ["critical", "up", "down", "down"],
+  ["warning", "up", "degraded", "degraded"],
   ["asleep", "asleep", "unknown", "unknown"],
-  ["unknown", "unknown", "unknown", "unknown"],
-  ["healthy", "up", "verified", "up"],
+  ["unknown", "offline", "unknown", "unknown"],
+  ["healthy", "up", "up", "up"],
   ["unchecked", "up", "unchecked", undefined],
 ] as const;
 
@@ -23,7 +23,7 @@ export function networkSurface(): TopologySurface {
     surface.lanScopes.push({ scopeKey: site, cidrs: [cidr] });
     for (let slot = 0; slot < 8; slot += 1) {
       const nodeId = `${site}-${slot}`;
-      const [nodeIndicator, healthState, coverageState, state] =
+      const [nodeIndicator, onlineState, nodeCheckState, state] =
         indicators[slot % indicators.length]!;
       const sourceId = nodeId === "south-0" ? "north-0" : nodeId;
       const check = {
@@ -39,16 +39,16 @@ export function networkSurface(): TopologySurface {
         title: nodeId,
         href: `/nodes/${nodeId}`,
         nodeIndicator,
-        healthState,
-        coverageState,
+        onlineState,
+        nodeCheckState,
         claimAuthority: "self",
-        lifecycle: healthState === "asleep" ? "ephemeral" : "alwaysOn",
+        lifecycle: onlineState === "asleep" ? "ephemeral" : "alwaysOn",
         lanScopes: [site],
         ...(slot === 2 || slot === 3 ? { parentId: `${site}-1` } : {}),
         addresses: [],
         attributes: {},
         attributeRevisions: {},
-        addressConflicts: [],
+        topologyConflicts: [],
         blocks: [],
         checks: state === undefined ? [] : [check],
       });
