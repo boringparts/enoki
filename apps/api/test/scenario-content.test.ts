@@ -6,10 +6,12 @@ import {
   caseSurfaceSchema,
   globalSurfaceSchema,
   topologySurfaceSchema,
+  timelineSurfaceSchema,
 } from "@enoki/core";
 import {
   loadNetworkScenario,
   loadScenarioContent,
+  loadScenarioHistory,
   readScenarioSamples,
 } from "@enoki/test-scenarios";
 
@@ -173,5 +175,67 @@ void it("checks host memory and both guests and compares their observed resource
     const links = expired.checkLinks.filter((l) => l.sourceId === host.nodeId);
     assert.equal(links.length, 3);
     assert.ok(links.every((l) => l.verdict.state === "unknown"));
+  });
+});
+
+void it("replays the proxy's region drift under both standards across a center restart", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const [, baseline, , drift, revised] = await loadScenarioHistory(
+      world,
+      "hybrid-home",
+    );
+    assert.ok(
+      baseline && drift && revised && baseline < drift && drift < revised,
+    );
+    await world.restart();
+    const request = centerRequest(world);
+    for (const [at, region, state] of [
+      [baseline, "JP", "up"],
+      [drift, "CN", "degraded"],
+      [revised, "CN", "up"],
+    ] as const) {
+      const graph = topologySurfaceSchema.parse(
+        await (await request(`/api/topology?at=${at}`)).json(),
+      );
+      const router = graph.nodes.find((n) => n.title === "router");
+      const proxy = graph.nodes.find((n) => n.title === "proxy-1");
+      assert.ok(router && proxy);
+      for (const family of ["v4", "v6"])
+        assert.equal(
+          router.attributes[`probe.proxy-1.${family}.region`],
+          region,
+        );
+      assert.partialDeepStrictEqual(
+        graph.checkLinks.find((l) => l.checkId === "proxy-1-region"),
+        {
+          sourceId: router.nodeId,
+          targetId: proxy.nodeId,
+          verdict: { state },
+        },
+      );
+    }
+    const timeline = timelineSurfaceSchema.parse(
+      await (
+        await request(`/api/timeline?from=${baseline}&at=${revised}&limit=1000`)
+      ).json(),
+    );
+    const changes = timeline.events.filter(
+      (e) => e.kind === "transitionEvent" && e.checkId === "proxy-1-region",
+    );
+    for (const [cause, before, after] of [
+      ["realityChange", "up", "degraded"],
+      ["standardChange", "degraded", "up"],
+    ] as const)
+      assert.ok(
+        changes.some(
+          (e) =>
+            e.kind === "transitionEvent" &&
+            e.transitionCause === cause &&
+            e.before?.state === before &&
+            e.after.state === after,
+        ),
+      );
   });
 });

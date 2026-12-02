@@ -10,10 +10,9 @@ import {
   type ObservationEnvelope,
 } from "@enoki/core";
 export const networkScenarioNames = [
-  "standard-home",
+  "hybrid-home",
   "bypass-gateway",
   "all-in-one",
-  "vps-fleet",
 ] as const;
 export type NetworkScenario = (typeof networkScenarioNames)[number];
 
@@ -57,7 +56,7 @@ export function readScenarioArchive(name: NetworkScenario): ScenarioArchive {
   return { phases };
 }
 
-/** Publish all four validated captures with one atomic rename. A failed refresh keeps the previous generation. */
+/** Publish all validated captures with one atomic rename. A failed refresh keeps the previous generation. */
 export async function replaceScenarioArchives(
   archives: Record<NetworkScenario, ScenarioArchive>,
 ) {

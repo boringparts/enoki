@@ -154,7 +154,60 @@ export async function verifyOutage(
   const lostRoute = Date.now();
   await run.ns("split", "ip", "route", "del", "default", "via", "192.168.2.2");
   assert.equal(await run.ns("split", "ip", "route", "show", "default"), "");
+  // While the recorder is unreachable, the service journal confirms that the
+  // local collector completed a sample with the default route still absent.
+  const missingSince = Date.now();
+  await until(
+    "split client samples the absent default route",
+    async () => {
+      const log = await docker(
+        "exec",
+        run.container("split"),
+        "journalctl",
+        "-u",
+        "enoki-edge",
+        "-o",
+        "cat",
+        "--no-pager",
+        "--since",
+        "@" + Math.floor(missingSince / 1000),
+        "--grep",
+        '"operation":"default-route"',
+      );
+      return log
+        .split("\n")
+        .filter((line) => line.startsWith("{"))
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              at: number;
+              durationMs: number;
+              event: string;
+              errorCode: string | null;
+            },
+        );
+    },
+    (events) =>
+      events.some(
+        (e) =>
+          e.event === "collection" &&
+          e.errorCode === null &&
+          e.at - e.durationMs >= missingSince,
+      ),
+  );
   await run.ns("split", "ip", "route", "add", "default", "via", "192.168.2.2");
+  await until(
+    "buffered observation of the missing default gateway",
+    lab.accepted,
+    (entries) =>
+      entries.some(
+        (e) =>
+          e.observerId === "split" &&
+          e.collectorId === "default-route" &&
+          e.observedAt >= missingSince &&
+          e.output.attributes?.["lan.default_gateway"] === null,
+      ),
+  );
   await until(
     "default route loss frozen in a separate recovery record",
     node,
@@ -174,14 +227,16 @@ export async function verifyOutage(
   // acknowledgement the buffer is empty, leaving recovery as its own request.
   const nextSample = Date.now();
   await until(
-    "client completed its periodic network sample",
+    "client completed its periodic network and gateway samples",
     lab.accepted,
     (entries) =>
-      entries.some(
-        (e) =>
-          e.observerId === "client" &&
-          e.collectorId === "builtin:network" &&
-          e.observedAt >= nextSample,
+      ["builtin:network", "default-route"].every((id) =>
+        entries.some(
+          (e) =>
+            e.observerId === "client" &&
+            e.collectorId === id &&
+            e.observedAt >= nextSample,
+        ),
       ),
   );
   const lostClientRoute = Date.now();

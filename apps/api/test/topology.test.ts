@@ -39,7 +39,7 @@ void it("reads the topology at a single observation time", async () => {
 });
 
 void it("resolves a node at the requested time after checking its query", async () => {
-  const [sample] = readScenarioSamples("standard-home", {
+  const [sample] = readScenarioSamples("all-in-one", {
     observerId: "nas",
     collectorId: "builtin:network",
   });
@@ -85,11 +85,11 @@ void it("resolves a node at the requested time after checking its query", async 
 });
 
 void it("rejects malformed observations and mixed-observer batches atomically", async () => {
-  const [sample] = readScenarioSamples("standard-home", {
+  const [sample] = readScenarioSamples("all-in-one", {
     observerId: "router",
     collectorId: "builtin:network",
   });
-  const [foreign] = readScenarioSamples("standard-home", {
+  const [foreign] = readScenarioSamples("all-in-one", {
     observerId: "nas",
     collectorId: "builtin:network",
   });
@@ -163,11 +163,11 @@ void it("rejects malformed observations and mixed-observer batches atomically", 
 });
 
 void it("expires one collector lease while another collector still owns its overlay address", async () => {
-  const network = readScenarioSamples("standard-home", {
+  const network = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:network",
   })[0]!;
-  const overlay = readScenarioSamples("standard-home", {
+  const overlay = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:tailscale",
   }).find(
@@ -212,7 +212,7 @@ void it("expires one collector lease while another collector still owns its over
 });
 
 void it("records the lost self lease during a scheduled sweep without another upload", async () => {
-  const [network] = readScenarioSamples("standard-home", {
+  const [network] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:network",
   });
@@ -259,12 +259,12 @@ export default {name:"Online",source:"nas",ttlSeconds:3600,evaluate(ctx){
 
 void it("preserves promoted neighbor identity and node knowledge through a shared anchor claim", async () => {
   const sample = (observerId: string) =>
-    readScenarioSamples("standard-home", {
+    readScenarioSamples("hybrid-home", {
       observerId,
       collectorId: "builtin:tailscale",
     }).find((s) => s.output.topology?.anchors?.length)!;
   const nas = sample("nas");
-  const terminal = sample("terminal");
+  const laptop = sample("laptop");
   const anchor = nas.output.topology!.anchors![0]!;
   await (
     await createTestWorld({ now: nas.observedAt })
@@ -277,21 +277,23 @@ void it("preserves promoted neighbor identity and node knowledge through a share
         .nodes as import("@enoki/core").NodeSurface[];
     const initial = await read();
     const host = initial.find((n) => n.claimAuthority === "self")!;
-    const guest = initial.find((n) => n.claimAuthority === "neighbor")!;
-    const guardrail = { pointer: ["Terminal console"], taboo: [] };
+    const guest = initial.find((n) => n.title === "laptop");
+    assert.ok(guest);
+    assert.equal(guest.claimAuthority, "neighbor");
+    const guardrail = { pointer: ["Laptop console"], taboo: [] };
     assert.equal(
       (await request(`/api${guest.href}/guardrail`, "PUT", guardrail)).status,
       200,
     );
     const observedAt = nas.observedAt + 1;
     await send({
-      ...terminal,
+      ...laptop,
       observedAt,
       output: {
-        ...terminal.output,
+        ...laptop.output,
         topology: {
-          ...terminal.output.topology,
-          anchors: [...terminal.output.topology!.anchors!, anchor],
+          ...laptop.output.topology,
+          anchors: [...laptop.output.topology!.anchors!, anchor],
         },
       },
     });
@@ -300,7 +302,9 @@ void it("preserves promoted neighbor identity and node knowledge through a share
       conflicting.map((n) => n.nodeId),
       initial.map((n) => n.nodeId),
     );
-    for (const n of conflicting) {
+    for (const n of conflicting.filter((n) =>
+      [host.nodeId, guest.nodeId].includes(n.nodeId),
+    )) {
       assert.equal(n.claimAuthority, "self");
       assert.deepEqual(n.topologyConflicts, [
         { kind: "anchor", anchor, nodeIds: [host.nodeId, guest.nodeId].sort() },
@@ -312,13 +316,13 @@ void it("preserves promoted neighbor identity and node knowledge through a share
       );
       assert.equal(
         n.attributes["overlay.dns_name"],
-        (n.nodeId === guest.nodeId ? terminal : nas).output.attributes![
+        (n.nodeId === guest.nodeId ? laptop : nas).output.attributes![
           "overlay.dns_name"
         ],
       );
     }
     await send({
-      ...terminal,
+      ...laptop,
       observedAt: observedAt + 1,
       envelopeId: crypto.randomUUID(),
     });
@@ -332,12 +336,12 @@ void it("preserves promoted neighbor identity and node knowledge through a share
 });
 
 void it("attributes peer observations and check signals to the unique live anchor owner at observation time", async () => {
-  const nas = readScenarioSamples("standard-home", {
+  const nas = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:tailscale",
   }).find((s) => s.output.topology?.anchors?.length)!;
-  const terminal = readScenarioSamples("standard-home", {
-    observerId: "terminal",
+  const laptop = readScenarioSamples("hybrid-home", {
+    observerId: "laptop",
     collectorId: "builtin:tailscale",
   }).find((s) => s.output.topology?.anchors?.length)!;
   const anchor = nas.output.topology!.anchors![0]!;
@@ -357,7 +361,7 @@ void it("attributes peer observations and check signals to the unique live ancho
         peerAnchor = anchor,
       ) =>
         ingest({
-          ...terminal,
+          ...laptop,
           observerId: id,
           observedAt: t + step,
           envelopeId: crypto.randomUUID(),
@@ -388,17 +392,14 @@ void it("attributes peer observations and check signals to the unique live ancho
       const host = initial.nodes.find((n) => n.title === "nas")!;
       const third = initial.nodes.find((n) => n.title === "third")!;
       assert.equal(host.attributes["test.peer_mark"], "initial");
-      await send("terminal", 2, [
-        ...terminal.output.topology!.anchors!,
-        anchor,
-      ]);
+      await send("laptop", 2, [...laptop.output.topology!.anchors!, anchor]);
       await send(
         "third",
         2,
         ["peer:third"],
         "pending",
         100,
-        terminal.output.topology!.anchors![0],
+        laptop.output.topology!.anchors![0],
       );
       const { state, files } = await (
         await request("/api/workspace/pull")
@@ -408,7 +409,7 @@ void it("attributes peer observations and check signals to the unique live ancho
         files: {
           ...files,
           "checks/peer.ts":
-            'import type {CheckDefinition} from "@enoki/sdk"; export default {name:"Peer mark",source:"terminal",ttlSeconds:60,evaluate(ctx){return ctx.self.attr("test.peer_mark") === "resolved" ? ctx.up() : ctx.down("Missing peer mark");}} satisfies CheckDefinition;',
+            'import type {CheckDefinition} from "@enoki/sdk"; export default {name:"Peer mark",source:"laptop",ttlSeconds:60,evaluate(ctx){return ctx.self.attr("test.peer_mark") === "resolved" ? ctx.up() : ctx.down("Missing peer mark");}} satisfies CheckDefinition;',
         },
       });
       assert.equal(push.status, 200, await push.clone().text());
@@ -417,7 +418,7 @@ void it("attributes peer observations and check signals to the unique live ancho
       await send("third", 5, ["peer:third"], "resolved");
       if (end === "late correction") await send("nas", 4, ["peer:corrected"]);
       const result = await graph(5);
-      const guest = result.nodes.find((n) => n.title === "terminal")!;
+      const guest = result.nodes.find((n) => n.title === "laptop")!;
       assert.deepEqual(
         result.links
           .filter((l) => l.kind === "neighbor")

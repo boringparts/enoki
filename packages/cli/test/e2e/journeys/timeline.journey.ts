@@ -17,7 +17,7 @@ const journey: CliJourney = {
   modes: ["source", "packed"],
   async run({ command, world }) {
     const samples = readScenarioSamples(
-      "standard-home",
+      "all-in-one",
       { observerId: "nas", collectorId: "builtin:network" },
       world.clock.now(),
     );
@@ -33,7 +33,7 @@ const journey: CliJourney = {
     assert.ok(times.length >= 2);
     const from = times[0]!;
     const at = times.at(-1)!;
-    const scenario = await loadNetworkScenario(world, "standard-home");
+    const scenario = await loadNetworkScenario(world, "all-in-one");
     while ((await scenario.advance()) !== undefined) {
       // The window includes samples accepted after the initial phase.
     }
@@ -57,7 +57,7 @@ const journey: CliJourney = {
     assert.equal(brief.exitCode, 0, brief.stderr);
     const nas = briefSurfaceSchema
       .parse(JSON.parse(brief.stdout).data)
-      .nodes.find(({ title }) => title === "Home NAS");
+      .nodes.find(({ title }) => title === "Virtual NAS");
     assert.ok(nas);
     const node = await command([
       "node",
@@ -92,7 +92,7 @@ const journey: CliJourney = {
       times.map((time) => [time, points.get(time)]),
     );
     assert.partialDeepStrictEqual(JSON.parse(node.stdout), {
-      data: { nodes: [{ title: "Home NAS", metricWindow: window }] },
+      data: { nodes: [{ title: "Virtual NAS", metricWindow: window }] },
     });
   },
 };

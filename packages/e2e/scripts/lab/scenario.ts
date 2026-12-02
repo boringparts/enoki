@@ -18,6 +18,8 @@ export interface BriefNode {
   addresses: { address: string; scope: string; scopeKey?: string }[];
 }
 export interface NodeView extends BriefNode {
+  onlineState: string;
+  nodeCheckState: string;
   nodeIndicator: string;
   checks: { checkId: string; verdict: { state: string } }[];
   parentId?: string;
@@ -30,6 +32,7 @@ export interface NodeView extends BriefNode {
     scope: string;
     scopeKey: string;
     claimAuthority: string;
+    addressRole: string;
   }[];
 }
 export interface Recovery {
@@ -299,7 +302,12 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         import.meta.resolve(`@enoki/test-scenarios/collectors/${id}.js`),
       );
       await docker("exec", name, "mkdir", "-p", dir);
-      await docker("cp", path, `${name}:${dir}/${id}.js`);
+      // OpenWrt pivots to its small disk after boot. Write through the live root.
+      await command(
+        "docker",
+        ["exec", "-i", name, "sh", "-ec", `cat >${dir}/${id}.js`],
+        await readFile(path),
+      );
       collectorConfig.push(
         "[[collectors]]",
         `id = "${id}"`,
@@ -432,7 +440,10 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
           | Envelope
           | { envelopes: Envelope[]; disconnectionRecord?: Recovery },
     );
-  const archive = async (name: string): Promise<ScenarioArchive> => {
+  const archive = async (
+    name: string,
+    sleeping: readonly string[] = [],
+  ): Promise<ScenarioArchive> => {
     // CPU utilization needs two kernel samples from each enrolled observer.
     await until(
       "a fresh CPU measurement from every enrolled observer",
@@ -443,13 +454,17 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
           .flatMap(({ body }) =>
             "envelopes" in body ? body.envelopes : [body],
           );
-        return [...installed].every((role) =>
-          fresh.some(
+        const all = batches.flatMap(({ body }) =>
+          "envelopes" in body ? body.envelopes : [body],
+        );
+        return [...installed].every((role) => {
+          const samples = sleeping.includes(role) ? all : fresh;
+          return samples.some(
             (e) =>
               e.observerId === role &&
               e.output.metrics?.some((m) => m.key === "sys.cpu_usage_pct"),
-          ),
-        );
+          );
+        });
       },
     );
     await checkpoint(name);

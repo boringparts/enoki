@@ -40,7 +40,7 @@ export async function loadNetworkScenario(
   }
   let next = 0;
   async function advance() {
-    const phase = archive.phases[next++];
+    const phase = archive.phases[next];
     if (!phase) return undefined;
     for (const original of phase.batches) {
       const { observerId, receivedAt, body } = moveBatch(original, offset);
@@ -55,12 +55,16 @@ export async function loadNetworkScenario(
       );
       await reply.body?.cancel();
     }
+    next++;
     return context.clock.now();
   }
   await advance();
   return {
     startAt,
     baselineAt: context.clock.now(),
+    get phase() {
+      return archive.phases[next - 1]!.name;
+    },
     advance,
     async ingest(
       envelope: ScenarioObservation,

@@ -11,16 +11,14 @@ const journey: CliJourney = {
   name: "topology",
   modes: ["source", "packed"],
   async run({ command, world }) {
-    const scenario = await loadNetworkScenario(world, "standard-home");
-    while ((await scenario.advance()) !== undefined) {
-      // Include the terminal after it enrolls with its own credential.
-    }
+    const scenario = await loadNetworkScenario(world, "hybrid-home");
+    await scenario.advance(); // Enrollment adds the laptop self claim before roaming.
     const compact = await command(["brief"]);
     assert.equal(compact.exitCode, 0);
     assert.equal(compact.stderr, "");
     assert.match(compact.stdout, /192\.168\.10\.0\/24/u);
-    assert.match(compact.stdout, /Home NAS.*192\.168\.10\.20/u);
-    assert.match(compact.stdout, /Living room.*192\.168\.10\.50/u);
+    assert.match(compact.stdout, /nas.*192\.168\.10\.20/u);
+    assert.match(compact.stdout, /laptop.*192\.168\.10\.50/u);
 
     const structured = await command(["brief", "--output=structured"]);
     assert.equal(structured.exitCode, 0);
@@ -28,7 +26,7 @@ const journey: CliJourney = {
     const wire = JSON.parse(structured.stdout) as {
       data: { nodes: { nodeId: string; title: string }[] };
     };
-    const ids = ["Home NAS", "Home router"].map((title) => {
+    const ids = ["nas", "router"].map((title) => {
       const node = wire.data.nodes.find((entry) => entry.title === title);
       assert.ok(node);
       return node.nodeId;
@@ -43,19 +41,19 @@ const journey: CliJourney = {
         nodes: [
           {
             nodeId: ids[0],
-            title: "Home NAS",
+            title: "nas",
             nodeIndicator: "unchecked",
           },
-          { nodeId: ids[1], title: "Home router" },
+          { nodeId: ids[1], title: "router" },
         ],
       },
     });
     const text = await command(["node", ...ids]);
     assert.equal(text.exitCode, 0);
     assert.equal(text.stderr, "");
-    assert.match(text.stdout, /Home NAS[\s\S]*Home router/u);
+    assert.match(text.stdout, /nas[\s\S]*router/u);
 
-    const sample = readScenarioSamples("standard-home", {
+    const sample = readScenarioSamples("hybrid-home", {
       observerId: "nas",
       collectorId: "builtin:tailscale",
     }).find((s) => s.output.topology?.anchors?.length)!;

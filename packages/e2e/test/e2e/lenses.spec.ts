@@ -6,7 +6,7 @@ test("renders projected blocks progressively and opens the same whiteboard besid
   page,
   world,
 }) => {
-  await loadNetworkScenario(world, "standard-home");
+  await loadNetworkScenario(world, "hybrid-home");
   const headers = {
     Authorization: `Bearer ${world.adminToken}`,
     "Content-Type": "application/json",
@@ -22,7 +22,7 @@ test("renders projected blocks progressively and opens the same whiteboard besid
       files: {
         ...files,
         "checks/box.ts": `import type { CheckDefinition } from "@enoki/sdk";
-export default { name: "Home NAS check", source: "Home NAS", ttlSeconds: 60, evaluate(ctx) { return ctx.up(); } } satisfies CheckDefinition;`,
+export default { name: "nas check", source: "nas", ttlSeconds: 60, evaluate(ctx) { return ctx.up(); } } satisfies CheckDefinition;`,
         "lenses/fleet.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
@@ -30,7 +30,7 @@ export default {
     return [
       ctx.stat({ id: "count", title: "Fleet size", value: String(ctx.nodes().length) }),
       ctx.series({ id: "load", title: "Fleet load", unit: "count", lines: [
-        { label: "Home NAS load", node: "Home NAS", metricKey: "sys.load_1m" },
+        { label: "nas load", node: "nas", metricKey: "sys.load_1m" },
       ] }),
     ];
   },
@@ -40,7 +40,7 @@ export default {
   scope: "node",
   project(ctx) {
     const load = ctx.self.metric("sys.load_1m");
-    if (ctx.self.attr("sys.name") !== "Home NAS" || load === undefined) return [];
+    if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return [];
     return [
       ctx.meter({ id: "load", title: "One-minute load", current: load, max: 20 }),
       ctx.stat({ id: "value", title: "Current load", value: String(load) }),
@@ -62,7 +62,7 @@ export default {
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
   await unlock.getByLabel("访问密钥").fill(world.adminToken);
   await unlock.getByRole("button", { name: "解锁" }).click();
-  const boxCard = page.getByRole("link", { name: /Home NAS/u });
+  const boxCard = page.getByRole("link", { name: /nas/u });
   await expect(boxCard.getByText("One-minute load")).toBeVisible();
   await expect(boxCard.getByText("Current load")).toBeVisible();
   await expect(boxCard.getByText("Load headroom")).toBeVisible();
@@ -70,7 +70,7 @@ export default {
   await expect(boxCard.getByText("Host details")).toHaveCount(0);
   await expect(
     page
-      .getByRole("link", { name: /terminal/u })
+      .getByRole("link", { name: /laptop/u })
       .getByRole("img", { name: "未设检查" }),
   ).toBeVisible();
   await page
@@ -78,15 +78,15 @@ export default {
     .getByRole("link", { name: "拓扑" })
     .click();
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const box = canvas.getByRole("link", { name: "Home NAS", exact: true });
-  const peer = canvas.getByRole("link", { name: "terminal", exact: true });
+  const box = canvas.getByRole("link", { name: "nas", exact: true });
+  const peer = canvas.getByRole("link", { name: "laptop", exact: true });
   await expect(box.getByText(/One-minute load/u)).toBeVisible();
   await expect(box.getByText("根分区")).toBeVisible();
   await expect(box.getByText("Load headroom")).toHaveCount(0);
   await expect(box.getByTitle("全部通过")).toBeVisible();
   await expect(peer.getByTitle("未设检查")).toBeVisible();
   await box.click();
-  const drawer = page.getByRole("dialog", { name: "Home NAS" });
+  const drawer = page.getByRole("dialog", { name: "nas" });
   await expect(
     drawer.getByRole("progressbar", { name: "One-minute load" }),
   ).toBeVisible();
@@ -97,7 +97,7 @@ export default {
     drawer.getByRole("figure", { name: "Load averages" }).locator("canvas"),
   ).toBeVisible();
   await expect(
-    drawer.getByRole("table", { name: "Host details" }).getByText("Home NAS"),
+    drawer.getByRole("table", { name: "Host details" }).getByText("nas"),
   ).toBeVisible();
   await expect(
     drawer.getByRole("figure", { name: "sys.cpu_count" }).locator("canvas"),
@@ -109,9 +109,9 @@ export default {
 
   await drawer.getByRole("button", { name: "关闭" }).click();
   await peer.click();
-  const peerDrawer = page.getByRole("dialog", { name: "terminal" });
+  const peerDrawer = page.getByRole("dialog", { name: "laptop" });
   await expect(
-    peerDrawer.getByRole("heading", { name: "terminal" }),
+    peerDrawer.getByRole("heading", { name: "laptop" }),
   ).toBeVisible();
   await expect(peerDrawer.getByRole("progressbar")).toHaveCount(0);
   await expect(
@@ -122,7 +122,7 @@ export default {
   await box.click();
   await drawer.getByRole("link", { name: "打开完整白板" }).click();
   await expect(page).toHaveURL(/\/nodes\/n\d+$/u);
-  await expect(page.getByRole("heading", { name: "Home NAS" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "nas" })).toBeVisible();
   await expect(
     page.getByRole("figure", { name: "Load averages" }).locator("canvas"),
   ).toBeVisible();

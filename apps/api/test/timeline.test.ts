@@ -8,7 +8,7 @@ import {
   createScenarioClient,
 } from "@enoki/test-scenarios";
 
-import { centerRequest, archivedObserver } from "./center.ts";
+import { centerRequest, archivedObserver, laptopPeer } from "./center.ts";
 
 void it("records a retried recovery upload once and filters the frozen event by the observer's recovery time", async () => {
   const batches = readScenarioArchive("bypass-gateway").phases.flatMap(
@@ -69,16 +69,19 @@ void it("records a retried recovery upload once and filters the frozen event by 
 });
 
 void it("backfills an earlier direct contact without replacing the peer's newer relay revision", async () => {
-  const polls = readScenarioSamples("standard-home", {
+  const polls = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:tailscale",
   });
   const key = "overlay.tailnet.transport";
-  const [first, late] = polls.filter((s) =>
-    s.output.topology?.neighbors?.some((n) => n.attributes?.[key] === "direct"),
+  const [first, late] = polls.filter(
+    (s) => laptopPeer(s)?.attributes?.[key] === "direct",
   );
-  const relay = polls.find((s) =>
-    s.output.topology?.neighbors?.some((n) => n.attributes?.[key] === "relay"),
+  const relay = polls.find(
+    (s) =>
+      late &&
+      s.observedAt > late.observedAt &&
+      laptopPeer(s)?.attributes?.[key] === "relay",
   );
   assert.ok(
     first &&
@@ -98,9 +101,7 @@ void it("backfills an earlier direct contact without replacing the peer's newer 
       [relay.observedAt, "relay", relay.observedAt, relay],
     ] as const) {
       const { nodes } = await (await request(`/api/nodes?at=${at}`)).json();
-      const peer = nodes.find(
-        (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
-      );
+      const peer = nodes.find((n: { title: string }) => n.title === "laptop");
       assert.partialDeepStrictEqual(peer.attributeRevisions[key], {
         value,
         firstMs,

@@ -51,7 +51,7 @@ const journey: CliJourney = {
     });
 
     const [sample] = readScenarioSamples(
-      "standard-home",
+      "all-in-one",
       { observerId: "router", collectorId: "builtin:system" },
       world.clock.now(),
     );

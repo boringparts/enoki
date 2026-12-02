@@ -44,18 +44,24 @@ void it("previews a node lens across the live fleet before its blocks appear on 
     await createTestWorld()
   ).run(async (world) => {
     const send = archivedObserver(world);
-    for (const observerId of ["vps-1", "vps-8"]) {
-      const [system] = readScenarioSamples("vps-fleet", {
+    for (const observerId of ["dns", "router"]) {
+      const [system] = readScenarioSamples("hybrid-home", {
         observerId,
         collectorId: "builtin:system",
       });
       assert.ok(system);
       await send(system);
     }
-    const [probe] = readScenarioSamples("vps-fleet", {
-      observerId: "vps-8",
-      collectorId: "vps-probes",
+    const [routerNetwork] = readScenarioSamples("hybrid-home", {
+      observerId: "router",
+      collectorId: "builtin:network",
     });
+    assert.ok(routerNetwork);
+    await send(routerNetwork);
+    const probe = readScenarioSamples("hybrid-home", {
+      observerId: "router",
+      collectorId: "home-probes",
+    }).find((s) => s.output.attributes?.["probe.switch_http_status"] === 200);
     assert.ok(probe);
     await send(probe);
     const headers = {
@@ -77,7 +83,7 @@ void it("previews a node lens across the live fleet before its blocks appear on 
 export default {
   scope: "node",
   project(ctx) {
-    const limit = ctx.self.attr("probe.http_status");
+    const limit = ctx.self.attr("probe.switch_http_status");
     return limit === undefined ? [] : [ctx.stat({ id: "limit", title: "Limit", value: String(limit) })];
   }
 } satisfies LensDefinition;`;
@@ -95,8 +101,8 @@ export default {
         after: {
           scope: "node",
           nodes: [
-            { title: "VPS 1", blocks: [] },
-            { title: "VPS 8", blocks: [{ title: "Limit", value: "200" }] },
+            { title: "dns", blocks: [] },
+            { title: "router", blocks: [{ title: "Limit", value: "200" }] },
           ],
         },
       },
@@ -111,16 +117,16 @@ export default {
     const published = await request("/api/workspace/push", draft);
     assert.equal(published.status, 200, await published.clone().text());
     assert.deepEqual((await published.json()).changes, changes);
-    const cloudId = fleet.nodes.find(
-      ({ title }: { title: string }) => title === "VPS 8",
+    const routerId = fleet.nodes.find(
+      ({ title }: { title: string }) => title === "router",
     ).nodeId;
-    const cloud = await (await request(`/api/nodes/${cloudId}`)).json();
+    const router = await (await request(`/api/nodes/${routerId}`)).json();
     const topology = await (await request("/api/topology")).json();
     const projected = topology.nodes.find(
-      ({ nodeId }: { nodeId: string }) => nodeId === cloudId,
+      ({ nodeId }: { nodeId: string }) => nodeId === routerId,
     );
-    assert.deepEqual(projected.blocks, cloud.blocks);
-    assert.partialDeepStrictEqual(cloud.blocks, [
+    assert.deepEqual(projected.blocks, router.blocks);
+    assert.partialDeepStrictEqual(router.blocks, [
       { title: "Limit", value: "200", stale: false },
     ]);
   });
@@ -262,9 +268,9 @@ void it("drops retired lines from published lenses while preserving historical c
     await createTestWorld()
   ).run(async (world) => {
     const send = archivedObserver(world);
-    const [first, second] = ["router", "guest"].map(
+    const [first, second] = ["router", "nas"].map(
       (observerId) =>
-        readScenarioSamples("standard-home", {
+        readScenarioSamples("all-in-one", {
           observerId,
           collectorId: "builtin:system",
         })[0],
@@ -284,10 +290,10 @@ void it("drops retired lines from published lenses while preserving historical c
       });
     const { nodes } = await (await request("/api/nodes")).json();
     const guest = nodes.find(
-      (node: { title: string }) => node.title === "Home guest",
+      (node: { title: string }) => node.title === "Virtual NAS",
     );
     const router = nodes.find(
-      (node: { title: string }) => node.title === "Home router",
+      (node: { title: string }) => node.title === "Virtual router",
     );
     assert.ok(guest);
     assert.ok(router);
@@ -346,7 +352,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
   await (
     await createTestWorld()
   ).run(async (world) => {
-    const scenario = await loadNetworkScenario(world, "standard-home");
+    const scenario = await loadNetworkScenario(world, "all-in-one");
     await scenario.advance();
     const headers = {
       Authorization: `Bearer ${world.adminToken}`,
@@ -363,10 +369,10 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     assert.match(files["lenses/network.ts"], /ctx\.table/u);
     assert.match(files["lenses/billing.ts"], /monthlyResetDayAttr/u);
     const first = (await fleet()).nodes.find(
-      (n: { title: string }) => n.title === "Home NAS",
+      (n: { title: string }) => n.title === "Virtual NAS",
     );
     const latest = readScenarioSamples(
-      "standard-home",
+      "all-in-one",
       { observerId: "nas", collectorId: "builtin:system" },
       scenario.startAt,
     )

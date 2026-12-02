@@ -10,7 +10,7 @@ const journey: CliJourney = {
   name: "workspace",
   modes: ["source", "packed"],
   async run({ command, workDir, world }) {
-    await loadNetworkScenario(world, "standard-home");
+    await loadNetworkScenario(world, "hybrid-home");
     const missing = await command(["push", "--output=structured"]);
     assert.equal(missing.exitCode, 1);
     assert.partialDeepStrictEqual(JSON.parse(missing.stderr), {
@@ -22,7 +22,7 @@ const journey: CliJourney = {
     assert.equal(pull.exitCode, 0, pull.stderr);
     assert.match(
       await readFile(join(work, ".enoki", "sdk.d.ts"), "utf8"),
-      /"Home NAS"/u,
+      /"nas"/u,
     );
     assert.match(
       await readFile(join(work, "tsconfig.json"), "utf8"),
@@ -31,13 +31,13 @@ const journey: CliJourney = {
     const uptime = join(work, "checks", "uptime.ts");
     const source = `import type { CheckDefinition } from "@enoki/sdk";
 export default {
-  name: "Uptime", source: "Home NAS", ttlSeconds: 20,
+  name: "Uptime", source: "nas", ttlSeconds: 20,
   evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.degraded("Uptime unavailable"); }
 } satisfies CheckDefinition;
 `;
     const probe = `import type { CheckDefinition } from "@enoki/sdk";
 export default {
-  name: "NAS reachability", source: "Home router", target: { node: "Home NAS" }, ttlSeconds: 120,
+  name: "NAS reachability", source: "router", target: { node: "nas" }, ttlSeconds: 120,
   evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down("Router unavailable"); }
 } satisfies CheckDefinition;
 `;
@@ -85,11 +85,11 @@ export default {
       blocks: unknown[];
     }>;
     assert.partialDeepStrictEqual(
-      entries.find(({ title }) => title === "Home NAS")?.blocks,
+      entries.find(({ title }) => title === "nas")?.blocks,
       [{ title: "Uptime seconds" }],
     );
     assert.deepEqual(
-      entries.find(({ title }) => title === "terminal")?.blocks,
+      entries.find(({ title }) => title === "laptop")?.blocks,
       [],
     );
     assert.equal(
@@ -99,7 +99,7 @@ export default {
     const push = await command(["push", work]);
     assert.equal(push.exitCode, 0, push.stderr);
     assert.match(push.stdout, /checks\/uptime\.ts/u);
-    assert.match(push.stdout, /Home NAS +Uptime seconds/u);
+    assert.match(push.stdout, /nas +Uptime seconds/u);
     assert.equal((await command(["pull", second])).exitCode, 0);
     assert.equal(
       await readFile(join(second, "checks", "uptime.ts"), "utf8"),
