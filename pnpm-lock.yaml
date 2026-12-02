@@ -565,6 +565,9 @@ importers:
 
   packages/edge:
     devDependencies:
+      '@enoki/core':
+        specifier: workspace:*
+        version: link:../core
       '@enoki/tooling-config':
         specifier: workspace:*
         version: link:../tooling-config

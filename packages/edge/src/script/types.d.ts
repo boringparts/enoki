@@ -52,11 +52,13 @@ export interface CollectorOutput {
   topology?: {
     anchors?: string[];
     globalAddresses?: Array<{ address: string; role: "owned" | "egress"; interface?: string }>;
+    hostAddresses?: Array<{ address: string; interface?: string }>;
     lanInterfaces?: Array<{
       interface: string;
       address: string;
       cidr: string;
       mac?: string;
+      bridge?: boolean;
       gatewayIp?: string;
       neighbors?: Array<[ip: string, mac: string]>;
     }>;

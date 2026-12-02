@@ -25,18 +25,19 @@
       "tags": ["work:repair"]
     },
     "lint": {
-      "dependsOn": [],
+      "dependsOn": ["@enoki/core#build"],
       "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "passThroughEnv": ["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
       "tags": ["quality:light"]
     },
     "typecheck": {
+      "dependsOn": ["@enoki/core#build"],
       "outputs": [],
       "tags": ["quality:light"]
     },
     "test": {
-      "dependsOn": [],
+      "dependsOn": ["@enoki/core#build"],
       "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "passThroughEnv": ["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
