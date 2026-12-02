@@ -228,11 +228,12 @@ export async function hybridHome(run: LabRun) {
         (id) =>
           checkLinks.some((l) => l.checkId === id && l.verdict.state === "up"),
       ) &&
-      ["monthly-traffic", "relay-certificate"].every((id) =>
+      [
+        ["monthly-traffic", "up"],
+        ["relay-certificate", "degraded"],
+      ].every(([id, state]) =>
         views.some((n) =>
-          n.checks.some(
-            (c) => c.checkId === id && c.verdict.state !== "unknown",
-          ),
+          n.checks.some((c) => c.checkId === id && c.verdict.state === state),
         ),
       ),
   );

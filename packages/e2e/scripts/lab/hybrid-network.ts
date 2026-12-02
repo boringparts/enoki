@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 
+import { until } from "./command.ts";
 import { bridge, connect, guestLink } from "./network.ts";
 import { startTailnet } from "./overlay.ts";
 import type { LabRun } from "./run.ts";
@@ -137,6 +138,23 @@ export async function createHybridHomeNetwork(run: LabRun) {
   await ip("dns", "addr", "add", "192.168.10.53/24", "dev", "lan0");
   const ra = fileURLToPath(
     new URL("../../lab/hybrid-home/advertise.py", import.meta.url),
+  );
+  // Router advertisements need a usable link-local source after IPv6 duplicate address detection.
+  await until(
+    "router LAN link-local source",
+    () =>
+      ip(
+        "router",
+        "-6",
+        "addr",
+        "show",
+        "dev",
+        "lan0",
+        "scope",
+        "link",
+        "-tentative",
+      ),
+    (output) => output.includes("inet6 fe80:"),
   );
   await run.start(
     "ra",
