@@ -621,18 +621,15 @@ void it("validates check history queries after authentication", async () => {
 });
 
 void it("keeps a bridge shared only while another endpoint is referenced at observation time", async () => {
-  const [host] = readScenarioSamples("all-in-one", {
+  const [sample] = readScenarioSamples("all-in-one", {
     observerId: "hypervisor",
     collectorId: "builtin:network",
   });
-  assert.ok(host);
-  const sample = structuredClone(host);
+  assert.ok(sample);
   const bridge = sample.output.topology?.lanInterfaces?.find(
     (p) => p.cidr === "172.18.0.0/24",
   );
-  assert.ok(bridge);
-  // The original hypervisor archive predates the kernel bridge flag.
-  bridge.bridge = true;
+  assert.ok(bridge?.bridge);
   for (const knowledge of ["guardrail", "case"] as const) {
     await (
       await createTestWorld({ now: sample.observedAt })
@@ -734,9 +731,15 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
   const at = host.observedAt;
   const port = (sample: typeof host) =>
     sample.output.topology!.lanInterfaces!.find(
-      (p) => p.cidr === "172.18.0.0/24",
-    )!;
-  const bridge = { ...port(host), bridge: true };
+      (p) => p.cidr === "10.8.10.0/24",
+    );
+  const guestPort = port(guest);
+  const hostPort = port(host);
+  assert.ok(guestPort && hostPort?.bridge);
+  const bridge = { ...hostPort };
+  // Replay the real shared port pair without a default route. The reference
+  // must retain the surviving bridge after its other member expires.
+  delete bridge.gatewayIp;
   await (
     await createTestWorld({ now: at })
   ).run(async (world) => {
@@ -750,7 +753,7 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
       ...guest,
       observedAt: at,
       leaseMs: 10,
-      output: { topology: { lanInterfaces: [port(guest)] } },
+      output: { topology: { lanInterfaces: [guestPort] } },
     });
     await send({
       ...host,
@@ -762,7 +765,7 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
       await request("/api/workspace/pull")
     ).json();
     const source =
-      'import type { CheckDefinition } from "@enoki/sdk"; export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies CheckDefinition;';
+      'import type { CheckDefinition } from "@enoki/sdk"; export default {name:"Appliance",source:"hypervisor",target:{address:"10.8.10.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies CheckDefinition;';
     const pushed = await request("/api/workspace/push", "POST", {
       state,
       files: { ...files, "checks/appliance.ts": source },
@@ -781,7 +784,7 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
     const other = {
       ...bridge,
       interface: "vlan22",
-      address: "172.18.0.3",
+      address: "10.8.10.4",
       mac: "02:00:00:00:00:22",
       neighbors: [],
     };
