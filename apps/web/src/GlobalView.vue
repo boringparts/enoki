@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import { globalSurfaceSchema } from "@enoki/core";
-
+import { readGlobal } from "./api.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurface } from "./use-surface.ts";
+import { useSurfaceData } from "./use-surface.ts";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
 const {
   data: fleet,
   failed,
   reload,
-} = useSurface(
-  () => "/api/global",
-  (value) => globalSurfaceSchema.parse(value),
+} = useSurfaceData(
+  () => true,
+  (_, at, signal) => readGlobal(at, signal),
 );
 </script>
 

@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { fleetSurfaceSchema } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
+import { readFleet } from "./api.ts";
 import CompactBlocks from "./CompactBlocks.vue";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurface } from "./use-surface.ts";
+import { useSurfaceData } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
 
@@ -14,9 +14,9 @@ const {
   data: fleet,
   failed,
   reload,
-} = useSurface(
-  () => "/api/nodes",
-  (value) => fleetSurfaceSchema.parse(value),
+} = useSurfaceData(
+  () => true,
+  (_, at, signal) => readFleet(at, signal),
 );
 </script>
 

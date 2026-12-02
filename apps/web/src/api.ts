@@ -1,5 +1,12 @@
 import type { WebAppType } from "@enoki/api";
-import { caseSurfaceSchema } from "@enoki/core";
+import {
+  caseSurfaceSchema,
+  fleetSurfaceSchema,
+  globalSurfaceSchema,
+  nodeSurfaceSchema,
+  type FleetSurface,
+  type GlobalSurface,
+} from "@enoki/core";
 import { hc } from "hono/client";
 import { readonly, ref } from "vue";
 
@@ -57,6 +64,45 @@ const api = hc<WebAppType>(location.origin, { fetch: authenticatedFetch }).api;
 
 export function requestApi(path: `/api/${string}`, init?: RequestInit) {
   return authenticatedFetch(path, init);
+}
+
+// HTTP responses must contain the collections the center projected, including empty ones.
+const nodeResponseSchema = nodeSurfaceSchema.extend({
+  blocks: nodeSurfaceSchema.shape.blocks.removeDefault(),
+  checks: nodeSurfaceSchema.shape.checks.removeDefault(),
+});
+const fleetResponseSchema = fleetSurfaceSchema.extend({
+  nodes: nodeResponseSchema.array(),
+});
+const globalResponseSchema = globalSurfaceSchema.extend({
+  nodes: fleetResponseSchema.shape.nodes,
+  blocks: globalSurfaceSchema.shape.blocks.removeDefault(),
+});
+
+export async function readGlobal(at: number | undefined, signal: AbortSignal) {
+  const response = await api.global.$get(
+    { query: { at: at?.toString() } },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Global surface request failed");
+  }
+  const value = (await response.json()) satisfies GlobalSurface;
+  return globalResponseSchema.parse(value);
+}
+
+export async function readFleet(at: number | undefined, signal: AbortSignal) {
+  const response = await api.nodes.$get(
+    { query: { at: at?.toString() } },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Fleet request failed");
+  }
+  const value = (await response.json()) satisfies FleetSurface;
+  return fleetResponseSchema.parse(value);
 }
 
 export async function readCases(

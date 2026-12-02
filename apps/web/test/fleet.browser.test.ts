@@ -40,3 +40,25 @@ it("shows each node state as a labeled dot and keeps the check count visible whe
   }
   expect(colors.size).toBe(5);
 });
+
+it.each([
+  { field: "blocks", value: undefined },
+  { field: "checks", value: undefined },
+  { field: "checks", value: {} },
+])(
+  "retries a node card with $field set to $value and accepts empty collections",
+  async ({ field, value }) => {
+    const { at, nodes } = networkSurface();
+    const node = { ...nodes[0]!, blocks: [], checks: [] };
+    const path = `/api/nodes?at=${at}`;
+    const responses = { [path]: { at, nodes: [{ ...node, [field]: value }] } };
+    await renderSurfaceView(FleetView, `/nodes?at=${at}`, responses);
+    const retry = page.getByRole("button", { name: "重试" });
+    await expect.element(retry).toBeVisible();
+    responses[path] = { at, nodes: [node] };
+    await retry.click();
+    await expect
+      .element(page.getByRole("heading", { name: node.title }))
+      .toBeVisible();
+  },
+);

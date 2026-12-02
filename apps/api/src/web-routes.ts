@@ -5,7 +5,8 @@ import { validator } from "hono/validator";
 
 import type { CheckService } from "./check-service.ts";
 import { failure, observedTime, scalarQuery, type Env } from "./http.ts";
-import type { Clock } from "./observability.ts";
+import type { Observability } from "./observability.ts";
+import { surfaceRouter } from "./surface-routes.ts";
 
 const emptyQuery = validator("query", (_value, context) => {
   if (new URL(context.req.url).searchParams.size > 0)
@@ -17,10 +18,12 @@ const emptyQuery = validator("query", (_value, context) => {
 export function webRouter(
   database: CenterDatabase | undefined,
   checks: CheckService | undefined,
-  clock: Clock,
+  telemetry: Observability,
 ) {
+  const { clock } = telemetry;
   return new Hono<Env>()
     .basePath("/api")
+    .route("/", surfaceRouter(database, checks, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
     .get("/cases", scalarQuery("at", "node"), (context) => {
       if (database === undefined)

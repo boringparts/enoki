@@ -4,8 +4,6 @@ import { posix } from "node:path";
 import {
   counterWindowStart,
   projectRetiredNode,
-  projectFleetSurface,
-  projectGlobalSurface,
   projectNodeDetail,
   projectMetricWindowSurface,
   observationBatchSchema,
@@ -15,7 +13,6 @@ import {
   workspacePushSchema,
   notificationSinkSchema,
   rulePathSchema,
-  type TopologySurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
@@ -29,7 +26,6 @@ import { knowledgeRouter } from "./knowledge-routes.ts";
 import { projectNodeLenses } from "./lens-data.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
-import { observationFrame } from "./rule-data.ts";
 import { readCharts } from "./series-surface.ts";
 import { webRouter } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
@@ -50,7 +46,7 @@ export function createApp(
   checks?: CheckService,
   notifications?: NotificationSink,
 ) {
-  function topologyFor(context: Context<Env>, includeUptime = false) {
+  function topologyFor(context: Context<Env>) {
     if (checks === undefined)
       return failure(context, 503, "database_unavailable");
     const at = atFor(context, telemetry.clock.now());
@@ -60,7 +56,6 @@ export function createApp(
       at,
       telemetry.clock.now(),
       context.req.query("at") !== undefined,
-      includeUptime,
     );
   }
 
@@ -89,53 +84,6 @@ export function createApp(
     return node === undefined
       ? failure(context, 404, "node_not_found")
       : { node, at: topology.at, topology };
-  }
-
-  function lensesFor(
-    topology: TopologySurface,
-    targetId?: string,
-    includeGlobal = false,
-  ) {
-    const store = database!;
-    const frame = observationFrame(store, topology.at);
-    return projectNodeLenses(
-      store,
-      {
-        ...frame,
-        topology,
-        nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
-      },
-      telemetry.clock.now(),
-      () =>
-        telemetry.internalError("lens_projection_failed", performance.now()),
-      targetId,
-      includeGlobal,
-    );
-  }
-
-  function fleetFor(context: Context<Env>, includeUptime = false) {
-    const topology = topologyFor(context, includeUptime);
-    if (topology instanceof Response) return topology;
-    const lenses = lensesFor(topology, undefined, includeUptime);
-    if (!includeUptime)
-      return context.json(projectFleetSurface(lenses.topology));
-    const charts = readCharts(
-      database!,
-      lenses.topology.nodes,
-      lenses.globalBlocks,
-      lenses.consumed,
-      topology.at,
-      telemetry.clock.now(),
-      true,
-    );
-    return context.json(
-      projectGlobalSurface(
-        lenses.topology,
-        database!.readCaseIndex(),
-        lenses.globalBlocks,
-        charts,
-      ),
-    );
   }
 
   const app = new Hono<Env>()
@@ -199,7 +147,7 @@ export function createApp(
       telemetry.diagnostics();
       return context.json({ ok: false }, 503);
     })
-    .route("/", webRouter(database, checks, telemetry.clock))
+    .route("/", webRouter(database, checks, telemetry))
     .post("/api/edge-tokens", async (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
@@ -312,17 +260,22 @@ export function createApp(
       const topology = topologyFor(context);
       return topology instanceof Response
         ? topology
-        : context.json(lensesFor(topology).topology);
+        : context.json(
+            projectNodeLenses(database!, topology, telemetry).topology,
+          );
     })
-    .get("/api/global", (context) => fleetFor(context, true))
-    .get("/api/nodes", (context) => fleetFor(context))
     .get("/api/nodes/:nodeId", (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
       const found = findNode(context);
       if (found instanceof Response) return found;
       const { node, at, topology } = found;
-      const lenses = lensesFor(topology, node.nodeId);
+      const lenses = projectNodeLenses(
+        database,
+        topology,
+        telemetry,
+        node.nodeId,
+      );
       const projected = lenses.topology.nodes.find(
         ({ nodeId }) => nodeId === node.nodeId,
       )!;

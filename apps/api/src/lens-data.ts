@@ -2,11 +2,17 @@ import {
   projectLensSurface,
   type LensPreview,
   type NodeSurface,
+  type TopologySurface,
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import { createLensRunner, type LensNode, type LensRead } from "@enoki/engine";
 
-import { readObservedValue, type ObservationFrame } from "./rule-data.ts";
+import type { Observability } from "./observability.ts";
+import {
+  observationFrame,
+  readObservedValue,
+  type ObservationFrame,
+} from "./rule-data.ts";
 
 const freshnessMs = 300_000;
 
@@ -112,14 +118,22 @@ export function createLensProjection(
 
 export function projectNodeLenses(
   database: CenterDatabase,
-  frame: ObservationFrame,
-  now: number,
-  onError: () => void,
+  topology: TopologySurface,
+  telemetry: Observability,
   targetId?: string,
   includeGlobal = false,
 ) {
   const rules = database.readLenses();
-  const projection = createLensProjection(database, frame, now);
+  const frame = observationFrame(database, topology.at);
+  const projection = createLensProjection(
+    database,
+    {
+      ...frame,
+      topology,
+      nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
+    },
+    telemetry.clock.now(),
+  );
   const results: (Projection & { nodeId?: string })[] = [];
   for (const rule of rules) {
     const runner = createLensRunner(rule.javascript);
@@ -130,17 +144,17 @@ export function projectNodeLenses(
           ...(nodeId === undefined ? {} : { nodeId }),
         });
       } catch {
-        onError();
+        telemetry.internalError("lens_projection_failed", performance.now());
       }
     };
     if (rule.binding.scope === "global") {
       if (includeGlobal) project();
     } else {
-      for (const node of frame.topology.nodes) {
+      for (const node of topology.nodes) {
         if (targetId === undefined || node.nodeId === targetId)
           project(node.nodeId);
       }
     }
   }
-  return projectLensSurface(frame.topology, results);
+  return projectLensSurface(topology, results);
 }

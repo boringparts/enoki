@@ -7,7 +7,37 @@ import {
   loadNetworkScenario,
 } from "@enoki/test-scenarios";
 
-import { archivedObserver, metric } from "./center.ts";
+import { archivedObserver, centerRequest, metric } from "./center.ts";
+
+void it("reads distinct global and fleet surfaces at a single observation time", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const resource of ["global", "nodes"]) {
+      const path = `/api/${resource}`;
+      const replay = await request(`${path}?at=0`);
+      assert.equal(replay.status, 200);
+      const surface = await replay.json();
+      assert.equal(surface.at, 0);
+      assert.deepEqual(surface.nodes, []);
+      if (resource === "global") assert.deepEqual(surface.blocks, []);
+      else assert.equal("blocks" in surface, false);
+      for (const query of ["time=0", "at=0&at=0"]) {
+        const url = `${path}?${query}`;
+        assert.equal((await fetch(new URL(url, world.url))).status, 401);
+        const invalid = await request(url);
+        assert.equal(invalid.status, 400, url);
+        assert.deepEqual(await invalid.json(), { code: "invalid_query" });
+      }
+      const invalidTime = await request(`${path}?at=now`);
+      assert.equal(invalidTime.status, 400);
+      assert.deepEqual(await invalidTime.json(), {
+        code: "invalid_observation_time",
+      });
+    }
+  });
+});
 
 void it("previews a node lens across the live fleet before its blocks appear on every surface", async () => {
   await (

@@ -15,14 +15,15 @@ export async function renderSurfaceView(
   const fetchStub = vi
     .spyOn(window, "fetch")
     .mockImplementation((input, init) => {
-      const { pathname } = new URL(
+      const { pathname, search } = new URL(
         input instanceof Request ? input.url : input,
         location.href,
       );
       if (!pathname.startsWith("/api/")) return originalFetch(input, init);
+      const key = pathname + search;
       return Promise.resolve(
-        Object.hasOwn(responses, pathname)
-          ? Response.json(responses[pathname])
+        Object.hasOwn(responses, key)
+          ? Response.json(responses[key])
           : new Response(null, { status: 404 }),
       );
     });
