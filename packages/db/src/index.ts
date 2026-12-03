@@ -16,4 +16,8 @@ export {
 } from "./check-store.ts";
 export type { LensActivation, LensBinding } from "./lens-store.ts";
 
-export type { NeighborCorrection } from "./observation-store.ts";
+export type {
+  NeighborCorrection,
+  ReadTopologyClaimsQuery,
+  StoredTopologyClaim,
+} from "./observation-store.ts";

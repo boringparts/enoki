@@ -13,6 +13,7 @@ export * from "./metrics.ts";
 export * from "./surfaces.ts";
 export * from "./timeline.ts";
 export * from "./topology.ts";
+export * from "./topology-queries.ts";
 export * from "./checks.ts";
 export * from "./lenses.ts";
 export * from "./knowledge.ts";

@@ -1,5 +1,6 @@
 import type { WebAppType } from "@enoki/api";
 import type {
+  AddressOwnerResponse,
   caseSurfaceSchema,
   CheckCatalogResponse,
   CheckDefinitionResponse,
@@ -8,18 +9,27 @@ import type {
   CheckRevisionResponse,
   EdgeTokenListResponse,
   EdgeTokenSummary,
+  FallbackSeriesResponse,
   FleetSurface,
   GlobalSurface,
   LensCatalogResponse,
   LensDefinitionResponse,
   LensResultResponse,
+  LensResultsCollection,
   MetricPointResponse,
   MetricSampleResponse,
   MetricWindow,
+  NodeAddressesResponse,
+  NodeIdentityResponse,
   NodeMetricsResponse,
   NodeSurface,
   NotificationSinkResponse,
   RecordedCheckEvaluation,
+  TopologyClaimsResponse,
+  TopologyLinkDetailResponse,
+  TopologyLinksResponse,
+  TopologyScopeDetail,
+  TopologyScopesResponse,
   TopologySurface,
   checkHistorySchema,
   timelineSurfaceSchema,
@@ -147,6 +157,36 @@ export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (result.status === 200) (await result.json()) satisfies LensResultResponse;
+
+  const batch = await client.api["lens-results"].$get({
+    query: {
+      at: "0",
+      scope: "node",
+      node: "n1",
+      kinds: "meter,stat",
+      include: "series,fallback",
+    },
+  });
+  expectTypeOf(batch.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (batch.status === 200)
+    (await batch.json()) satisfies LensResultsCollection;
+  await client.api["lens-results"].$get({
+    // @ts-expect-error Batch lens results reject unknown query fields.
+    query: { scope: "global", typo: "1" },
+  });
+
+  const fallback = await client.api["fallback-series"].$get({
+    query: { at: "0", scope: "global" },
+  });
+  expectTypeOf(fallback.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (fallback.status === 200)
+    (await fallback.json()) satisfies FallbackSeriesResponse;
+  await client.api["fallback-series"].$get({
+    // @ts-expect-error Fallback series does not accept include.
+    query: { scope: "global", include: "series" },
+  });
 }
 
 export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
@@ -321,6 +361,108 @@ export async function readOpsAndCredentials(
     (await sink.json()) satisfies NotificationSinkResponse;
   // @ts-expect-error Notification sink reads accept no query parameters.
   await client.api["notification-sink"].$get({ query: { at: "0" } });
+}
+
+export async function readTopologyEvidence(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const identity = await client.api.nodes[":nodeId"].identity.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(identity.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (identity.status === 200)
+    (await identity.json()) satisfies NodeIdentityResponse;
+  await client.api.nodes[":nodeId"].identity.$get({
+    param: { nodeId: "n1" },
+    // @ts-expect-error Node identity accepts only at.
+    query: { scope: "lan" },
+  });
+
+  const addresses = await client.api.nodes[":nodeId"].addresses.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0", scope: "lan", role: "owned" },
+  });
+  expectTypeOf(addresses.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (addresses.status === 200)
+    (await addresses.json()) satisfies NodeAddressesResponse;
+  await client.api.nodes[":nodeId"].addresses.$get({
+    param: { nodeId: "n1" },
+    // @ts-expect-error Addresses accepts only at, scope, and role.
+    query: { kind: "owned" },
+  });
+
+  const scopes = await client.api.topology.scopes.$get({ query: { at: "0" } });
+  expectTypeOf(scopes.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (scopes.status === 200)
+    (await scopes.json()) satisfies TopologyScopesResponse;
+  // @ts-expect-error Scope catalog accepts only at.
+  await client.api.topology.scopes.$get({ query: { scope: "lan" } });
+
+  const scopeDetail = await client.api.topology.scopes[":scopeKey"].$get({
+    param: { scopeKey: "global" },
+    query: { at: "0" },
+  });
+  expectTypeOf(scopeDetail.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (scopeDetail.status === 200)
+    (await scopeDetail.json()) satisfies TopologyScopeDetail;
+  await client.api.topology.scopes[":scopeKey"].$get({
+    param: { scopeKey: "global" },
+    // @ts-expect-error Single scope detail accepts only at.
+    query: { node: "n1" },
+  });
+
+  const links = await client.api.topology.links.$get({
+    query: { at: "0", kind: "network", node: "n1" },
+  });
+  expectTypeOf(links.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (links.status === 200)
+    (await links.json()) satisfies TopologyLinksResponse;
+  // @ts-expect-error Links accept only at, kind, and node.
+  await client.api.topology.links.$get({ query: { scopeKey: "global" } });
+
+  const linkDetail = await client.api.topology.links[":linkId"].$get({
+    param: { linkId: "check:vip" },
+    query: { at: "0" },
+  });
+  expectTypeOf(linkDetail.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (linkDetail.status === 200)
+    (await linkDetail.json()) satisfies TopologyLinkDetailResponse;
+  await client.api.topology.links[":linkId"].$get({
+    param: { linkId: "check:vip" },
+    // @ts-expect-error Single link detail accepts only at.
+    query: { kind: "check" },
+  });
+
+  const owner = await client.api.topology["address-owner"].$get({
+    query: { at: "0", scopeKey: "global", address: "192.0.2.1" },
+  });
+  expectTypeOf(owner.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (owner.status === 200) (await owner.json()) satisfies AddressOwnerResponse;
+  // @ts-expect-error Address owner accepts only at, scopeKey, and address.
+  await client.api.topology["address-owner"].$get({ query: { scope: "lan" } });
+
+  const claims = await client.api.topology.claims.$get({
+    query: {
+      at: "0",
+      observer: "nas",
+      collector: "builtin:network",
+      envelopeId: "env-1",
+    },
+  });
+  expectTypeOf(claims.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (claims.status === 200)
+    (await claims.json()) satisfies TopologyClaimsResponse;
+  // @ts-expect-error Claims accept only at, observer, collector, and envelopeId.
+  await client.api.topology.claims.$get({ query: { node: "n1" } });
 }
 
 export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {

@@ -4,10 +4,12 @@ import { it } from "node:test";
 import { createTestWorld } from "@enoki/api/testing";
 import {
   caseSurfaceSchema,
+  fallbackSeriesResponseSchema,
   globalSurfaceSchema,
   lensCatalogResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
+  lensResultsCollectionSchema,
   topologySurfaceSchema,
   timelineSurfaceSchema,
 } from "@enoki/core";
@@ -273,6 +275,43 @@ void it("replays the proxy's region drift under both standards across a center r
       trafficResult.series?.lines.every((line) =>
         line.points.some(([, value]) => value !== null),
       ),
+    );
+    // Batch global lens-results returns identical proxy-traffic card, dual curves, and fallback exclusion.
+    const globalLenses = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${drift}&scope=global&include=series,fallback`,
+        )
+      ).json(),
+    );
+    const batchTraffic = globalLenses.items.find(
+      (item) => item.lensId === "proxy-traffic",
+    );
+    assert.deepEqual(batchTraffic, trafficResult.item);
+    assert.deepEqual(
+      globalLenses.series?.find(
+        (series) => series.blockId === trafficResult.series?.blockId,
+      ),
+      trafficResult.series,
+    );
+    const proxy2 = dashboard.nodes.find((n) => n.title === "proxy-2");
+    assert.ok(proxy2);
+    const proxy2Fallback = globalLenses.fallbackMetrics!.flatMap((g) =>
+      g.series.flatMap((s) =>
+        s.lines.some((l) => l.nodeId === proxy2.nodeId) ? [s.title] : [],
+      ),
+    );
+    assert.ok(!proxy2Fallback.includes("net.lan0.rx_bytes"));
+    assert.ok(!proxy2Fallback.includes("net.lan0.tx_bytes"));
+    assert.ok(proxy2Fallback.includes("net.lan0.rx_packets"));
+    const standaloneGlobalFallback = fallbackSeriesResponseSchema.parse(
+      await (
+        await request(`/api/fallback-series?at=${drift}&scope=global`)
+      ).json(),
+    );
+    assert.deepEqual(
+      standaloneGlobalFallback.fallbackMetrics,
+      globalLenses.fallbackMetrics,
     );
     const timeline = timelineSurfaceSchema.parse(
       await (

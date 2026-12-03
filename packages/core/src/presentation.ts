@@ -1,6 +1,6 @@
 import type { CheckSurface, CheckUptime } from "./checks.ts";
 import type { CaseFile, CaseIndex, Guardrail } from "./knowledge.ts";
-import type { ViewBlock } from "./lenses.ts";
+import type { LensCardOutcome, ViewBlock } from "./lenses.ts";
 import { counterWindowStart, type MetricDescriptor } from "./metrics.ts";
 import type { projectCharts } from "./series-surface.ts";
 import {
@@ -46,35 +46,53 @@ export function projectLensSurface(
   projections: readonly {
     nodeId?: string;
     blocks: ViewBlock[];
+    outcomes?: LensCardOutcome[];
     consumed: readonly { nodeId: string; key: string }[];
   }[],
 ) {
   const consumed = new Map<string, Set<string>>();
   const globalBlocks: ViewBlock[] = [];
+  const globalOutcomes: LensCardOutcome[] = [];
+  let hasGlobalOutcomes = false;
   const byNode = new Map<string, ViewBlock[]>();
+  const byNodeOutcomes = new Map<string, LensCardOutcome[]>();
   for (const projection of projections) {
     for (const { nodeId, key } of projection.consumed) {
       const used = consumed.get(nodeId) ?? new Set<string>();
       used.add(key);
       consumed.set(nodeId, used);
     }
-    if (projection.nodeId === undefined)
+    if (projection.nodeId === undefined) {
       globalBlocks.push(...projection.blocks);
-    else {
+      if (projection.outcomes !== undefined) {
+        hasGlobalOutcomes = true;
+        globalOutcomes.push(...projection.outcomes);
+      }
+    } else {
       const blocks = byNode.get(projection.nodeId) ?? [];
       blocks.push(...projection.blocks);
       byNode.set(projection.nodeId, blocks);
+      if (projection.outcomes !== undefined) {
+        const outcomes = byNodeOutcomes.get(projection.nodeId) ?? [];
+        outcomes.push(...projection.outcomes);
+        byNodeOutcomes.set(projection.nodeId, outcomes);
+      }
     }
   }
   return {
     topology: {
       ...topology,
-      nodes: topology.nodes.map((node) => ({
-        ...node,
-        blocks: byNode.get(node.nodeId) ?? [],
-      })),
+      nodes: topology.nodes.map((node) => {
+        const outcomes = byNodeOutcomes.get(node.nodeId);
+        return {
+          ...node,
+          blocks: byNode.get(node.nodeId) ?? [],
+          ...(outcomes === undefined ? {} : { lensOutcomes: outcomes }),
+        };
+      }),
     },
     globalBlocks,
+    ...(hasGlobalOutcomes ? { globalOutcomes } : {}),
     consumed,
   };
 }
@@ -95,11 +113,13 @@ export function projectGlobalSurface(
   cases: readonly CaseIndex[],
   blocks: ViewBlock[],
   charts: ReturnType<typeof projectCharts>,
+  lensOutcomes?: LensCardOutcome[],
 ) {
   return {
     ...projectFleetSurface(topology),
     ...openCaseCount(cases),
     blocks,
+    ...(lensOutcomes === undefined ? {} : { lensOutcomes }),
     ...charts,
   };
 }

@@ -9,15 +9,23 @@ import { it } from "node:test";
 import { startCenter } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  fallbackSeriesResponseSchema,
   lensCatalogResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
+  lensResultsCollectionSchema,
 } from "@enoki/core";
+import { openDatabase } from "@enoki/db";
+import { createLensRunner } from "@enoki/engine";
 import {
   readScenarioSamples,
   loadNetworkScenario,
 } from "@enoki/test-scenarios";
 
+import { createLensProjection } from "../src/lens-data.ts";
+import { createObservability } from "../src/observability.ts";
+import { createQueryContext } from "../src/rule-data.ts";
+import { hydrateSeriesBlock } from "../src/series-surface.ts";
 import { archivedObserver, centerRequest, metric } from "./center.ts";
 
 const v1DefaultHashes = {
@@ -615,6 +623,29 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       restarted.blocks.map(({ title }: { title: string }) => title),
       ["网卡吞吐"],
     );
+    // Verify real counter and listMetrics inputs carry provenance and window bounds.
+    const networkSingle = lensResultResponseSchema.parse(
+      await (
+        await fetch(
+          new URL(
+            `/api/lenses/network/result?node=${encodeURIComponent(first.nodeId)}`,
+            world.url,
+          ),
+          { headers },
+        )
+      ).json(),
+    );
+    assert.equal(networkSingle.item.status, "available");
+    if (networkSingle.item.status === "available") {
+      assert.ok(
+        networkSingle.item.inputs.some(
+          (input) =>
+            input.kind === "counter" &&
+            input.window !== undefined &&
+            input.provenance?.collectorId === "builtin:network",
+        ),
+      );
+    }
   });
 });
 
@@ -963,4 +994,434 @@ export default {
   } finally {
     checkDb.close();
   }
+});
+
+void it("validates batch lens results and fallback series queries after authentication", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const [path, status, code] of [
+      ["/api/lens-results", 400, "invalid_query"],
+      ["/api/lens-results?scope=other", 400, "invalid_query"],
+      ["/api/lens-results?scope=global&node=n1", 400, "invalid_lens_target"],
+      ["/api/lens-results?scope=node&node=", 400, "invalid_lens_target"],
+      ["/api/lens-results?scope=node&node=missing", 404, "node_not_found"],
+      ["/api/lens-results?scope=global&kinds=", 400, "invalid_query"],
+      ["/api/lens-results?scope=global&kinds=bad", 400, "invalid_query"],
+      ["/api/lens-results?scope=global&kinds=stat,stat", 400, "invalid_query"],
+      ["/api/lens-results?scope=global&include=", 400, "invalid_query"],
+      ["/api/lens-results?scope=global&include=bad", 400, "invalid_query"],
+      [
+        "/api/lens-results?scope=global&include=series,series",
+        400,
+        "invalid_query",
+      ],
+      [
+        "/api/lens-results?scope=global&at=bad",
+        400,
+        "invalid_observation_time",
+      ],
+      ["/api/fallback-series", 400, "invalid_query"],
+      ["/api/fallback-series?scope=bad", 400, "invalid_query"],
+      ["/api/fallback-series?scope=global&node=n1", 400, "invalid_lens_target"],
+      ["/api/fallback-series?scope=node&node=", 400, "invalid_lens_target"],
+      ["/api/fallback-series?scope=node&node=missing", 404, "node_not_found"],
+      [
+        "/api/fallback-series?scope=global&at=bad",
+        400,
+        "invalid_observation_time",
+      ],
+    ] as const) {
+      assert.equal((await fetch(new URL(path, world.url))).status, 401, path);
+      const response = await request(path);
+      assert.equal(response.status, status, path);
+      assert.deepEqual(await response.json(), { code });
+    }
+  });
+});
+
+void it("keeps per-card freshness, provenance, and failures isolated while excluding only presented metrics from fallback", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const [network] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:network",
+    });
+    const [system] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:system",
+    });
+    const [upstream] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "upstream",
+    });
+    assert.ok(network && system && upstream);
+    assert.ok(upstream.observedAt - system.observedAt > 0);
+
+    const send = archivedObserver(world);
+    await send(network);
+    await send(system);
+
+    const request = centerRequest(world);
+    const { nodes } = await (await request("/api/nodes")).json();
+    const split = nodes.find(
+      (n: { title: string }) => n.title === "Bypass client",
+    );
+    assert.ok(split);
+    const splitId = split.nodeId as string;
+
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        // Card A reads fresh upstream + stale system load -> stale: true.
+        "lenses/shared-stale.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "shared-stale",
+  title: "Shared stale",
+  project(ctx) {
+    if (ctx.self.id !== "${splitId}") return ctx.notApplicable();
+    const up = ctx.self.metric("lan.upstream_connected");
+    const staleLoad = ctx.self.metric("sys.load_1m");
+    if (up === undefined || staleLoad === undefined) return ctx.insufficient();
+    return ctx.stat({ value: String(up + staleLoad) });
+  }
+} satisfies LensDefinition;`,
+        // Card B reads ONLY fresh upstream -> stale: false (must not be polluted by Card A or C!).
+        "lenses/shared-fresh.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "shared-fresh",
+  title: "Shared fresh",
+  project(ctx) {
+    if (ctx.self.id !== "${splitId}") return ctx.notApplicable();
+    const up = ctx.self.metric("lan.upstream_connected");
+    if (up === undefined) return ctx.insufficient();
+    return ctx.stat({ value: String(up) });
+  }
+} satisfies LensDefinition;`,
+        // Card C reads fresh upstream AND crashes -> failed (must not pollute Card B!).
+        "lenses/shared-crash.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "shared-crash",
+  title: "Shared crash",
+  project(ctx) {
+    if (ctx.self.id !== "${splitId}") return ctx.notApplicable();
+    const up = ctx.self.metric("lan.upstream_connected");
+    if (up !== undefined) throw new Error("Card C crashed");
+    return ctx.insufficient();
+  }
+} satisfies LensDefinition;`,
+        // Card D reads sys.cpu_count to check applicability, then presents a series ONLY for lan.upstream_connected + missing line.
+        "lenses/series-partial.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "series-partial",
+  title: "Partial series",
+  project(ctx) {
+    const target = ctx.nodes().find((n) => n.id === "${splitId}");
+    if (!target) return ctx.insufficient();
+    const cpus = target.metric("sys.cpu_count");
+    if (cpus === undefined) return ctx.notApplicable();
+    return ctx.series({
+      unit: "count",
+      lines: [
+        { label: "Upstream", node: target.id, metricKey: "lan.upstream_connected" },
+        { label: "Missing", node: target.id, metricKey: "nonexistent.metric" },
+      ],
+    });
+  }
+} satisfies LensDefinition;`,
+        // Card E returns an available empty table and zero value stat.
+        "lenses/empty-table.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "table",
+  id: "empty-table",
+  title: "Empty table",
+  project(ctx) {
+    return ctx.table({
+      columns: [{ key: "item", label: "Item" }],
+      rows: [],
+    });
+  }
+} satisfies LensDefinition;`,
+        "lenses/zero-stat.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "stat",
+  id: "zero-stat",
+  title: "Zero stat",
+  project(ctx) {
+    const uptime = ctx.nodes().find((n) => n.id === "${splitId}")?.metric("sys.uptime_seconds");
+    if (uptime === undefined) return ctx.insufficient();
+    return ctx.stat({ value: "0" });
+  }
+} satisfies LensDefinition;`,
+      },
+      allowUnobserved: true,
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // Advance clock > 300s after system so system metrics are stale while refreshing network lease + upstream.
+    world.clock.advance(400_000);
+    await send({
+      ...network,
+      envelopeId: `${network.envelopeId}-fresh`,
+      observedAt: world.clock.now(),
+    });
+    const freshUpstream = {
+      ...upstream,
+      envelopeId: `${upstream.envelopeId}-fresh`,
+      observedAt: world.clock.now(),
+    };
+    await send(freshUpstream);
+
+    const at = world.clock.now();
+    const nodeBatch = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${at}&scope=node&node=${encodeURIComponent(splitId)}&kinds=stat&include=series,fallback`,
+        )
+      ).json(),
+    );
+    const staleCard = nodeBatch.items.find((i) => i.lensId === "shared-stale");
+    const freshCard = nodeBatch.items.find((i) => i.lensId === "shared-fresh");
+    const crashCard = nodeBatch.items.find((i) => i.lensId === "shared-crash");
+    assert.ok(staleCard?.status === "available");
+    assert.equal(staleCard.block.stale, true);
+    assert.ok(freshCard?.status === "available");
+    assert.equal(freshCard.block.stale, false);
+    assert.equal(freshCard.inputs.length, 1);
+    assert.equal(freshCard.inputs[0]?.key, "lan.upstream_connected");
+    assert.equal(freshCard.inputs[0]?.stale, false);
+    assert.equal(freshCard.inputs[0]?.provenance?.observerId, "split");
+    assert.equal(freshCard.inputs[0]?.provenance?.collectorId, "upstream");
+    assert.ok(crashCard?.status === "failed");
+    assert.equal(crashCard.errorCode, "lens_evaluation_failed");
+    assert.equal(crashCard.nodeId, splitId);
+
+    // Single-card result matches batch item identically (available, failed, and insufficient).
+    const singleFresh = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/shared-fresh/result?at=${at}&node=${encodeURIComponent(splitId)}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(singleFresh.item, freshCard);
+
+    const singleCrash = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/shared-crash/result?at=${at}&node=${encodeURIComponent(splitId)}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(singleCrash.item, crashCard);
+
+    // Fleet-wide scope=node (without node filter) and fallback-series?scope=node work consistently.
+    const fleetBatch = lensResultsCollectionSchema.parse(
+      await (
+        await request(`/api/lens-results?at=${at}&scope=node&kinds=stat,meter`)
+      ).json(),
+    );
+    assert.ok(fleetBatch.items.some((i) => i.lensId === "shared-fresh"));
+    assert.ok(
+      fleetBatch.items.every((i) => i.kind === "stat" || i.kind === "meter"),
+    );
+    const nodeFallback = fallbackSeriesResponseSchema.parse(
+      await (
+        await request(
+          `/api/fallback-series?at=${at}&scope=node&node=${encodeURIComponent(splitId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(nodeFallback.scope, "node");
+    const fleetFallback = fallbackSeriesResponseSchema.parse(
+      await (await request(`/api/fallback-series?at=${at}&scope=node`)).json(),
+    );
+    assert.equal(fleetFallback.scope, "node");
+    assert.ok(fleetFallback.fallbackMetrics.length > 0);
+
+    // Compact filter excludes tables/meters/series while global collection returns empty table, zero stat, and partial series.
+    const globalBatch = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${at}&scope=global&include=series,fallback`,
+        )
+      ).json(),
+    );
+    const emptyTable = globalBatch.items.find(
+      (i) => i.lensId === "empty-table",
+    );
+    assert.ok(
+      emptyTable?.status === "available" && emptyTable.block.kind === "table",
+    );
+    assert.deepEqual(emptyTable.block.rows, []);
+
+    const zeroStat = globalBatch.items.find((i) => i.lensId === "zero-stat");
+    assert.ok(
+      zeroStat?.status === "available" && zeroStat.block.kind === "stat",
+    );
+    assert.equal(zeroStat.block.value, "0");
+
+    const partialSeries = globalBatch.items.find(
+      (i) => i.lensId === "series-partial",
+    );
+    assert.equal(partialSeries?.status, "insufficient");
+    if (partialSeries?.status === "insufficient") {
+      // Only the line with valid data is excluded; sys.cpu_count (filter read) and nonexistent.metric are NOT.
+      assert.deepEqual(partialSeries.presentedMetrics, [
+        { nodeId: splitId, key: "lan.upstream_connected" },
+      ]);
+      const hydrated = globalBatch.series?.find(
+        (s) => s.blockId === partialSeries.blockId,
+      );
+      assert.ok(hydrated);
+      assert.equal(hydrated.lines.length, 2);
+      assert.ok(
+        hydrated.lines[0]!.points.some(([, v]) => v !== null),
+        "first line keeps available samples",
+      );
+      assert.ok(
+        hydrated.lines[1]!.points.every(([, v]) => v === null),
+        "missing line has no non-null points",
+      );
+    }
+
+    // Fallback excludes ONLY presentedMetrics (lan.upstream_connected and sys.uptime_seconds); sys.cpu_count remains!
+    const fallbackTitles = globalBatch.fallbackMetrics!.flatMap((g) =>
+      g.series.map((s) => s.title),
+    );
+    assert.ok(!fallbackTitles.includes("lan.upstream_connected"));
+    assert.ok(!fallbackTitles.includes("sys.uptime_seconds"));
+    assert.ok(fallbackTitles.includes("sys.cpu_count"));
+
+    const standaloneFallback = fallbackSeriesResponseSchema.parse(
+      await (
+        await request(`/api/fallback-series?at=${at}&scope=global`)
+      ).json(),
+    );
+    assert.deepEqual(
+      standaloneFallback.fallbackMetrics,
+      globalBatch.fallbackMetrics,
+    );
+
+    // Metric catalog & window endpoints remain independently readable even for presented metrics.
+    assert.equal(
+      (await request(`/api/nodes/${splitId}/metrics?at=${at}`)).status,
+      200,
+    );
+    assert.equal(
+      (
+        await request(
+          `/api/nodes/${splitId}/metrics/lan.upstream_connected?at=${at}&windowSeconds=3600`,
+        )
+      ).status,
+      200,
+    );
+  });
+});
+
+void it("shares request-scoped metric and window reads in SQLite cache while attributing provenance independently per card", (t) => {
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+  const [sample] = readScenarioSamples("bypass-gateway", {
+    observerId: "split",
+    collectorId: "builtin:system",
+  });
+  assert.ok(sample);
+  db.appendObservation(sample, sample.observedAt);
+  const nodeId = db.nodeIdForObserver("split")!;
+  const at = sample.observedAt + 1000;
+  const query = createQueryContext(db, at, at);
+  const projection = createLensProjection(db, query.frame(), at, query);
+
+  const cardA = {
+    path: "lenses/card-a.ts",
+    source: "",
+    hash: "a",
+    javascript: `exports.default = {
+      scope: "node",
+      kind: "stat",
+      title: "Card A",
+      project(ctx) {
+        return ctx.stat({ value: String(ctx.self.metric("sys.load_1m")) });
+      }
+    };`,
+    binding: {
+      kind: "lens" as const,
+      scope: "node" as const,
+      blockKind: "stat" as const,
+      id: "card-a",
+      title: "Card A",
+      refs: {},
+    },
+  };
+  const cardB = {
+    path: "lenses/card-b.ts",
+    source: "",
+    hash: "b",
+    javascript: `exports.default = {
+      scope: "node",
+      kind: "series",
+      title: "Card B",
+      project(ctx) {
+        ctx.self.metric("sys.load_1m");
+        return ctx.series({
+          unit: "count",
+          lines: [{ label: "Load", node: ctx.self.id, metricKey: "sys.load_1m" }],
+        });
+      }
+    };`,
+    binding: {
+      kind: "lens" as const,
+      scope: "node" as const,
+      blockKind: "series" as const,
+      id: "card-b",
+      title: "Card B",
+      refs: {},
+    },
+  };
+
+  const outA = projection.projectOutcome(
+    createLensRunner(cardA.javascript),
+    cardA,
+    nodeId,
+  );
+  const outB = projection.projectOutcome(
+    createLensRunner(cardB.javascript),
+    cardB,
+    nodeId,
+  );
+  assert.equal(outA.status, "available");
+  assert.equal(outB.status, "available");
+  if (outB.status === "available" && outB.block.kind === "series") {
+    hydrateSeriesBlock(db, outB.block, at, at, query);
+  }
+  assert.equal(query.diagnostics.metricPointReads, 1);
+  assert.equal(query.diagnostics.metricWindowReads, 1);
+  if (outA.status === "available") {
+    assert.equal(outA.inputs[0]?.provenance?.collectorId, "builtin:system");
+  }
+  if (outB.status === "available") {
+    assert.deepEqual(outB.inputs[0]?.window, {
+      from: at - 86_400_000,
+      to: at,
+    });
+  }
+  // Ensure observability helper remains cleanly constructible in this scope.
+  void createObservability({ now: () => at }, () => {});
 });

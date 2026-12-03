@@ -9,6 +9,7 @@ import {
   type MetricSampleResponse,
   type MetricWindow,
   type ObservationEnvelope,
+  type Provenance,
 } from "@enoki/core";
 
 import {
@@ -383,6 +384,55 @@ export function createMetricStore(sqlite: DatabaseSync) {
       return [...latestForNode(nodeId, at, now).values()].map(
         ({ reading }) => reading,
       );
+    },
+    readLatestMetricsWithProvenance(
+      nodeId: string,
+      at: number,
+      now: number,
+    ): (MetricReading & { provenance: Provenance })[] {
+      const retainedFrom = rawCutoff(now);
+      const latest = new Map<
+        string,
+        MetricReading & { provenance: Provenance }
+      >();
+      for (const series of seriesFor(nodeId, at)) {
+        const row = lastSampleWithProvenance.get(
+          series.observerId,
+          series.id,
+          retainedFrom,
+          at,
+        ) as
+          | {
+              observedAt: number;
+              envelopeId: string;
+              sampleIndex: number;
+              value: number;
+              collectorVersion: string;
+            }
+          | undefined;
+        if (
+          row !== undefined &&
+          (latest.get(series.key)?.observedAt ?? -Infinity) < row.observedAt
+        ) {
+          latest.set(series.key, {
+            key: series.key,
+            kind: series.kind,
+            unit: series.unit,
+            value: row.value,
+            observedAt: row.observedAt,
+            observerId: series.observerId,
+            collectorId: series.collectorId,
+            granularity: "raw",
+            provenance: {
+              observerId: series.observerId,
+              collectorId: series.collectorId,
+              collectorVersion: row.collectorVersion,
+              observedAt: row.observedAt,
+            },
+          });
+        }
+      }
+      return [...latest.values()];
     },
     listMetricKeys(nodeId: string, at = Number.MAX_SAFE_INTEGER): string[] {
       return [...new Set(seriesFor(nodeId, at).map(({ key }) => key))];
