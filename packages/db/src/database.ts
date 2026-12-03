@@ -353,6 +353,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       readLatestMetrics(nodeId: string, at: number, current = now()) {
         return metrics.readLatestMetrics(nodeId, at, current);
       },
+      readLatestMetricsWithProvenance(
+        nodeId: string,
+        at: number,
+        current = now(),
+      ) {
+        return metrics.readLatestMetricsWithProvenance(nodeId, at, current);
+      },
       listMetricDescriptors(nodeId: string, at: number, current = now()) {
         return metrics.listMetricDescriptors(nodeId, at, current);
       },

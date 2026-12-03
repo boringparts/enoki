@@ -99,12 +99,19 @@ export const fallbackMetricGroupSchema = z.object({
 });
 export type FallbackMetricGroup = z.infer<typeof fallbackMetricGroupSchema>;
 
+export const lensInputWindowSchema = z.object({
+  from: z.number(),
+  to: z.number(),
+});
+export type LensInputWindow = z.infer<typeof lensInputWindowSchema>;
+
 export const lensInputEvidenceSchema = z.object({
   nodeId: requiredText,
   kind: z.enum(["attr", "metric", "counter"]),
   key: requiredText,
   stale: z.boolean(),
   provenance: provenanceSchema.optional(),
+  window: lensInputWindowSchema.optional(),
 });
 export type LensInputEvidence = z.infer<typeof lensInputEvidenceSchema>;
 
@@ -210,6 +217,25 @@ export const lensResultResponseSchema = z.object({
   series: seriesSurfaceSchema.optional(),
 });
 export type LensResultResponse = z.infer<typeof lensResultResponseSchema>;
+
+export const lensResultsCollectionSchema = z.object({
+  at: z.number(),
+  scope: lensScopeSchema,
+  versionScope: z.literal("current"),
+  items: z.array(lensCardOutcomeSchema),
+  series: z.array(seriesSurfaceSchema).optional(),
+  fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
+});
+export type LensResultsCollection = z.infer<typeof lensResultsCollectionSchema>;
+
+export const fallbackSeriesResponseSchema = z.object({
+  at: z.number(),
+  scope: lensScopeSchema,
+  fallbackMetrics: z.array(fallbackMetricGroupSchema),
+});
+export type FallbackSeriesResponse = z.infer<
+  typeof fallbackSeriesResponseSchema
+>;
 
 const previewNode = z.object({
   nodeId: z.string(),

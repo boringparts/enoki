@@ -15,6 +15,7 @@ import {
 } from "./knowledge.ts";
 import {
   fallbackMetricGroupSchema,
+  lensCardOutcomeSchema,
   seriesSurfaceSchema,
   viewBlockSchema,
 } from "./lenses.ts";
@@ -115,6 +116,7 @@ export const nodeSurfaceSchema = z.object({
     })
     .optional(),
   blocks: z.array(viewBlockSchema).default([]),
+  lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
   series: z.array(seriesSurfaceSchema).optional(),
   fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
   checks: z.array(checkSurfaceSchema).default([]),
@@ -146,6 +148,7 @@ export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
 export const globalSurfaceSchema = fleetSurfaceSchema.extend({
   openCaseCount: z.number().int().positive().optional(),
   blocks: z.array(viewBlockSchema).default([]),
+  lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
   series: z.array(seriesSurfaceSchema).optional(),
   fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
 });

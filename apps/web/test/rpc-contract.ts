@@ -7,11 +7,13 @@ import type {
   CheckEvaluationsResponse,
   CheckResultResponse,
   CheckRevisionResponse,
+  FallbackSeriesResponse,
   FleetSurface,
   GlobalSurface,
   LensCatalogResponse,
   LensDefinitionResponse,
   LensResultResponse,
+  LensResultsCollection,
   MetricPointResponse,
   MetricSampleResponse,
   MetricWindow,
@@ -152,6 +154,36 @@ export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (result.status === 200) (await result.json()) satisfies LensResultResponse;
+
+  const batch = await client.api["lens-results"].$get({
+    query: {
+      at: "0",
+      scope: "node",
+      node: "n1",
+      kinds: "meter,stat",
+      include: "series,fallback",
+    },
+  });
+  expectTypeOf(batch.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (batch.status === 200)
+    (await batch.json()) satisfies LensResultsCollection;
+  await client.api["lens-results"].$get({
+    // @ts-expect-error Batch lens results reject unknown query fields.
+    query: { scope: "global", typo: "1" },
+  });
+
+  const fallback = await client.api["fallback-series"].$get({
+    query: { at: "0", scope: "global" },
+  });
+  expectTypeOf(fallback.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (fallback.status === 200)
+    (await fallback.json()) satisfies FallbackSeriesResponse;
+  await client.api["fallback-series"].$get({
+    // @ts-expect-error Fallback series does not accept include.
+    query: { scope: "global", include: "series" },
+  });
 }
 
 export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {

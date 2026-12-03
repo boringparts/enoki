@@ -461,8 +461,8 @@ export function createCheckService(
     at: number,
     now: number,
     includeUptime = false,
+    query = createQueryContext(database, at, now),
   ): TopologySurface {
-    const query = createQueryContext(database, at, now);
     const frame = query.frame();
     const summaries: {
       check: CheckSurface;
