@@ -1,7 +1,8 @@
 import type {
-  GlobalSurface,
+  CheckResultsCollection,
   LensCardOutcome,
   LensResultResponse,
+  LensResultsCollection,
   NodeSurface,
   SeriesSurface,
   ViewBlock,
@@ -191,16 +192,20 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
     ],
   };
 
-  const globalSurface: GlobalSurface = {
-    at: start + 60_000,
-    nodes: [],
-    blocks: [zeroMeterBlock, staleStatBlock, emptyTableBlock],
-    lensOutcomes,
-    series: [partialSeries],
-    fallbackMetrics: [],
-  };
   await renderSurfaceView(GlobalView, `/?at=${start + 60_000}`, {
-    [`/api/global?at=${start + 60_000}`]: globalSurface,
+    [`/api/check-results?at=${start + 60_000}&include=recent%2Cuptime`]: {
+      at: start + 60_000,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${start + 60_000}&include=series%2Cfallback`]:
+      {
+        at: start + 60_000,
+        scope: "global",
+        versionScope: "current",
+        items: lensOutcomes,
+        series: [partialSeries],
+        fallbackMetrics: [],
+      } satisfies LensResultsCollection,
   });
 
   // Real zero values and stale badge render visibly.
@@ -362,11 +367,11 @@ it("recovers a failed global series card with include=series while keeping other
     value: "42",
     stale: false,
   };
-  const globalSurface: GlobalSurface = {
+  const lensCollection: LensResultsCollection = {
     at: start + 60_000,
-    nodes: [],
-    blocks: [statBlock],
-    lensOutcomes: [
+    scope: "global",
+    versionScope: "current",
+    items: [
       {
         status: "available",
         lensId: "relay-certificate",
@@ -458,7 +463,12 @@ it("recovers a failed global series card with include=series while keeping other
 
   const retryPath = `/api/lenses/proxy-traffic/result?at=${start + 60_000}&include=series`;
   const responses: Record<string, unknown> = {
-    [`/api/global?at=${start + 60_000}`]: globalSurface,
+    [`/api/check-results?at=${start + 60_000}&include=recent%2Cuptime`]: {
+      at: start + 60_000,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${start + 60_000}&include=series%2Cfallback`]:
+      lensCollection,
     [retryPath]: recovered,
   };
   await renderSurfaceView(GlobalView, `/?at=${start + 60_000}`, responses);

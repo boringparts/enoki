@@ -9,6 +9,7 @@ import { it } from "node:test";
 import { startCenter } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  checkResultsCollectionSchema,
   fallbackSeriesResponseSchema,
   lensCatalogResponseSchema,
   lensDefinitionResponseSchema,
@@ -37,33 +38,56 @@ const v1DefaultHashes = {
     "d9febb6454fb99590c0a0e7f3cd1a76ff382764ea58a3a15d612b4b05af7379a",
 } as const;
 
-void it("reads distinct global and fleet surfaces at a single observation time", async () => {
+void it("removes /api/global and reads explicit empty global collections and fleet surface at a single observation time", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
     const request = centerRequest(world);
-    for (const resource of ["global", "nodes"]) {
-      const path = `/api/${resource}`;
-      const replay = await request(`${path}?at=0`);
-      assert.equal(replay.status, 200);
-      const surface = await replay.json();
-      assert.equal(surface.at, 0);
-      assert.deepEqual(surface.nodes, []);
-      if (resource === "global") assert.deepEqual(surface.blocks, []);
-      else assert.equal("blocks" in surface, false);
-      for (const query of ["time=0", "at=0&at=0"]) {
-        const url = `${path}?${query}`;
-        assert.equal((await fetch(new URL(url, world.url))).status, 401);
-        const invalid = await request(url);
-        assert.equal(invalid.status, 400, url);
-        assert.deepEqual(await invalid.json(), { code: "invalid_query" });
-      }
-      const invalidTime = await request(`${path}?at=now`);
-      assert.equal(invalidTime.status, 400);
-      assert.deepEqual(await invalidTime.json(), {
-        code: "invalid_observation_time",
-      });
+    assert.equal((await request("/api/global")).status, 404);
+    assert.equal((await request("/api/global?at=0")).status, 404);
+
+    const checkCollection = checkResultsCollectionSchema.parse(
+      await (
+        await request("/api/check-results?at=0&include=recent,uptime")
+      ).json(),
+    );
+    assert.deepEqual(checkCollection, { at: 0, items: [] });
+
+    const lensCollection = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          "/api/lens-results?at=0&scope=global&include=series,fallback",
+        )
+      ).json(),
+    );
+    assert.deepEqual(lensCollection, {
+      at: 0,
+      scope: "global",
+      versionScope: "current",
+      items: [],
+      series: [],
+      fallbackMetrics: [],
+    });
+
+    const path = "/api/nodes";
+    const replay = await request(`${path}?at=0`);
+    assert.equal(replay.status, 200);
+    const surface = await replay.json();
+    assert.equal(surface.at, 0);
+    assert.deepEqual(surface.nodes, []);
+    assert.equal("blocks" in surface, false);
+    for (const query of ["time=0", "at=0&at=0"]) {
+      const url = `${path}?${query}`;
+      assert.equal((await fetch(new URL(url, world.url))).status, 401);
+      const invalid = await request(url);
+      assert.equal(invalid.status, 400, url);
+      assert.deepEqual(await invalid.json(), { code: "invalid_query" });
     }
+    const invalidTime = await request(`${path}?at=now`);
+    assert.equal(invalidTime.status, 400);
+    assert.deepEqual(await invalidTime.json(), {
+      code: "invalid_observation_time",
+    });
   });
 });
 
@@ -347,36 +371,56 @@ export default {
       ).status,
       200,
     );
-    const surface = await (await request("/api/global")).json();
+    const collection = lensResultsCollectionSchema.parse(
+      await (
+        await request("/api/lens-results?scope=global&include=series,fallback")
+      ).json(),
+    );
+    const collectionBlocks = collection.items.map((item) =>
+      item.status === "available" ? item.block : null,
+    );
     assert.deepEqual(
-      surface.blocks,
+      collectionBlocks,
       previewChanges.map(
         (c: { after: { outcome: { block: unknown } } }) =>
           c.after.outcome.block,
       ),
     );
-    assert.deepEqual(surface.series[0].lines[0].points, [
+    assert.deepEqual(collection.series?.[0]?.lines[0]?.points, [
       [start, metric(first, key)],
       [last.observedAt, metric(last, key)],
     ]);
-    const fallback = surface.fallbackMetrics.flatMap(
-      (group: { series: { title: string }[] }) =>
-        group.series.map((s) => s.title),
+    const fallback = (collection.fallbackMetrics ?? []).flatMap((group) =>
+      group.series.map((s) => s.title),
     );
     assert.ok(!fallback.includes(key));
     assert.ok(fallback.includes("sys.cpu_count"));
     world.clock.advance(300_001);
-    const current = await (await request("/api/global")).json();
-    assert.partialDeepStrictEqual(current.blocks[0], {
+    const current = lensResultsCollectionSchema.parse(
+      await (
+        await request("/api/lens-results?scope=global&include=series,fallback")
+      ).json(),
+    );
+    const currentMeter = current.items[0];
+    assert.ok(currentMeter?.status === "available");
+    assert.partialDeepStrictEqual(currentMeter.block, {
       current: metric(last, key),
       stale: true,
-      blockId: surface.blocks[0].blockId,
+      blockId: collectionBlocks[0]?.blockId,
     });
-    const past = await (await request(`/api/global?at=${start}`)).json();
-    assert.partialDeepStrictEqual(past.blocks[0], {
+    const past = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${start}&scope=global&include=series,fallback`,
+        )
+      ).json(),
+    );
+    const pastMeter = past.items[0];
+    assert.ok(pastMeter?.status === "available");
+    assert.partialDeepStrictEqual(pastMeter.block, {
       current: metric(first, key),
       stale: false,
-      blockId: surface.blocks[0].blockId,
+      blockId: collectionBlocks[0]?.blockId,
     });
 
     // Editing a lens title keeps its blockId and replays old readings under the new title.
@@ -392,12 +436,18 @@ export default {
       nextPull.files,
     );
     assert.equal(renamed.status, 200, await renamed.clone().text());
-    const replayedRenamed = await (
-      await request(`/api/global?at=${start}`)
-    ).json();
-    assert.partialDeepStrictEqual(replayedRenamed.blocks[0], {
+    const replayedRenamed = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${start}&scope=global&include=series,fallback`,
+        )
+      ).json(),
+    );
+    const replayedMeter = replayedRenamed.items[0];
+    assert.ok(replayedMeter?.status === "available");
+    assert.partialDeepStrictEqual(replayedMeter.block, {
       lensId: "overview-limit",
-      blockId: surface.blocks[0].blockId,
+      blockId: collectionBlocks[0]?.blockId,
       title: "Uptime limit",
       current: metric(first, key),
       stale: false,
@@ -410,7 +460,7 @@ export default {
     assert.equal(singleReplay.versionScope, "current");
     assert.equal(singleReplay.item.status, "available");
     assert.equal(singleReplay.item.title, "Uptime limit");
-    assert.equal(singleReplay.item.blockId, surface.blocks[0].blockId);
+    assert.equal(singleReplay.item.blockId, collectionBlocks[0]?.blockId);
     if (singleReplay.item.block.kind === "meter") {
       assert.equal(singleReplay.item.block.current, metric(first, key));
     }
@@ -497,8 +547,18 @@ export default {
     const before = world.clock.now();
     world.clock.advance(1);
     assert.equal((await request(`/api${guest.href}/retire`, {})).status, 200);
-    const past = await (await request(`/api/global?at=${before}`)).json();
-    const current = await (await request("/api/global")).json();
+    const past = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${before}&scope=global&include=series`,
+        )
+      ).json(),
+    );
+    const current = lensResultsCollectionSchema.parse(
+      await (
+        await request("/api/lens-results?scope=global&include=series")
+      ).json(),
+    );
     assert.partialDeepStrictEqual(past.series, [
       {
         title: "Mixed",
@@ -515,11 +575,11 @@ export default {
       },
     ]);
     assert.deepEqual(
-      current.series.map((series: { title: string }) => series.title),
+      (current.series ?? []).map((series) => series.title),
       ["Mixed"],
     );
     assert.deepEqual(
-      current.series[0].lines.map((line: { nodeId: string }) => line.nodeId),
+      current.series?.[0]?.lines.map((line) => line.nodeId),
       [router.nodeId],
     );
     const retiredSingle = lensResultResponseSchema.parse(
@@ -740,13 +800,12 @@ export default {
     const afterPull = await (await request("/api/workspace/pull")).json();
     assert.equal(afterPull.files["checks/guard.ts"], validCheck);
     assert.equal(afterPull.files["lenses/valid.ts"], validLens);
-    const globalSurface = await (await request("/api/global")).json();
-    assert.equal(
-      globalSurface.uptime.find(
-        (c: { checkId: string }) => c.checkId === "guard",
-      ).verdict.detail,
-      "Initial",
+    const checkResults = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results")).json(),
     );
+    const guardItem = checkResults.items.find((c) => c.checkId === "guard");
+    assert.ok(guardItem?.status === "evaluated");
+    assert.equal(guardItem.verdict.detail, "Initial");
   });
 });
 
@@ -1424,4 +1483,90 @@ void it("shares request-scoped metric and window reads in SQLite cache while att
   }
   // Ensure observability helper remains cleanly constructible in this scope.
   void createObservability({ now: () => at }, () => {});
+});
+
+void it("does not execute scope=node lenses when reading global check or lens collections", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const [sample] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:system",
+    });
+    assert.ok(sample);
+    await archivedObserver(world)(sample);
+
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const pushAt = world.clock.now();
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "lenses/exploding-node.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "exploding-node",
+  title: "Exploding node lens",
+  project(ctx) {
+    if (Date.parse(ctx.at) > ${pushAt}) {
+      throw new Error("Node lens must not run on global collections");
+    }
+    return ctx.stat({ value: "0" });
+  }
+} satisfies LensDefinition;`,
+        "lenses/global-ok.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "stat",
+  id: "global-ok",
+  title: "Global ok",
+  project(ctx) {
+    return ctx.stat({ value: String(ctx.nodes().length) });
+  }
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const after = world.clock.advance(1000);
+    const checks = checkResultsCollectionSchema.parse(
+      await (
+        await request(`/api/check-results?at=${after}&include=recent,uptime`)
+      ).json(),
+    );
+    assert.deepEqual(checks, { at: after, items: [] });
+
+    const lenses = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${after}&scope=global&include=series,fallback`,
+        )
+      ).json(),
+    );
+    assert.equal(lenses.scope, "global");
+    assert.equal(lenses.items.length, 1);
+    assert.equal(lenses.items[0]?.lensId, "global-ok");
+    assert.ok(lenses.items.every((item) => item.scope === "global"));
+
+    // Confirm the node lens genuinely fails when queried directly for a node.
+    const { nodes } = await (await request("/api/nodes")).json();
+    const singleNode = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/exploding-node/result?at=${after}&node=${encodeURIComponent(nodes[0].nodeId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(singleNode.item.status, "failed");
+    if (singleNode.item.status === "failed") {
+      assert.match(
+        singleNode.item.error,
+        /Node lens must not run on global collections/u,
+      );
+    }
+  });
 });

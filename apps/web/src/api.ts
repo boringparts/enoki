@@ -6,7 +6,6 @@ import {
   checkUptimeDetailSchema,
   fallbackSeriesResponseSchema,
   fleetSurfaceSchema,
-  globalSurfaceSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
@@ -19,7 +18,6 @@ import {
   type CheckUptimeDetail,
   type FallbackSeriesResponse,
   type FleetSurface,
-  type GlobalSurface,
   type LensBlockKind,
   type LensDefinitionResponse,
   type LensResultResponse,
@@ -107,10 +105,6 @@ const nodeResponseSchema = nodeSurfaceSchema.extend({
 const fleetResponseSchema = fleetSurfaceSchema.extend({
   nodes: nodeResponseSchema.array(),
 });
-const globalResponseSchema = globalSurfaceSchema.extend({
-  nodes: fleetResponseSchema.shape.nodes,
-  blocks: globalSurfaceSchema.shape.blocks.removeDefault(),
-});
 
 const topologyResponseSchema = topologySurfaceSchema.extend({
   nodes: fleetResponseSchema.shape.nodes,
@@ -131,19 +125,6 @@ export async function readTopology(
   }
   const value = (await response.json()) satisfies TopologySurface;
   return topologyResponseSchema.parse(value);
-}
-
-export async function readGlobal(at: number | undefined, signal: AbortSignal) {
-  const response = await api.global.$get(
-    { query: { at: at?.toString() } },
-    { init: { signal } },
-  );
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new Error("Global surface request failed");
-  }
-  const value = (await response.json()) satisfies GlobalSurface;
-  return globalResponseSchema.parse(value);
 }
 
 export async function readFleet(at: number | undefined, signal: AbortSignal) {
@@ -281,7 +262,20 @@ export async function readCheckResults(
     throw new Error("Check results request failed");
   }
   const value = (await response.json()) satisfies CheckResultsCollection;
-  return checkResultsCollectionSchema.parse(value);
+  const parsed = checkResultsCollectionSchema.parse(value);
+  if (
+    include?.includes("recent") &&
+    parsed.items.some((item) => item.recent === undefined)
+  ) {
+    throw new Error("Check results response missing requested recent field");
+  }
+  if (
+    include?.includes("uptime") &&
+    parsed.items.some((item) => item.uptime === undefined)
+  ) {
+    throw new Error("Check results response missing requested uptime field");
+  }
+  return parsed;
 }
 
 export async function readLensDefinition(lensId: string, signal: AbortSignal) {
@@ -370,7 +364,17 @@ export async function readLensResults(
     throw new Error("Lens results request failed");
   }
   const value = (await response.json()) satisfies LensResultsCollection;
-  return lensResultsCollectionSchema.parse(value);
+  const parsed = lensResultsCollectionSchema.parse(value);
+  if (parsed.scope !== scope) {
+    throw new Error("Lens results response scope mismatch");
+  }
+  if (include?.includes("series") && parsed.series === undefined) {
+    throw new Error("Lens results response missing requested series field");
+  }
+  if (include?.includes("fallback") && parsed.fallbackMetrics === undefined) {
+    throw new Error("Lens results response missing requested fallback field");
+  }
+  return parsed;
 }
 
 export async function readFallbackSeries(

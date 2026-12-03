@@ -3,6 +3,7 @@ import { it } from "node:test";
 
 import type { CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
+import { checkResultsCollectionSchema } from "@enoki/core";
 import {
   readScenarioSamples,
   createScenarioClient,
@@ -322,11 +323,13 @@ export default {name:"Uptime", source:"Bypass client", ttlSeconds:60, debounce:2
         (e: { kind: string }) => e.kind === "transitionEvent",
       );
     assert.deepEqual(await transitions(), []);
-    assert.equal(
-      (await (await request(`/api/global?at=${buffered1.observedAt}`)).json())
-        .uptime[0].verdict.state,
-      "down",
+    const bufferedView = checkResultsCollectionSchema.parse(
+      await (
+        await request(`/api/check-results?at=${buffered1.observedAt}`)
+      ).json(),
     );
+    assert.ok(bufferedView.items[0]?.status === "evaluated");
+    assert.equal(bufferedView.items[0].verdict.state, "down");
     for (const s of [live, live, recovery1, recovery1, recovery2]) {
       world.clock.advance(Math.max(0, s.observedAt - world.clock.now()));
       await client.ingest(edgeToken, s);
@@ -373,21 +376,32 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     world.clock.advance(30_000);
-    const fresh = (await (await request("/api/global")).json()).uptime[0];
+    const fresh = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results?include=uptime")).json(),
+    ).items[0]!;
+    assert.ok(fresh.status === "evaluated");
     assert.equal(fresh.verdict.state, "up");
     const betweenSweeps = world.clock.advance(1);
     for (const query of ["", `?at=${betweenSweeps}`]) {
-      const view = await (await request(`/api/global${query}`)).json();
+      const view = checkResultsCollectionSchema.parse(
+        await (
+          await request(
+            `/api/check-results${query ? `${query}&` : "?"}include=uptime`,
+          )
+        ).json(),
+      );
       assert.equal(view.at, betweenSweeps);
-      assert.equal(view.uptime[0].verdict.state, "unknown");
-      assert.deepEqual(view.uptime[0].counts, fresh.counts);
+      const viewItem = view.items[0]!;
+      assert.ok(viewItem.status === "evaluated");
+      assert.equal(viewItem.verdict.state, "unknown");
+      assert.deepEqual(viewItem.uptime?.counts, fresh.uptime?.counts);
 
       const single = await (
         await request(`/api/checks/fresh/result${query}`)
       ).json();
       assert.equal(single.at, betweenSweeps);
       assert.equal(single.status, "evaluated");
-      assert.deepEqual(single.verdict, view.uptime[0].verdict);
+      assert.deepEqual(single.verdict, viewItem.verdict);
 
       const nodeDetail = await (
         await request(`/api/nodes/${fresh.sourceId}${query}`)
@@ -409,8 +423,10 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
       [],
     );
     assert.deepEqual(
-      (await (await request("/api/global")).json()).uptime[0].counts,
-      fresh.counts,
+      checkResultsCollectionSchema.parse(
+        await (await request("/api/check-results?include=uptime")).json(),
+      ).items[0]?.uptime?.counts,
+      fresh.uptime?.counts,
     );
     const expiredAt = world.clock.advance(29_999);
     const timeline = await (await request("/api/timeline")).json();
@@ -428,7 +444,9 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
       ],
     );
     assert.equal(
-      (await (await request("/api/global")).json()).uptime[0].counts.unknown,
+      checkResultsCollectionSchema.parse(
+        await (await request("/api/check-results?include=uptime")).json(),
+      ).items[0]?.uptime?.counts.unknown,
       1,
     );
   });
@@ -581,15 +599,25 @@ export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evalu
     const end =
       Math.floor(newer.observedAt / 3_600_000) * 3_600_000 + 3_600_000;
     const history = async () =>
-      (await (await request(`/api/global?at=${end}`)).json()).uptime;
+      checkResultsCollectionSchema.parse(
+        await (
+          await request(`/api/check-results?at=${end}&include=uptime`)
+        ).json(),
+      ).items;
     const before = await history();
-    for (const check of before) assert.equal(check.counts.down, 0);
+    for (const check of before) assert.equal(check.uptime?.counts.down, 0);
     for (let i = 0; i < 2; i++) {
       await send(late);
       const after = await history();
       assert.partialDeepStrictEqual(after, [
-        { checkId: "attribute", counts: { ...before[0].counts, down: 1 } },
-        { checkId: "gauge", counts: { ...before[1].counts, down: 1 } },
+        {
+          checkId: "attribute",
+          uptime: { counts: { ...before[0]!.uptime!.counts, down: 1 } },
+        },
+        {
+          checkId: "gauge",
+          uptime: { counts: { ...before[1]!.uptime!.counts, down: 1 } },
+        },
       ]);
     }
   });
@@ -920,8 +948,9 @@ export default {
     ).json();
     assert.equal(beforeBackfill.status, "evaluated");
     assert.equal(beforeBackfill.verdict.state, "unknown");
-    const countsBefore = (await (await request("/api/global")).json()).uptime[0]
-      .counts;
+    const countsBefore = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results?include=uptime")).json(),
+    ).items[0]!.uptime!.counts;
     assert.equal(countsBefore.unknown, 1);
 
     // Ten minutes later, late sample s44 (+59s, i.e., 1s before sweepAt) arrives.
@@ -936,9 +965,11 @@ export default {
     assert.equal(afterBackfill.verdict.state, "up");
     assert.equal(afterBackfill.verdict.detail, "fresh");
 
-    const countsAfter = (
-      await (await request(`/api/global?at=${sweepAt}`)).json()
-    ).uptime[0].counts;
+    const countsAfter = checkResultsCollectionSchema.parse(
+      await (
+        await request(`/api/check-results?at=${sweepAt}&include=uptime`)
+      ).json(),
+    ).items[0]!.uptime!.counts;
     assert.equal(countsAfter.unknown, 1);
   });
 });

@@ -21,7 +21,6 @@ import type {
   EdgeTokenSummary,
   FallbackSeriesResponse,
   FleetSurface,
-  GlobalSurface,
   Guardrail,
   LensCatalogResponse,
   LensDefinitionResponse,
@@ -124,18 +123,11 @@ export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
 export async function readFleetSurfaces(
   client: ReturnType<typeof hc<WebAppType>>,
 ) {
-  const global = await client.api.global.$get({ query: { at: "0" } });
-  expectTypeOf(global.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
-  if (global.status === 200) {
-    const surface = (await global.json()) satisfies GlobalSurface;
-    surface.blocks satisfies GlobalSurface["blocks"];
-  }
-
   const fleet = await client.api.nodes.$get({ query: {} });
   expectTypeOf(fleet.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (fleet.status === 200) {
     const surface = (await fleet.json()) satisfies FleetSurface;
-    // @ts-expect-error Only the global surface has its own blocks.
+    // @ts-expect-error Fleet surfaces do not expose global whiteboard blocks.
     void surface.blocks;
   }
 }
@@ -676,6 +668,8 @@ export async function readTopologyEvidence(
 }
 
 export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
+  // @ts-expect-error The page-specific /api/global route was removed in favor of check-results and lens-results.
+  void client.api.global;
   // @ts-expect-error Workspace pushes are restricted to workspace clients.
   void client.api.workspace.push.$post;
   // @ts-expect-error Ingestion belongs to the edge agent.
