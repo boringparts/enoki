@@ -1,10 +1,29 @@
 import { z } from "zod";
 
 import { metricWindowSchema } from "./metrics.ts";
-import { metricUnitSchema } from "./observation-envelope.ts";
+import { metricUnitSchema, provenanceSchema } from "./observation-envelope.ts";
 
 const requiredText = z.string().trim().min(1);
+const lensPathSchema = z
+  .string()
+  .regex(/^lenses\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.ts$/u);
+
+export const lensBlockKindSchema = z.enum(["stat", "meter", "table", "series"]);
+export type LensBlockKind = z.infer<typeof lensBlockKindSchema>;
+
+export const lensScopeSchema = z.enum(["node", "global"]);
+export type LensScope = z.infer<typeof lensScopeSchema>;
+
+export const lensHeaderSchema = z.strictObject({
+  scope: lensScopeSchema,
+  kind: lensBlockKindSchema,
+  id: requiredText.optional(),
+  title: requiredText,
+});
+export type LensHeader = z.infer<typeof lensHeaderSchema>;
+
 const block = {
+  lensId: requiredText.optional(),
   blockId: requiredText,
   title: requiredText,
   stale: z.boolean(),
@@ -80,17 +99,126 @@ export const fallbackMetricGroupSchema = z.object({
 });
 export type FallbackMetricGroup = z.infer<typeof fallbackMetricGroupSchema>;
 
-export const lensScopeSchema = z.enum(["node", "global"]);
-export type LensScope = z.infer<typeof lensScopeSchema>;
+export const lensInputEvidenceSchema = z.object({
+  nodeId: requiredText,
+  kind: z.enum(["attr", "metric", "counter"]),
+  key: requiredText,
+  stale: z.boolean(),
+  provenance: provenanceSchema.optional(),
+});
+export type LensInputEvidence = z.infer<typeof lensInputEvidenceSchema>;
+
+export const lensMetricRefSchema = z.object({
+  nodeId: requiredText,
+  key: requiredText,
+});
+export type LensMetricRef = z.infer<typeof lensMetricRefSchema>;
+
+export const lensPartialSchema = z.object({
+  value: z.string().optional(),
+  subtitle: z.string().optional(),
+  current: z.number().nonnegative().optional(),
+  max: z.number().nonnegative().optional(),
+  ratio: z.number().min(0).max(1).optional(),
+  unit: metricUnitSchema.optional(),
+  displayCurrent: z.string().optional(),
+  displayMax: z.string().optional(),
+  columns: z
+    .array(
+      z.strictObject({
+        key: requiredText,
+        label: requiredText,
+        align: z.enum(["left", "right"]).optional(),
+      }),
+    )
+    .optional(),
+  rows: z
+    .array(z.record(requiredText, z.union([z.string(), z.number()])))
+    .optional(),
+  mode: z.enum(["line", "area"]).optional(),
+  lines: z.array(seriesLine).optional(),
+});
+export type LensPartial = z.infer<typeof lensPartialSchema>;
+
+const lensCardBase = {
+  lensId: requiredText,
+  blockId: requiredText,
+  scope: lensScopeSchema,
+  nodeId: requiredText.optional(),
+  kind: lensBlockKindSchema,
+  title: requiredText,
+};
+
+export const lensCardOutcomeSchema = z.discriminatedUnion("status", [
+  z.object({
+    ...lensCardBase,
+    status: z.literal("available"),
+    block: viewBlockSchema,
+    inputs: z.array(lensInputEvidenceSchema),
+    presentedMetrics: z.array(lensMetricRefSchema),
+  }),
+  z.object({
+    ...lensCardBase,
+    status: z.literal("insufficient"),
+    stale: z.boolean().optional(),
+    partial: lensPartialSchema.optional(),
+    inputs: z.array(lensInputEvidenceSchema).optional(),
+    presentedMetrics: z.array(lensMetricRefSchema).optional(),
+  }),
+  z.object({
+    ...lensCardBase,
+    status: z.literal("not_applicable"),
+  }),
+  z.object({
+    ...lensCardBase,
+    status: z.literal("failed"),
+    errorCode: z.literal("lens_evaluation_failed"),
+    error: z.string(),
+  }),
+]);
+export type LensCardOutcome = z.infer<typeof lensCardOutcomeSchema>;
+
+export const lensCatalogEntrySchema = z.object({
+  lensId: requiredText,
+  path: lensPathSchema,
+  scope: lensScopeSchema,
+  kind: lensBlockKindSchema,
+  id: requiredText,
+  title: requiredText,
+  hash: z.string(),
+});
+export type LensCatalogEntry = z.infer<typeof lensCatalogEntrySchema>;
+
+export const lensCatalogResponseSchema = z.object({
+  versionScope: z.literal("current"),
+  lenses: z.array(lensCatalogEntrySchema),
+});
+export type LensCatalogResponse = z.infer<typeof lensCatalogResponseSchema>;
+
+export const lensDefinitionResponseSchema = lensCatalogEntrySchema.extend({
+  versionScope: z.literal("current"),
+  source: z.string(),
+});
+export type LensDefinitionResponse = z.infer<
+  typeof lensDefinitionResponseSchema
+>;
+
+export const lensResultResponseSchema = z.object({
+  at: z.number(),
+  versionScope: z.literal("current"),
+  item: lensCardOutcomeSchema,
+  series: seriesSurfaceSchema.optional(),
+});
+export type LensResultResponse = z.infer<typeof lensResultResponseSchema>;
 
 const previewNode = z.object({
   nodeId: z.string(),
   title: z.string(),
-  blocks: z.array(viewBlockSchema),
+  outcome: lensCardOutcomeSchema,
 });
 export const lensPreviewSchema = z.discriminatedUnion("scope", [
   z.object({ scope: z.literal("node"), nodes: z.array(previewNode) }),
-  z.object({ scope: z.literal("global"), blocks: z.array(viewBlockSchema) }),
+  z.object({ scope: z.literal("global"), outcome: lensCardOutcomeSchema }),
 ]);
 export type LensPreview = z.infer<typeof lensPreviewSchema>;
 

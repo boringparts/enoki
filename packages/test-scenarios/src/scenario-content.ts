@@ -63,6 +63,9 @@ const bypassRules = {
   "lenses/client-routes.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
+  kind: "table",
+  id: "routes",
+  title: "客户端默认网关",
   project(ctx) {
     const clients = ctx
       .nodes()
@@ -70,59 +73,67 @@ export default {
         (n) => n.title === "Primary client" || n.title === "Bypass client",
       );
     const split = clients.find((n) => n.title === "Bypass client");
-    if (!split) return [];
-    const gateway = split.attr("lan.default_gateway");
-    return [
-      ctx.table({
-        id: "routes",
-        title: "客户端默认网关",
-        columns: [
-          { key: "client", label: "客户端" },
-          { key: "gateway", label: "下一跳" },
-        ],
-        rows: clients.map((n) => ({
-          client: n.title,
-          gateway: String(n.attr("lan.default_gateway") ?? "未知"),
-        })),
-      }),
-      ctx.stat({
-        id: "split-gateway",
-        title: "分流客户端下一跳",
-        value: String(gateway ?? "未知"),
-      }),
-      ctx.series({
-        id: "connectivity",
-        title: "分流客户端连通性",
-        unit: "count",
-        lines: [
-          { node: split.id, label: "载波", metricKey: "lan.stable_carrier" },
-          {
-            node: split.id,
-            label: "上游 TCP",
-            metricKey: "lan.upstream_connected",
-          },
-        ],
-      }),
+    const columns = [
+      { key: "client" as const, label: "客户端" },
+      { key: "gateway" as const, label: "下一跳" },
     ];
+    if (!split) return ctx.insufficient({ columns });
+    return ctx.table({
+      columns,
+      rows: clients.map((n) => ({
+        client: n.title,
+        gateway: String(n.attr("lan.default_gateway") ?? "未知"),
+      })),
+    });
+  },
+} satisfies LensDefinition;`,
+  "lenses/split-gateway.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "stat",
+  id: "split-gateway",
+  title: "分流客户端下一跳",
+  project(ctx) {
+    const split = ctx.nodes().find((n) => n.title === "Bypass client");
+    if (!split) return ctx.insufficient();
+    const gateway = split.attr("lan.default_gateway");
+    return ctx.stat({ value: String(gateway ?? "未知") });
+  },
+} satisfies LensDefinition;`,
+  "lenses/client-connectivity.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "connectivity",
+  title: "分流客户端连通性",
+  project(ctx) {
+    const split = ctx.nodes().find((n) => n.title === "Bypass client");
+    if (!split) return ctx.insufficient();
+    return ctx.series({
+      unit: "count",
+      lines: [
+        { node: split.id, label: "载波", metricKey: "lan.stable_carrier" },
+        {
+          node: split.id,
+          label: "上游 TCP",
+          metricKey: "lan.upstream_connected",
+        },
+      ],
+    });
   },
 } satisfies LensDefinition;`,
   "lenses/gateway-flash.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
+  kind: "meter",
+  id: "flash",
+  title: "主路由闪存",
   project(ctx) {
     const router = ctx.nodes().find((node) => node.title === "Primary router");
     const current = router?.metric("sys.disk_used_bytes");
     const max = router?.metric("sys.disk_total_bytes");
-    if (current === undefined || max === undefined) return [];
-    return [
-      ctx.meter({
-        id: "flash",
-        title: "主路由闪存",
-        current,
-        max,
-        unit: "bytes",
-      }),
-    ];
+    if (current === undefined || max === undefined) return ctx.insufficient();
+    return ctx.meter({ current, max, unit: "bytes" });
   },
 } satisfies LensDefinition;`,
   "checks/gateway-vip.ts": `import type { CheckDefinition } from "@enoki/sdk";
@@ -165,26 +176,35 @@ const virtualizationRules = {
     "10.77.0.3",
     30,
   ),
+  "lenses/host-cpus.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "cpus",
+  title: "宿主机逻辑 CPU",
+  project(ctx) {
+    if (ctx.self.title !== "Virtualization host") return ctx.notApplicable();
+    const cpus = ctx.self.metric("sys.cpu_count");
+    if (cpus === undefined) return ctx.insufficient();
+    return ctx.stat({ value: String(cpus) });
+  },
+} satisfies LensDefinition;`,
   "lenses/host-memory.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
+  kind: "meter",
+  id: "memory",
+  title: "宿主机内存占用",
   project(ctx) {
-    if (ctx.self.title !== "Virtualization host") return [];
+    if (ctx.self.title !== "Virtualization host") return ctx.notApplicable();
     const available = ctx.self.metric("sys.mem_avail_bytes");
     const total = ctx.self.metric("sys.mem_total_bytes");
-    const cpus = ctx.self.metric("sys.cpu_count");
-    if (available === undefined || total === undefined || cpus === undefined)
-      return [];
-    return [
-      ctx.stat({ id: "cpus", title: "宿主机逻辑 CPU", value: String(cpus) }),
-      ctx.meter({
-        id: "memory",
-        title: "宿主机内存占用",
-        current: total - available,
-        max: total,
-        unit: "bytes",
-      }),
-    ];
+    if (available === undefined || total === undefined) return ctx.insufficient();
+    return ctx.meter({
+      current: total - available,
+      max: total,
+      unit: "bytes",
+    });
   },
 } satisfies LensDefinition;`,
   "checks/host-memory.ts": `import type { CheckDefinition } from "@enoki/sdk";
@@ -206,6 +226,9 @@ export default {
   "lenses/guest-resources.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
+  kind: "table",
+  id: "resources",
+  title: "宿主与来宾资源",
   project(ctx) {
     const members = ctx
       .nodes()
@@ -214,33 +237,47 @@ export default {
           node.title,
         ),
       );
+    const columns = [
+      { key: "node" as const, label: "节点" },
+      { key: "cpus" as const, label: "逻辑 CPU", align: "right" as const },
+      {
+        key: "memoryAvailable" as const,
+        label: "可用内存（字节）",
+        align: "right" as const,
+      },
+    ];
+    if (members.length === 0) return ctx.insufficient({ columns });
     const rows = members.map((node) => ({
       node: node.title,
       cpus: node.metric("sys.cpu_count") ?? "未知",
       memoryAvailable: node.metric("sys.mem_avail_bytes") ?? "未知",
     }));
-    return [
-      ctx.table({
-        id: "resources",
-        title: "宿主与来宾资源",
-        rows,
-        columns: [
-          { key: "node", label: "节点" },
-          { key: "cpus", label: "逻辑 CPU", align: "right" },
-          { key: "memoryAvailable", label: "可用内存（字节）", align: "right" },
-        ],
-      }),
-      ctx.series({
-        id: "memory-series",
-        title: "宿主与来宾可用内存",
-        unit: "bytes",
-        lines: members.map((n) => ({
-          node: n.id,
-          label: n.title,
-          metricKey: "sys.mem_avail_bytes",
-        })),
-      }),
-    ];
+    return ctx.table({ columns, rows });
+  },
+} satisfies LensDefinition;`,
+  "lenses/guest-memory-series.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "memory-series",
+  title: "宿主与来宾可用内存",
+  project(ctx) {
+    const members = ctx
+      .nodes()
+      .filter((node) =>
+        ["Virtualization host", "Virtual router", "Virtual NAS"].includes(
+          node.title,
+        ),
+      );
+    if (members.length === 0) return ctx.insufficient();
+    return ctx.series({
+      unit: "bytes",
+      lines: members.map((n) => ({
+        node: n.id,
+        label: n.title,
+        metricKey: "sys.mem_avail_bytes",
+      })),
+    });
   },
 } satisfies LensDefinition;`,
 };

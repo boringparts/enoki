@@ -232,6 +232,8 @@ export function pushWorkspace(
           if (source !== undefined) {
             const javascript = compilation.javascript.get(path)!;
             const runner = createLensRunner(javascript);
+            const header = runner.header(now);
+            const id = header.id ?? path.slice("lenses/".length, -".ts".length);
             const candidate: LensActivation = {
               path,
               source,
@@ -239,7 +241,10 @@ export function pushWorkspace(
               javascript,
               binding: {
                 kind: "lens",
-                scope: runner.scope(now),
+                scope: header.scope,
+                blockKind: header.kind,
+                id,
+                title: header.title,
                 refs: { ...live.refs, ...previous?.binding.refs },
               },
             };

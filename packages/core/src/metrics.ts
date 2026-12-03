@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { decodeUtf8Base64Url, encodeUtf8Base64Url } from "./base64url.ts";
 import {
   metricSampleSchema,
   observedAtSchema,

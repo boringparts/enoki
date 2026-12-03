@@ -23,34 +23,96 @@ test("renders projected blocks progressively and opens the same whiteboard besid
         ...files,
         "checks/box.ts": `import type { CheckDefinition } from "@enoki/sdk";
 export default { name: "nas check", source: "nas", ttlSeconds: 60, evaluate(ctx) { return ctx.up(); } } satisfies CheckDefinition;`,
-        "lenses/fleet.ts": `import type { LensDefinition } from "@enoki/sdk";
+        "lenses/fleet-count.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
+  kind: "stat",
+  id: "count",
+  title: "Fleet size",
   project(ctx) {
-    return [
-      ctx.stat({ id: "count", title: "Fleet size", value: String(ctx.nodes().length) }),
-      ctx.series({ id: "load", title: "Fleet load", unit: "count", lines: [
-        { label: "nas load", node: "nas", metricKey: "sys.load_1m" },
-      ] }),
-    ];
+    return ctx.stat({ value: String(ctx.nodes().length) });
   },
 } satisfies LensDefinition;`,
-        "lenses/box.ts": `import type { LensDefinition } from "@enoki/sdk";
+        "lenses/fleet-load.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "load",
+  title: "Fleet load",
+  project(ctx) {
+    return ctx.series({
+      unit: "count",
+      lines: [{ label: "nas load", node: "nas", metricKey: "sys.load_1m" }],
+    });
+  },
+} satisfies LensDefinition;`,
+        "lenses/box-load.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
+  kind: "meter",
+  id: "load",
+  title: "One-minute load",
   project(ctx) {
     const load = ctx.self.metric("sys.load_1m");
-    if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return [];
-    return [
-      ctx.meter({ id: "load", title: "One-minute load", current: load, max: 20 }),
-      ctx.stat({ id: "value", title: "Current load", value: String(load) }),
-      ctx.stat({ id: "another", title: "Load headroom", value: String(20 - load) }),
-      ctx.series({ id: "series", title: "Load averages", unit: "count", lines: [
+    if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
+    return ctx.meter({ current: load, max: 20 });
+  },
+} satisfies LensDefinition;`,
+        "lenses/box-value.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "value",
+  title: "Current load",
+  project(ctx) {
+    const load = ctx.self.metric("sys.load_1m");
+    if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
+    return ctx.stat({ value: String(load) });
+  },
+} satisfies LensDefinition;`,
+        "lenses/box-headroom.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "another",
+  title: "Load headroom",
+  project(ctx) {
+    const load = ctx.self.metric("sys.load_1m");
+    if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
+    return ctx.stat({ value: String(20 - load) });
+  },
+} satisfies LensDefinition;`,
+        "lenses/box-series.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "series",
+  id: "series",
+  title: "Load averages",
+  project(ctx) {
+    const load = ctx.self.metric("sys.load_1m");
+    if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
+    return ctx.series({
+      unit: "count",
+      lines: [
         { label: "One minute", node: ctx.self.id, metricKey: "sys.load_1m" },
         { label: "Five minutes", node: ctx.self.id, metricKey: "sys.load_5m" },
-      ] }),
-      ctx.table({ id: "table", title: "Host details", columns: [{ key: "name", label: "Host" }], rows: [{ name: String(ctx.self.attr("sys.name")) }] }),
-    ];
+      ],
+    });
+  },
+} satisfies LensDefinition;`,
+        "lenses/box-table.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "table",
+  id: "table",
+  title: "Host details",
+  project(ctx) {
+    const load = ctx.self.metric("sys.load_1m");
+    if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
+    return ctx.table({
+      columns: [{ key: "name", label: "Host" }],
+      rows: [{ name: String(ctx.self.attr("sys.name")) }],
+    });
   },
 } satisfies LensDefinition;`,
       },
@@ -107,6 +169,13 @@ export default {
   );
   await expect(page).toHaveURL(/\/topology$/u);
 
+  // Open current lens source from the topology drawer.
+  await drawer.getByRole("button", { name: "Host details" }).click();
+  const drawerLens = page.getByRole("dialog", { name: "Host details" });
+  await expect(drawerLens.getByText("当前透镜")).toBeVisible();
+  await expect(drawerLens.getByText(/lenses\/box-table\.ts/u)).toBeVisible();
+  await drawerLens.getByRole("button", { name: "关闭" }).click();
+
   await drawer.getByRole("button", { name: "关闭" }).click();
   await peer.click();
   const peerDrawer = page.getByRole("dialog", { name: "laptop" });
@@ -126,11 +195,27 @@ export default {
   await expect(
     page.getByRole("figure", { name: "Load averages" }).locator("canvas"),
   ).toBeVisible();
+
+  // Open current lens source from the standalone node view.
+  await page.getByRole("button", { name: "Load averages" }).click();
+  const nodeLens = page.getByRole("dialog", { name: "Load averages" });
+  await expect(nodeLens.getByText("当前透镜")).toBeVisible();
+  await expect(nodeLens.getByText(/sys\.load_5m/u)).toBeVisible();
+  await nodeLens.getByRole("button", { name: "关闭" }).click();
+
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("link", { name: "主页" })
     .click();
   await expect(page.getByText("Fleet size")).toBeVisible();
+
+  // Open current lens source from the global view.
+  await page.getByRole("button", { name: "Fleet size" }).click();
+  const globalLens = page.getByRole("dialog", { name: "Fleet size" });
+  await expect(globalLens.getByText("当前透镜")).toBeVisible();
+  await expect(globalLens.getByText(/ctx\.nodes\(\)\.length/u)).toBeVisible();
+  await globalLens.getByRole("button", { name: "关闭" }).click();
+
   const fleetLoad = page.getByRole("figure", { name: "Fleet load" });
   await fleetLoad.locator("canvas").hover({ force: true });
   await expect(

@@ -141,7 +141,7 @@ export function surfaceRouter(
         const metrics = database.listMetricDescriptors(node.nodeId, at);
         const uptime = node.checks.map((check) => ({
           ...check,
-          ...database.readCheckUptime(`checks/${check.checkId}.ts`, at),
+          ...database.readCheckUptime(`checks/${check.checkId}.ts`, at, now),
         }));
         const blame =
           node.lifecycle === "retired"

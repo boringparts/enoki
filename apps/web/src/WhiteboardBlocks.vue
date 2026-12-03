@@ -8,6 +8,7 @@ import type {
 
 import CheckUptime from "./CheckUptime.vue";
 import CompactBlocks from "./CompactBlocks.vue";
+import LensInspector from "./LensInspector.vue";
 import SeriesChart from "./SeriesChart.vue";
 
 defineProps<{
@@ -19,7 +20,7 @@ defineProps<{
 </script>
 
 <template>
-  <CompactBlocks :blocks="blocks" />
+  <CompactBlocks :blocks="blocks" inspectable />
   <slot name="checks" />
   <CheckUptime v-if="uptime?.length" :checks="uptime" />
   <SeriesChart v-for="chart in series" :key="chart.blockId" :block="chart" />
@@ -31,7 +32,13 @@ defineProps<{
     >
       <table class="w-full border-collapse text-left text-sm">
         <caption class="px-4 py-3 text-left font-semibold">
-          {{ block.title }}
+          <LensInspector
+            v-if="block.lensId"
+            :lens-id="block.lensId"
+            :title="block.title"
+            trigger-class="text-left font-semibold hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
+          />
+          <template v-else>{{ block.title }}</template>
           <span v-if="block.stale" class="sr-only">数据过期</span>
         </caption>
         <thead class="border-y border-line bg-paper text-xs text-muted">

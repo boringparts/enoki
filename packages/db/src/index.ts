@@ -7,12 +7,13 @@ export type {
 } from "./rule-store.ts";
 export {
   checkHourRetentionMs,
+  checkRawRetainedFrom,
   checkRawRetentionMs,
   type CheckEvaluation,
   type CheckRuntime,
   type CheckSignal,
   type Notification,
 } from "./check-store.ts";
-export type { LensActivation } from "./lens-store.ts";
+export type { LensActivation, LensBinding } from "./lens-store.ts";
 
 export type { NeighborCorrection } from "./observation-store.ts";

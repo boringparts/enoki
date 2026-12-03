@@ -12,6 +12,7 @@ import {
   scalarQuery,
   type Env,
 } from "./http.ts";
+import { lensRouter } from "./lens-routes.ts";
 import { metricRouter } from "./metric-routes.ts";
 import type { Observability } from "./observability.ts";
 import { surfaceRouter } from "./surface-routes.ts";
@@ -27,6 +28,7 @@ export function mountWebRoutes(
   const { clock } = telemetry;
   const routes = new Hono<Env>()
     .route("/", surfaceRouter(database, checks, telemetry))
+    .route("/", lensRouter(database, checks, telemetry))
     .route("/", metricRouter(database, telemetry))
     .route("/", checkRouter(database, checks, telemetry))
     .route("/", attributeRouter(database, telemetry))
