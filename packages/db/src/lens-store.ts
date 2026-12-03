@@ -1,13 +1,22 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import type { LensScope } from "@enoki/core";
+import type { LensBlockKind, LensScope } from "@enoki/core";
+
+export type LensBinding = {
+  kind: "lens";
+  scope: LensScope;
+  blockKind?: LensBlockKind;
+  id?: string;
+  title?: string;
+  refs: Record<string, string>;
+};
 
 export type LensActivation = {
   path: string;
   source: string;
   hash: string;
   javascript: string;
-  binding: { kind: "lens"; scope: LensScope; refs: Record<string, string> };
+  binding: LensBinding;
 };
 
 type LensRow = Omit<LensActivation, "binding"> & { binding: string };
@@ -28,6 +37,9 @@ export function createLensStore(sqlite: DatabaseSync) {
   const select = sqlite.prepare(
     "SELECT path, source, hash, javascript, binding FROM active_lenses ORDER BY path",
   );
+  const byPath = sqlite.prepare(
+    "SELECT path, source, hash, javascript, binding FROM active_lenses WHERE path = ?",
+  );
   const remove = sqlite.prepare("DELETE FROM active_lenses WHERE path = ?");
   const save = sqlite.prepare(`
     INSERT INTO active_lenses (path, source, hash, javascript, binding) VALUES (?, ?, ?, ?, ?)
@@ -42,8 +54,14 @@ export function createLensStore(sqlite: DatabaseSync) {
     readLenses: (): LensActivation[] =>
       (select.all() as LensRow[]).map((row) => ({
         ...row,
-        binding: JSON.parse(row.binding) as LensActivation["binding"],
+        binding: JSON.parse(row.binding) as LensBinding,
       })),
+    readLens: (path: string): LensActivation | undefined => {
+      const row = byPath.get(path) as LensRow | undefined;
+      return row === undefined
+        ? undefined
+        : { ...row, binding: JSON.parse(row.binding) as LensBinding };
+    },
     /** Lenses retain current code only, including when replaying older observations. */
     activateLens(path: string, entry?: LensActivation): void {
       if (entry === undefined) remove.run(path);

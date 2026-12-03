@@ -46,9 +46,12 @@ export default {
     const lens = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
+  kind: "stat",
+  id: "uptime",
+  title: "Uptime seconds",
   project(ctx) {
     const uptime = ctx.self.metric("sys.uptime_seconds");
-    return uptime === undefined ? [] : [ctx.stat({ id: "uptime", title: "Uptime seconds", value: String(uptime) })];
+    return uptime === undefined ? ctx.notApplicable() : ctx.stat({ value: String(uptime) });
   }
 } satisfies LensDefinition;
 `;
@@ -82,15 +85,15 @@ export default {
     assert.equal(lensPreview.after.scope, "node");
     const entries = lensPreview.after.nodes as Array<{
       title: string;
-      blocks: unknown[];
+      outcome: { status: string; block?: { title: string } };
     }>;
     assert.partialDeepStrictEqual(
-      entries.find(({ title }) => title === "nas")?.blocks,
-      [{ title: "Uptime seconds" }],
+      entries.find(({ title }) => title === "nas")?.outcome,
+      { status: "available", block: { title: "Uptime seconds" } },
     );
-    assert.deepEqual(
-      entries.find(({ title }) => title === "laptop")?.blocks,
-      [],
+    assert.equal(
+      entries.find(({ title }) => title === "laptop")?.outcome.status,
+      "not_applicable",
     );
     assert.equal(
       await readFile(join(work, ".enoki", "state.json"), "utf8"),
