@@ -18,7 +18,7 @@ import {
   checkUptimeDetailSchema,
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
-  globalSurfaceSchema,
+  lensResultsCollectionSchema,
   nodeSurfaceSchema,
   recordedCheckEvaluationSchema,
 } from "@enoki/core";
@@ -818,12 +818,13 @@ export default {
 
     // Advance to the sweep tick where the 30s TTL is still valid.
     world.clock.advance(30_000);
-    const beforeExpire = await (await request("/api/global")).json();
-    const freshUptime = beforeExpire.uptime.find(
-      (c: { checkId: string }) => c.checkId === "fresh",
+    const beforeExpire = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results?include=recent,uptime")).json(),
     );
-    assert.equal(freshUptime.verdict.state, "up");
-    const sourceNodeId = freshUptime.sourceId as string;
+    const freshCheck = beforeExpire.items.find((c) => c.checkId === "fresh");
+    assert.ok(freshCheck?.status === "evaluated");
+    assert.equal(freshCheck.verdict.state, "up");
+    const sourceNodeId = freshCheck.sourceId;
 
     // Advance 1ms between sweeps so TTL expires, then read repeatedly.
     const betweenSweeps = world.clock.advance(1);
@@ -855,12 +856,12 @@ export default {
       }
     }
 
-    const duringGlobal = await (await request("/api/global")).json();
+    const duringChecks = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results?include=recent,uptime")).json(),
+    );
     assert.deepEqual(
-      duringGlobal.uptime.find(
-        (c: { checkId: string }) => c.checkId === "fresh",
-      ).counts,
-      freshUptime.counts,
+      duringChecks.items.find((c) => c.checkId === "fresh")?.uptime?.counts,
+      freshCheck.uptime?.counts,
     );
     const duringTimeline = await (await request("/api/timeline")).json();
     assert.equal(
@@ -964,17 +965,27 @@ void it(
       assert.ok(nodeCall.evaluations < catalog.checks.length);
 
       const briefCall = await measure(`/api/brief?at=${at}`);
-      const globalCall = await measure(`/api/global?at=${at}`);
-      const globalBody = globalCall.body as {
-        uptime: Array<{ checkId: string; verdict: unknown }>;
-      };
-      const globalLocal = globalBody.uptime.find(
+      const checkResultsCall = await measure(
+        `/api/check-results?at=${at}&include=recent,uptime`,
+      );
+      const checkResults = checkResultsCollectionSchema.parse(
+        checkResultsCall.body,
+      );
+      const checkLocal = checkResults.items.find(
         (c) => c.checkId === localEntry.checkId,
       );
-      assert.ok(globalLocal);
-      assert.deepEqual(globalLocal.verdict, singleLocal.verdict);
+      assert.ok(checkLocal?.status === "evaluated");
+      assert.deepEqual(checkLocal.verdict, singleLocal.verdict);
       assert.equal(briefCall.evaluations, catalog.checks.length);
-      assert.equal(globalCall.evaluations, catalog.checks.length);
+      assert.equal(checkResultsCall.evaluations, catalog.checks.length);
+
+      const globalLensCall = await measure(
+        `/api/lens-results?at=${at}&scope=global&include=series,fallback`,
+      );
+      const globalLenses = lensResultsCollectionSchema.parse(
+        globalLensCall.body,
+      );
+      assert.deepEqual(globalLenses.items, []);
 
       const nodeResultsCall = await measure(
         `/api/check-results?at=${at}&node=${encodeURIComponent(singleLocal.ownerNodeId)}&include=recent,uptime`,
@@ -1003,7 +1014,8 @@ void it(
           `single-cross: ${singleCrossCall.evaluations} evals, ${singleCrossCall.bytes} B, ${singleCrossCall.elapsedMs} ms`,
           `node-detail: ${nodeCall.evaluations} evals, ${nodeCall.bytes} B, ${nodeCall.elapsedMs} ms`,
           `brief: ${briefCall.evaluations} evals, ${briefCall.bytes} B, ${briefCall.elapsedMs} ms`,
-          `global: ${globalCall.evaluations} evals, ${globalCall.bytes} B, ${globalCall.elapsedMs} ms`,
+          `check-results: ${checkResultsCall.evaluations} evals, ${checkResultsCall.bytes} B, ${checkResultsCall.elapsedMs} ms`,
+          `lens-results-global: ${globalLensCall.evaluations} evals, ${globalLensCall.bytes} B, ${globalLensCall.elapsedMs} ms`,
         ].join(" | "),
       );
     });
@@ -1504,23 +1516,29 @@ void it("replays legacy check_hours stats, preserves legacy unknown records, and
       adminToken: "legacy-evals-admin",
     });
 
-    const historicalGlobal = await (
-      await request(`/api/global?at=${start + 8 * day}`)
-    ).json();
-    const historicalLegacyUptime = historicalGlobal.uptime.find(
-      (c: { checkId: string }) => c.checkId === "legacy",
+    const historicalResults = checkResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/check-results?at=${start + 8 * day}&include=recent,uptime`,
+        )
+      ).json(),
     );
-    assert.deepEqual(historicalLegacyUptime.counts, {
+    const historicalLegacy = historicalResults.items.find(
+      (c) => c.checkId === "legacy",
+    );
+    assert.deepEqual(historicalLegacy?.uptime?.counts, {
       up: 4,
       degraded: 0,
       down: 1,
       unknown: 1,
     });
-    const currentGlobal = await (await request("/api/global")).json();
-    const currentLegacyUptime = currentGlobal.uptime.find(
-      (c: { checkId: string }) => c.checkId === "legacy",
+    const currentResults = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results?include=recent,uptime")).json(),
     );
-    assert.deepEqual(currentLegacyUptime.counts, {
+    const currentLegacy = currentResults.items.find(
+      (c) => c.checkId === "legacy",
+    );
+    assert.deepEqual(currentLegacy?.uptime?.counts, {
       up: 5,
       degraded: 0,
       down: 1,
@@ -1586,19 +1604,16 @@ void it("replays legacy check_hours stats, preserves legacy unknown records, and
     );
     assert.deepEqual(singleLegacyUnknown, legacyUnknown);
 
-    // Single-check uptime, check-results collection, and global agree on legacy counts and legacy gap.
+    // Single-check uptime and check-results collection agree on legacy counts and legacy gap.
     const legacyUptime = checkUptimeDetailSchema.parse(
       await (await request("/api/checks/legacy/uptime")).json(),
     );
-    assert.deepEqual(legacyUptime.counts, currentLegacyUptime.counts);
+    assert.deepEqual(legacyUptime.counts, currentLegacy?.uptime?.counts);
     assert.equal(legacyUptime.availability, 5 / 6);
     assert.equal(legacyUptime.status, "available");
     assert.deepEqual(legacyUptime.gaps, []);
 
-    const legacyCollection = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=recent,uptime")).json(),
-    );
-    const legacyItem = legacyCollection.items.find(
+    const legacyItem = currentResults.items.find(
       (item) => item.checkId === "legacy",
     );
     assert.ok(legacyItem?.recent && legacyItem.uptime);
@@ -1615,8 +1630,6 @@ void it("replays legacy check_hours stats, preserves legacy unknown records, and
       days: legacyUptime.days,
       gaps: legacyUptime.gaps,
     });
-    assert.deepEqual(currentLegacyUptime.recent, legacyItem.recent);
-    assert.deepEqual(currentLegacyUptime.uptime, legacyItem.uptime);
   } finally {
     await center.close();
   }
@@ -1658,7 +1671,7 @@ void it("validates check uptime and check-results query parameters after authent
   });
 });
 
-void it("matches single-check uptime and result with check-results, global, and node detail across onboarding, unknown-only, failure, and >60 runs", async () => {
+void it("matches single-check uptime and result with check-results and node detail across onboarding, unknown-only, failure, and >60 runs", async () => {
   const logs: CenterLogEvent[] = [];
   const samples = readScenarioSamples("bypass-gateway", {
     observerId: "split",
@@ -1801,9 +1814,6 @@ export default {
       assert.equal(item.uptime, undefined);
     }
 
-    const globalSurface = globalSurfaceSchema.parse(
-      await (await request(`/api/global?at=${at}`)).json(),
-    );
     const nodeSurface = nodeSurfaceSchema.parse(
       await (await request(`/api/nodes/${ownerNodeId}?at=${at}`)).json(),
     );
@@ -1834,14 +1844,9 @@ export default {
         gaps: singleUptime.gaps,
       });
 
-      const globalRow = globalSurface.uptime?.find(
-        (entry) => entry.checkId === item.checkId,
-      );
       const nodeRow = nodeSurface.uptime?.find(
         (entry) => entry.checkId === item.checkId,
       );
-      assert.deepEqual(globalRow?.recent, recent);
-      assert.deepEqual(globalRow?.uptime, uptime);
       assert.deepEqual(nodeRow?.recent, recent);
       assert.deepEqual(nodeRow?.uptime, uptime);
     }

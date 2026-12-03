@@ -101,3 +101,173 @@ for (const [scenario, title, caseTitle, figure] of [
     ).toBeVisible();
   });
 }
+
+test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and missing data across live and historical views", async ({
+  page,
+  world,
+}) => {
+  const timeline = await loadScenarioHistory(world, "hybrid-home");
+  const baseline = timeline[1];
+  if (baseline === undefined)
+    throw new Error("hybrid-home scenario is missing baseline");
+  const earlyPartialAt = baseline - 3500;
+
+  const apiRequests: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/")) {
+      apiRequests.push(`${url.pathname}${url.search}`);
+    }
+  });
+
+  await page.goto(world.url.href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  const main = page.getByRole("main");
+
+  // Verify live hybrid-home global cards, fallback metrics, and check rows.
+  await expect(
+    main.getByRole("progressbar", { name: "家庭路由器闪存" }),
+  ).toBeVisible();
+  await expect(
+    main
+      .getByRole("listitem")
+      .filter({ hasText: "中继证书剩余天数" })
+      .getByText("1", { exact: true }),
+  ).toBeVisible();
+  const regionTable = main.getByRole("table", { name: /代理出口地区/u });
+  await expect(
+    regionTable
+      .getByRole("row")
+      .filter({ hasText: "proxy-1" })
+      .getByText("CN", { exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    main.getByRole("figure", { name: "灾备代理流量" }).locator("canvas"),
+  ).toBeVisible();
+  await expect(
+    main
+      .getByRole("figure", { name: "sys.cpu_count" })
+      .first()
+      .locator("canvas"),
+  ).toBeVisible();
+
+  // Inspect a check evaluation output dot, active check revision diff, and current lens source on live GlobalView.
+  const checksRegion = main.getByRole("region", { name: "检查" });
+  const proxy1Row = checksRegion
+    .getByRole("listitem")
+    .filter({ hasText: "主力代理出口地区" });
+  await proxy1Row
+    .getByRole("group", { name: "近期求值记录" })
+    .getByRole("button")
+    .last()
+    .click();
+  const liveEvalDetail = proxy1Row.getByRole("region", {
+    name: "主力代理出口地区 求值详情",
+  });
+  await expect(liveEvalDetail.getByText("IPv4 CN，IPv6 CN")).toBeVisible();
+  await liveEvalDetail.getByRole("button", { name: "收起求值详情" }).click();
+
+  await proxy1Row.getByRole("button", { name: "主力代理出口地区" }).click();
+  const liveCheckDialog = page.getByRole("dialog", {
+    name: "主力代理出口地区",
+  });
+  await expect(liveCheckDialog.getByText(/"CN"/u)).toBeVisible();
+  await liveCheckDialog.getByRole("button", { name: "修订差异" }).click();
+  await expect(liveCheckDialog.getByText(/^\+.*"CN"/u)).toBeVisible();
+  await liveCheckDialog.getByRole("button", { name: "关闭" }).click();
+
+  await main.getByRole("button", { name: "家庭路由器闪存" }).click();
+  const flashDialog = page.getByRole("dialog", { name: "家庭路由器闪存" });
+  await expect(flashDialog.getByText("当前透镜")).toBeVisible();
+  await expect(flashDialog.getByText(/sys\.disk_used_bytes/u)).toBeVisible();
+  await flashDialog.getByRole("button", { name: "关闭" }).click();
+
+  // Verify the live screen fetched both collections with identical `at` and never hit `/api/global`.
+  const liveCheckReq = apiRequests
+    .filter((u) => u.startsWith("/api/check-results?"))
+    .at(-1);
+  const liveLensReq = apiRequests
+    .filter((u) => u.startsWith("/api/lens-results?"))
+    .at(-1);
+  expect(liveCheckReq).toBeDefined();
+  expect(liveLensReq).toBeDefined();
+  expect(new URLSearchParams(liveCheckReq!.split("?")[1]).get("at")).toBe(
+    new URLSearchParams(liveLensReq!.split("?")[1]).get("at"),
+  );
+  expect(apiRequests.some((u) => u.startsWith("/api/global"))).toBe(false);
+
+  const removedGlobal = await fetch(new URL("/api/global", world.url), {
+    headers: { Authorization: `Bearer ${world.adminToken}` },
+  });
+  expect(removedGlobal.status).toBe(404);
+
+  // Switch to historical baseline and verify historical check verdict, check revision, and current lens source.
+  const baselineUrl = new URL(world.url.href);
+  baselineUrl.searchParams.set("at", String(baseline));
+  await page.goto(baselineUrl.href);
+  await expect(page.getByRole("banner").getByRole("time")).toHaveAttribute(
+    "datetime",
+    new Date(baseline).toISOString(),
+  );
+  await expect(
+    main.getByRole("progressbar", { name: "家庭路由器闪存" }),
+  ).toBeVisible();
+  await expect(
+    main
+      .getByRole("table", { name: /代理出口地区/u })
+      .getByRole("row")
+      .filter({ hasText: "proxy-1" })
+      .getByText("JP", { exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    main.getByRole("figure", { name: "灾备代理流量" }).locator("canvas"),
+  ).toBeVisible();
+
+  const baselineProxy1Row = main
+    .getByRole("region", { name: "检查" })
+    .getByRole("listitem")
+    .filter({ hasText: "主力代理出口地区" });
+  await baselineProxy1Row
+    .getByRole("group", { name: "近期求值记录" })
+    .getByRole("button")
+    .last()
+    .click();
+  await expect(
+    baselineProxy1Row
+      .getByRole("region", { name: "主力代理出口地区 求值详情" })
+      .getByText("IPv4 JP，IPv6 JP"),
+  ).toBeVisible();
+  await baselineProxy1Row
+    .getByRole("button", { name: "主力代理出口地区" })
+    .click();
+  const baselineCheckDialog = page.getByRole("dialog", {
+    name: "主力代理出口地区",
+  });
+  await expect(baselineCheckDialog.getByText(/"JP"/u)).toBeVisible();
+  await expect(baselineCheckDialog.getByText(/"CN"/u)).toHaveCount(0);
+  await baselineCheckDialog.getByRole("button", { name: "关闭" }).click();
+
+  await main.getByRole("button", { name: "灾备代理流量" }).click();
+  const trafficDialog = page.getByRole("dialog", { name: "灾备代理流量" });
+  await expect(trafficDialog.getByText("当前透镜")).toBeVisible();
+  await expect(trafficDialog.getByText(/net\.lan0\.rx_bytes/u)).toBeVisible();
+  await trafficDialog.getByRole("button", { name: "关闭" }).click();
+
+  // Switch to early discovery timestamp where relay-cn and proxy-2 have not reported yet -> insufficient overlays.
+  const partialUrl = new URL(world.url.href);
+  partialUrl.searchParams.set("at", String(earlyPartialAt));
+  await page.goto(partialUrl.href);
+  await expect(
+    main.getByRole("progressbar", { name: "家庭路由器闪存" }),
+  ).toBeVisible();
+  const certItem = main
+    .getByRole("listitem")
+    .filter({ hasText: "中继证书剩余天数" });
+  await expect(certItem.getByText("数据不足")).toBeVisible();
+  const trafficFigure = main.getByRole("figure", { name: "灾备代理流量" });
+  await expect(trafficFigure.getByText("数据不足")).toBeVisible();
+  expect(apiRequests.some((u) => u.startsWith("/api/global"))).toBe(false);
+});

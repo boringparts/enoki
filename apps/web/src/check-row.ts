@@ -8,7 +8,7 @@ import {
   type RecentCheckEvaluations,
 } from "@enoki/core";
 
-/** Shared check-row shape accepted from `/api/global`, `/api/nodes/:nodeId`, and `/api/check-results`. */
+/** Shared check-row shape accepted from `/api/nodes/:nodeId` and `/api/check-results`. */
 export type CheckRowItem = {
   checkId: string;
   revisionId?: number | undefined;

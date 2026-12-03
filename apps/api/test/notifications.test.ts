@@ -8,6 +8,7 @@ import { createTestWorld } from "@enoki/api/testing";
 import {
   checkEvaluationsResponseSchema,
   checkResultResponseSchema,
+  checkResultsCollectionSchema,
   notificationSinkResponseSchema,
 } from "@enoki/core";
 import {
@@ -221,9 +222,11 @@ export default {
 
     // Initial confirmed up at s0.
     const countsAt = async () =>
-      (await (await request("/api/global")).json()).uptime.find(
-        (c: { checkId: string }) => c.checkId === "guard",
-      ).counts;
+      checkResultsCollectionSchema
+        .parse(
+          await (await request("/api/check-results?include=uptime")).json(),
+        )
+        .items.find((c) => c.checkId === "guard")?.uptime?.counts;
     const nodeAt = async () =>
       await (await request(`/api/nodes/${nodeId}`)).json();
     const transitions = async () =>

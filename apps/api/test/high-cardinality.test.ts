@@ -3,9 +3,10 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  checkResultsCollectionSchema,
+  lensResultsCollectionSchema,
   metricSampleResponseSchema,
   metricWindowSchema,
-  globalSurfaceSchema,
   fleetSurfaceSchema,
   topologySurfaceSchema,
 } from "@enoki/core";
@@ -109,19 +110,22 @@ void it(
           );
         }
       }
-      const global = globalSurfaceSchema.parse(await read("/api/global"));
-      assert.deepEqual(
-        global.nodes.map((n) => n.nodeId),
-        surface.nodes.map((n) => n.nodeId),
+      const checkResults = checkResultsCollectionSchema.parse(
+        await read("/api/check-results?include=recent,uptime"),
       );
-      const heartbeat = global.uptime?.find(
+      const heartbeatItem = checkResults.items.find(
         (c) => c.name === "Backup interface counter",
       );
+      const heartbeat = heartbeatItem?.uptime;
       assert.ok(heartbeat && heartbeat.counts.up >= 2930);
+      const globalLenses = lensResultsCollectionSchema.parse(
+        await read("/api/lens-results?scope=global&include=series,fallback"),
+      );
+      assert.deepEqual(globalLenses.items, []);
       const matrix = fleetSurfaceSchema.parse(await read("/api/nodes"));
       assert.deepEqual(matrix.nodes, surface.nodes);
       assert.deepEqual(
-        global.uptime?.map((c) => c.checkId).sort(),
+        checkResults.items.map((c) => c.checkId).sort(),
         surface.nodes.flatMap((n) => n.checks.map((c) => c.checkId)).sort(),
       );
       // On an ordinary full day, 96 quarter-hour observations and six
@@ -166,12 +170,12 @@ void it(
       );
       assert.equal(resetSample.value, 3);
       assert.equal(resetSample.delta, 3);
-      const replayed = globalSurfaceSchema.parse(
-        await read("/api/global?at=" + at),
+      const replayed = checkResultsCollectionSchema.parse(
+        await read(`/api/check-results?at=${at}&include=recent,uptime`),
       );
-      const retained = replayed.uptime?.find(
-        (c) => c.checkId === heartbeat.checkId,
-      );
+      const retained = replayed.items.find(
+        (c) => c.checkId === heartbeatItem?.checkId,
+      )?.uptime;
       assert.deepEqual(retained, heartbeat);
       const expired = topologySurfaceSchema.parse(await read("/api/topology"));
       assert.ok(
