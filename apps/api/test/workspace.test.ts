@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
-import type { CenterLogEvent } from "@enoki/api";
+import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
 import { checkResultsCollectionSchema } from "@enoki/core";
+import { rawRetentionMs } from "@enoki/db";
 import {
   readScenarioSamples,
   createScenarioClient,
@@ -1019,4 +1024,105 @@ export default {
     ).items[0]!.uptime!.counts;
     assert.equal(countsAfter.unknown, 1);
   });
+});
+
+void it("keeps workspace push dryRun=true free of database writes, write locks, and expired-metric deletion", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "enoki-workspace-dryrun-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const databasePath = join(dir, "center.db");
+
+  const [sample] = readScenarioSamples("bypass-gateway", {
+    observerId: "split",
+    collectorId: "builtin:system",
+  });
+  assert.ok(sample);
+  let now = sample.observedAt;
+  const adminToken = "dryrun-admin";
+  const center = await startCenter({
+    adminToken,
+    databasePath,
+    port: 0,
+    clock: { now: () => now },
+    log() {},
+  });
+  try {
+    const client = createScenarioClient({
+      ...center,
+      adminToken,
+      clock: { now: () => now },
+    });
+    const { edgeToken } = await client.issueEdgeToken(sample.observerId);
+    await client.ingest(edgeToken, sample);
+
+    const request = centerRequest({ ...center, adminToken });
+    const pull1 = await (await request("/api/workspace/pull")).json();
+    const pushInitial = await request("/api/workspace/push", "POST", {
+      state: pull1.state,
+      files: {
+        ...pull1.files,
+        "checks/uptime-check.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Uptime check",
+  source: "${sample.observerId}",
+  ttlSeconds: 300,
+  evaluate(ctx) { return ctx.self.metric("${uptime}") >= 0 ? ctx.up("v1") : ctx.down("neg"); }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(pushInitial.status, 200, await pushInitial.clone().text());
+
+    // Advance past 365-day metric retention boundary without ingesting new samples.
+    now = sample.observedAt + rawRetentionMs + 10_000;
+    const reader = new DatabaseSync(databasePath, { readOnly: true });
+    const beforeSamples = (
+      reader.prepare("SELECT count(*) AS count FROM metric_samples").get() as {
+        count: number;
+      }
+    ).count;
+    const beforeRevisions = (
+      reader.prepare("SELECT count(*) AS count FROM rule_revisions").get() as {
+        count: number;
+      }
+    ).count;
+    assert.ok(beforeSamples > 0);
+    reader.close();
+
+    const pull2 = await (await request("/api/workspace/pull")).json();
+    const dryPush = await request("/api/workspace/push", "POST", {
+      state: pull2.state,
+      dryRun: true,
+      files: {
+        ...pull2.files,
+        "checks/uptime-check.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Uptime check v2",
+  source: "${sample.observerId}",
+  ttlSeconds: 300,
+  evaluate(ctx) { return ctx.up("v2"); }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(dryPush.status, 200, await dryPush.clone().text());
+
+    const verifyReader = new DatabaseSync(databasePath, { readOnly: true });
+    const afterSamples = (
+      verifyReader
+        .prepare("SELECT count(*) AS count FROM metric_samples")
+        .get() as { count: number }
+    ).count;
+    const afterRevisions = (
+      verifyReader
+        .prepare("SELECT count(*) AS count FROM rule_revisions")
+        .get() as { count: number }
+    ).count;
+    verifyReader.close();
+    assert.equal(
+      afterSamples,
+      beforeSamples,
+      "dryRun=true must not delete expired metric_samples rows",
+    );
+    assert.equal(afterRevisions, beforeRevisions);
+  } finally {
+    await center.close();
+  }
 });

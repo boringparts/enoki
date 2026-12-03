@@ -219,6 +219,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           :checks="checks"
           :series="node.series"
           :fallback-metrics="node.fallbackMetrics"
+          :observation-at="node.at"
         />
       </TabsContent>
       <TabsContent v-if="showKnowledge" value="knowledge">

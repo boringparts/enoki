@@ -39,6 +39,7 @@ export function networkSurface(): TopologySurface {
         revisionId: 1,
         sourceId,
         ...(sourceId === nodeId ? {} : { targetId: nodeId }),
+        status: "evaluated" as const,
         verdict: { state: state ?? "unknown", detail: nodeId },
       };
       surface.nodes.push({

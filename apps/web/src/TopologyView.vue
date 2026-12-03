@@ -34,7 +34,7 @@ const fallbackSelection = shallowRef<TopologyNodeWithStatus | NodeSurface>();
 // The open drawer can switch nodes, so restore focus to the latest trigger.
 let selectionTrigger: HTMLAnchorElement | undefined;
 
-const screen = useScreenGroup();
+const screen = useScreenGroup({ syncLiveClock: true });
 const {
   data: topology,
   loading: topologyLoading,

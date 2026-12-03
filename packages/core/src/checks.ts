@@ -78,14 +78,60 @@ export const checkUptimeDetailSchema = checkUptimeSummarySchema.extend({
 });
 export type CheckUptimeDetail = z.infer<typeof checkUptimeDetailSchema>;
 
-export const checkSurfaceSchema = z.object({
+export const lastConfirmedVerdictSchema = z.object({
+  verdict: checkVerdictSchema,
+  revisionId: z.number(),
+  confirmedAt: z.number(),
+});
+export type LastConfirmedVerdict = z.infer<typeof lastConfirmedVerdictSchema>;
+
+const checkEvaluatedOutcomeFields = {
+  status: z.literal("evaluated"),
+  verdict: checkVerdictSchema,
+};
+
+const checkFailedOutcomeFields = {
+  status: z.literal("failed"),
+  errorCode: z.literal("check_evaluation_failed"),
+  error: z.string(),
+  lastConfirmed: lastConfirmedVerdictSchema.optional(),
+};
+
+const checkInsufficientOutcomeFields = {
+  status: z.literal("insufficient"),
+  coverage: z.object({
+    retainedFrom: z.number(),
+  }),
+};
+
+const checkSurfaceIdentity = {
   checkId: z.string(),
   revisionId: z.number(),
   name: z.string(),
   sourceId: z.string(),
   targetId: z.string().optional(),
-  verdict: checkVerdictSchema,
+};
+
+export const checkSurfaceEvaluatedSchema = z.object({
+  ...checkSurfaceIdentity,
+  ...checkEvaluatedOutcomeFields,
 });
+
+export const checkSurfaceFailedSchema = z.object({
+  ...checkSurfaceIdentity,
+  ...checkFailedOutcomeFields,
+});
+
+export const checkSurfaceInsufficientSchema = z.object({
+  ...checkSurfaceIdentity,
+  ...checkInsufficientOutcomeFields,
+});
+
+export const checkSurfaceSchema = z.discriminatedUnion("status", [
+  checkSurfaceEvaluatedSchema,
+  checkSurfaceFailedSchema,
+  checkSurfaceInsufficientSchema,
+]);
 export type CheckSurface = z.infer<typeof checkSurfaceSchema>;
 
 /** Returns known verdict count (`up + degraded + down`), excluding unknown and failed attempts. */
@@ -110,14 +156,34 @@ export function checkAvailabilityTier(
   return "critical";
 }
 
-export const checkLinkSchema = z.object({
+const checkLinkIdentity = {
   linkId: z.string(),
   checkId: z.string(),
   name: z.string(),
   sourceId: z.string(),
   targetId: z.string(),
-  verdict: checkVerdictSchema,
+};
+
+export const checkLinkEvaluatedSchema = z.object({
+  ...checkLinkIdentity,
+  ...checkEvaluatedOutcomeFields,
 });
+
+export const checkLinkFailedSchema = z.object({
+  ...checkLinkIdentity,
+  ...checkFailedOutcomeFields,
+});
+
+export const checkLinkInsufficientSchema = z.object({
+  ...checkLinkIdentity,
+  ...checkInsufficientOutcomeFields,
+});
+
+export const checkLinkSchema = z.discriminatedUnion("status", [
+  checkLinkEvaluatedSchema,
+  checkLinkFailedSchema,
+  checkLinkInsufficientSchema,
+]);
 export type CheckLink = z.infer<typeof checkLinkSchema>;
 
 export const transitionEventSchema = z.object({
@@ -258,13 +324,6 @@ export const checkRevisionResponseSchema = z.object({
 });
 export type CheckRevisionResponse = z.infer<typeof checkRevisionResponseSchema>;
 
-export const lastConfirmedVerdictSchema = z.object({
-  verdict: checkVerdictSchema,
-  revisionId: z.number(),
-  confirmedAt: z.number(),
-});
-export type LastConfirmedVerdict = z.infer<typeof lastConfirmedVerdictSchema>;
-
 const checkResultItemIdentity = {
   checkId: z.string(),
   revisionId: z.number(),
@@ -276,24 +335,17 @@ const checkResultItemIdentity = {
 
 const checkResultItemEvaluatedSchema = z.object({
   ...checkResultItemIdentity,
-  status: z.literal("evaluated"),
-  verdict: checkVerdictSchema,
+  ...checkEvaluatedOutcomeFields,
 });
 
 const checkResultItemFailedSchema = z.object({
   ...checkResultItemIdentity,
-  status: z.literal("failed"),
-  errorCode: z.literal("check_evaluation_failed"),
-  error: z.string(),
-  lastConfirmed: lastConfirmedVerdictSchema.optional(),
+  ...checkFailedOutcomeFields,
 });
 
 const checkResultItemInsufficientSchema = z.object({
   ...checkResultItemIdentity,
-  status: z.literal("insufficient"),
-  coverage: z.object({
-    retainedFrom: z.number(),
-  }),
+  ...checkInsufficientOutcomeFields,
 });
 
 export const checkResultEvaluatedSchema = checkResultItemEvaluatedSchema.extend(
@@ -385,17 +437,24 @@ export type CheckEvaluationsResponse = z.infer<
 export const recentCheckEvaluationsSchema = z.object({
   evaluations: z.array(recordedCheckEvaluationSchema),
   hasLegacyGap: z.boolean(),
+  outOfRetention: z.boolean().optional(),
 });
 export type RecentCheckEvaluations = z.infer<
   typeof recentCheckEvaluationsSchema
 >;
 
-export const checkUptimeSchema = checkSurfaceSchema.extend({
+const checkUptimeExtras = {
   counts: checkCountsSchema,
   days: z.array(checkDailyCountSchema),
   recent: recentCheckEvaluationsSchema.optional(),
   uptime: checkUptimeSummarySchema.optional(),
-});
+};
+
+export const checkUptimeSchema = z.discriminatedUnion("status", [
+  checkSurfaceEvaluatedSchema.extend(checkUptimeExtras),
+  checkSurfaceFailedSchema.extend(checkUptimeExtras),
+  checkSurfaceInsufficientSchema.extend(checkUptimeExtras),
+]);
 export type CheckUptime = z.infer<typeof checkUptimeSchema>;
 
 const collectionExtras = {

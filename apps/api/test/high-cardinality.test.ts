@@ -78,11 +78,14 @@ void it(
       );
       for (const link of surface.checkLinks) {
         assert.notEqual(link.sourceId, link.targetId);
-        assert.equal(
-          link.verdict.state,
-          link.targetId === offline.nodeId ? "down" : "up",
-          link.name,
-        );
+        assert.equal(link.status, "evaluated", link.name);
+        if (link.status === "evaluated") {
+          assert.equal(
+            link.verdict.state,
+            link.targetId === offline.nodeId ? "down" : "up",
+            link.name,
+          );
+        }
       }
 
       const meter = surface.nodes.find((n) => n.title === "proxy-2-9");

@@ -1,0 +1,64 @@
+import type { LensCardOutcome, SeriesSurface } from "@enoki/core";
+import { onUnmounted, ref, watch, type WatchSource } from "vue";
+
+import { readLensResult } from "./api.ts";
+
+export type LensRetryOverride = {
+  item: LensCardOutcome;
+  series?: SeriesSurface | undefined;
+};
+
+/** Manages per-card retry requests, aborts, and in-place overrides aligned to one observation timestamp. */
+export function useLensCardRetries(
+  resetSources: WatchSource<unknown>[],
+  getObservationAt: () => number | undefined,
+) {
+  const overrides = ref(new Map<string, LensRetryOverride>());
+  const retrying = ref(new Set<string>());
+  const controllers = new Map<string, AbortController>();
+
+  function abortAll(): void {
+    for (const controller of controllers.values()) controller.abort();
+    controllers.clear();
+    if (retrying.value.size > 0) retrying.value = new Set();
+  }
+
+  watch(resetSources, () => {
+    abortAll();
+    if (overrides.value.size > 0) overrides.value = new Map();
+  });
+  onUnmounted(abortAll);
+
+  async function retryOutcome(outcome: LensCardOutcome): Promise<void> {
+    const { blockId, lensId, nodeId, kind } = outcome;
+    controllers.get(blockId)?.abort();
+    const controller = new AbortController();
+    controllers.set(blockId, controller);
+    retrying.value = new Set([...retrying.value, blockId]);
+    try {
+      const result = await readLensResult(
+        {
+          lensId,
+          nodeId,
+          at: getObservationAt(),
+          include: kind === "series" ? "series" : undefined,
+        },
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        const next = new Map(overrides.value);
+        next.set(blockId, { item: result.item, series: result.series });
+        overrides.value = next;
+      }
+    } catch {
+      // Keep the card in its failed state so the user can retry again.
+    } finally {
+      if (controllers.get(blockId) === controller) controllers.delete(blockId);
+      const nextRetrying = new Set(retrying.value);
+      nextRetrying.delete(blockId);
+      retrying.value = nextRetrying;
+    }
+  }
+
+  return { overrides, retrying, retryOutcome };
+}

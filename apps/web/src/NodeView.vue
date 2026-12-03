@@ -16,7 +16,7 @@ const {
   failed,
   lastSuccessAt,
   reload,
-} = useScreenQuery(() => props.nodeId, readNode);
+} = useScreenQuery(() => props.nodeId, readNode, { syncLiveClock: true });
 </script>
 
 <template>

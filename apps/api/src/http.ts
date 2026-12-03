@@ -58,11 +58,6 @@ export function parsePagedWindow(
   return { from, limit };
 }
 
-export function atFor(context: Context<Env>, now: number) {
-  const query = context.req.query("at");
-  return query === undefined ? now : observedTime(query);
-}
-
 export const emptyQuery = validator("query", (_value, context) => {
   if (new URL(context.req.url).searchParams.size > 0)
     return failure(context, 400, "invalid_query");

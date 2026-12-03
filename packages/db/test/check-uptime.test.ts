@@ -22,11 +22,12 @@ function registerCheck(
   db: ReturnType<typeof openDatabase>,
   path: string,
   activatedAt: number,
+  hash = "v1",
 ) {
   const revision = db.activateRule(path, activatedAt, {
     path,
     source: "export default {}",
-    hash: "v1",
+    hash,
     javascript: "exports.default = {}",
     binding: {
       kind: "check",
@@ -689,4 +690,112 @@ void it("computes uptime availability boundaries, retention gaps, and recent asc
     down: 0,
     unknown: 0,
   });
+  const expiredRecent = recentCheckEvaluationsSchema.parse(
+    db.readRecentCheckEvaluations("checks/busy.ts", busyAt, expiredNow, 60),
+  );
+  assert.equal(expiredRecent.outOfRetention, true);
+  assert.deepEqual(expiredRecent.evaluations, []);
+});
+
+void it("reconstructs historical lastConfirmed across subsequent transitions, pending debounces, and runtime removal", () => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-check-confirmed-"));
+  const db = openDatabase(join(dir, "center.db"));
+  try {
+    const t0 = Date.UTC(2025, 4, 1, 0, 0, 0);
+    const r1 = registerCheck(db, "checks/alpha.ts", t0);
+    const r2 = registerCheck(db, "checks/alpha.ts", t0 + 5000, "v2");
+
+    db.recordCheckEvaluation({
+      path: "checks/alpha.ts",
+      trigger: "sweep:1",
+      observedAt: t0 + 1000,
+      revisionId: r1.revisionId,
+      outcome: {
+        status: "evaluated",
+        verdict: { state: "up", detail: "ok-1" },
+      },
+      signals: [],
+    });
+    db.recordCheckEvaluation({
+      path: "checks/alpha.ts",
+      trigger: "sweep:2",
+      observedAt: t0 + 2000,
+      revisionId: r1.revisionId,
+      outcome: {
+        status: "evaluated",
+        verdict: { state: "down", detail: "pending-down" },
+      },
+      signals: [],
+    });
+    db.recordCheckEvaluation({
+      path: "checks/alpha.ts",
+      trigger: "sweep:3",
+      observedAt: t0 + 3000,
+      revisionId: r1.revisionId,
+      outcome: {
+        status: "failed",
+        errorCode: "check_evaluation_failed",
+        error: "boom",
+        lastConfirmed: {
+          verdict: { state: "up", detail: "ok-1" },
+          confirmedAt: t0 + 1000,
+        },
+      },
+      signals: [],
+    });
+    db.writeCheckRuntime("checks/alpha.ts", {
+      stable: {
+        revisionId: r2.revisionId,
+        verdict: { state: "down", detail: "down-later" },
+        confirmedAt: t0 + 6000,
+      },
+      latest: { state: "down", detail: "down-later" },
+      pendingCount: 0,
+      lastObservationAt: t0 + 6000,
+      incidentOpen: true,
+    });
+    db.recordTransition({
+      kind: "transitionEvent",
+      observedAt: t0 + 6000,
+      checkId: "alpha",
+      name: "Alpha",
+      nodeId: "n00000001",
+      previousRevisionId: r1.revisionId,
+      revisionId: r2.revisionId,
+      before: { state: "up", detail: "ok-1" },
+      after: { state: "down", detail: "down-later" },
+      transitionCause: "both",
+    });
+
+    assert.deepEqual(
+      db.readLastConfirmedVerdict("checks/alpha.ts", t0 + 3000),
+      {
+        verdict: { state: "up", detail: "ok-1" },
+        revisionId: r1.revisionId,
+        confirmedAt: t0 + 1000,
+      },
+    );
+
+    // Deleting check_runtime does not erase historical lastConfirmed.
+    db.removeCheckRuntime("checks/alpha.ts");
+    assert.deepEqual(
+      db.readLastConfirmedVerdict("checks/alpha.ts", t0 + 3000),
+      {
+        verdict: { state: "up", detail: "ok-1" },
+        revisionId: r1.revisionId,
+        confirmedAt: t0 + 1000,
+      },
+    );
+    assert.deepEqual(
+      db.readLastConfirmedVerdict("checks/alpha.ts", t0 + 7000),
+      {
+        verdict: { state: "down", detail: "down-later" },
+        revisionId: r2.revisionId,
+        confirmedAt: t0 + 6000,
+      },
+    );
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

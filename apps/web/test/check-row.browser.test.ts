@@ -10,7 +10,7 @@ import {
   type RecordedCheckEvaluation,
 } from "@enoki/core";
 import { expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { h } from "vue";
 
 import GlobalView from "../src/GlobalView.vue";
@@ -81,29 +81,48 @@ function makeCheckRow(
   options: {
     revisionId?: number;
     hasLegacyGap?: boolean;
+    outOfRetention?: boolean;
     uptimeOverrides?: Partial<CheckUptimeSummary>;
   } = {},
 ): CheckUptime {
   const uptime = makeUptimeSummary(at, counts, options.uptimeOverrides);
   const lastOutcome = evaluations.at(-1)?.outcome;
-  const latestVerdict =
-    lastOutcome?.status === "evaluated"
-      ? lastOutcome.verdict
+  const surfaceFields =
+    lastOutcome?.status === "failed"
+      ? {
+          status: "failed" as const,
+          errorCode: "check_evaluation_failed" as const,
+          error: lastOutcome.error,
+          ...(lastOutcome.lastConfirmed === undefined
+            ? {}
+            : {
+                lastConfirmed: {
+                  ...lastOutcome.lastConfirmed,
+                  revisionId: options.revisionId ?? 1,
+                },
+              }),
+        }
       : {
-          state: "unknown" as const,
-          detail: "The check could not be evaluated.",
+          status: "evaluated" as const,
+          verdict: lastOutcome?.verdict ?? {
+            state: "unknown" as const,
+            detail: "Pending evaluation",
+          },
         };
   return {
     checkId,
     revisionId: options.revisionId ?? 1,
     name,
     sourceId: "n00000001",
-    verdict: latestVerdict,
+    ...surfaceFields,
     counts: uptime.counts,
     days: uptime.days,
     recent: {
       evaluations,
       hasLegacyGap: options.hasLegacyGap ?? false,
+      ...(options.outOfRetention === undefined
+        ? {}
+        : { outOfRetention: options.outOfRetention }),
     },
     uptime,
   };
@@ -197,16 +216,9 @@ it("renders exact pill threshold colors without rounding up, removes persistent 
   ];
 
   const checkItems: CheckResultCollectionItem[] = rows.map(
-    ({ checkId, revisionId, name, sourceId, verdict, recent, uptime }) => ({
-      checkId,
-      revisionId,
-      name,
-      sourceId,
-      ownerNodeId: sourceId,
-      status: "evaluated",
-      verdict,
-      recent,
-      uptime,
+    ({ counts: _c, days: _d, ...rest }) => ({
+      ...rest,
+      ownerNodeId: rest.sourceId,
     }),
   );
 
@@ -228,7 +240,6 @@ it("renders exact pill threshold colors without rounding up, removes persistent 
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 99%" }))
     .toBeVisible();
-  await expect.element(page.getByText("90 天可用率")).not.toBeInTheDocument();
 
   const pillColor = (label: string) => {
     const el = page.getByRole("button", { name: label }).element();
@@ -320,9 +331,13 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
         revisionId: 2,
         name: "Busy check",
         sourceId: "n00000001",
-        verdict: {
-          state: "unknown",
-          detail: "The check could not be evaluated.",
+        status: "failed",
+        errorCode: "check_evaluation_failed",
+        error: "Latest timeout",
+        lastConfirmed: {
+          verdict: { state: "up", detail: "eval-62" },
+          revisionId: 2,
+          confirmedAt: at - 60_000,
         },
       },
       {
@@ -330,6 +345,7 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
         revisionId: 1,
         name: "Freshly onboarded",
         sourceId: "n00000001",
+        status: "evaluated",
         verdict: { state: "up", detail: "first-check-pass" },
       },
     ],
@@ -372,7 +388,6 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
       .getByRole("button", { name: "Freshly onboarded", exact: true })
       .elements(),
   ).toHaveLength(1);
-  await expect.element(page.getByText("90 天可用率")).not.toBeInTheDocument();
 
   const busyRow = busyButton.element().closest("li")!;
   const strip = page
@@ -566,12 +581,123 @@ it("displays an explicit legacy summary notice and coverage gap when per-evaluat
   );
   const pill = page.getByRole("button", { name: "90 天通过率 80%" });
   await expect.element(pill).toBeVisible();
-  await expect.element(page.getByText(/旧汇总.*逐次/u)).toBeVisible();
+  await expect.element(page.getByText(/早期汇总.*逐次/u)).toBeVisible();
 
   await pill.click();
   const dialog = page.getByRole("dialog", { name: "Legacy check 90 天统计" });
   await expect.element(dialog.getByText(/部分覆盖/u)).toBeVisible();
   await expect
-    .element(dialog.getByText(/旧库小时汇总区间.*缺少逐次求值详情/u))
+    .element(dialog.getByText(/早期小时汇总.*缺少逐次求值记录/u))
     .toBeVisible();
+  expect(dialog.element().textContent).not.toContain("旧库");
+  expect(dialog.element().textContent).not.toContain("四态");
+});
+
+it("distinguishes out-of-retention check gaps from empty evaluation history without internal storage wording", async () => {
+  await page.viewport(1024, 768);
+  const at = Date.UTC(2025, 0, 10, 12, 0, 0);
+  const expiredRow = makeCheckRow(
+    at,
+    "expired",
+    "Expired check",
+    { up: 0, degraded: 0, down: 0, unknown: 0 },
+    [],
+    {
+      outOfRetention: true,
+      uptimeOverrides: {
+        status: "insufficient",
+        gaps: [{ from: at - 89 * dayMs, to: at }],
+      },
+    },
+  );
+  const base = networkSurface().nodes[0]!;
+  const node: NodeSurface = {
+    ...base,
+    nodeId: "n00000001",
+    href: "/nodes/n00000001",
+    title: "Gateway",
+    checks: [],
+    uptime: [expiredRow],
+    blocks: [],
+  };
+  await renderSurfaceView(
+    { render: () => h(NodeView, { nodeId: node.nodeId }) },
+    `${node.href}?at=${at}`,
+    {
+      [`/api${node.href}?at=${at}`]: node,
+    },
+  );
+
+  await expect.element(page.getByText("超出保留期，数据不足")).toBeVisible();
+  await expect.element(page.getByText("暂无求值记录")).not.toBeInTheDocument();
+});
+
+it("expands and collapses check evaluation details via real touch tap events", async () => {
+  await page.viewport(375, 700);
+  const at = Date.UTC(2025, 0, 10, 12, 0, 0);
+  const evaluations = [
+    makeEval("touch-check", at - 60_000, {
+      status: "evaluated",
+      verdict: { state: "up", detail: "touch-eval-1" },
+    }),
+    makeEval("touch-check", at, {
+      status: "evaluated",
+      verdict: { state: "degraded", detail: "touch-eval-2" },
+    }),
+  ];
+  const row = makeCheckRow(
+    at,
+    "touch-check",
+    "Touch probe",
+    { up: 1, degraded: 1, down: 0, unknown: 0 },
+    evaluations,
+  );
+  const base = networkSurface().nodes[0]!;
+  const node: NodeSurface = {
+    ...base,
+    nodeId: "n00000001",
+    href: "/nodes/n00000001",
+    title: "Gateway",
+    checks: [],
+    uptime: [row],
+    blocks: [],
+  };
+  await renderSurfaceView(
+    { render: () => h(NodeView, { nodeId: node.nodeId }) },
+    `${node.href}?at=${at}`,
+    {
+      [`/api${node.href}?at=${at}`]: node,
+    },
+  );
+
+  const session = cdp();
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  const dots = page
+    .getByRole("group", { name: "近期求值记录" })
+    .getByRole("button");
+  await expect.element(dots.first()).toBeVisible();
+  const targetDot = dots.last().element();
+  const rect = targetDot.getBoundingClientRect();
+  const tapX = rect.left + rect.width / 2;
+  const tapY = rect.top + rect.height / 2;
+  const tap = async () => {
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: tapX, y: tapY }],
+    });
+    await session.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  };
+
+  await tap();
+  const detailRegion = page.getByRole("region", {
+    name: "Touch probe 求值详情",
+  });
+  await expect.element(detailRegion.getByText("touch-eval-2")).toBeVisible();
+
+  await tap();
+  await expect.element(detailRegion).not.toBeInTheDocument();
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });
 });

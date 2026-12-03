@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { checkVerdictSchema } from "./checks.ts";
+import { checkVerdictSchema, lastConfirmedVerdictSchema } from "./checks.ts";
 import {
   provenanceSchema,
   topologyOutputSchema,
@@ -107,6 +107,7 @@ export const checkTopologyLinkItemSchema = z.object({
   verdict: checkVerdictSchema.optional(),
   errorCode: z.literal("check_evaluation_failed").optional(),
   error: z.string().optional(),
+  lastConfirmed: lastConfirmedVerdictSchema.optional(),
   coverage: z.object({ retainedFrom: z.number() }).optional(),
 });
 export type CheckTopologyLinkItem = z.infer<typeof checkTopologyLinkItemSchema>;

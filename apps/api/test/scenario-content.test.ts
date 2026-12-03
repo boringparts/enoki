@@ -111,13 +111,15 @@ void it("follows the gateway VIP and retains its investigation through failover 
       const client = nodeSurfaceSchema.parse(
         await (await request(`/api/nodes/${clientRef.nodeId}`)).json(),
       );
-      assert.equal(
-        client.checks.find((c) => c.checkId === "carrier")?.verdict.state,
-        expected,
-      );
+      const carrier = client.checks.find((c) => c.checkId === "carrier");
+      assert.equal(carrier?.status, "evaluated");
+      if (carrier?.status === "evaluated")
+        assert.equal(carrier.verdict.state, expected);
       const upstream = current.checkLinks.find((l) => l.checkId === "upstream");
       assert.equal(upstream?.sourceId, clientRef.nodeId);
-      assert.equal(upstream?.verdict.state, expected);
+      assert.equal(upstream?.status, "evaluated");
+      if (upstream?.status === "evaluated")
+        assert.equal(upstream.verdict.state, expected);
     }
     const bypassRef = graph.nodes.find((n) => n.title === "Bypass router");
     assert.ok(bypassRef);
@@ -170,6 +172,7 @@ void it("checks host memory and both guests and compares their observed resource
           (l) =>
             l.sourceId === host.nodeId &&
             l.targetId === guest.nodeId &&
+            l.status === "evaluated" &&
             l.verdict.state === "up",
         ),
       );
@@ -196,14 +199,19 @@ void it("checks host memory and both guests and compares their observed resource
     const expiredHost = nodeSurfaceSchema.parse(
       await (await request(`/api/nodes/${host.nodeId}`)).json(),
     );
-    assert.equal(
-      expiredHost.checks.find((c) => c.checkId === "host-memory")?.verdict
-        .state,
-      "unknown",
+    const expiredHostCheck = expiredHost.checks.find(
+      (c) => c.checkId === "host-memory",
     );
+    assert.equal(expiredHostCheck?.status, "evaluated");
+    if (expiredHostCheck?.status === "evaluated")
+      assert.equal(expiredHostCheck.verdict.state, "unknown");
     const links = expired.checkLinks.filter((l) => l.sourceId === host.nodeId);
     assert.equal(links.length, 3);
-    assert.ok(links.every((l) => l.verdict.state === "unknown"));
+    assert.ok(
+      links.every(
+        (l) => l.status === "evaluated" && l.verdict.state === "unknown",
+      ),
+    );
   });
 });
 

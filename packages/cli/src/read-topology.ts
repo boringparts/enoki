@@ -7,6 +7,8 @@ import {
   timelineEventKindSchema,
   timelineSurfaceSchema,
   type BriefSurface,
+  type CheckLink,
+  type CheckSurface,
   type MetricWindow,
   type NodeSurface,
 } from "@enoki/core";
@@ -52,6 +54,20 @@ const timeFields = {
   },
 } as const;
 const formatTime = (at: number): string => new Date(at).toISOString();
+
+function formatCheckOutcome(check: CheckSurface | CheckLink): string {
+  if (check.status === "evaluated") {
+    return `${check.verdict.state}${check.verdict.detail ? ` — ${check.verdict.detail}` : ""}`;
+  }
+  if (check.status === "insufficient") {
+    return `insufficient (retained from ${formatTime(check.coverage.retainedFrom)})`;
+  }
+  const confirmed =
+    check.lastConfirmed === undefined
+      ? ""
+      : ` [last confirmed ${check.lastConfirmed.verdict.state} at ${formatTime(check.lastConfirmed.confirmedAt)}${check.lastConfirmed.verdict.detail ? ` — ${check.lastConfirmed.verdict.detail}` : ""}]`;
+  return `failed (${check.error})${confirmed}`;
+}
 
 function queryPath(
   path: string,
@@ -210,8 +226,8 @@ function briefLines({
       ...(node.guardrail?.pointer.map((value) => `  Pointer: ${value}`) ?? []),
       ...(node.guardrail?.taboo.map((value) => `  Taboo: ${value}`) ?? []),
       ...node.checks.map(
-        ({ checkId, name, verdict, sourceId, targetId }) =>
-          `  Check ${checkId} (${name}, ${sourceId}${targetId === undefined ? "" : ` → ${targetId}`}): ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
+        (check) =>
+          `  Check ${check.checkId} (${check.name}, ${check.sourceId}${check.targetId === undefined ? "" : ` → ${check.targetId}`}): ${formatCheckOutcome(check)}`,
       ),
       ...(node.openCases?.map(
         ({ caseId, title, verdict, verdictScope: scope }) =>
@@ -230,10 +246,13 @@ function briefLines({
   const displayedChecks = new Set(
     nodes.flatMap(({ checks }) => checks.map(({ checkId }) => checkId)),
   );
-  for (const { checkId, name, sourceId, targetId, verdict } of checkLinks) {
-    if (verdict.state !== "up" && !displayedChecks.has(checkId))
+  for (const link of checkLinks) {
+    if (
+      (link.status !== "evaluated" || link.verdict.state !== "up") &&
+      !displayedChecks.has(link.checkId)
+    )
       lines.push(
-        `Check ${checkId} (${name}, ${sourceId} → ${targetId}): ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
+        `Check ${link.checkId} (${link.name}, ${link.sourceId} → ${link.targetId}): ${formatCheckOutcome(link)}`,
       );
   }
   const displayedCases = new Set(
@@ -458,8 +477,8 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                         ]),
                     ...diagnosticLines(node),
                     ...node.checks.map(
-                      ({ name, verdict }) =>
-                        `  ${name}: ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
+                      (check) =>
+                        `  ${check.name}: ${formatCheckOutcome(check)}`,
                     ),
                     ...Object.entries(node.attributes)
                       .filter(

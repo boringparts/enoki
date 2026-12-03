@@ -126,7 +126,10 @@ UNIT`,
       lab.topology,
       (graph) =>
         graph.checkLinks.some(
-          (l) => l.checkId === "proxy-2-region" && l.verdict.state === verdict,
+          (l) =>
+            l.checkId === "proxy-2-region" &&
+            l.status === "evaluated" &&
+            l.verdict.state === verdict,
         ),
     );
   };
@@ -208,11 +211,13 @@ UNIT`,
   const historical = nodeSurfaceSchema.parse(
     await readApi(lab, `nodes/${encodeURIComponent(backupId)}?at=${at}`),
   );
-  assert.equal(
-    historical.checks.find((c) => c.checkId === "monthly-traffic")?.verdict
-      .detail,
-    String(total),
+  const trafficCheck = historical.checks.find(
+    (c) => c.checkId === "monthly-traffic",
   );
+  assert.equal(trafficCheck?.status, "evaluated");
+  if (trafficCheck?.status === "evaluated") {
+    assert.equal(trafficCheck.verdict.detail, String(total));
+  }
 }
 
 export async function exerciseHybridHome(
@@ -245,6 +250,7 @@ export async function exerciseHybridHome(
       (l) =>
         l.targetId === ids.routerId &&
         l.checkId === "dns-vip" &&
+        l.status === "evaluated" &&
         l.verdict.state === "degraded",
     ),
   );
@@ -290,7 +296,10 @@ export async function exerciseHybridHome(
       );
   await until("cross-cloud link reflects the CN egress", lab.topology, (s) =>
     s.checkLinks.some(
-      (l) => l.checkId === "proxy-1-region" && l.verdict.state === "degraded",
+      (l) =>
+        l.checkId === "proxy-1-region" &&
+        l.status === "evaluated" &&
+        l.verdict.state === "degraded",
     ),
   );
   await until("same-standard region change", transitions, (events) =>

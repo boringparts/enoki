@@ -7,10 +7,13 @@ import type {
   SeriesSurface,
   ViewBlock,
 } from "@enoki/core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { h } from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
 
+import { lockSession } from "../src/api.ts";
 import GlobalView from "../src/GlobalView.vue";
 import NodeView from "../src/NodeView.vue";
 import { networkSurface } from "./network-surface.ts";
@@ -489,4 +492,185 @@ it("recovers a failed global series card with include=series while keeping other
   await expect
     .element(chartFigure.getByText("发送", { exact: true }))
     .toBeVisible();
+});
+
+it("passes live observationAt on series retry, keeps retry when series payload is omitted, and hides deduplicated fallbackMetrics on recovery", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1280, 900);
+  const liveAt = Date.UTC(2025, 0, 1, 2, 0);
+  const serverAt = liveAt - 7_000;
+  vi.setSystemTime(liveAt);
+  const chartBlockId = '["lenses/proxy-traffic.ts",null,"proxy-traffic"]';
+  const rxLine = {
+    label: "接收",
+    nodeId: "n00000002",
+    metricKey: "net.lan0.rx_bytes",
+    transform: "cumulative_delta" as const,
+  };
+  const chartBlock: ViewBlock = {
+    kind: "series",
+    lensId: "proxy-traffic",
+    blockId: chartBlockId,
+    title: "灾备代理流量",
+    unit: "bytes",
+    stale: false,
+    lines: [rxLine],
+  };
+  const recoveredSeries: SeriesSurface = {
+    ...chartBlock,
+    lines: [
+      {
+        ...rxLine,
+        points: [
+          [serverAt - 60_000, 100],
+          [serverAt, 260],
+        ],
+      },
+    ],
+  };
+  const resultSearchParams: string[] = [];
+  let retryCount = 0;
+
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/check-results") {
+        return Promise.resolve(
+          Response.json({
+            at: serverAt,
+            items: [],
+          } satisfies CheckResultsCollection),
+        );
+      }
+      if (url.pathname === "/api/lens-results") {
+        return Promise.resolve(
+          Response.json({
+            at: serverAt,
+            scope: "global",
+            versionScope: "current",
+            items: [
+              {
+                status: "failed",
+                lensId: "proxy-traffic",
+                blockId: chartBlockId,
+                scope: "global",
+                kind: "series",
+                title: "灾备代理流量",
+                errorCode: "lens_evaluation_failed",
+                error: "timeout",
+              },
+            ],
+            series: [],
+            fallbackMetrics: [
+              {
+                groupId: "fallback-n2",
+                title: "n00000002 · net",
+                series: [
+                  {
+                    kind: "series",
+                    blockId: "fallback:rx",
+                    title: "net.lan0.rx_bytes",
+                    unit: "bytes",
+                    stale: false,
+                    lines: [
+                      {
+                        ...rxLine,
+                        points: [
+                          [serverAt - 60_000, 100],
+                          [serverAt, 260],
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          } satisfies LensResultsCollection),
+        );
+      }
+      if (url.pathname === "/api/lenses/proxy-traffic/result") {
+        retryCount += 1;
+        resultSearchParams.push(url.search);
+        if (retryCount === 1) {
+          // F9 anti-example: response omitted `series` even though include=series was requested.
+          return Promise.resolve(
+            Response.json({
+              at: serverAt,
+              versionScope: "current",
+              item: {
+                status: "available",
+                lensId: "proxy-traffic",
+                blockId: chartBlockId,
+                scope: "global",
+                kind: "series",
+                title: "灾备代理流量",
+                block: chartBlock,
+                inputs: [],
+                presentedMetrics: [
+                  { nodeId: "n00000002", key: "net.lan0.rx_bytes" },
+                ],
+              },
+            } satisfies LensResultResponse),
+          );
+        }
+        return Promise.resolve(
+          Response.json({
+            at: serverAt,
+            versionScope: "current",
+            item: {
+              status: "available",
+              lensId: "proxy-traffic",
+              blockId: chartBlockId,
+              scope: "global",
+              kind: "series",
+              title: "灾备代理流量",
+              block: chartBlock,
+              inputs: [],
+              presentedMetrics: [
+                { nodeId: "n00000002", key: "net.lan0.rx_bytes" },
+              ],
+            },
+            series: recoveredSeries,
+          } satisfies LensResultResponse),
+        );
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: GlobalView }],
+  });
+  await router.push("/");
+  await render(GlobalView, { global: { plugins: [router] } });
+
+  const chartFigure = page.getByRole("figure", { name: "灾备代理流量" });
+  await expect.element(chartFigure).toBeVisible();
+  await expect.element(page.getByText("n00000002 · net")).toBeVisible();
+
+  await chartFigure.getByRole("button", { name: "重试" }).click();
+  expect(resultSearchParams[0]).toBe(`?at=${serverAt}&include=series`);
+  // Missing `series` field must throw in readLensResult and keep retry button active.
+  await expect
+    .element(chartFigure.getByRole("button", { name: "重试" }))
+    .toBeVisible();
+
+  await chartFigure.getByRole("button", { name: "重试" }).click();
+  await expect
+    .element(chartFigure.element().querySelector("canvas")!)
+    .toBeVisible();
+  await expect
+    .element(page.getByText("n00000002 · net"))
+    .not.toBeInTheDocument();
 });

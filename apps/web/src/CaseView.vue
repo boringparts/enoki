@@ -18,6 +18,7 @@ const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
     node: typeof route.query.node === "string" ? route.query.node : undefined,
   }),
   readCases,
+  { syncLiveClock: true },
 );
 const groups = computed(() => [
   {

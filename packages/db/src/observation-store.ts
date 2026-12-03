@@ -845,6 +845,11 @@ export function createObservationStore(
     WHERE i.node_id = ? AND s.observed_at <= ?
     LIMIT 1
   `);
+  const lastSelfObservation = sqlite.prepare(`
+    SELECT max(s.observed_at) AS observedAt FROM self_observations s
+    JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
+    WHERE i.node_id = ? AND s.observed_at <= ?
+  `);
   const hasAttributeConfirmationAt = sqlite.prepare(`
     SELECT 1 FROM attribute_confirmations
     WHERE node_id = ? AND observed_at <= ?
@@ -1466,6 +1471,18 @@ export function createObservationStore(
     hasSelfObservationAt(this: void, nodeId: string, at: number): boolean {
       const id = canonicalNodeNumericId(nodeId);
       return id !== undefined && hasSelfObservation.get(id, at) !== undefined;
+    },
+    lastSelfObservationAt(
+      this: void,
+      nodeId: string,
+      at: number,
+    ): number | undefined {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return undefined;
+      return (
+        (lastSelfObservation.get(id, at) as { observedAt: number | null })
+          .observedAt ?? undefined
+      );
     },
     lastAttributeConfirmationAt(
       this: void,

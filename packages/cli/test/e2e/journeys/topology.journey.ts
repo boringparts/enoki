@@ -86,6 +86,21 @@ export default {
     assert.equal(text.stderr, "");
     assert.match(text.stdout, /nas[\s\S]*router/u);
 
+    const aliasMetric = await command([
+      "node",
+      "nas",
+      "--metric",
+      "net.lan0.rx_bytes",
+      "--output=structured",
+    ]);
+    assert.equal(aliasMetric.exitCode, 0, aliasMetric.stderr);
+    const aliasMetricData = JSON.parse(aliasMetric.stdout).data;
+    assert.equal(aliasMetricData.nodes[0]?.nodeId, ids[0]);
+    assert.equal(
+      aliasMetricData.nodes[0]?.metricWindow?.key,
+      "net.lan0.rx_bytes",
+    );
+
     const sample = readScenarioSamples("hybrid-home", {
       observerId: "nas",
       collectorId: "builtin:tailscale",
@@ -157,6 +172,59 @@ export default {
       kind: "failure",
       data: { code: "node_not_found", nodeId: "missing" },
     });
+
+    // Distinguish unknown, failed (with error & lastConfirmed), and insufficient checks in brief/node text & JSON.
+    const pulledForFailure = await command(["pull", rules]);
+    assert.equal(pulledForFailure.exitCode, 0, pulledForFailure.stderr);
+    const failThreshold = world.clock.now() + 1000;
+    await writeFile(
+      join(rules, "checks/fail-after-up.ts"),
+      `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Fail after up",
+  source: "nas",
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) >= ${failThreshold}) throw new Error("boom from cli check");
+    return ctx.up("ok-cli");
+  }
+} satisfies CheckDefinition;`,
+    );
+    await writeFile(
+      join(rules, "checks/explicit-unknown.ts"),
+      `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Explicit CLI unknown",
+  source: "nas",
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    return ctx.unknown("awaiting cli probe");
+  }
+} satisfies CheckDefinition;`,
+    );
+    const pushedFail = await command(["push", rules]);
+    assert.equal(pushedFail.exitCode, 0, pushedFail.stderr);
+    world.clock.advance(2000);
+    const failedBrief = await command(["brief"]);
+    assert.equal(failedBrief.exitCode, 0, failedBrief.stderr);
+    assert.match(
+      failedBrief.stdout,
+      /Check fail-after-up .*failed \(boom from cli check\).*last confirmed up.*ok-cli/u,
+    );
+    assert.match(
+      failedBrief.stdout,
+      /Check explicit-unknown .*unknown — awaiting cli probe/u,
+    );
+    const failedNode = await command(["node", ids[0]!]);
+    assert.equal(failedNode.exitCode, 0, failedNode.stderr);
+    assert.match(
+      failedNode.stdout,
+      /Fail after up: failed \(boom from cli check\).*last confirmed up.*ok-cli/u,
+    );
+    assert.match(
+      failedNode.stdout,
+      /Explicit CLI unknown: unknown — awaiting cli probe/u,
+    );
   },
 };
 

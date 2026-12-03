@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 
 import type { CenterLogEvent } from "@enoki/api";
@@ -17,12 +20,17 @@ import {
   topologyWithCheckLinksSchema,
   topologyWithStatusAndCheckLinksSchema,
 } from "@enoki/core";
+import { openDatabase } from "@enoki/db";
 import {
   loadHighCardinalityNetwork,
   loadNetworkScenario,
   readScenarioSamples,
 } from "@enoki/test-scenarios";
 
+import { tokenHash } from "../src/auth.ts";
+import { createCheckService } from "../src/check-service.ts";
+import { createObservability } from "../src/observability.ts";
+import { createApp } from "../src/runtime.ts";
 import { archivedObserver, centerRequest } from "./center.ts";
 
 void it("validates status, directory, topology, and brief queries and avoids check/lens sandboxes as specified", async () => {
@@ -246,7 +254,7 @@ export default {
     assert.equal(push1.status, 200, await push1.clone().text());
     world.clock.advance(10);
 
-    // Online node with single failing check must show unknown (grey) across every read endpoint.
+    // Online node with single failing check must keep nodeCheckState=unknown while preserving real failure semantics on surfaces.
     const statusChecks = nodeStatusChecksSchema.parse(
       await (
         await request(`/api/nodes/${nas.nodeId}/status?part=checks`)
@@ -287,7 +295,18 @@ export default {
       assert.equal(surface.nodeCheckState, "unknown");
       assert.equal(surface.nodeIndicator, "unknown");
     }
-    assert.equal(briefNas.checks[0]?.verdict.state, "unknown");
+    const failingSummary = detail.checks[0];
+    assert.equal(failingSummary?.status, "failed");
+    if (failingSummary?.status === "failed") {
+      assert.equal(failingSummary.errorCode, "check_evaluation_failed");
+      assert.equal(failingSummary.error, "boom in check sandbox");
+    }
+    const briefCheck = briefNas.checks[0];
+    assert.equal(briefCheck?.status, "failed");
+    if (briefCheck?.status === "failed") {
+      assert.equal(briefCheck.errorCode, "check_evaluation_failed");
+      assert.equal(briefCheck.error, "boom in check sandbox");
+    }
 
     // Adding a down check on the same node promotes nodeCheckState -> down and nodeIndicator -> critical (red).
     const pull2 = await (await request("/api/workspace/pull")).json();
@@ -521,3 +540,147 @@ void it(
     });
   },
 );
+
+void it("serves canonical and retired ?part=online with zero observation-graph builds and matches full status fields", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "enoki-status-fast-path-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const [nasSys, nasSys2] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  const [nasTs] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:tailscale",
+  });
+  assert.ok(nasSys && nasSys2 && nasTs);
+  const start = Math.max(nasSys.observedAt, nasTs.observedAt);
+  let now = start;
+  const db = openDatabase(join(dir, "center.db"), () => now);
+  t.after(() => db.close());
+
+  let readObservationsCalls = 0;
+  const spiedDb = new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === "readObservations") {
+        return (at: number) => {
+          readObservationsCalls++;
+          return target.readObservations(at);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const telemetry = createObservability({ now: () => now }, () => {});
+  const checkService = createCheckService(
+    spiedDb,
+    telemetry.checkEvaluationFinished,
+  );
+  const adminToken = "fast-path-admin";
+  const app = createApp(
+    spiedDb,
+    tokenHash(adminToken),
+    telemetry,
+    undefined,
+    checkService,
+  );
+  const api = async (path: string, method = "GET", body?: unknown) =>
+    app.request(
+      new Request(`http://center.test${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+
+  const erroredTs = {
+    ...nasTs,
+    envelopeId: "fast-path-err",
+    output: {
+      ...nasTs.output,
+      attributes: {
+        ...nasTs.output.attributes,
+        "edge.collector.tailscale.last_error": "tailscaled socket closed",
+      },
+    },
+  };
+  const tokenRes = await api("/api/edge-tokens", "POST", {
+    observerId: "nas",
+  });
+  assert.equal(tokenRes.status, 201);
+  const { edgeToken } = (await tokenRes.json()) as { edgeToken: string };
+  for (const envelope of [nasSys, erroredTs]) {
+    const ingestRes = await app.request(
+      new Request("http://center.test/api/ingest", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(envelope),
+      }),
+    );
+    assert.equal(ingestRes.status, 202);
+  }
+
+  const nasId = spiedDb.nodeIdForObserver("nas")!;
+  assert.ok(/^n[0-9]{8,}$/u.test(nasId));
+  const peerNodes = nodeDirectoryListSchema.parse(
+    await (await api("/api/nodes")).json(),
+  ).nodes;
+  const peer = peerNodes.find((n) => n.nodeId !== nasId)!;
+  assert.ok(/^n[0-9]{8,}$/u.test(peer.nodeId));
+
+  // Query active online node, offline/unmanaged peer, and collector errors at historical + live times.
+  for (const nodeId of [nasId, peer.nodeId]) {
+    const full = nodeStatusFullSchema.parse(
+      await (await api(`/api/nodes/${nodeId}/status?at=${now}`)).json(),
+    );
+    readObservationsCalls = 0;
+    const online = nodeStatusOnlineSchema.parse(
+      await (
+        await api(`/api/nodes/${nodeId}/status?part=online&at=${now}`)
+      ).json(),
+    );
+    assert.equal(
+      readObservationsCalls,
+      0,
+      `part=online for ${nodeId} must not build observationFrame`,
+    );
+    assert.equal(online.onlineState, full.onlineState);
+    assert.equal(online.lifecycle, full.lifecycle);
+    assert.equal(online.lastSelfAt, full.lastSelfAt);
+    assert.equal(online.lastSeenAt, full.lastSeenAt);
+    assert.deepEqual(online.collectorErrors, full.collectorErrors);
+  }
+
+  // Advance until nas goes offline (past lease) and test retired node too.
+  now += 60 * 60_000;
+  const offlineFull = nodeStatusFullSchema.parse(
+    await (await api(`/api/nodes/${nasId}/status?at=${now}`)).json(),
+  );
+  readObservationsCalls = 0;
+  const offlineOnline = nodeStatusOnlineSchema.parse(
+    await (
+      await api(`/api/nodes/${nasId}/status?part=online&at=${now}`)
+    ).json(),
+  );
+  assert.equal(readObservationsCalls, 0);
+  assert.equal(offlineOnline.onlineState, offlineFull.onlineState);
+  assert.equal(offlineOnline.lastSelfAt, offlineFull.lastSelfAt);
+  assert.equal(offlineOnline.lastSeenAt, offlineFull.lastSeenAt);
+  assert.deepEqual(offlineOnline.collectorErrors, offlineFull.collectorErrors);
+
+  const retireRes = await api(`/api/nodes/${nasId}/retire`, "POST", {});
+  assert.equal(retireRes.status, 200);
+  readObservationsCalls = 0;
+  const retiredOnline = nodeStatusOnlineSchema.parse(
+    await (await api(`/api/nodes/${nasId}/status?part=online`)).json(),
+  );
+  assert.equal(readObservationsCalls, 0);
+  assert.equal(retiredOnline.lifecycle, "retired");
+});

@@ -14,7 +14,10 @@ import { RouterLink } from "vue-router";
 
 import { checkLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
-import { useObservationTime } from "./observation-time.ts";
+import {
+  displayObservationTime,
+  useObservationTime,
+} from "./observation-time.ts";
 import {
   layoutTopology,
   type TopologyPath,
@@ -246,6 +249,42 @@ function tileOpacity(nodeId: string): number {
       : 0.32;
   return 1;
 }
+
+function linkTooltip(link: TopologyPath): string {
+  if (!("checkId" in link)) return link.label;
+  if (link.status === "evaluated") {
+    return [
+      link.label,
+      checkLabels[link.verdict.state],
+      ...(link.verdict.detail ? [link.verdict.detail] : []),
+    ].join(" · ");
+  }
+  if (link.status === "insufficient") {
+    return `${link.label} · 数据不足 · 保留起点 ${displayObservationTime(link.coverage.retainedFrom)}`;
+  }
+  const confirmed =
+    link.lastConfirmed === undefined
+      ? ""
+      : `（上次确认：${checkLabels[link.lastConfirmed.verdict.state]} · ${displayObservationTime(link.lastConfirmed.confirmedAt)}）`;
+  return `${link.label} · 执行失败 · ${link.error}${confirmed}`;
+}
+
+function linkStrokeClass(link: TopologyPath): string {
+  if ("checkId" in link && link.status === "evaluated") {
+    if (link.verdict.state === "down") return "stroke-rose-700";
+    if (link.verdict.state === "degraded") return "stroke-amber-700";
+  }
+  if ("checkId" in link && link.status === "failed") {
+    return "stroke-purple-700";
+  }
+  if (
+    hoveredLink.value?.linkId === link.linkId ||
+    (hoveredNode.value !== undefined && linkOpacity(link) === 1)
+  ) {
+    return "stroke-action stroke-2";
+  }
+  return "stroke-muted/75";
+}
 </script>
 
 <template>
@@ -357,29 +396,14 @@ function tileOpacity(nodeId: string): number {
         @pointerenter="hoveredLink = link"
         @pointerleave="hoveredLink = undefined"
       >
-        <title>
-          {{ link.label }}
-          <template v-if="'checkId' in link">
-            · {{ checkLabels[link.verdict.state] }}
-            <template v-if="link.verdict.detail">
-              · {{ link.verdict.detail }}
-            </template>
-          </template>
-        </title>
+        <title>{{ linkTooltip(link) }}</title>
         <path
           :d="link.d"
           vector-effect="non-scaling-stroke"
           class="pointer-events-none fill-none stroke-1"
           :class="[
             'checkId' in link ? '[stroke-dasharray:5_4]' : '',
-            'checkId' in link && link.verdict.state === 'down'
-              ? 'stroke-rose-700'
-              : 'checkId' in link && link.verdict.state === 'degraded'
-                ? 'stroke-amber-700'
-                : hoveredLink?.linkId === link.linkId ||
-                    (hoveredNode !== undefined && linkOpacity(link) === 1)
-                  ? 'stroke-action stroke-2'
-                  : 'stroke-muted/75',
+            linkStrokeClass(link),
           ]"
         />
         <path

@@ -918,3 +918,63 @@ it("centers layout error retry in the upper exposed canvas on narrow viewports w
   await expect.element(alert).not.toBeInTheDocument();
   await expect.element(tile).toBeVisible();
 });
+
+it("renders failed and insufficient check link tooltips with Chinese status without leaking fallback English", async () => {
+  await page.viewport(1100, 820);
+  const surface = networkSurface();
+  surface.checkLinks = [
+    {
+      linkId: "check:failed-link",
+      checkId: "failed-link",
+      name: "Failed cross probe",
+      sourceId: "north-0",
+      targetId: "south-0",
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: "timeout 50ms",
+      lastConfirmed: {
+        verdict: { state: "up", detail: "healthy before timeout" },
+        revisionId: 1,
+        confirmedAt: surface.at - 60_000,
+      },
+    },
+    {
+      linkId: "check:insuff-link",
+      checkId: "insuff-link",
+      name: "Insufficient cross probe",
+      sourceId: "north-1",
+      targetId: "south-1",
+      status: "insufficient",
+      coverage: { retainedFrom: surface.at - 30_000 },
+    },
+  ];
+  await renderSurfaceView(TopologyView, "/topology", {
+    "/api/topology?include=status%2CcheckLinks": topologyWithStatus(surface),
+    "/api/lens-results?scope=node&kinds=meter%2Cstat": emptyNodeLensResults(
+      surface.at,
+    ),
+  });
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const toggle = page.getByRole("checkbox", { name: "显示检查" });
+  await expect.element(toggle).toBeVisible();
+  await toggle.click();
+
+  const failedRoute = canvas
+    .getByRole("img", { name: "north-0 → south-0 · Failed cross probe" })
+    .element();
+  const failedTitle = failedRoute.querySelector("title")?.textContent ?? "";
+  expect(failedTitle).toContain("执行失败");
+  expect(failedTitle).toContain("timeout 50ms");
+  expect(failedTitle).toContain("上次确认：通过");
+  expect(failedTitle).not.toContain("The check could not be evaluated.");
+  expect(failedTitle).not.toContain("· 未知 ·");
+
+  const insuffRoute = canvas
+    .getByRole("img", {
+      name: "north-1 → south-1 · Insufficient cross probe",
+    })
+    .element();
+  const insuffTitle = insuffRoute.querySelector("title")?.textContent ?? "";
+  expect(insuffTitle).toContain("数据不足");
+  expect(insuffTitle).toContain("保留起点");
+});

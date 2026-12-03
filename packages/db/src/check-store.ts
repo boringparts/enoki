@@ -14,6 +14,7 @@ import {
   type CheckUptimeSummary,
   type CheckVerdict,
   type DecodedCheckEvaluationKey,
+  type LastConfirmedVerdict,
   type RecentCheckEvaluations,
   type RecordedCheckEvaluation,
   type TimelineCursor,
@@ -392,6 +393,43 @@ export function createCheckStore(sqlite: DatabaseSync) {
   const transitionById = sqlite.prepare(
     "SELECT event FROM check_transitions WHERE id = ? AND observed_at <= ?",
   );
+  const latestTransitionForCheck = sqlite.prepare(`
+    SELECT event FROM check_transitions
+    WHERE observed_at <= ? AND json_extract(event, '$.checkId') = ?
+    ORDER BY observed_at DESC, id DESC
+    LIMIT 1
+  `);
+  const earliestTransitionAfter = sqlite.prepare(`
+    SELECT event FROM check_transitions
+    WHERE observed_at > ? AND json_extract(event, '$.checkId') = ?
+    ORDER BY observed_at ASC, id ASC
+    LIMIT 1
+  `);
+  const latestConfirmedEvalInRange = sqlite.prepare(`
+    SELECT observed_at AS observedAt, revision_id AS revisionId, detail
+    FROM check_evaluations
+    WHERE path = ? AND observed_at >= ? AND observed_at <= ? AND state = ?
+    ORDER BY observed_at DESC, trigger DESC
+    LIMIT 1
+  `);
+  const firstEvaluatedRow = sqlite.prepare(`
+    SELECT observed_at AS observedAt, revision_id AS revisionId, state
+    FROM check_evaluations
+    WHERE path = ? AND state IN ('up', 'degraded', 'down', 'unknown')
+    ORDER BY observed_at ASC, trigger ASC
+    LIMIT 1
+  `);
+  const latestFailedWithLastConfirmed = sqlite.prepare(`
+    SELECT revision_id AS revisionId,
+      last_confirmed_state AS state,
+      last_confirmed_detail AS detail,
+      last_confirmed_at AS confirmedAt
+    FROM check_evaluations
+    WHERE path = ? AND observed_at <= ? AND state = 'failed'
+      AND last_confirmed_at IS NOT NULL AND last_confirmed_at <= ?
+    ORDER BY observed_at DESC, trigger DESC
+    LIMIT 1
+  `);
   const readSink = sqlite.prepare(
     "SELECT url FROM notification_sink WHERE id = 1",
   );
@@ -463,6 +501,130 @@ export function createCheckStore(sqlite: DatabaseSync) {
       return row === undefined
         ? undefined
         : (JSON.parse(row.data) as CheckRuntime);
+    },
+    /** Reconstructs the most recent confirmed check verdict at or before `at`. */
+    readLastConfirmedVerdict(
+      path: string,
+      at: number,
+    ): LastConfirmedVerdict | undefined {
+      const current = this.readCheckRuntime(path);
+      const stable = current?.stable;
+      const runtimeConfirmedAt =
+        stable === undefined
+          ? undefined
+          : (stable.confirmedAt ?? current?.lastObservationAt);
+      if (
+        stable !== undefined &&
+        runtimeConfirmedAt !== undefined &&
+        runtimeConfirmedAt <= at
+      ) {
+        return {
+          verdict: stable.verdict,
+          revisionId: stable.revisionId,
+          confirmedAt: runtimeConfirmedAt,
+        };
+      }
+
+      const checkId = checkIdFromPath(path);
+      const prevRow = latestTransitionForCheck.get(at, checkId) as
+        | { event: string }
+        | undefined;
+      if (prevRow !== undefined) {
+        const prev = storedTransition(
+          JSON.parse(prevRow.event) as TransitionEvent,
+        );
+        const sameState = latestConfirmedEvalInRange.get(
+          path,
+          prev.observedAt,
+          at,
+          prev.after.state,
+        ) as
+          | { observedAt: number; revisionId: number; detail: string }
+          | undefined;
+        if (sameState !== undefined && sameState.observedAt > prev.observedAt) {
+          return {
+            verdict: { state: prev.after.state, detail: sameState.detail },
+            revisionId: sameState.revisionId,
+            confirmedAt: sameState.observedAt,
+          };
+        }
+        return {
+          verdict: prev.after,
+          revisionId: prev.revisionId,
+          confirmedAt: prev.observedAt,
+        };
+      }
+
+      // Without a prior transition, confirmed verdict state cannot change before any future transition.
+      const nextRow = earliestTransitionAfter.get(at, checkId) as
+        | { event: string }
+        | undefined;
+      let confirmedState: CheckState | undefined;
+      let fallbackRevisionId: number | undefined;
+      if (nextRow !== undefined) {
+        const next = storedTransition(
+          JSON.parse(nextRow.event) as TransitionEvent,
+        );
+        confirmedState = next.before.state;
+        fallbackRevisionId = next.previousRevisionId;
+      } else if (stable !== undefined) {
+        confirmedState = stable.verdict.state;
+        fallbackRevisionId = stable.revisionId;
+      } else {
+        const first = firstEvaluatedRow.get(path) as
+          | { observedAt: number; revisionId: number; state: CheckState }
+          | undefined;
+        if (first !== undefined && first.observedAt <= at) {
+          confirmedState = first.state;
+          fallbackRevisionId = first.revisionId;
+        }
+      }
+
+      if (confirmedState !== undefined) {
+        const latestConfirmed = latestConfirmedEvalInRange.get(
+          path,
+          Number.MIN_SAFE_INTEGER,
+          at,
+          confirmedState,
+        ) as
+          | { observedAt: number; revisionId: number; detail: string }
+          | undefined;
+        if (latestConfirmed !== undefined) {
+          return {
+            verdict: { state: confirmedState, detail: latestConfirmed.detail },
+            revisionId: latestConfirmed.revisionId,
+            confirmedAt: latestConfirmed.observedAt,
+          };
+        }
+      }
+
+      const recordedFailure = latestFailedWithLastConfirmed.get(
+        path,
+        at,
+        at,
+      ) as
+        | {
+            revisionId: number;
+            state: CheckState;
+            detail: string;
+            confirmedAt: number;
+          }
+        | undefined;
+      if (
+        recordedFailure !== undefined &&
+        (confirmedState === undefined ||
+          recordedFailure.state === confirmedState)
+      ) {
+        return {
+          verdict: {
+            state: recordedFailure.state,
+            detail: recordedFailure.detail,
+          },
+          revisionId: fallbackRevisionId ?? recordedFailure.revisionId,
+          confirmedAt: recordedFailure.confirmedAt,
+        };
+      }
+      return undefined;
     },
     writeCheckRuntime(
       path: string,
@@ -636,7 +798,7 @@ export function createCheckStore(sqlite: DatabaseSync) {
     ): RecentCheckEvaluations {
       const retainedFrom = checkRawRetainedFrom(now);
       if (at < retainedFrom) {
-        return { evaluations: [], hasLegacyGap: false };
+        return { evaluations: [], hasLegacyGap: false, outOfRetention: true };
       }
       const rows = (
         pageEvaluations.all(path, retainedFrom, at, limit) as EvaluationRow[]

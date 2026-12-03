@@ -6,8 +6,11 @@ import {
   checkAvailabilityTier,
   checkEvaluationGapSchema,
   checkEvaluationsResponseSchema,
+  checkLinkSchema,
   checkResultsCollectionSchema,
+  checkSurfaceSchema,
   checkUptimeDetailSchema,
+  checkUptimeSchema,
   decodeCheckEvaluationCursor,
   decodeCheckEvaluationId,
   encodeCheckEvaluationCursor,
@@ -192,4 +195,38 @@ void it("classifies availability thresholds with exact integer cross-multiplicat
     ],
   });
   assert.equal(collection.items[0]?.status, "failed");
+
+  const surfaceFailed = checkSurfaceSchema.parse({
+    checkId: "load",
+    revisionId: 2,
+    name: "Load",
+    sourceId: "n00000001",
+    status: "failed",
+    errorCode: "check_evaluation_failed",
+    error: "boom",
+    lastConfirmed: {
+      verdict: { state: "up", detail: "ok" },
+      revisionId: 1,
+      confirmedAt: 900,
+    },
+  });
+  assert.equal(surfaceFailed.status, "failed");
+
+  const linkInsufficient = checkLinkSchema.parse({
+    linkId: "check:cross",
+    checkId: "cross",
+    name: "Cross",
+    sourceId: "n00000001",
+    targetId: "n00000002",
+    status: "insufficient",
+    coverage: { retainedFrom: 500 },
+  });
+  assert.equal(linkInsufficient.status, "insufficient");
+
+  const uptimeRow = checkUptimeSchema.parse({
+    ...surfaceFailed,
+    counts: { up: 1, degraded: 0, down: 0, unknown: 0 },
+    days: [day],
+  });
+  assert.equal(uptimeRow.status, "failed");
 });

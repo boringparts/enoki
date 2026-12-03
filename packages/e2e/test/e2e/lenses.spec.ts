@@ -124,7 +124,7 @@ export default {
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
   await unlock.getByLabel("访问密钥").fill(world.adminToken);
   await unlock.getByRole("button", { name: "解锁" }).click();
-  const boxCard = page.getByRole("link", { name: /nas/u });
+  const boxCard = page.getByRole("article", { name: /nas/u });
   await expect(boxCard.getByText("One-minute load")).toBeVisible();
   await expect(boxCard.getByText("Current load")).toBeVisible();
   await expect(boxCard.getByText("Load headroom")).toBeVisible();

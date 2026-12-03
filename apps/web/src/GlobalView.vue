@@ -6,7 +6,7 @@ import SurfaceStatus from "./SurfaceStatus.vue";
 import { useScreenGroup } from "./use-surface.ts";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
-const screen = useScreenGroup();
+const screen = useScreenGroup({ syncLiveClock: true });
 const checks = screen.query(
   () => true,
   (_, at, signal) =>
@@ -48,6 +48,7 @@ const failed = computed(() =>
         :checks="checks.data.value.items"
         :series="lenses.data.value.series"
         :fallback-metrics="lenses.data.value.fallbackMetrics"
+        :observation-at="lenses.data.value.at"
       />
     </div>
   </SurfaceStatus>

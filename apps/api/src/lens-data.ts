@@ -226,10 +226,11 @@ export function createLensProjection(
       const window = query.readMetricWindow(line.nodeId, line.metricKey, from);
       const points =
         window === undefined ? [] : seriesPoints(window, line.transform);
-      const hasPoints =
+      const hasPoints = points.some(([, value]) => value !== null);
+      const lineAvailable =
         window !== undefined &&
-        window.status === "available" &&
-        points.some(([, value]) => value !== null);
+        hasPoints &&
+        (line.transform === "raw" || window.status === "available");
 
       const plainKey = JSON.stringify([
         line.nodeId,
@@ -264,7 +265,8 @@ export function createLensProjection(
           nodeId: line.nodeId,
           key: line.metricKey,
         });
-      } else {
+      }
+      if (!lineAvailable) {
         allAvailable = false;
       }
     }
@@ -331,6 +333,33 @@ export function createLensProjection(
     );
   }
 
+  function reconcileOutcome(outcome: LensCardOutcome): LensCardOutcome {
+    if (outcome.status === "available" && outcome.block.kind === "series") {
+      return reconcileSeriesOutcome(
+        outcome,
+        outcome.block.lines,
+        outcome.block.unit,
+        outcome.block.mode,
+        outcome.block.stale,
+      );
+    }
+    if (
+      outcome.status === "insufficient" &&
+      outcome.kind === "series" &&
+      outcome.partial?.lines !== undefined &&
+      outcome.partial.lines.length > 0
+    ) {
+      return reconcileSeriesOutcome(
+        outcome,
+        outcome.partial.lines,
+        outcome.partial.unit ?? "count",
+        outcome.partial.mode,
+        outcome.stale ?? false,
+      );
+    }
+    return outcome;
+  }
+
   function projectOutcome(
     runner: LensRunner,
     rule: LensActivation,
@@ -339,31 +368,7 @@ export function createLensProjection(
   ): LensCardOutcome {
     query.recordLensRun();
     try {
-      const outcome = project(runner, rule, nodeId, onRead);
-      if (outcome.status === "available" && outcome.block.kind === "series") {
-        return reconcileSeriesOutcome(
-          outcome,
-          outcome.block.lines,
-          outcome.block.unit,
-          outcome.block.mode,
-          outcome.block.stale,
-        );
-      }
-      if (
-        outcome.status === "insufficient" &&
-        outcome.kind === "series" &&
-        outcome.partial?.lines !== undefined &&
-        outcome.partial.lines.length > 0
-      ) {
-        return reconcileSeriesOutcome(
-          outcome,
-          outcome.partial.lines,
-          outcome.partial.unit ?? "count",
-          outcome.partial.mode,
-          outcome.stale ?? false,
-        );
-      }
-      return outcome;
+      return reconcileOutcome(project(runner, rule, nodeId, onRead));
     } catch (error) {
       const meta = lensMetadata(rule);
       return {
@@ -395,14 +400,14 @@ export function createLensProjection(
       if (rule.binding.scope === "global")
         return {
           scope: "global",
-          outcome: project(runner, rule, undefined, onRead),
+          outcome: reconcileOutcome(project(runner, rule, undefined, onRead)),
         };
       return {
         scope: "node",
         nodes: nodes.map(({ id, title }) => ({
           nodeId: id,
           title,
-          outcome: project(runner, rule, id, onRead),
+          outcome: reconcileOutcome(project(runner, rule, id, onRead)),
         })),
       };
     },

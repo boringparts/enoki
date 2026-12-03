@@ -88,7 +88,7 @@ function createLazyCheckStateResolver(
       return singleState;
     }
     if (allStates === undefined) {
-      const topology = checks.read(effectiveAt, now, false, query);
+      const topology = checks.read(effectiveAt, now, query);
       allStates = new Map(
         topology.nodes.map((entry) => [entry.nodeId, entry.nodeCheckState]),
       );

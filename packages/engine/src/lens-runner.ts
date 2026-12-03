@@ -6,7 +6,6 @@ import {
   type LensHeader,
   type LensInputEvidence,
   type LensInputWindow,
-  type LensScope,
   type MetricReading,
   type Provenance,
   type ViewBlock,
@@ -499,7 +498,6 @@ export function createLensRunner(javascript: string) {
     lensHeaderSchema.parse(execute({ at }));
   return {
     header,
-    scope: (at: number): LensScope => header(at).scope,
     project(
       at: number,
       context: LensContext,

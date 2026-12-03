@@ -120,10 +120,7 @@ export function pushWorkspace(
   if (!observedAtSchema.safeParse(at).success)
     return { status: 400, code: "invalid_observation_time", diagnostics: [] };
 
-  // Metric readers use the retention boundary for `now`. Compact before the
-  // write transaction so their reads never have to open a nested transaction.
-  database.maintainMetrics(now);
-  return database.transact(() => {
+  const runPush = (): WorkspaceResult => {
     const rules = [...database.readRules(), ...database.readLenses()];
     const current = new Map(rules.map((entry) => [entry.path, entry]));
     const sources = new Map(rules.map(({ path, source }) => [path, source]));
@@ -334,5 +331,11 @@ export function pushWorkspace(
       }
     }
     return { result: { state: localState, changes } };
-  });
+  };
+
+  if (request.dryRun === true) {
+    return database.withReadSnapshot(runPush);
+  }
+  database.maintainMetrics(now);
+  return database.transact(runPush);
 }

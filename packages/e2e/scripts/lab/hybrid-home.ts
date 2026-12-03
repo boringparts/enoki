@@ -226,14 +226,24 @@ export async function hybridHome(run: LabRun) {
     ({ nodes: views, checkLinks }) =>
       ["dns-vip", "proxy-1-region", "proxy-2-region", "switch-http"].every(
         (id) =>
-          checkLinks.some((l) => l.checkId === id && l.verdict.state === "up"),
+          checkLinks.some(
+            (l) =>
+              l.checkId === id &&
+              l.status === "evaluated" &&
+              l.verdict.state === "up",
+          ),
       ) &&
       [
         ["monthly-traffic", "up"],
         ["relay-certificate", "degraded"],
       ].every(([id, state]) =>
         views.some((n) =>
-          n.checks.some((c) => c.checkId === id && c.verdict.state === state),
+          n.checks.some(
+            (c) =>
+              c.checkId === id &&
+              c.status === "evaluated" &&
+              c.verdict.state === state,
+          ),
         ),
       ),
   );
