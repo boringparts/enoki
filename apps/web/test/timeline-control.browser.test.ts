@@ -7,11 +7,14 @@ import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { nextTick } from "vue";
+import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/api.ts";
+import CheckInspector from "../src/CheckInspector.vue";
 import { displayObservationTime } from "../src/observation-time.ts";
 import TimelineControl from "../src/TimelineControl.vue";
+import { useScreenGroup } from "../src/use-surface.ts";
 
 it("applies a UTC observation time, jumps to an event and returns to live", async ({
   onTestFinished,
@@ -199,12 +202,90 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
     .toBeVisible();
   expect(ats[1]).toBe(String(firstAt + 30_000));
 
-  // Retry succeeds and absorbs new event while keeping snapshot expanded.
+  // Retry succeeds and absorbs new event while keeping snapshot expanded without mutating shared live clock.
   phase = "backfill";
   vi.useRealTimers();
   vi.setSystemTime(firstAt + 40_000);
   await dialog.getByRole("button", { name: "重试" }).click();
   await expect.element(dialog.getByText(/迟到补传事件/u)).toBeVisible();
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
-  expect(ats[2]).toBe(String(firstAt + 40_000));
+  expect(ats[2]).toBe(String(firstAt + 30_000));
+});
+
+it("does not overwrite liveRoundAt or re-fetch active main screen queries when CheckInspector or TimelineControl retries", async ({
+  onTestFinished,
+}) => {
+  const start = Date.UTC(2025, 4, 12, 13, 0, 0);
+  vi.setSystemTime(start);
+  const mainAts: number[] = [];
+  const checkAts: (string | null)[] = [];
+  let checkCalls = 0;
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/checks/ping") {
+        checkCalls += 1;
+        checkAts.push(url.searchParams.get("at"));
+        if (checkCalls === 1) {
+          return Promise.resolve(new Response(null, { status: 500 }));
+        }
+        return Promise.resolve(
+          Response.json({
+            checkId: "ping",
+            revisions: [
+              { revisionId: 1, activatedAt: 0, source: "check source" },
+            ],
+          }),
+        );
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const CombinedView = defineComponent({
+    setup() {
+      const screen = useScreenGroup({ syncLiveClock: true });
+      const main = screen.query(
+        () => true,
+        async (_sel, at) => {
+          mainAts.push(at);
+          return at;
+        },
+      );
+      return () =>
+        h("div", [
+          h("p", { "data-testid": "main-at" }, String(main.data.value ?? "")),
+          h(CheckInspector, { checkId: "ping", name: "PingCheck" }),
+        ]);
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: CombinedView }],
+  });
+  await router.push("/");
+  await render(CombinedView, { global: { plugins: [router] } });
+
+  await expect
+    .element(page.getByTestId("main-at"))
+    .toHaveTextContent(String(start));
+  vi.setSystemTime(start + 25_000);
+
+  await page.getByRole("button", { name: "PingCheck" }).click();
+  const dialog = page.getByRole("dialog", { name: "PingCheck" });
+  await dialog.getByRole("button", { name: "重试" }).click();
+  await expect.element(dialog.getByText("check source")).toBeVisible();
+
+  expect(checkAts).toEqual([String(start), String(start)]);
+  expect(mainAts).toEqual([start]);
 });

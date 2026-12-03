@@ -15,40 +15,39 @@ import {
   type Env,
 } from "./http.ts";
 import type { Observability } from "./observability.ts";
-import { observationFrame } from "./rule-data.ts";
+import {
+  observationFrame,
+  resolveNodeAt,
+  type ObservationFrame,
+} from "./rule-data.ts";
 
 function resolveMetricNode(
   database: CenterDatabase,
   requestedId: string,
   at: number,
 ) {
-  const nodeId = database.resolveNodeId(requestedId);
-  const retirement = database.readRetirement(nodeId, at);
-  if (retirement !== undefined) {
+  let cachedFrame: ObservationFrame | undefined;
+  const getFrame = () => (cachedFrame ??= observationFrame(database, at));
+  const found = resolveNodeAt(database, requestedId, at, getFrame);
+  if (found === undefined) return undefined;
+  if (found.kind === "retired") {
     return {
-      nodeId,
-      effectiveAt: retirement.snapshotAt,
-      retirement,
-      snapshot: database.readRetirementSnapshot(nodeId),
+      nodeId: found.nodeId,
+      effectiveAt: found.retirement.snapshotAt,
+      retirement: found.retirement,
+      snapshot: found.snapshot,
     };
   }
-  if (database.hasSelfObservationAt(nodeId, at)) {
-    return {
-      nodeId,
-      effectiveAt: at,
-      retirement: undefined,
-      snapshot: undefined,
-    };
-  }
-  if (!/^(?:n[0-9]{8,}|gateway:.+|address-.+)$/u.test(nodeId)) return undefined;
-  if (/^n[0-9]{8,}$/u.test(nodeId) && !database.hasObservedNode(nodeId))
+  if (
+    /^n[0-9]{8,}$/u.test(found.nodeId) &&
+    !database.hasSelfObservationAt(found.nodeId, at) &&
+    !database.hasObservedNodeAt(found.nodeId, at) &&
+    !getFrame().nodes.has(found.nodeId)
+  ) {
     return undefined;
-  // Neighbor-only, gateway, or address endpoints may exist without self metrics;
-  // check only the observation graph without evaluating checks.
-  const frame = observationFrame(database, at);
-  if (!frame.nodes.has(nodeId)) return undefined;
+  }
   return {
-    nodeId,
+    nodeId: found.nodeId,
     effectiveAt: at,
     retirement: undefined,
     snapshot: undefined,

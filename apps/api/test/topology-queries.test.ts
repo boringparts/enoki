@@ -10,7 +10,9 @@ import { createTestWorld } from "@enoki/api/testing";
 import {
   addressOwnerResponseSchema,
   nodeAddressesResponseSchema,
+  nodeAttributesCatalogSchema,
   nodeIdentityResponseSchema,
+  nodeMetricsResponseSchema,
   topologyClaimsResponseSchema,
   topologyLinkDetailResponseSchema,
   topologyLinksResponseSchema,
@@ -1323,5 +1325,85 @@ export default {
       resolvedOwner.owners.map((o) => o.nodeId),
       [hostId.nodeId],
     );
+  });
+});
+
+void it("exposes unobserved address-* check targets without guardrails or cases across all identity, address, attribute, metric, link, and scope queries", async () => {
+  const [nasSys] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  assert.ok(nasSys);
+  await (
+    await createTestWorld({ now: nasSys.observedAt })
+  ).run(async (world) => {
+    await archivedObserver(world)(nasSys);
+    const request = centerRequest(world);
+    const pull = await (await request("/api/workspace/pull")).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "checks/blackbox.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Blackbox",
+  source: "nas",
+  target: { address: "203.0.113.99" },
+  ttlSeconds: 300,
+  evaluate(ctx) { return ctx.up("reachable"); }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const topo = await (
+      await request("/api/topology?include=status,checkLinks")
+    ).json();
+    const blackbox = topo.nodes.find((n: { nodeId: string }) =>
+      n.nodeId.startsWith("address-"),
+    );
+    assert.ok(blackbox, "expected address-* target node on /api/topology");
+
+    const identity = nodeIdentityResponseSchema.parse(
+      await (await request(`/api/nodes/${blackbox.nodeId}/identity`)).json(),
+    );
+    assert.equal(identity.nodeId, blackbox.nodeId);
+
+    const addresses = nodeAddressesResponseSchema.parse(
+      await (await request(`/api/nodes/${blackbox.nodeId}/addresses`)).json(),
+    );
+    assert.deepEqual(
+      addresses.addresses.map((a) => ({ address: a.address, scope: a.scope })),
+      [{ address: "203.0.113.99", scope: "global" }],
+    );
+
+    const attrs = nodeAttributesCatalogSchema.parse(
+      await (await request(`/api/nodes/${blackbox.nodeId}/attributes`)).json(),
+    );
+    assert.equal(attrs.nodeId, blackbox.nodeId);
+    assert.deepEqual(attrs.keys, []);
+
+    const metrics = nodeMetricsResponseSchema.parse(
+      await (await request(`/api/nodes/${blackbox.nodeId}/metrics`)).json(),
+    );
+    assert.equal(metrics.nodeId, blackbox.nodeId);
+    assert.deepEqual(metrics.metrics, []);
+
+    const links = topologyLinksResponseSchema.parse(
+      await (
+        await request(`/api/topology/links?node=${blackbox.nodeId}`)
+      ).json(),
+    );
+    assert.ok(
+      links.links.some(
+        (l) => l.kind === "check" && l.targetId === blackbox.nodeId,
+      ),
+    );
+
+    const scopes = topologyScopesResponseSchema.parse(
+      await (await request("/api/topology/scopes")).json(),
+    );
+    const globalScope = scopes.scopes.find((s) => s.scopeKey === "global");
+    assert.ok(globalScope?.nodeIds.includes(blackbox.nodeId));
   });
 });

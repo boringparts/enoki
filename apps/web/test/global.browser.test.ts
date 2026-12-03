@@ -101,7 +101,6 @@ it("retries truncated check or lens collections and renders explicitly empty glo
 }) => {
   const originalFetch = window.fetch.bind(window);
   let attempt = 0;
-  const requestedUrls: string[] = [];
   const transport = vi
     .spyOn(window, "fetch")
     .mockImplementation((input, init) => {
@@ -110,7 +109,6 @@ it("retries truncated check or lens collections and renders explicitly empty glo
         location.href,
       );
       if (!url.pathname.startsWith("/api/")) return originalFetch(input, init);
-      requestedUrls.push(url.pathname + url.search);
 
       if (url.pathname === "/api/check-results") {
         if (attempt === 0) return Promise.resolve(Response.json({ at: 0 }));
@@ -177,7 +175,6 @@ it("retries truncated check or lens collections and renders explicitly empty glo
   attempt = 3;
   await retry.click();
   await expect.element(page.getByRole("status")).not.toBeInTheDocument();
-  expect(requestedUrls.some((u) => u.startsWith("/api/global"))).toBe(false);
 });
 
 it("passes the same observation time to both collections, commits out-of-order arrivals atomically, and retains the previous screen on refresh failure", async ({

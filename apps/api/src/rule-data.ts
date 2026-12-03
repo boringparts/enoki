@@ -21,7 +21,6 @@ import {
   type ScopedAddress,
 } from "@enoki/core";
 import {
-  hourRetentionMs,
   rawRetentionMs,
   type CenterDatabase,
   type CheckBinding,
@@ -144,6 +143,10 @@ export function observationFrame(
     ObservationGraph["nodes"][number],
     "nodeId" | "lanScopes"
   >[] = [];
+  const unownedTargets = new Map<
+    string,
+    { address: string; scopeKey: string }
+  >();
   for (const { binding, activatedAt } of database.readRules(at)) {
     referenced.add(binding.sourceId);
     if (binding.targetId !== undefined && binding.targetAddress === undefined)
@@ -167,6 +170,10 @@ export function observationFrame(
         nodeId: owner?.nodeId ?? binding.targetId,
         lanScopes: [scopeKey],
       });
+      if (owner === undefined) {
+        referenced.add(binding.targetId);
+        unownedTargets.set(binding.targetId, target);
+      }
     }
   }
   const retained = new Set<string>();
@@ -175,13 +182,15 @@ export function observationFrame(
     const nodeId = database.resolveNodeId(id);
     if (current.has(nodeId) || retained.has(nodeId) || retired.has(nodeId))
       continue;
-    const storedTarget = nodeId.startsWith("address-")
-      ? database.readAddressTarget(nodeId, at)
-      : undefined;
+    const storedTarget =
+      !unownedTargets.has(nodeId) && nodeId.startsWith("address-")
+        ? database.readAddressTarget(nodeId, at)
+        : undefined;
     const address =
-      storedTarget === undefined
+      unownedTargets.get(nodeId) ??
+      (storedTarget === undefined
         ? undefined
-        : boundAddress(storedTarget.binding, storedTarget.activatedAt);
+        : boundAddress(storedTarget.binding, storedTarget.activatedAt));
     if (address !== undefined) {
       retainedNodes.push(unobservedAddressNode(nodeId, address));
       retained.add(nodeId);
@@ -270,6 +279,98 @@ export function observationFrame(
 }
 
 export type ObservationFrame = ReturnType<typeof observationFrame>;
+
+export type ResolvedNodeAt =
+  | {
+      kind: "retired";
+      nodeId: string;
+      retirement: NonNullable<ReturnType<CenterDatabase["readRetirement"]>>;
+      snapshot: NodeSurface;
+    }
+  | {
+      kind: "active";
+      nodeId: string;
+    };
+
+/** Resolves a canonical ID, alias, title, observerId, or identity anchor at `at`, deferring topology construction for direct numeric node IDs. */
+export function resolveNodeAt(
+  database: CenterDatabase,
+  requestedId: string,
+  at: number,
+  getFrame: () => ObservationFrame,
+): ResolvedNodeAt | undefined {
+  function retiredMatch(candidateId: string): ResolvedNodeAt | undefined {
+    const retirement = database.readRetirement(candidateId, at);
+    if (retirement === undefined) return undefined;
+    const snapshot = database.readRetirementSnapshot(retirement.nodeId);
+    return snapshot === undefined
+      ? undefined
+      : {
+          kind: "retired",
+          nodeId: retirement.nodeId,
+          retirement,
+          snapshot,
+        };
+  }
+
+  const aliasId = database.resolveNodeId(requestedId);
+  const directRetired = retiredMatch(aliasId);
+  if (directRetired !== undefined) return directRetired;
+
+  const byObserver = database.nodeIdForObserver(requestedId);
+  if (byObserver !== undefined) {
+    const observerRetired = retiredMatch(byObserver);
+    if (observerRetired !== undefined) return observerRetired;
+  }
+
+  if (/^n[0-9]{8,}$/u.test(aliasId)) {
+    return database.hasObservedNode(aliasId)
+      ? { kind: "active", nodeId: aliasId }
+      : undefined;
+  }
+  if (aliasId.startsWith("gateway:") || aliasId.startsWith("address-")) {
+    return getFrame().nodes.has(aliasId)
+      ? { kind: "active", nodeId: aliasId }
+      : undefined;
+  }
+
+  const frame = getFrame();
+  let canonical = frame.refs[requestedId];
+  if (
+    canonical === undefined &&
+    byObserver !== undefined &&
+    frame.nodes.has(byObserver)
+  ) {
+    canonical = byObserver;
+  }
+  if (canonical === undefined) {
+    const anchorCandidates = new Set<string>(
+      frame.anchorOwners.get(requestedId) ?? [],
+    );
+    if (anchorCandidates.size === 0) {
+      for (const observed of frame.observedNodes.values()) {
+        if (observed.identityAnchor === requestedId) {
+          anchorCandidates.add(observed.nodeId);
+        }
+      }
+    }
+    if (anchorCandidates.size === 1) {
+      canonical = anchorCandidates.values().next().value;
+    }
+  }
+  if (canonical !== undefined) {
+    const retired = retiredMatch(canonical);
+    if (retired !== undefined) return retired;
+    return frame.nodes.has(canonical)
+      ? { kind: "active", nodeId: canonical }
+      : undefined;
+  }
+
+  const retiredByTitle = database.readRetiredNodeIdByTitle(requestedId, at);
+  return retiredByTitle === undefined
+    ? undefined
+    : retiredMatch(retiredByTitle);
+}
 
 function checkAddressScopes(
   address: string,
@@ -781,24 +882,39 @@ export function createQueryContext(
     canonical: string,
     key: string,
     time: number,
+    minValidAt?: number,
   ): number | undefined {
     const point =
       time === at
         ? readMetricPointCached(canonical, key)
         : database.readMetricPoint(canonical, key, time, now);
-    return point?.status === "insufficient" &&
-      point.reason !== "before_first_sample"
-      ? point.retainedFrom
-      : undefined;
+    if (
+      point?.status !== "insufficient" ||
+      point.reason === "before_first_sample"
+    ) {
+      return undefined;
+    }
+    if (minValidAt !== undefined) {
+      if (point.reason === "hourly_summary_only") {
+        return minValidAt < point.retainedFrom ||
+          (point.hourlySummary?.hourTo ?? 0) > minValidAt
+          ? point.retainedFrom
+          : undefined;
+      }
+      return minValidAt < point.retainedFrom ? point.retainedFrom : undefined;
+    }
+    return point.retainedFrom;
   }
 
   function readObservedValueForCheck(
     { nodeId, kind, key, window }: CheckRead,
     {
       trustedEndpoints,
+      ttlMs,
       onIncompleteHistory,
     }: {
       trustedEndpoints?: ReadonlySet<string>;
+      ttlMs?: number;
       onIncompleteHistory?: (retainedFrom: number) => void;
     } = {},
   ): CheckReading | undefined {
@@ -823,10 +939,11 @@ export function createQueryContext(
         return { value: metric.value, observedAt: metric.observedAt };
       }
       if (onIncompleteHistory !== undefined) {
+        const minValidAt = ttlMs === undefined ? at : at - ttlMs;
         const retainedFrom =
-          metric !== undefined || at < now - rawRetentionMs
+          metric !== undefined
             ? now - rawRetentionMs
-            : incompleteMetricRetainedFrom(canonical, key, at);
+            : incompleteMetricRetainedFrom(canonical, key, at, minValidAt);
         if (retainedFrom !== undefined) {
           onIncompleteHistory(retainedFrom);
           return undefined;
@@ -844,17 +961,35 @@ export function createQueryContext(
     const from = counterWindowStart(at, window, resetDay);
     if (from === undefined) return undefined;
     const result = readMetricWindowCached(canonical, key, from);
+    const rawRetainedFrom = now - rawRetentionMs;
+    const hasGapBeforeRetention =
+      from < rawRetainedFrom &&
+      (result === undefined ||
+        result.gaps.some(
+          (gap) => gap.from < rawRetainedFrom && gap.from < gap.to,
+        ));
     if (
       onIncompleteHistory !== undefined &&
-      (at < now - rawRetentionMs || result?.status !== "available")
+      (at < rawRetainedFrom ||
+        result?.status !== "available" ||
+        hasGapBeforeRetention)
     ) {
+      const boundaryRetainedFrom = hasGapBeforeRetention
+        ? incompleteMetricRetainedFrom(
+            canonical,
+            key,
+            Math.min(at, rawRetainedFrom - 1),
+          )
+        : undefined;
       const retainedFrom =
-        at < now - rawRetentionMs || from < now - hourRetentionMs
-          ? now - rawRetentionMs
-          : (incompleteMetricRetainedFrom(canonical, key, at) ??
-            (from < at
-              ? incompleteMetricRetainedFrom(canonical, key, from)
-              : undefined));
+        incompleteMetricRetainedFrom(canonical, key, at) ??
+        boundaryRetainedFrom ??
+        (from < at
+          ? incompleteMetricRetainedFrom(canonical, key, from)
+          : undefined) ??
+        result?.gaps
+          .map((gap) => incompleteMetricRetainedFrom(canonical, key, gap.from))
+          .find((value) => value !== undefined);
       if (retainedFrom !== undefined) {
         onIncompleteHistory(retainedFrom);
         return undefined;
@@ -873,10 +1008,8 @@ export function createQueryContext(
     report: Observability["checkEvaluationFinished"],
     {
       getRunner = () => createCheckRunner(rule.javascript),
-      trackIncompleteHistory = true,
     }: {
       getRunner?: () => ReturnType<typeof createCheckRunner>;
-      trackIncompleteHistory?: boolean;
     } = {},
   ): CheckEvaluationOutcome {
     const sourceId = resolveEndpoint(rule.binding.sourceId);
@@ -918,13 +1051,10 @@ export function createQueryContext(
           }
           return readObservedValueForCheck(request, {
             trustedEndpoints,
-            ...(trackIncompleteHistory
-              ? {
-                  onIncompleteHistory: (retainedFrom) => {
-                    incompleteFrom = retainedFrom;
-                  },
-                }
-              : {}),
+            ttlMs: rule.binding.header.ttlSeconds * 1000,
+            onIncompleteHistory: (retainedFrom) => {
+              incompleteFrom = retainedFrom;
+            },
           });
         },
         report,

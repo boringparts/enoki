@@ -16,17 +16,11 @@ import {
   lensResultResponseSchema,
   lensResultsCollectionSchema,
 } from "@enoki/core";
-import { openDatabase } from "@enoki/db";
-import { createLensRunner } from "@enoki/engine";
 import {
   readScenarioSamples,
   loadNetworkScenario,
 } from "@enoki/test-scenarios";
 
-import { createLensProjection } from "../src/lens-data.ts";
-import { createObservability } from "../src/observability.ts";
-import { createQueryContext } from "../src/rule-data.ts";
-import { hydrateSeriesBlock } from "../src/series-surface.ts";
 import { archivedObserver, centerRequest, metric } from "./center.ts";
 
 const v1DefaultHashes = {
@@ -38,13 +32,11 @@ const v1DefaultHashes = {
     "d9febb6454fb99590c0a0e7f3cd1a76ff382764ea58a3a15d612b4b05af7379a",
 } as const;
 
-void it("removes /api/global and reads explicit empty global collections and fleet surface at a single observation time", async () => {
+void it("reads explicit empty global collections and fleet directory at a single observation time", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
     const request = centerRequest(world);
-    assert.equal((await request("/api/global")).status, 404);
-    assert.equal((await request("/api/global?at=0")).status, 404);
 
     const checkCollection = checkResultsCollectionSchema.parse(
       await (
@@ -1424,95 +1416,94 @@ export default {
   });
 });
 
-void it("shares request-scoped metric and window reads in SQLite cache while attributing provenance independently per card", (t) => {
-  const db = openDatabase(":memory:");
-  t.after(() => db.close());
-  const [sample] = readScenarioSamples("bypass-gateway", {
-    observerId: "split",
-    collectorId: "builtin:system",
-  });
-  assert.ok(sample);
-  db.appendObservation(sample, sample.observedAt);
-  const nodeId = db.nodeIdForObserver("split")!;
-  const at = sample.observedAt + 1000;
-  const query = createQueryContext(db, at, at);
-  const projection = createLensProjection(db, query.frame(), at, query);
+void it("projects multiple node lenses sharing one metric cleanly over HTTP without cross-card pollution", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const [sample] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:system",
+    });
+    assert.ok(sample);
+    await send(sample);
 
-  const cardA = {
-    path: "lenses/card-a.ts",
-    source: "",
-    hash: "a",
-    javascript: `exports.default = {
-      scope: "node",
-      kind: "stat",
-      title: "Card A",
-      project(ctx) {
-        return ctx.stat({ value: String(ctx.self.metric("sys.load_1m")) });
-      }
-    };`,
-    binding: {
-      kind: "lens" as const,
-      scope: "node" as const,
-      blockKind: "stat" as const,
-      id: "card-a",
-      title: "Card A",
-      refs: {},
-    },
-  };
-  const cardB = {
-    path: "lenses/card-b.ts",
-    source: "",
-    hash: "b",
-    javascript: `exports.default = {
-      scope: "node",
-      kind: "series",
-      title: "Card B",
-      project(ctx) {
-        ctx.self.metric("sys.load_1m");
-        return ctx.series({
-          unit: "count",
-          lines: [{ label: "Load", node: ctx.self.id, metricKey: "sys.load_1m" }],
-        });
-      }
-    };`,
-    binding: {
-      kind: "lens" as const,
-      scope: "node" as const,
-      blockKind: "series" as const,
-      id: "card-b",
-      title: "Card B",
-      refs: {},
-    },
-  };
-
-  const outA = projection.projectOutcome(
-    createLensRunner(cardA.javascript),
-    cardA,
-    nodeId,
-  );
-  const outB = projection.projectOutcome(
-    createLensRunner(cardB.javascript),
-    cardB,
-    nodeId,
-  );
-  assert.equal(outA.status, "available");
-  assert.equal(outB.status, "available");
-  if (outB.status === "available" && outB.block.kind === "series") {
-    hydrateSeriesBlock(db, outB.block, at, at, query);
+    const request = centerRequest(world);
+    const headers = {
+      Authorization: `Bearer ${world.adminToken}`,
+      "Content-Type": "application/json",
+    };
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const push = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        state,
+        files: {
+          ...files,
+          "lenses/card-a.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "card-a",
+  title: "Card A",
+  project(ctx) {
+    return ctx.stat({ value: String(ctx.self.metric("sys.load_1m")) });
   }
-  assert.equal(query.diagnostics.metricPointReads, 1);
-  assert.equal(query.diagnostics.metricWindowReads, 1);
-  if (outA.status === "available") {
-    assert.equal(outA.inputs[0]?.provenance?.collectorId, "builtin:system");
-  }
-  if (outB.status === "available") {
-    assert.deepEqual(outB.inputs[0]?.window, {
-      from: at - 86_400_000,
-      to: at,
+} satisfies LensDefinition;`,
+          "lenses/card-b.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "series",
+  id: "card-b",
+  title: "Card B",
+  project(ctx) {
+    ctx.self.metric("sys.load_1m");
+    return ctx.series({
+      unit: "count",
+      lines: [{ label: "Load", node: ctx.self.id, metricKey: "sys.load_1m" }],
     });
   }
-  // Ensure observability helper remains cleanly constructible in this scope.
-  void createObservability({ now: () => at }, () => {});
+} satisfies LensDefinition;`,
+        },
+      }),
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const at = sample.observedAt + 1000;
+    const fleet = await (await request(`/api/nodes?at=${at}`)).json();
+    const nodeId = fleet.nodes[0].nodeId;
+    const result = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?scope=node&node=${encodeURIComponent(nodeId)}&at=${at}&include=series,fallback`,
+        )
+      ).json(),
+    );
+    const outA = result.items.find((item) => item.lensId === "card-a");
+    const outB = result.items.find((item) => item.lensId === "card-b");
+    assert.equal(outA?.status, "available");
+    assert.equal(outB?.status, "available");
+    if (outA?.status === "available") {
+      assert.equal(outA.inputs[0]?.provenance?.collectorId, "builtin:system");
+      assert.equal(outA.inputs[0]?.window, undefined);
+    }
+    if (outB?.status === "available") {
+      assert.deepEqual(outB.inputs[0]?.window, {
+        from: at - 86_400_000,
+        to: at,
+      });
+      assert.deepEqual(outB.presentedMetrics, [{ nodeId, key: "sys.load_1m" }]);
+    }
+    assert.equal(
+      (result.fallbackMetrics ?? []).some((group) =>
+        group.series.some((s) => s.title === "sys.load_1m"),
+      ),
+      false,
+    );
+  });
 });
 
 void it("does not execute scope=node lenses when reading global check or lens collections", async () => {
@@ -1841,4 +1832,187 @@ export default {
     );
     assert.equal(afterRetention.item.status, "insufficient");
   });
+});
+
+void it("keeps 1-sample raw counter series available, aligns workspace preview reconciliation, and excludes uncertain-plus-raw series from fallbackMetrics", async (t) => {
+  const [nasNet1, nasNet2] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  assert.ok(nasNet1 && nasNet2 && nasNet2.observedAt > nasNet1.observedAt);
+
+  // Part 1: 1-sample raw counter series is available in both /result and dryRun preview, while 1-sample delta is insufficient in both.
+  await (
+    await createTestWorld({ now: nasNet1.observedAt })
+  ).run(async (world) => {
+    await archivedObserver(world)(nasNet1);
+    const request = centerRequest(world);
+    const { nodes } = await (await request("/api/nodes")).json();
+    const nas = nodes[0]!;
+    const pull = await (await request("/api/workspace/pull")).json();
+    const rawSource = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "series",
+  id: "raw-counter",
+  title: "Raw counter",
+  project(ctx) {
+    return ctx.series({
+      unit: "bytes",
+      lines: [{ label: "rx", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "raw" }],
+    });
+  }
+} satisfies LensDefinition;`;
+    const deltaSource = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "series",
+  id: "delta-counter",
+  title: "Delta counter",
+  project(ctx) {
+    return ctx.series({
+      unit: "bytes",
+      lines: [{ label: "rx", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" }],
+    });
+  }
+} satisfies LensDefinition;`;
+
+    const dry = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      dryRun: true,
+      files: {
+        ...pull.files,
+        "lenses/raw-counter.ts": rawSource,
+        "lenses/delta-counter.ts": deltaSource,
+      },
+    });
+    assert.equal(dry.status, 200, await dry.clone().text());
+    const dryBody = await dry.json();
+    const rawPreview = dryBody.changes.find(
+      (c: { path: string }) => c.path === "lenses/raw-counter.ts",
+    )?.after;
+    const deltaPreview = dryBody.changes.find(
+      (c: { path: string }) => c.path === "lenses/delta-counter.ts",
+    )?.after;
+    const rawPreviewNode = rawPreview?.nodes.find(
+      (n: { nodeId: string }) => n.nodeId === nas.nodeId,
+    );
+    const deltaPreviewNode = deltaPreview?.nodes.find(
+      (n: { nodeId: string }) => n.nodeId === nas.nodeId,
+    );
+    assert.equal(rawPreviewNode?.outcome.status, "available");
+    assert.equal(deltaPreviewNode?.outcome.status, "insufficient");
+
+    const push = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "lenses/raw-counter.ts": rawSource,
+        "lenses/delta-counter.ts": deltaSource,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const rawResult = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/raw-counter/result?node=${encodeURIComponent(nas.nodeId)}&include=series`,
+        )
+      ).json(),
+    );
+    assert.equal(rawResult.item.status, "available");
+    assert.ok(rawResult.series?.lines[0]?.points.length === 1);
+  });
+
+  // Part 2: legacy uncertain counter hour + recent raw samples records presentedMetrics and suppresses duplicate fallback.
+  const dir = mkdtempSync(join(tmpdir(), "enoki-uncertain-series-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const databasePath = join(dir, "center.db");
+  const start = Date.UTC(2025, 0, 1);
+  const hour = 3_600_000;
+  const old = new DatabaseSync(databasePath);
+  old.exec(`
+    PRAGMA user_version = 1;
+    CREATE TABLE edge_tokens (observer_id TEXT NOT NULL PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, envelope_id)) STRICT;
+    CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
+    CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
+    CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
+    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, authority, first_ms)) STRICT;
+    CREATE TABLE metric_series (id INTEGER PRIMARY KEY, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, first_at INTEGER NOT NULL, UNIQUE (observer_id, collector_id, key, kind, unit)) STRICT;
+    CREATE TABLE metric_samples (series_id INTEGER NOT NULL REFERENCES metric_series(id), observed_at INTEGER NOT NULL, envelope_id TEXT NOT NULL, sample_index INTEGER NOT NULL, value REAL NOT NULL, previous_value REAL, PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)) STRICT;
+    CREATE INDEX metric_samples_by_age ON metric_samples(observed_at);
+    CREATE TABLE metric_hours (series_id INTEGER NOT NULL REFERENCES metric_series(id), hour_at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (series_id, hour_at)) STRICT;
+    CREATE INDEX metric_hours_by_age ON metric_hours(hour_at);
+
+    INSERT INTO topology_nodes VALUES (1, NULL);
+    INSERT INTO topology_identities VALUES ('observer:nas', 1);
+    INSERT INTO self_observations VALUES ('nas', ${start + 2 * hour});
+    INSERT INTO observations VALUES ('nas', 'e1', ${start + 2 * hour});
+    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"nas"', 'nas', 'network', '0.8.0', 'e1', ${start + 2 * hour});
+    INSERT INTO attribute_revisions VALUES (1, 'sys.name', 'self', '"nas"', NULL, ${start + 2 * hour}, ${start + 2 * hour});
+    INSERT INTO metric_series VALUES (1, 'nas', 'network', 'net.lan0.rx_bytes', 'counter', 'bytes', ${start});
+    INSERT INTO metric_hours VALUES (1, ${start}, '${JSON.stringify({ kind: "counter", first: { observedAt: start, envelopeId: "h0", sampleIndex: 0, value: 10 }, last: { observedAt: start + 1000, envelopeId: "h1", sampleIndex: 0, value: 50 }, delta: 40, uncertain: true })}');
+    INSERT INTO metric_samples VALUES (1, ${start + hour + 10_000}, 'e-raw-1', 0, 100, 50);
+    INSERT INTO metric_samples VALUES (1, ${start + 2 * hour}, 'e-raw-2', 0, 250, 100);
+  `);
+  old.close();
+
+  const at = start + 2 * hour;
+  const center = await startCenter({
+    adminToken: "uncertain-admin",
+    databasePath,
+    port: 0,
+    clock: { now: () => at },
+    log() {},
+  });
+  try {
+    const request = centerRequest({ ...center, adminToken: "uncertain-admin" });
+    const pull = await (await request("/api/workspace/pull")).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "lenses/mixed-delta.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "series",
+  id: "mixed-delta",
+  title: "Mixed delta",
+  project(ctx) {
+    return ctx.series({
+      unit: "bytes",
+      lines: [{ label: "rx", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" }],
+    });
+  }
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const collection = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?scope=node&node=n00000001&include=series,fallback&at=${at}`,
+        )
+      ).json(),
+    );
+    const mixed = collection.items.find((i) => i.lensId === "mixed-delta");
+    assert.equal(mixed?.status, "insufficient");
+    assert.deepEqual(mixed?.presentedMetrics, [
+      { nodeId: "n00000001", key: "net.lan0.rx_bytes" },
+    ]);
+    assert.equal(collection.series?.length, 1);
+    assert.equal(
+      collection.fallbackMetrics?.some((g) =>
+        g.series.some((s) =>
+          s.lines.some((l) => l.metricKey === "net.lan0.rx_bytes"),
+        ),
+      ) ?? false,
+      false,
+    );
+  } finally {
+    await center.close();
+  }
 });

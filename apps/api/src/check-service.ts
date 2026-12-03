@@ -1,5 +1,6 @@
 import {
   aggregateNodeCheckState,
+  collectorErrors as extractCollectorErrors,
   nodeIndicator,
   projectCheckTopology,
   projectNodeSurface,
@@ -40,6 +41,7 @@ import {
   createQueryContext,
   evaluateCheck,
   observationFrame,
+  resolveNodeAt,
   type CheckEvaluationOutcome,
   type ObservationFrame,
   type QueryContext,
@@ -274,7 +276,12 @@ export function createCheckService(
     previous = database.readCheckRuntime(rule.path),
   ): void {
     if (result.status === "failed") {
-      const lastConfirmed = lastConfirmedFor(previous, observedAt);
+      const lastConfirmed =
+        previous === undefined ||
+        (previous.stable?.confirmedAt ?? previous.lastObservationAt ?? 0) <=
+          observedAt
+          ? lastConfirmedFor(previous, observedAt)
+          : database.readLastConfirmedVerdict(rule.path, observedAt);
       database.recordCheckEvaluation({
         path: rule.path,
         trigger,
@@ -440,26 +447,44 @@ export function createCheckService(
     for (const live of pendingReplay.values()) updateLive(live, true);
   }
 
+  function outcomeFields(
+    outcome: Exclude<CheckEvaluationOutcome, { status: "inactive" }>,
+    rulePath: string,
+    at: number,
+  ) {
+    if (outcome.status === "evaluated") {
+      return { status: "evaluated" as const, verdict: outcome.verdict };
+    }
+    if (outcome.status === "insufficient") {
+      return {
+        status: "insufficient" as const,
+        coverage: { retainedFrom: outcome.retainedFrom },
+      };
+    }
+    const lastConfirmed = database.readLastConfirmedVerdict(rulePath, at);
+    return {
+      status: "failed" as const,
+      errorCode: "check_evaluation_failed" as const,
+      error: outcome.error,
+      ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
+    };
+  }
+
   function evaluateSurfaceCheck(
     query: ReturnType<typeof createQueryContext>,
     rule: RuleRevision,
   ) {
     const outcome = query.evaluateCheckRule(rule, reportEvaluation, {
       getRunner: () => runnerFor(rule),
-      trackIncompleteHistory: false,
     });
     if (outcome.status === "inactive") return undefined;
-    const verdict: CheckVerdict =
-      outcome.status === "evaluated"
-        ? outcome.verdict
-        : { state: "unknown", detail: "The check could not be evaluated." };
     const check: CheckSurface = {
       checkId: checkId(rule.path),
       revisionId: rule.revisionId,
       name: rule.binding.header.name,
       sourceId: outcome.sourceId,
-      verdict,
       ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
+      ...outcomeFields(outcome, rule.path, query.at),
     };
     return {
       check,
@@ -502,24 +527,6 @@ export function createCheckService(
     return [...nodes.values()];
   }
 
-  function resolveRetiredNode(
-    nodeId: string,
-    at: number,
-  ):
-    | {
-        kind: "retired";
-        retirement: NonNullable<ReturnType<CenterDatabase["readRetirement"]>>;
-        snapshot: NodeSurface;
-      }
-    | undefined {
-    const retirement = database.readRetirement(nodeId, at);
-    if (retirement === undefined) return undefined;
-    const snapshot = database.readRetirementSnapshot(nodeId);
-    return snapshot === undefined
-      ? undefined
-      : { kind: "retired", retirement, snapshot };
-  }
-
   function findNodeAt(
     requestedId: string,
     at: number,
@@ -536,63 +543,25 @@ export function createCheckService(
         query: QueryContext;
       }
     | undefined {
-    const aliasId = database.resolveNodeId(requestedId);
-    const directRetired = resolveRetiredNode(aliasId, at);
-    if (directRetired !== undefined) return directRetired;
-
-    const byObserver = database.nodeIdForObserver(requestedId);
-    if (byObserver !== undefined) {
-      const observerRetired = resolveRetiredNode(byObserver, at);
-      if (observerRetired !== undefined) return observerRetired;
-    }
-
     const query = createQueryContext(database, at, now);
-    const frame = query.frame();
-    let canonical: string | undefined;
-    const isDirectId =
-      /^n[0-9]{8,}$/u.test(aliasId) ||
-      aliasId.startsWith("gateway:") ||
-      aliasId.startsWith("address-");
-    if (isDirectId) {
-      if (/^n[0-9]{8,}$/u.test(aliasId) && !database.hasObservedNode(aliasId))
-        return undefined;
-      canonical = aliasId;
-    } else if (frame.refs[requestedId] !== undefined) {
-      canonical = frame.refs[requestedId];
-    } else {
-      const anchorCandidates = new Set<string>(
-        frame.anchorOwners.get(requestedId) ?? [],
-      );
-      if (anchorCandidates.size === 0) {
-        for (const observed of frame.observedNodes.values()) {
-          if (observed.identityAnchor === requestedId) {
-            anchorCandidates.add(observed.nodeId);
-          }
-        }
-      }
-      if (anchorCandidates.size === 1) {
-        canonical = anchorCandidates.values().next().value;
-      } else {
-        const retiredByTitle = database.readRetiredNodeIdByTitle(
-          requestedId,
-          at,
-        );
-        if (retiredByTitle !== undefined)
-          return resolveRetiredNode(retiredByTitle, at);
-        return undefined;
-      }
+    const resolved = resolveNodeAt(database, requestedId, at, () =>
+      query.frame(),
+    );
+    if (resolved === undefined) return undefined;
+    if (resolved.kind === "retired") {
+      return {
+        kind: "retired",
+        retirement: resolved.retirement,
+        snapshot: resolved.snapshot,
+      };
     }
-    if (canonical === undefined) return undefined;
-    const resolvedRetired = resolveRetiredNode(canonical, at);
-    if (resolvedRetired !== undefined) return resolvedRetired;
-    return { kind: "active", nodeId: canonical, query };
+    return { kind: "active", nodeId: resolved.nodeId, query };
   }
 
   /** Projects verdicts at the requested time without recording heartbeats or advancing debounce. */
   function read(
     at: number,
     now: number,
-    includeUptime = false,
     query = createQueryContext(database, at, now),
   ): TopologySurface {
     const frame = query.frame();
@@ -600,27 +569,15 @@ export function createCheckService(
       check: CheckSurface;
       targetAddress?: { address: string; scopeKey: string };
     }[] = [];
-    const uptime: NonNullable<TopologySurface["uptime"]> = [];
     for (const rule of database.readRules(at)) {
       const summary = evaluateSurfaceCheck(query, rule);
       if (summary === undefined) continue;
       summaries.push(summary);
-      if (includeUptime) {
-        const uptimeSummary = database.readCheckUptime(rule.path, at, now);
-        uptime.push({
-          ...summary.check,
-          counts: uptimeSummary.counts,
-          days: uptimeSummary.days,
-          recent: database.readRecentCheckEvaluations(rule.path, at, now, 60),
-          uptime: uptimeSummary,
-        });
-      }
     }
     return projectCheckTopology(
       frame.topology,
       summaries,
       database.readGuardrails(),
-      includeUptime ? uptime : undefined,
     );
   }
 
@@ -631,7 +588,7 @@ export function createCheckService(
     includes: { status: boolean; checkLinks: boolean },
     query = createQueryContext(database, at, now),
   ): TopologySurface {
-    if (includes.status) return read(at, now, false, query);
+    if (includes.status) return read(at, now, query);
     const frame = query.frame();
     if (!includes.checkLinks) {
       return {
@@ -740,6 +697,70 @@ export function createCheckService(
     };
   }
 
+  function readCanonicalOnlineStatus(
+    nodeId: string,
+    at: number,
+  ): NodeStatusOnline | undefined {
+    if (
+      !database.hasObservedNodeAt(nodeId, at) &&
+      !database.hasRuleReferenceToNode(nodeId, at)
+    ) {
+      return undefined;
+    }
+    const onlineState = database.readNodeOnlineStateAt(nodeId, at);
+    const attrs = database.readNodeAttributesAt(nodeId, at);
+    const declaredLifecycle =
+      attrs["sys.lifecycle"]?.claimAuthority === "self" &&
+      typeof attrs["sys.lifecycle"].value === "string"
+        ? attrs["sys.lifecycle"].value.trim()
+        : undefined;
+    const lifecycle =
+      declaredLifecycle === "ephemeral" ? "ephemeral" : "alwaysOn";
+    const lastSelfAt = database.lastSelfObservationAt(nodeId, at);
+    let lastSeenAt: number | undefined;
+    const tailnetOnline = attrs["overlay.tailnet.online"];
+    if (tailnetOnline?.value === false) {
+      const tailnetContact = attrs["overlay.tailnet.last_seen_at"];
+      const contactAt =
+        tailnetContact !== undefined &&
+        typeof tailnetContact.value === "number" &&
+        tailnetContact.value >= 0 &&
+        tailnetContact.value <= tailnetContact.lastConfirmedMs
+          ? tailnetContact.value
+          : database.lastAttributeConfirmationAt(
+              nodeId,
+              "overlay.tailnet.online",
+              tailnetOnline.claimAuthority,
+              true,
+              at,
+            );
+      lastSeenAt =
+        contactAt === undefined
+          ? lastSelfAt
+          : Math.max(lastSelfAt ?? contactAt, contactAt);
+    } else {
+      const observedAt = database.lastObservedAt(nodeId, at);
+      lastSeenAt =
+        observedAt === undefined
+          ? lastSelfAt
+          : Math.max(lastSelfAt ?? observedAt, observedAt);
+    }
+    const errors = extractCollectorErrors(
+      Object.fromEntries(
+        Object.entries(attrs).map(([key, revision]) => [key, revision.value]),
+      ),
+    );
+    return {
+      at,
+      nodeId,
+      lifecycle,
+      onlineState,
+      ...(lastSelfAt === undefined ? {} : { lastSelfAt }),
+      ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
+      ...errors,
+    };
+  }
+
   function readNodeStatus(
     requestedId: string,
     at: number,
@@ -752,6 +773,32 @@ export function createCheckService(
     | NodeStatusConflicts
     | NodeStatusIndicator
     | undefined {
+    if (part === "online") {
+      let cachedQuery: QueryContext | undefined;
+      const resolved = resolveNodeAt(database, requestedId, at, () =>
+        (cachedQuery ??= createQueryContext(database, at, now)).frame(),
+      );
+      if (resolved === undefined) return undefined;
+      if (resolved.kind === "retired") {
+        const retired = projectRetiredNode(
+          resolved.snapshot,
+          resolved.retirement,
+          database.readGuardrail(resolved.retirement.nodeId),
+        );
+        return {
+          at,
+          nodeId: retired.nodeId,
+          lifecycle: retired.lifecycle,
+          retiredAt: resolved.retirement.retiredAt,
+          snapshotAt: resolved.retirement.snapshotAt,
+          onlineState: retired.onlineState,
+          ...onlineFields(retired),
+        };
+      }
+      if (/^n[0-9]{8,}$/u.test(resolved.nodeId)) {
+        return readCanonicalOnlineStatus(resolved.nodeId, at);
+      }
+    }
     const found = findNodeAt(requestedId, at, now);
     if (found === undefined) return undefined;
     if (found.kind === "retired") {
@@ -849,42 +896,14 @@ export function createCheckService(
     outcome: Exclude<CheckEvaluationOutcome, { status: "inactive" }>,
     at: number,
   ): CheckResultCollectionItem {
-    const id = checkId(rule.path);
-    const base = {
-      checkId: id,
+    return {
+      checkId: checkId(rule.path),
       revisionId: rule.revisionId,
       name: rule.binding.header.name,
       sourceId: outcome.sourceId,
       ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
       ownerNodeId: outcome.ownerNodeId,
-    };
-    if (outcome.status === "evaluated") {
-      return { ...base, status: "evaluated", verdict: outcome.verdict };
-    }
-    if (outcome.status === "insufficient") {
-      return {
-        ...base,
-        status: "insufficient",
-        coverage: { retainedFrom: outcome.retainedFrom },
-      };
-    }
-    const runtime = database.readCheckRuntime(rule.path);
-    const stable = runtime?.stable;
-    const confirmedAt = stable?.confirmedAt ?? runtime?.lastObservationAt;
-    const lastConfirmed =
-      stable !== undefined && confirmedAt !== undefined && confirmedAt <= at
-        ? {
-            verdict: stable.verdict,
-            revisionId: stable.revisionId,
-            confirmedAt,
-          }
-        : undefined;
-    return {
-      ...base,
-      status: "failed",
-      errorCode: "check_evaluation_failed",
-      error: outcome.error,
-      ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
+      ...outcomeFields(outcome, rule.path, at),
     };
   }
 
@@ -980,8 +999,9 @@ export function createCheckService(
   }
 
   function formatCheckLink(
-    id: string,
+    rulePath: string,
     name: string,
+    at: number,
     outcome: CheckEvaluationOutcome,
   ): CheckTopologyLinkItem | undefined {
     if (
@@ -990,29 +1010,15 @@ export function createCheckService(
       outcome.targetId === outcome.sourceId
     )
       return undefined;
-    const base = {
-      kind: "check" as const,
+    const id = checkId(rulePath);
+    return {
+      kind: "check",
       linkId: `check:${id}`,
       checkId: id,
       name,
       sourceId: outcome.sourceId,
       targetId: outcome.targetId,
-    };
-    if (outcome.status === "evaluated") {
-      return { ...base, status: "evaluated", verdict: outcome.verdict };
-    }
-    if (outcome.status === "insufficient") {
-      return {
-        ...base,
-        status: "insufficient",
-        coverage: { retainedFrom: outcome.retainedFrom },
-      };
-    }
-    return {
-      ...base,
-      status: "failed",
-      errorCode: "check_evaluation_failed",
-      error: outcome.error,
+      ...outcomeFields(outcome, rulePath, at),
     };
   }
 
@@ -1032,8 +1038,9 @@ export function createCheckService(
       getRunner: () => runnerFor(rule),
     });
     return formatCheckLink(
-      checkId(rule.path),
+      rule.path,
       rule.binding.header.name,
+      query.at,
       outcome,
     );
   }

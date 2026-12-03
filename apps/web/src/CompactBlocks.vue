@@ -240,7 +240,7 @@ function partialMeterValues(
             type="button"
             :disabled="retrying?.has(item.blockId)"
             class="font-medium text-action underline underline-offset-2 disabled:opacity-50"
-            @click="emit('retry', item)"
+            @click.prevent.stop="emit('retry', item)"
           >
             重试
           </button>

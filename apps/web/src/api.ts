@@ -3,8 +3,6 @@ import {
   caseSurfaceSchema,
   checkHistorySchema,
   checkResultsCollectionSchema,
-  checkUptimeDetailSchema,
-  fallbackSeriesResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
@@ -15,8 +13,6 @@ import {
   timelineSurfaceSchema,
   topologyWithStatusAndCheckLinksSchema,
   type CheckResultsCollection,
-  type CheckUptimeDetail,
-  type FallbackSeriesResponse,
   type LensBlockKind,
   type LensDefinitionResponse,
   type LensResultResponse,
@@ -229,26 +225,6 @@ export async function readCheckHistory(
   return checkHistorySchema.parse(value);
 }
 
-export async function readCheckUptime(
-  checkId: string,
-  at: number | undefined,
-  signal: AbortSignal,
-): Promise<CheckUptimeDetail> {
-  const response = await api.checks[":checkId"].uptime.$get(
-    {
-      param: { checkId: encodeURIComponent(checkId) },
-      query: { at: at?.toString() },
-    },
-    { init: { signal } },
-  );
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new Error("Check uptime request failed");
-  }
-  const value = (await response.json()) satisfies CheckUptimeDetail;
-  return checkUptimeDetailSchema.parse(value);
-}
-
 export async function readCheckResults(
   {
     node,
@@ -337,7 +313,16 @@ export async function readLensResult(
     throw new Error("Lens result request failed");
   }
   const value = (await response.json()) satisfies LensResultResponse;
-  return lensResultResponseSchema.parse(value);
+  const parsed = lensResultResponseSchema.parse(value);
+  if (
+    include === "series" &&
+    parsed.item.status === "available" &&
+    parsed.item.block.kind === "series" &&
+    parsed.series === undefined
+  ) {
+    throw new Error("Lens result response missing requested series field");
+  }
+  return parsed;
 }
 
 export async function readLensResults(
@@ -388,36 +373,6 @@ export async function readLensResults(
     throw new Error("Lens results response missing requested fallback field");
   }
   return parsed;
-}
-
-export async function readFallbackSeries(
-  {
-    scope,
-    nodeId,
-    at,
-  }: {
-    scope: LensScope;
-    nodeId?: string | undefined;
-    at?: number | undefined;
-  },
-  signal: AbortSignal,
-) {
-  const response = await api["fallback-series"].$get(
-    {
-      query: {
-        scope,
-        ...(at === undefined ? {} : { at: at.toString() }),
-        ...(nodeId === undefined ? {} : { node: nodeId }),
-      },
-    },
-    { init: { signal } },
-  );
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new Error("Fallback series request failed");
-  }
-  const value = (await response.json()) satisfies FallbackSeriesResponse;
-  return fallbackSeriesResponseSchema.parse(value);
 }
 
 export async function readTimeline(

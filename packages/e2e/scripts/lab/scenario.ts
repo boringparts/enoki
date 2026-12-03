@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
+import type { CheckLink, CheckSurface } from "@enoki/core";
 import type { ScenarioArchive } from "@enoki/test-scenarios";
 
 import { docker, command, secret, until } from "./command.ts";
@@ -21,7 +22,7 @@ export interface NodeView extends BriefNode {
   onlineState: string;
   nodeCheckState: string;
   nodeIndicator: string;
-  checks: { checkId: string; verdict: { state: string } }[];
+  checks: CheckSurface[];
   parentId?: string;
   topologyConflicts: (
     | { kind: "address"; address: string; nodeIds: string[] }
@@ -403,12 +404,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     assert.equal(response.status, 200);
     const graph = (await response.json()) as {
       nodes: { nodeId: string }[];
-      checkLinks: {
-        checkId: string;
-        sourceId: string;
-        targetId: string;
-        verdict: { state: string };
-      }[];
+      checkLinks: CheckLink[];
       links: { sourceId: string; targetId: string; kind: string }[];
     };
     const nodes = await Promise.all(

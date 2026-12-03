@@ -240,10 +240,6 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     `SELECT node_id AS nodeId FROM retirements WHERE retired_at <= ?
        AND (? IS NULL OR (retired_at, rowid) < (SELECT retired_at, rowid FROM retirements WHERE node_id = ?))`,
   );
-  const retirementTimeline = sqlite.prepare(`
-    SELECT ${retirementColumns} FROM retirements WHERE retired_at BETWEEN ? AND ?
-    ORDER BY retired_at DESC, node_id LIMIT ?
-  `);
   const retirementTimelineAll = sqlite.prepare(`
     SELECT ${retirementColumns} FROM retirements WHERE retired_at BETWEEN ? AND ?
     ORDER BY retired_at DESC
@@ -293,10 +289,6 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     JOIN case_files cf ON cf.case_id = cn.case_id
     WHERE cn.node_id = ? AND cf.created_at <= ?
     LIMIT 1
-  `);
-  const listArchivedCases = sqlite.prepare(`
-    SELECT ${caseColumns} FROM case_files WHERE archived_at BETWEEN ? AND ?
-    ORDER BY archived_at DESC, case_id LIMIT ?
   `);
   const archivedCasesAll = sqlite.prepare(`
     SELECT ${caseColumns} FROM case_files WHERE archived_at BETWEEN ? AND ?
@@ -447,18 +439,6 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       const rows = retirementByTitle.all(title, at) as { nodeId: string }[];
       return rows.length === 1 ? rows[0]!.nodeId : undefined;
     },
-    readRetirementTimeline(from: number, at: number, limit: number) {
-      return (retirementTimeline.all(from, at, limit) as RetirementRow[]).map(
-        (row) => {
-          const { snapshotAt: _snapshotAt, ...event } = retirement(row);
-          return {
-            ...event,
-            kind: "nodeRetired" as const,
-            observedAt: event.retiredAt,
-          };
-        },
-      );
-    },
     readRetirementTimelineEntries(
       from: number,
       at: number,
@@ -527,8 +507,6 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       const row = getCase.get(caseId) as CaseRow | undefined;
       return row === undefined ? undefined : caseIndex(row);
     },
-    readCases: (): CaseFile[] =>
-      (listCases.all() as CaseRow[]).map((row) => file(row)),
     readCaseIndex: (): CaseIndex[] =>
       (listCases.all() as CaseRow[]).map(caseIndex),
     readCasesAt(
@@ -628,18 +606,6 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     },
     hasGuardrailAt(nodeId: string, at: number): boolean {
       return hasGuardrail.get(nodeId, at) !== undefined;
-    },
-    readCaseTimeline(from: number, at: number, limit: number) {
-      return (listArchivedCases.all(from, at, limit) as CaseRow[]).map(
-        (row) => ({
-          kind: "caseArchived" as const,
-          observedAt: row.archivedAt!,
-          caseId: row.caseId,
-          title: row.title,
-          verdict: row.verdict,
-          nodeIds: caseIndex(row).nodeIds,
-        }),
-      );
     },
     readCaseTimelineEntries(
       from: number,

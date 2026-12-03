@@ -15,6 +15,15 @@ import {
   useObservationTime,
 } from "./observation-time.ts";
 
+export type ScreenGroupOptions = {
+  /**
+   * Only top-level screen views should sync the shared live observation clock on manual retry.
+   * Standalone dialogs and inspectors leave `false` so retrying them never overwrites the
+   * screen's `liveRoundAt`.
+   */
+  syncLiveClock?: boolean;
+};
+
 export type ScreenQueryRole = "primary" | "detail";
 
 export type ScreenQueryOptions = {
@@ -72,6 +81,7 @@ type InternalSlot = {
   generation: number;
   roundId: number | undefined;
   activeKey: string | undefined;
+  causedFailure: boolean;
 };
 
 type PendingRound = {
@@ -102,6 +112,7 @@ function resetSlotData(slot: InternalSlot): void {
   slot.observationAt.value = undefined;
   slot.failed.value = false;
   slot.refreshing.value = false;
+  slot.causedFailure = false;
 }
 
 /**
@@ -109,7 +120,8 @@ function resetSlotData(slot: InternalSlot): void {
  * an explicit observation timestamp, wait for every member of a refresh round
  * before committing together, and preserve previous data when a refresh fails.
  */
-export function useScreenGroup(): ScreenGroup {
+export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
+  const syncLiveClock = options.syncLiveClock ?? false;
   const route = useRoute();
   const {
     at: routeAt,
@@ -126,8 +138,32 @@ export function useScreenGroup(): ScreenGroup {
 
   let roundSequence = 0;
   let releaseRefresh: (() => void) | undefined;
+  let stopWatch: (() => void) | undefined;
   let initialized = false;
   let disposed = false;
+
+  function reconcileGroupFailure(): void {
+    if (
+      slots.some((slot) => slot.activeKey !== undefined && slot.causedFailure)
+    ) {
+      return;
+    }
+    roundFailed.value = false;
+    for (const slot of slots) {
+      if (slot.role === "primary" || slot.data.value !== undefined) {
+        slot.failed.value = false;
+      }
+    }
+  }
+
+  function deactivateSlot(slot: InternalSlot): void {
+    detachFromRound(slot);
+    abortSlot(slot);
+    const wasFailureSource = slot.causedFailure;
+    resetSlotData(slot);
+    slot.loading.value = false;
+    if (wasFailureSource) reconcileGroupFailure();
+  }
 
   function updateRefreshSubscription(): void {
     const anyActive = slots.some((slot) => slot.activeKey !== undefined);
@@ -165,6 +201,7 @@ export function useScreenGroup(): ScreenGroup {
       slot.loading.value = false;
       slot.refreshing.value = false;
       slot.failed.value = false;
+      slot.causedFailure = false;
       slot.lastSuccessAt.value = committedAt;
       slot.observationAt.value = round.at;
     }
@@ -172,11 +209,12 @@ export function useScreenGroup(): ScreenGroup {
     groupLastSuccessAt.value = committedAt;
   }
 
-  function failRound(round: PendingRound): void {
+  function failRound(round: PendingRound, causeSlot?: InternalSlot): void {
     if (round.failed) return;
     round.failed = true;
     activeRounds.delete(round.id);
     round.staged.clear();
+    if (causeSlot !== undefined) causeSlot.causedFailure = true;
     let hasRetainedData = false;
     for (const slot of round.pending) {
       slot.roundId = undefined;
@@ -203,6 +241,7 @@ export function useScreenGroup(): ScreenGroup {
     if (slot.data.value === undefined) slot.loading.value = true;
     else slot.refreshing.value = true;
     slot.failed.value = false;
+    slot.causedFailure = false;
 
     void slot.load(selection, at, controller.signal).then(
       (value) => {
@@ -217,6 +256,7 @@ export function useScreenGroup(): ScreenGroup {
         slot.loading.value = false;
         slot.refreshing.value = false;
         slot.failed.value = false;
+        slot.causedFailure = false;
         slot.lastSuccessAt.value = committedAt;
         slot.observationAt.value = at;
         if (slot.role === "primary") {
@@ -266,6 +306,7 @@ export function useScreenGroup(): ScreenGroup {
       if (slot.data.value === undefined) slot.loading.value = true;
       else slot.refreshing.value = true;
       slot.failed.value = false;
+      slot.causedFailure = false;
 
       void slot.load(selection, at, controller.signal).then(
         (value) => {
@@ -291,7 +332,25 @@ export function useScreenGroup(): ScreenGroup {
           ) {
             return;
           }
-          failRound(round);
+          const hasPrimary = [...round.pending].some(
+            (entry) => entry.role === "primary",
+          );
+          // When switching time with an open drawer whose new timestamp fails (e.g. 404), keep primary canvas visible.
+          if (
+            slot.role === "detail" &&
+            slot.data.value === undefined &&
+            hasPrimary
+          ) {
+            slot.roundId = undefined;
+            slot.loading.value = false;
+            slot.refreshing.value = false;
+            slot.failed.value = true;
+            round.pending.delete(slot);
+            round.staged.delete(slot);
+            tryFinalizeRound(round);
+            return;
+          }
+          failRound(round, slot);
         },
       );
     }
@@ -308,7 +367,7 @@ export function useScreenGroup(): ScreenGroup {
     let prevKeys: (string | undefined)[] = slots.map(() => undefined);
     let prevRetries: number[] = slots.map((slot) => slot.retryTick.value);
 
-    watch(
+    stopWatch = watch(
       [
         () =>
           slots.map((slot) => {
@@ -340,7 +399,7 @@ export function useScreenGroup(): ScreenGroup {
           !firstRun &&
           (curRefreshRound !== prevRefreshRound || groupRetryChanged);
 
-        if (groupRetryChanged && curRouteAt === undefined) {
+        if (groupRetryChanged && curRouteAt === undefined && syncLiveClock) {
           syncLiveObservationTime();
         }
 
@@ -354,8 +413,7 @@ export function useScreenGroup(): ScreenGroup {
           roundFailed.value = false;
           groupLastSuccessAt.value = undefined;
 
-          const primaryBatch: { slot: InternalSlot; selection: unknown }[] = [];
-          const detailBatch: { slot: InternalSlot; selection: unknown }[] = [];
+          const atomicBatch: { slot: InternalSlot; selection: unknown }[] = [];
           for (let i = 0; i < slots.length; i++) {
             const slot = slots[i]!;
             const { value, key } = selections[i]!;
@@ -366,15 +424,10 @@ export function useScreenGroup(): ScreenGroup {
               slot.loading.value = false;
             } else {
               slot.loading.value = true;
-              if (slot.role === "primary")
-                primaryBatch.push({ slot, selection: value });
-              else detailBatch.push({ slot, selection: value });
+              atomicBatch.push({ slot, selection: value });
             }
           }
-          runRound(primaryBatch, targetAt);
-          for (const item of detailBatch) {
-            runSingleSlot(item.slot, item.selection, targetAt);
-          }
+          runRound(atomicBatch, targetAt);
         } else if (roundChanged) {
           roundFailed.value = false;
           const refreshBatch: { slot: InternalSlot; selection: unknown }[] = [];
@@ -383,14 +436,17 @@ export function useScreenGroup(): ScreenGroup {
             const { value, key } = selections[i]!;
             const keyChanged = key !== prevKeys[i];
             if (key === undefined) {
-              detachFromRound(slot);
-              abortSlot(slot);
-              resetSlotData(slot);
-              slot.loading.value = false;
+              deactivateSlot(slot);
             } else if (keyChanged) {
               detachFromRound(slot);
               abortSlot(slot);
               resetSlotData(slot);
+              runSingleSlot(slot, value, targetAt);
+            } else if (
+              slot.role === "detail" &&
+              slot.data.value === undefined
+            ) {
+              // Isolate an initially failing detail slot so 30s refreshes do not abort healthy primary updates.
               runSingleSlot(slot, value, targetAt);
             } else {
               refreshBatch.push({ slot, selection: value });
@@ -406,10 +462,7 @@ export function useScreenGroup(): ScreenGroup {
             if (!keyChanged && !retried) continue;
 
             if (key === undefined) {
-              detachFromRound(slot);
-              abortSlot(slot);
-              resetSlotData(slot);
-              slot.loading.value = false;
+              deactivateSlot(slot);
             } else if (keyChanged) {
               detachFromRound(slot);
               abortSlot(slot);
@@ -419,7 +472,7 @@ export function useScreenGroup(): ScreenGroup {
               const singleActive =
                 slots.filter((entry) => entry.activeKey !== undefined)
                   .length === 1;
-              if (curRouteAt === undefined && singleActive) {
+              if (curRouteAt === undefined && singleActive && syncLiveClock) {
                 syncLiveObservationTime();
               }
               runSingleSlot(slot, value, effectiveAt.value);
@@ -442,6 +495,8 @@ export function useScreenGroup(): ScreenGroup {
 
   onScopeDispose(() => {
     disposed = true;
+    stopWatch?.();
+    stopWatch = undefined;
     for (const round of activeRounds.values()) {
       round.failed = true;
     }
@@ -482,6 +537,7 @@ export function useScreenGroup(): ScreenGroup {
       generation: 0,
       roundId: undefined,
       activeKey: undefined,
+      causedFailure: false,
     };
     slots.push(slot);
 
@@ -516,18 +572,7 @@ export function useScreenGroup(): ScreenGroup {
 export function useScreenQuery<Selection, T>(
   select: () => Selection | undefined,
   load: (selection: Selection, at: number, signal: AbortSignal) => Promise<T>,
+  options?: ScreenGroupOptions,
 ): ScreenQueryHandle<T> {
-  return useScreenGroup().query(select, load);
-}
-
-/** Cancels stale requests on selection or time changes and preserves data during refreshes. */
-export function useSurfaceData<Selection, T>(
-  select: () => Selection | undefined,
-  load: (
-    selection: Selection,
-    at: number | undefined,
-    signal: AbortSignal,
-  ) => Promise<T>,
-): ScreenQueryHandle<T> {
-  return useScreenQuery(select, load);
+  return useScreenGroup(options).query(select, load);
 }

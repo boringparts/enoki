@@ -75,6 +75,7 @@ void test("node indicators and coverage follow independent precedence across con
       ["up", "asleep", "offline", "unmanaged"] as const
     ).entries()) {
       const checks = states.map((state, i) => ({
+        status: "evaluated" as const,
         checkId: String(i),
         revisionId: 1,
         sourceId: "node",
@@ -112,6 +113,7 @@ void test("retirement preserves the observed snapshot and clears all current che
   );
   const observed = withCheckIndicators(endpoint, [
     {
+      status: "evaluated",
       checkId: "port",
       name: "Port",
       revisionId: 1,
@@ -207,7 +209,9 @@ void test("directory, topology graph, retired detail, and brief projections enfo
         revisionId: 1,
         sourceId: "peer",
         name: "Probe",
-        verdict: { state: "unknown", detail: "failed" },
+        status: "failed",
+        errorCode: "check_evaluation_failed",
+        error: "boom",
       },
     ],
   );
@@ -282,4 +286,5 @@ void test("directory, topology graph, retired detail, and brief projections enfo
   assert.equal(brief.guardrailScope, "current");
   assert.equal(brief.verdictScope, "current");
   assert.equal(brief.cases[0]!.verdictScope, "current");
+  assert.equal(brief.nodes[0]!.checks[0]!.status, "failed");
 });

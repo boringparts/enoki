@@ -473,3 +473,40 @@ test("absorbs late historical backfill on visibility return and centers retry in
   await alert.getByRole("button", { name: "重试" }).click();
   await expect(splitTile).toBeVisible();
 });
+
+test("recovers on cold start directly at /topology when initial layout worker download is interrupted", async ({
+  page,
+  context,
+  world,
+}) => {
+  await loadNetworkScenario(world, "hybrid-home");
+  await context.route(
+    "**/assets/elk-worker*.js",
+    (route) => route.abort("connectionreset"),
+    {
+      times: 1,
+    },
+  );
+  await page.goto(new URL("/topology", world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("暂时无法绘制拓扑");
+  const download = context.waitForEvent(
+    "response",
+    (response) =>
+      new URL(response.url()).pathname.startsWith("/assets/") &&
+      response.url().includes("elk-worker"),
+  );
+  await page.getByRole("button", { name: "重试" }).click();
+  const tile = page
+    .getByRole("group", { name: "网络拓扑" })
+    .getByRole("link", { name: "router", exact: true })
+    .first();
+  await expect(tile).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const asset = await download;
+  expect(asset.headers()["content-encoding"]).toBeTruthy();
+  expect(asset.headers()["cache-control"]).toContain("immutable");
+});

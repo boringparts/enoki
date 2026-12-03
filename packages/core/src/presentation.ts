@@ -1,4 +1,4 @@
-import type { CheckSurface, CheckUptime } from "./checks.ts";
+import type { CheckLink, CheckSurface, CheckUptime } from "./checks.ts";
 import type { CaseIndex, CaseNodeSummary, Guardrail } from "./knowledge.ts";
 import type { LensCardOutcome, ViewBlock } from "./lenses.ts";
 import { counterWindowStart, type MetricDescriptor } from "./metrics.ts";
@@ -189,9 +189,6 @@ export function projectTopologyGraphWithIncludes(
   };
 }
 
-export function projectFleetSurface(topology: TopologySurface) {
-  return { at: topology.at, nodes: topology.nodes, uptime: topology.uptime };
-}
 export function projectNodeDetail(
   node: NodeSurface,
   at: number,
@@ -221,6 +218,31 @@ export function projectNodeDetail(
   };
 }
 
+function toCheckLink(check: CheckSurface, targetId: string): CheckLink {
+  const identity = {
+    linkId: `check:${check.checkId}`,
+    checkId: check.checkId,
+    name: check.name,
+    sourceId: check.sourceId,
+    targetId,
+  };
+  if (check.status === "evaluated") {
+    return { ...identity, status: "evaluated", verdict: check.verdict };
+  }
+  if (check.status === "insufficient") {
+    return { ...identity, status: "insufficient", coverage: check.coverage };
+  }
+  return {
+    ...identity,
+    status: "failed",
+    errorCode: check.errorCode,
+    error: check.error,
+    ...(check.lastConfirmed === undefined
+      ? {}
+      : { lastConfirmed: check.lastConfirmed }),
+  };
+}
+
 export function projectCheckTopology(
   topology: TopologySurface,
   summaries: readonly {
@@ -228,26 +250,18 @@ export function projectCheckTopology(
     targetAddress?: { address: string; scopeKey: string };
   }[],
   guardrails: ReadonlyMap<string, Guardrail>,
-  uptime?: CheckUptime[],
 ): TopologySurface {
   const nodes = new Map(topology.nodes.map((node) => [node.nodeId, node]));
   const checks = new Map<string, CheckSurface[]>();
   const checkLinks: TopologySurface["checkLinks"] = [];
   for (const { check, targetAddress } of summaries) {
-    const { targetId, sourceId, checkId, name, verdict } = check;
+    const { targetId, sourceId } = check;
     const owner = targetId ?? sourceId;
     const assigned = checks.get(owner) ?? [];
     assigned.push(check);
     checks.set(owner, assigned);
     if (targetId === undefined || targetId === sourceId) continue;
-    checkLinks.push({
-      linkId: `check:${checkId}`,
-      checkId,
-      name,
-      sourceId,
-      targetId,
-      verdict,
-    });
+    checkLinks.push(toCheckLink(check, targetId));
     if (targetAddress !== undefined && !nodes.has(targetId))
       nodes.set(
         targetId,
@@ -263,7 +277,6 @@ export function projectCheckTopology(
       withCheckIndicators(node, checks.get(node.nodeId) ?? []),
     ),
     checkLinks,
-    ...(uptime === undefined ? {} : { uptime }),
   };
 }
 const recentArchiveWindowMs = 7 * 86_400_000;
@@ -345,7 +358,10 @@ export function createBrief(
             scope,
             ...(scope === "lan" && lanScopes.length > 1 ? { scopeKey } : {}),
           })),
-        checks: checks.filter(({ verdict }) => verdict.state !== "up"),
+        checks: checks.filter(
+          (check) =>
+            check.status !== "evaluated" || check.verdict.state !== "up",
+        ),
         ...(lastSeenAt !== undefined &&
         onlineState !== "up" &&
         (onlineState !== "unmanaged" ||

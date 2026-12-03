@@ -24,17 +24,22 @@ export async function verifyOutage(
     until(
       `carrier and upstream checks are ${state}`,
       lab.topology,
-      ({ nodes, checkLinks }) =>
-        nodes
+      ({ nodes, checkLinks }) => {
+        const carrierCheck = nodes
           .find((n) => n.nodeId === nodeId)
-          ?.checks.find((c) => c.checkId === "carrier")?.verdict.state ===
-          state &&
-        checkLinks.some(
-          (l) =>
-            l.checkId === "upstream" &&
-            l.sourceId === nodeId &&
-            l.verdict.state === state,
-        ),
+          ?.checks.find((c) => c.checkId === "carrier");
+        return (
+          carrierCheck?.status === "evaluated" &&
+          carrierCheck.verdict.state === state &&
+          checkLinks.some(
+            (l) =>
+              l.checkId === "upstream" &&
+              l.sourceId === nodeId &&
+              l.status === "evaluated" &&
+              l.verdict.state === state,
+          )
+        );
+      },
     );
   await connectivity("up");
   const start = Date.now();

@@ -6,26 +6,24 @@ import {
   type SeriesSurface,
   type ViewBlock,
 } from "@enoki/core";
-import { computed, inject, onUnmounted, ref, watch } from "vue";
+import { computed, inject } from "vue";
 import { routeLocationKey } from "vue-router";
 
-import { readLensResult } from "./api.ts";
 import type { CheckRowItem } from "./check-row.ts";
 import CheckUptime from "./CheckUptime.vue";
 import CompactBlocks from "./CompactBlocks.vue";
 import LensInspector from "./LensInspector.vue";
 import SeriesChart from "./SeriesChart.vue";
+import { useLensCardRetries } from "./use-lens-retries.ts";
 
 const props = defineProps<{
   blocks: ViewBlock[];
   outcomes?: LensCardOutcome[] | undefined;
   checks?: CheckRowItem[] | undefined;
-  uptime?: CheckRowItem[] | undefined;
   series?: SeriesSurface[] | undefined;
   fallbackMetrics?: FallbackMetricGroup[] | undefined;
+  observationAt?: number | undefined;
 }>();
-
-const checkRows = computed(() => props.checks ?? props.uptime);
 
 const route = inject(routeLocationKey, undefined);
 const replayAt = computed(() => {
@@ -35,57 +33,10 @@ const replayAt = computed(() => {
   return parsed.success ? parsed.data : undefined;
 });
 
-const overrides = ref(
-  new Map<
-    string,
-    { item: LensCardOutcome; series?: SeriesSurface | undefined }
-  >(),
+const { overrides, retrying, retryOutcome } = useLensCardRetries(
+  [() => props.outcomes, () => props.blocks],
+  () => props.observationAt ?? replayAt.value,
 );
-const retrying = ref(new Set<string>());
-const controllers = new Map<string, AbortController>();
-
-function abortAllRetries(): void {
-  for (const controller of controllers.values()) controller.abort();
-  controllers.clear();
-  if (retrying.value.size > 0) retrying.value = new Set();
-}
-
-watch([() => props.outcomes, () => props.blocks], () => {
-  abortAllRetries();
-  if (overrides.value.size > 0) overrides.value = new Map();
-});
-onUnmounted(abortAllRetries);
-
-async function retryOutcome(outcome: LensCardOutcome): Promise<void> {
-  const { blockId, lensId, nodeId, kind } = outcome;
-  controllers.get(blockId)?.abort();
-  const controller = new AbortController();
-  controllers.set(blockId, controller);
-  retrying.value = new Set([...retrying.value, blockId]);
-  try {
-    const result = await readLensResult(
-      {
-        lensId,
-        nodeId,
-        at: replayAt.value,
-        include: kind === "series" ? "series" : undefined,
-      },
-      controller.signal,
-    );
-    if (!controller.signal.aborted) {
-      const next = new Map(overrides.value);
-      next.set(blockId, { item: result.item, series: result.series });
-      overrides.value = next;
-    }
-  } catch {
-    // Keep the card in its failed state so the user can retry again.
-  } finally {
-    if (controllers.get(blockId) === controller) controllers.delete(blockId);
-    const nextRetrying = new Set(retrying.value);
-    nextRetrying.delete(blockId);
-    retrying.value = nextRetrying;
-  }
-}
 
 const effectiveOutcomes = computed<LensCardOutcome[]>(() => {
   const base: LensCardOutcome[] =
@@ -132,6 +83,31 @@ const extraSeries = computed(() => {
 const tableOutcomes = computed(() =>
   effectiveOutcomes.value.filter((item) => item.kind === "table"),
 );
+
+const visibleFallbackMetrics = computed(() => {
+  const groups = props.fallbackMetrics ?? [];
+  if (groups.length === 0 || overrides.value.size === 0) return groups;
+  const coveredMetrics = new Set<string>();
+  for (const { item } of overrides.value.values()) {
+    if (item.status !== "available" && item.status !== "insufficient") continue;
+    for (const metric of item.presentedMetrics ?? []) {
+      coveredMetrics.add(JSON.stringify([metric.nodeId, metric.key]));
+    }
+  }
+  if (coveredMetrics.size === 0) return groups;
+  return groups.flatMap((group) => {
+    const series = group.series.filter(
+      (chart) =>
+        !(
+          chart.lines.length > 0 &&
+          chart.lines.every((line) =>
+            coveredMetrics.has(JSON.stringify([line.nodeId, line.metricKey])),
+          )
+        ),
+    );
+    return series.length > 0 ? [{ ...group, series }] : [];
+  });
+});
 </script>
 
 <template>
@@ -142,7 +118,7 @@ const tableOutcomes = computed(() =>
     inspectable
     @retry="retryOutcome"
   />
-  <CheckUptime v-if="checkRows?.length" :checks="checkRows" />
+  <CheckUptime v-if="checks?.length" :checks="checks" />
   <SeriesChart
     v-for="outcome in seriesOutcomes"
     :key="outcome.blockId"
@@ -330,7 +306,7 @@ const tableOutcomes = computed(() =>
     </div>
   </template>
   <section
-    v-for="group in fallbackMetrics"
+    v-for="group in visibleFallbackMetrics"
     :key="group.groupId"
     class="space-y-2"
   >

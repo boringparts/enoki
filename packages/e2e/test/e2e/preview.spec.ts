@@ -197,12 +197,6 @@ test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and
   expect(new URLSearchParams(liveCheckReq!.split("?")[1]).get("at")).toBe(
     new URLSearchParams(liveLensReq!.split("?")[1]).get("at"),
   );
-  expect(apiRequests.some((u) => u.startsWith("/api/global"))).toBe(false);
-
-  const removedGlobal = await fetch(new URL("/api/global", world.url), {
-    headers: { Authorization: `Bearer ${world.adminToken}` },
-  });
-  expect(removedGlobal.status).toBe(404);
 
   // Switch to historical baseline and verify historical check verdict, check revision, and current lens source.
   const baselineUrl = new URL(world.url.href);
@@ -269,5 +263,4 @@ test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and
   await expect(certItem.getByText("数据不足")).toBeVisible();
   const trafficFigure = main.getByRole("figure", { name: "灾备代理流量" });
   await expect(trafficFigure.getByText("数据不足")).toBeVisible();
-  expect(apiRequests.some((u) => u.startsWith("/api/global"))).toBe(false);
 });

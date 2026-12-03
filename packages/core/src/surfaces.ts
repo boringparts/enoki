@@ -159,14 +159,9 @@ export const topologyLinkSchema = z.object({
 });
 export type TopologyLink = z.infer<typeof topologyLinkSchema>;
 
-export const fleetSurfaceSchema = z.object({
+export const topologySurfaceSchema = z.object({
   at: z.number(),
   nodes: z.array(nodeSurfaceSchema),
-  uptime: z.array(checkUptimeSchema).optional(),
-});
-export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
-
-export const topologySurfaceSchema = fleetSurfaceSchema.extend({
   links: z.array(topologyLinkSchema),
   checkLinks: z.array(checkLinkSchema),
   lanScopes: z.array(lanScopeSchema),

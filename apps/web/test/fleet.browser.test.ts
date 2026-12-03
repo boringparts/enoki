@@ -1,7 +1,14 @@
-import type { LensResultsCollection, ViewBlock } from "@enoki/core";
-import { expect, it } from "vitest";
+import type {
+  LensResultResponse,
+  LensResultsCollection,
+  ViewBlock,
+} from "@enoki/core";
+import { expect, it, vi } from "vitest";
+import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
+import { createMemoryHistory, createRouter } from "vue-router";
 
+import { lockSession } from "../src/api.ts";
 import FleetView from "../src/FleetView.vue";
 import {
   directoryWithStatus,
@@ -95,7 +102,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
     }
   }
   expect(colors.size).toBe(5);
-  const firstCard = page.getByRole("link", { name: /\bnorth-0\b/u });
+  const firstCard = page.getByRole("article", { name: /\bnorth-0\b/u });
   await expect.element(firstCard.getByText("0.42")).toBeVisible();
   await expect
     .element(firstCard.getByRole("progressbar", { name: "内存" }))
@@ -128,3 +135,158 @@ it.each([
       .toBeVisible();
   },
 );
+
+it("retries failed meter and stat compact cards in place using observationAt without navigating away", async ({
+  onTestFinished,
+}) => {
+  const surface = networkSurface();
+  const directory = directoryWithStatus(surface);
+  const node = directory.nodes[0]!;
+  const serverAt = surface.at - 12_000;
+  const meterRetryCalls: string[] = [];
+  const statRetryCalls: string[] = [];
+  const meterRecovered: ViewBlock = {
+    kind: "meter",
+    lensId: "memory",
+    blockId: "memory:north-0",
+    title: "内存",
+    current: 512,
+    max: 1024,
+    ratio: 0.5,
+    stale: false,
+  };
+  const statRecovered: ViewBlock = {
+    kind: "stat",
+    lensId: "load",
+    blockId: "load:north-0",
+    title: "负载",
+    value: "0.42",
+    stale: false,
+  };
+  const lensResults: LensResultsCollection = {
+    at: serverAt,
+    scope: "node",
+    versionScope: "current",
+    items: [
+      {
+        status: "failed",
+        lensId: "memory",
+        blockId: meterRecovered.blockId,
+        nodeId: node.nodeId,
+        scope: "node",
+        kind: "meter",
+        title: "内存",
+        errorCode: "lens_evaluation_failed",
+        error: "timeout",
+      },
+      {
+        status: "failed",
+        lensId: "load",
+        blockId: statRecovered.blockId,
+        nodeId: node.nodeId,
+        scope: "node",
+        kind: "stat",
+        title: "负载",
+        errorCode: "lens_evaluation_failed",
+        error: "timeout",
+      },
+    ],
+  };
+
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/nodes") {
+        return Promise.resolve(Response.json({ at: serverAt, nodes: [node] }));
+      }
+      if (url.pathname === "/api/lens-results") {
+        return Promise.resolve(Response.json(lensResults));
+      }
+      if (url.pathname === "/api/lenses/memory/result") {
+        meterRetryCalls.push(url.search);
+        return Promise.resolve(
+          Response.json({
+            at: serverAt,
+            versionScope: "current",
+            item: {
+              status: "available",
+              lensId: "memory",
+              blockId: meterRecovered.blockId,
+              nodeId: node.nodeId,
+              scope: "node",
+              kind: "meter",
+              title: "内存",
+              block: meterRecovered,
+              inputs: [],
+              presentedMetrics: [],
+            },
+          } satisfies LensResultResponse),
+        );
+      }
+      if (url.pathname === "/api/lenses/load/result") {
+        statRetryCalls.push(url.search);
+        return Promise.resolve(
+          Response.json({
+            at: serverAt,
+            versionScope: "current",
+            item: {
+              status: "available",
+              lensId: "load",
+              blockId: statRecovered.blockId,
+              nodeId: node.nodeId,
+              scope: "node",
+              kind: "stat",
+              title: "负载",
+              block: statRecovered,
+              inputs: [],
+              presentedMetrics: [],
+            },
+          } satisfies LensResultResponse),
+        );
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    lockSession();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/nodes", component: FleetView },
+      { path: "/nodes/:nodeId", component: { render: () => null } },
+    ],
+  });
+  await router.push("/nodes");
+  await render(FleetView, { global: { plugins: [router] } });
+
+  const card = page.getByRole("article", { name: node.title });
+  await expect.element(card).toBeVisible();
+  const retryButtons = card.getByRole("button", { name: "重试" });
+  expect(retryButtons.elements()).toHaveLength(2);
+  for (const button of retryButtons.elements()) {
+    expect(button.closest("a")).toBeNull();
+  }
+
+  await retryButtons.nth(0).click();
+  await expect
+    .element(card.getByRole("progressbar", { name: "内存" }))
+    .toBeVisible();
+  expect(router.currentRoute.value.fullPath).toBe("/nodes");
+  expect(new URLSearchParams(meterRetryCalls[0] ?? "").toString()).toBe(
+    new URLSearchParams({ at: String(serverAt), node: node.nodeId }).toString(),
+  );
+
+  await card.getByRole("button", { name: "重试" }).click();
+  await expect.element(card.getByText("0.42")).toBeVisible();
+  expect(router.currentRoute.value.fullPath).toBe("/nodes");
+  expect(new URLSearchParams(statRetryCalls[0] ?? "").toString()).toBe(
+    new URLSearchParams({ at: String(serverAt), node: node.nodeId }).toString(),
+  );
+});

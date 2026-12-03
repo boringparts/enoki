@@ -19,6 +19,7 @@ import type { Observability } from "./observability.ts";
 import {
   createQueryContext,
   observationFrame,
+  resolveNodeAt,
   type ObservationFrame,
 } from "./rule-data.ts";
 
@@ -41,8 +42,8 @@ type ResolvedNode =
 function buildRetiredNode(
   database: CenterDatabase,
   retirement: NonNullable<ReturnType<CenterDatabase["readRetirement"]>>,
+  snapshot = database.readRetirementSnapshot(retirement.nodeId),
 ): ResolvedNode | undefined {
-  const snapshot = database.readRetirementSnapshot(retirement.nodeId);
   if (snapshot === undefined) return undefined;
   const guardrail = database.readGuardrail(retirement.nodeId);
   const retired = projectRetiredNode(snapshot, retirement, guardrail);
@@ -124,65 +125,12 @@ function resolveNodeIdentityOrRetired(
   requestedId: string,
   at: number,
 ): ResolvedNode | undefined {
-  const aliasId = database.resolveNodeId(requestedId);
-  const directRetirement = database.readRetirement(aliasId, at);
-  if (directRetirement !== undefined) {
-    return buildRetiredNode(database, directRetirement);
+  const resolved = resolveNodeAt(database, requestedId, at, getFrame);
+  if (resolved === undefined) return undefined;
+  if (resolved.kind === "retired") {
+    return buildRetiredNode(database, resolved.retirement, resolved.snapshot);
   }
-  const isDirectId =
-    /^n[0-9]{8,}$/u.test(aliasId) ||
-    aliasId.startsWith("gateway:") ||
-    aliasId.startsWith("address-");
-  if (isDirectId) {
-    if (/^n[0-9]{8,}$/u.test(aliasId) && !database.hasObservedNode(aliasId))
-      return undefined;
-    return buildActiveNode(database, getFrame(), aliasId, at);
-  }
-
-  // An observerId uniquely identifies one node across renames and retirements.
-  const byObserver = database.nodeIdForObserver(requestedId);
-  if (byObserver !== undefined) {
-    const retiredByObserver = database.readRetirement(byObserver, at);
-    if (retiredByObserver !== undefined) {
-      return buildRetiredNode(database, retiredByObserver);
-    }
-  }
-
-  const frame = getFrame();
-  const refId = frame.refs[requestedId];
-  if (refId !== undefined) {
-    return buildActiveNode(database, frame, refId, at);
-  }
-
-  // Match an unambiguous active identity anchor if not already resolved by node ref.
-  const anchorCandidates = new Set<string>(
-    frame.anchorOwners.get(requestedId) ?? [],
-  );
-  if (anchorCandidates.size === 0) {
-    for (const observed of frame.observedNodes.values()) {
-      if (observed.identityAnchor === requestedId) {
-        anchorCandidates.add(observed.nodeId);
-      }
-    }
-  }
-  if (anchorCandidates.size === 1) {
-    return buildActiveNode(
-      database,
-      frame,
-      anchorCandidates.values().next().value!,
-      at,
-    );
-  }
-
-  const retiredByTitle = database.readRetiredNodeIdByTitle(requestedId, at);
-  if (retiredByTitle !== undefined) {
-    const retirement = database.readRetirement(retiredByTitle, at);
-    if (retirement !== undefined) {
-      return buildRetiredNode(database, retirement);
-    }
-  }
-
-  return undefined;
+  return buildActiveNode(database, getFrame(), resolved.nodeId, at);
 }
 
 type CollectedScope = {

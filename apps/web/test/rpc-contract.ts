@@ -726,8 +726,6 @@ export async function readTopologyEvidence(
 }
 
 export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
-  // @ts-expect-error The page-specific /api/global route was removed in favor of check-results and lens-results.
-  void client.api.global;
   // @ts-expect-error Workspace pushes are restricted to workspace clients.
   void client.api.workspace.push.$post;
   // @ts-expect-error Ingestion belongs to the edge agent.

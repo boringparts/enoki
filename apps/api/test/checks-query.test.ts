@@ -8,6 +8,7 @@ import { it } from "node:test";
 import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  briefSurfaceSchema,
   checkCatalogResponseSchema,
   checkDefinitionResponseSchema,
   checkEvaluationsResponseSchema,
@@ -19,8 +20,11 @@ import {
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
   lensResultsCollectionSchema,
+  nodeDirectoryListSchema,
   nodeSurfaceSchema,
   recordedCheckEvaluationSchema,
+  topologyLinkDetailResponseSchema,
+  topologyWithStatusAndCheckLinksSchema,
 } from "@enoki/core";
 import { checkRawRetentionMs, rawRetentionMs } from "@enoki/db";
 import {
@@ -1878,6 +1882,400 @@ export default {
     if (lastOutcome?.status === "failed") {
       assert.equal(lastOutcome.error, "boom-after-up");
       assert.equal(lastOutcome.lastConfirmed?.verdict.state, "up");
+    }
+  });
+});
+
+void it("preserves historical lastConfirmed across later transitions, debounce-pending samples, and check deletion, and exposes real check status on composite surfaces", async () => {
+  const day = 86_400_000;
+  const [nasNet] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  const [routerNet] = readScenarioSamples("hybrid-home", {
+    observerId: "router",
+    collectorId: "builtin:network",
+  });
+  assert.ok(nasNet && routerNet);
+
+  await (
+    await createTestWorld({ now: nasNet.observedAt })
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const send = archivedObserver(world);
+    await send(nasNet);
+    const nas = nodeDirectoryListSchema.parse(
+      await (await request("/api/nodes")).json(),
+    ).nodes[0]!;
+    await send(routerNet);
+    const router = nodeDirectoryListSchema
+      .parse(await (await request("/api/nodes")).json())
+      .nodes.find((n) => n.nodeId !== nas.nodeId)!;
+    assert.ok(nas && router);
+
+    const t0 = world.clock.now();
+    const t1 = t0 + 30_000;
+    const t15 = t0 + 60_000;
+    const t2 = t0 + 90_000;
+    const t3 = t0 + 120_000;
+    const pull = await (await request("/api/workspace/pull")).json();
+    const push1 = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "checks/recovery-after-fail.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Recovery after fail",
+  source: "${router.nodeId}",
+  target: { node: "${nas.nodeId}" },
+  ttlSeconds: 3600,
+  evaluate(ctx) {
+    const at = Date.parse(ctx.at);
+    if (at >= ${t2} && at < ${t3}) throw new Error("boom at t2");
+    if (at >= ${t3}) return ctx.down("down at t3");
+    return ctx.up("ok at t1");
+  }
+} satisfies CheckDefinition;`,
+        "checks/same-state-after-fail.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Same state after fail",
+  source: "${nas.nodeId}",
+  debounce: 2,
+  ttlSeconds: 3600,
+  evaluate(ctx) {
+    const at = Date.parse(ctx.at);
+    if (at >= ${t15} && at < ${t2}) return ctx.down("pending down not confirmed");
+    if (at >= ${t2} && at < ${t3}) throw new Error("boom2 at t2");
+    return ctx.up(at >= ${t3} ? "up again at t3" : "ok at t1");
+  }
+} satisfies CheckDefinition;`,
+        "checks/deleted-after-fail.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Deleted after fail",
+  source: "${nas.nodeId}",
+  ttlSeconds: 3600,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) >= ${t2}) throw new Error("boom3 at t2");
+    return ctx.up("ok at t1");
+  }
+} satisfies CheckDefinition;`,
+        "checks/insufficient-history.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Insufficient history",
+  source: "${router.nodeId}",
+  ttlSeconds: 3600,
+  evaluate(ctx) {
+    const val = ctx.self.metric("net.lan0.rx_bytes");
+    return val === undefined ? ctx.unknown("missing") : ctx.up("v=" + val);
+  }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push1.status, 200, await push1.clone().text());
+
+    world.clock.advance(30_000); // t1
+    world.clock.advance(30_000); // t15 (pending down)
+    world.clock.advance(30_000); // t2 (all fail)
+    world.clock.advance(30_000); // t3 (transition / same-state re-confirm)
+
+    // Delete deleted-after-fail at t4 (removes check_runtime row).
+    world.clock.advance(1000);
+    const pull2 = await (await request("/api/workspace/pull")).json();
+    const { "checks/deleted-after-fail.ts": _removed, ...remainingFiles } =
+      pull2.files;
+    const push2 = await request("/api/workspace/push", "POST", {
+      state: pull2.state,
+      files: remainingFiles,
+    });
+    assert.equal(push2.status, 200, await push2.clone().text());
+
+    // Advance past 365 days so metric check becomes insufficient at older timestamp t0 - 1.
+    for (const [checkId, expectedConfirmedAt] of [
+      ["recovery-after-fail", t15],
+      ["same-state-after-fail", t1],
+      ["deleted-after-fail", t15],
+    ] as const) {
+      const res = checkResultResponseSchema.parse(
+        await (await request(`/api/checks/${checkId}/result?at=${t2}`)).json(),
+      );
+      assert.equal(res.status, "failed", `${checkId} should be failed at t2`);
+      if (res.status === "failed") {
+        assert.equal(
+          res.lastConfirmed?.verdict.state,
+          "up",
+          `${checkId} should recover lastConfirmed state`,
+        );
+        assert.equal(
+          res.lastConfirmed?.verdict.detail,
+          "ok at t1",
+          `${checkId} should recover lastConfirmed detail`,
+        );
+        assert.equal(
+          res.lastConfirmed?.confirmedAt,
+          expectedConfirmedAt,
+          `${checkId} should recover expected confirmedAt`,
+        );
+      }
+    }
+
+    // Check composite surfaces at t2 preserve cross-check status, error, and lastConfirmed.
+    const topoAtT2 = topologyWithStatusAndCheckLinksSchema.parse(
+      await (
+        await request(`/api/topology?at=${t2}&include=status,checkLinks`)
+      ).json(),
+    );
+    const crossLink = topoAtT2.checkLinks.find(
+      (l) => l.checkId === "recovery-after-fail",
+    );
+    assert.equal(crossLink?.status, "failed");
+    if (crossLink?.status === "failed") {
+      assert.equal(crossLink.errorCode, "check_evaluation_failed");
+      assert.equal(crossLink.error, "boom at t2");
+      assert.equal(crossLink.lastConfirmed?.confirmedAt, t15);
+    }
+
+    const briefAtT2 = briefSurfaceSchema.parse(
+      await (await request(`/api/brief?at=${t2}`)).json(),
+    );
+    const briefLink = briefAtT2.checkLinks.find(
+      (l) => l.checkId === "recovery-after-fail",
+    );
+    assert.equal(briefLink?.status, "failed");
+    if (briefLink?.status === "failed") {
+      assert.equal(briefLink.errorCode, "check_evaluation_failed");
+      assert.equal(briefLink.lastConfirmed?.confirmedAt, t15);
+    }
+    const briefNasAtT2 = briefAtT2.nodes.find((n) => n.nodeId === nas.nodeId)!;
+    assert.equal(briefNasAtT2.nodeCheckState, "unknown");
+    const nodeCheck = briefNasAtT2.checks.find(
+      (c) => c.checkId === "recovery-after-fail",
+    );
+    assert.equal(nodeCheck?.status, "failed");
+
+    const singleLink = topologyLinkDetailResponseSchema.parse(
+      await (
+        await request(`/api/topology/links/check:recovery-after-fail?at=${t2}`)
+      ).json(),
+    );
+    assert.equal(singleLink.link.kind, "check");
+    if (singleLink.link.kind === "check") {
+      assert.equal(singleLink.link.status, "failed");
+      assert.equal(singleLink.link.lastConfirmed?.confirmedAt, t15);
+    }
+
+    // Check insufficient status propagates to NodeSurface / BriefSurface after >365d retention passes.
+    world.clock.advance(rawRetentionMs + 1000);
+    const routerPast = nodeSurfaceSchema.parse(
+      await (await request(`/api/nodes/${router.nodeId}?at=${t3}`)).json(),
+    );
+    const insuffCheck = routerPast.checks.find(
+      (c) => c.checkId === "insufficient-history",
+    );
+    assert.equal(insuffCheck?.status, "insufficient");
+    if (insuffCheck?.status === "insufficient") {
+      assert.ok(typeof insuffCheck.coverage.retainedFrom === "number");
+    }
+    assert.equal(routerPast.nodeCheckState, "unknown");
+    const briefPast = briefSurfaceSchema.parse(
+      await (await request(`/api/brief?at=${t3}`)).json(),
+    );
+    const briefPastRouter = briefPast.nodes.find(
+      (n) => n.nodeId === router.nodeId,
+    )!;
+    assert.equal(briefPastRouter.nodeCheckState, "unknown");
+    const briefInsuff = briefPastRouter.checks.find(
+      (c) => c.checkId === "insufficient-history",
+    );
+    assert.equal(briefInsuff?.status, "insufficient");
+    void day;
+  });
+});
+
+void it("distinguishes TTL-expired unknown from retention-insufficient point reads and blocks partial counterDelta across retainedFrom", async () => {
+  const day = 86_400_000;
+  const start = Date.UTC(2025, 0, 1);
+  const [nasNet] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  assert.ok(nasNet);
+  const netValueAt = (observedAt: number, rxBytes: number) => ({
+    ...nasNet,
+    envelopeId: `f2-${observedAt}`,
+    observedAt,
+    output: {
+      attributes: nasNet.output.attributes,
+      metrics: [
+        {
+          key: "net.lan0.rx_bytes",
+          kind: "counter" as const,
+          unit: "bytes" as const,
+          value: rxBytes,
+        },
+      ],
+      topology: nasNet.output.topology,
+    },
+  });
+
+  await (
+    await createTestWorld({ now: start })
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const send = archivedObserver(world);
+
+    // Day 0: one cpu.temp sample (never sent again -> expires before Day 5) + counter samples on Day 0, Day 4, Day 8, Day 9.
+    await send({
+      ...netValueAt(start, 100),
+      output: {
+        attributes: nasNet.output.attributes,
+        metrics: [
+          {
+            key: "cpu.temp",
+            kind: "gauge" as const,
+            unit: "celsius" as const,
+            value: 45,
+          },
+          {
+            key: "net.lan0.rx_bytes",
+            kind: "counter" as const,
+            unit: "bytes" as const,
+            value: 100,
+          },
+        ],
+        topology: nasNet.output.topology,
+      },
+    });
+
+    const nas = nodeDirectoryListSchema.parse(
+      await (await request("/api/nodes")).json(),
+    ).nodes[0]!;
+
+    const pull = await (await request("/api/workspace/pull")).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "checks/ttl-point.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "TTL point check",
+  source: "${nas.nodeId}",
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    return ctx.up("temp=" + ctx.self.metric("cpu.temp"));
+  }
+} satisfies CheckDefinition;`,
+        "checks/window-30d.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Rolling 30d counter",
+  source: "${nas.nodeId}",
+  ttlSeconds: 86_400,
+  evaluate(ctx) {
+    const delta = ctx.self.counterDelta("net.lan0.rx_bytes", { windowSeconds: ${30 * 86_400} });
+    return ctx.up("delta=" + delta);
+  }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    await send(netValueAt(start + 4 * day, 400));
+    await send(netValueAt(start + 8 * day, 800));
+    await send(netValueAt(start + 9 * day, 950));
+    await send({
+      ...netValueAt(start + 8 * day, 10),
+      envelopeId: "f2-born-day8",
+      output: {
+        attributes: nasNet.output.attributes,
+        metrics: [
+          {
+            key: "net.born8.rx_bytes",
+            kind: "counter" as const,
+            unit: "bytes" as const,
+            value: 10,
+          },
+        ],
+        topology: nasNet.output.topology,
+      },
+    });
+    await send({
+      ...netValueAt(start + 9 * day, 35),
+      envelopeId: "f2-born-day9",
+      output: {
+        attributes: nasNet.output.attributes,
+        metrics: [
+          {
+            key: "net.born8.rx_bytes",
+            kind: "counter" as const,
+            unit: "bytes" as const,
+            value: 35,
+          },
+        ],
+        topology: nasNet.output.topology,
+      },
+    });
+    const pull2 = await (await request("/api/workspace/pull")).json();
+    const push2 = await request("/api/workspace/push", "POST", {
+      state: pull2.state,
+      files: {
+        ...pull2.files,
+        "checks/born-day8.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Born day 8 counter",
+  source: "${nas.nodeId}",
+  ttlSeconds: 86_400,
+  evaluate(ctx) {
+    const delta = ctx.self.counterDelta("net.born8.rx_bytes", { windowSeconds: ${30 * 86_400} });
+    return ctx.up("delta=" + delta);
+  }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push2.status, 200, await push2.clone().text());
+
+    // Counterexample 1: advance to Day 370 (retainedFrom = Day 5).
+    // At at = now = Day 370, [now - 60_000, now] lies strictly inside [Day 5, Day 370],
+    // so ttl-point MUST return evaluated/unknown rather than insufficient.
+    const day370 = start + 370 * day;
+    world.clock.advance(day370 - world.clock.now());
+    const retainedFrom = day370 - rawRetentionMs;
+    assert.equal(retainedFrom, start + 5 * day);
+
+    const pointAtNow = checkResultResponseSchema.parse(
+      await (await request(`/api/checks/ttl-point/result?at=${day370}`)).json(),
+    );
+    assert.equal(pointAtNow.status, "evaluated");
+    if (pointAtNow.status === "evaluated") {
+      assert.equal(pointAtNow.verdict.state, "unknown");
+    }
+
+    // Conversely, when at - ttlSeconds*1000 reaches before retainedFrom (e.g. at = retainedFrom + 10s, ttl = 60s),
+    // missing expired raw samples inside the TTL window must still yield insufficient.
+    const edgeAt = retainedFrom + 10_000;
+    const pointAcrossBoundary = checkResultResponseSchema.parse(
+      await (await request(`/api/checks/ttl-point/result?at=${edgeAt}`)).json(),
+    );
+    assert.equal(pointAcrossBoundary.status, "insufficient");
+
+    // Counterexample 2: at Day 10 (inside retention), 30d counterDelta has from = Day -20 < retainedFrom = Day 5,
+    // with Day 4 expired and Day 8/Day 9 retained -> must report insufficient instead of silent partial delta.
+    const day10 = start + 10 * day;
+    const windowBoundary = checkResultResponseSchema.parse(
+      await (await request(`/api/checks/window-30d/result?at=${day10}`)).json(),
+    );
+    assert.equal(windowBoundary.status, "insufficient");
+    if (windowBoundary.status === "insufficient") {
+      assert.equal(windowBoundary.coverage.retainedFrom, retainedFrom);
+    }
+
+    // Control: a series whose first ever observation occurred at Day 8 (>= retainedFrom = Day 5)
+    // has no expired history before retainedFrom, so 30d counterDelta stays evaluated.
+    const bornWindow = checkResultResponseSchema.parse(
+      await (await request(`/api/checks/born-day8/result?at=${day10}`)).json(),
+    );
+    assert.equal(bornWindow.status, "evaluated");
+    if (bornWindow.status === "evaluated") {
+      assert.equal(bornWindow.verdict.state, "up");
+      assert.equal(bornWindow.verdict.detail, "delta=25");
     }
   });
 });

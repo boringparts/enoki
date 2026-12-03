@@ -191,6 +191,7 @@ export async function bypassGateway(run: LabRun) {
       (l) =>
         l.checkId === "gateway-vip" &&
         l.targetId === primary &&
+        l.status === "evaluated" &&
         l.verdict.state === "up",
     ),
   );
@@ -202,6 +203,7 @@ export async function bypassGateway(run: LabRun) {
       (l) =>
         l.checkId === "gateway-vip" &&
         l.targetId === secondary &&
+        l.status === "evaluated" &&
         l.verdict.state === "degraded",
     ),
   );

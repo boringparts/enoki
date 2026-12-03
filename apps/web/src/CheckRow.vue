@@ -242,7 +242,7 @@ function utcDayLabel(from: number): string {
                     >
                   </p>
                   <p v-if="recent.hasLegacyGap">
-                    旧库小时汇总区间仅保留四态次数，缺少逐次求值详情。
+                    早期小时汇总仅保留各状态次数，缺少逐次求值记录。
                   </p>
                 </div>
                 <div
@@ -333,10 +333,19 @@ function utcDayLabel(from: number): string {
           class="flex w-full items-center justify-start @2xl:justify-end"
         >
           <span
-            v-if="visibleEvaluations.length === 0 && recent.hasLegacyGap"
+            v-if="
+              visibleEvaluations.length === 0 &&
+              (recent.outOfRetention || summary.status === 'insufficient')
+            "
             class="text-xs text-muted"
           >
-            旧汇总缺少逐次详情
+            超出保留期，数据不足
+          </span>
+          <span
+            v-else-if="visibleEvaluations.length === 0 && recent.hasLegacyGap"
+            class="text-xs text-muted"
+          >
+            早期汇总缺少逐次记录
           </span>
           <span
             v-else-if="visibleEvaluations.length === 0"
@@ -386,7 +395,7 @@ function utcDayLabel(from: number): string {
           v-if="visibleEvaluations.length > 0 && recent.hasLegacyGap"
           class="mt-1 text-xs text-muted @2xl:text-right"
         >
-          更早区间为旧汇总，缺少逐次详情
+          更早区间为早期汇总，缺少逐次记录
         </p>
       </div>
     </div>

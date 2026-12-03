@@ -7,7 +7,10 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { lockSession } from "../src/api.ts";
 import CaseView from "../src/CaseView.vue";
 import GlobalView from "../src/GlobalView.vue";
-import { displayObservationTime } from "../src/observation-time.ts";
+import {
+  displayObservationTime,
+  refreshObservationRound,
+} from "../src/observation-time.ts";
 import { useScreenGroup } from "../src/use-surface.ts";
 
 function setVisibility(state: DocumentVisibilityState) {
@@ -39,7 +42,7 @@ it("coordinates parallel screen reads, atomic commit, foreground polling, visibi
   const Harness = defineComponent({
     setup() {
       const detailKey = ref<string>("A");
-      const screen = useScreenGroup();
+      const screen = useScreenGroup({ syncLiveClock: true });
       const primary = screen.query(
         () => "main",
         (_sel, at) => {
@@ -355,4 +358,221 @@ it("rereads fixed historical at on visibility return to absorb backfills while k
     .element(page.getByText("首次条目", { exact: true }))
     .toBeVisible();
   expect(requestedAts).toEqual([String(historicalAt), String(historicalAt)]);
+});
+
+it("stops watching refresh triggers and route updates after the component unmounts", async ({
+  onTestFinished,
+}) => {
+  let loadCalls = 0;
+  let selectCalls = 0;
+  const Harness = defineComponent({
+    setup() {
+      const screen = useScreenGroup();
+      const main = screen.query(
+        () => {
+          selectCalls += 1;
+          return true;
+        },
+        async () => {
+          loadCalls += 1;
+          return "ok";
+        },
+      );
+      return () => h("p", main.data.value ?? "loading");
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: Harness }],
+  });
+  await router.push("/");
+  const mounted = await render(Harness, { global: { plugins: [router] } });
+  onTestFinished(() => lockSession());
+
+  await expect.poll(() => loadCalls).toBe(1);
+  await mounted.unmount();
+
+  selectCalls = 0;
+  loadCalls = 0;
+  refreshObservationRound();
+  await router.push("/?at=123456");
+  await nextTick();
+  await Promise.resolve();
+  expect(selectCalls).toBe(0);
+  expect(loadCalls).toBe(0);
+});
+
+it("isolates initially failed detail slots from 30s round refresh and clears residual failure when closed", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval"],
+    shouldAdvanceTime: false,
+  });
+  const baseTime = Date.UTC(2025, 0, 1, 12, 0, 0);
+  vi.setSystemTime(baseTime);
+  const visibility = setVisibility("visible");
+  onTestFinished(() => {
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const detailShouldFail = ref(true);
+  const selectedId = ref<string | undefined>();
+  const Harness = defineComponent({
+    setup() {
+      const screen = useScreenGroup();
+      const primary = screen.query(
+        () => true,
+        async (_sel, at) => ({ label: "topo", at }),
+      );
+      const detail = screen.query(
+        () => selectedId.value,
+        async (id, at) => {
+          if (detailShouldFail.value) throw new Error("detail unavailable");
+          return { id, at };
+        },
+        { role: "detail" },
+      );
+      return () =>
+        h("div", [
+          h(
+            "button",
+            { onClick: () => (selectedId.value = "west-0") },
+            "open-detail",
+          ),
+          h(
+            "button",
+            { onClick: () => (selectedId.value = undefined) },
+            "close-detail",
+          ),
+          h(
+            "p",
+            { "data-testid": "primary" },
+            primary.data.value ? `${primary.data.value.at}` : "loading",
+          ),
+          h(
+            "p",
+            { "data-testid": "detail" },
+            detail.failed.value
+              ? "detail-failed"
+              : detail.data.value
+                ? `${detail.data.value.id}@${detail.data.value.at}`
+                : "detail-empty",
+          ),
+          h(
+            "p",
+            { "data-testid": "group-failed" },
+            screen.failed.value ? "yes" : "no",
+          ),
+        ]);
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: Harness }],
+  });
+  await router.push("/");
+  await render(Harness, { global: { plugins: [router] } });
+
+  await expect
+    .element(page.getByTestId("primary"))
+    .toHaveTextContent(String(baseTime));
+
+  // Initial detail open fails without prior data.
+  await page.getByRole("button", { name: "open-detail" }).click();
+  await expect
+    .element(page.getByTestId("detail"))
+    .toHaveTextContent("detail-failed");
+  expect(page.getByTestId("group-failed").element().textContent).toBe("no");
+
+  // 30s tick refreshes healthy primary while failing initial detail stays isolated in drawer.
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect
+    .element(page.getByTestId("primary"))
+    .toHaveTextContent(String(baseTime + 30_000));
+  expect(page.getByTestId("group-failed").element().textContent).toBe("no");
+  await expect
+    .element(page.getByTestId("detail"))
+    .toHaveTextContent("detail-failed");
+
+  // Closing failed detail leaves zero residual group failure.
+  await page.getByRole("button", { name: "close-detail" }).click();
+  await expect
+    .element(page.getByTestId("detail"))
+    .toHaveTextContent("detail-empty");
+  expect(page.getByTestId("group-failed").element().textContent).toBe("no");
+});
+
+it("commits open detail together with primary atomically when switching timeline timestamp", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => lockSession());
+  let primaryResolve: ((value: { at: number }) => void) | undefined;
+  let detailResolve: ((value: { id: string; at: number }) => void) | undefined;
+  const Harness = defineComponent({
+    setup() {
+      const selectedId = ref<string>("west-0");
+      const screen = useScreenGroup();
+      const primary = screen.query(
+        () => true,
+        (_sel, at) => {
+          if (at === 1000) return Promise.resolve({ at });
+          return new Promise<{ at: number }>((resolve) => {
+            primaryResolve = resolve;
+          });
+        },
+      );
+      const detail = screen.query(
+        () => selectedId.value,
+        (id, at) => {
+          if (at === 1000) return Promise.resolve({ id, at });
+          return new Promise<{ id: string; at: number }>((resolve) => {
+            detailResolve = resolve;
+          });
+        },
+        { role: "detail" },
+      );
+      return () =>
+        h("div", [
+          h(
+            "p",
+            { "data-testid": "primary" },
+            primary.data.value ? String(primary.data.value.at) : "loading",
+          ),
+          h(
+            "p",
+            { "data-testid": "detail" },
+            detail.data.value ? String(detail.data.value.at) : "loading",
+          ),
+        ]);
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: Harness }],
+  });
+  await router.push("/?at=1000");
+  await render(Harness, { global: { plugins: [router] } });
+
+  await expect.element(page.getByTestId("primary")).toHaveTextContent("1000");
+  await expect.element(page.getByTestId("detail")).toHaveTextContent("1000");
+
+  await router.push("/?at=2000");
+  await expect.poll(() => primaryResolve !== undefined).toBe(true);
+  await expect.poll(() => detailResolve !== undefined).toBe(true);
+
+  // Resolve primary first while detail is still pending: neither should commit T2 prematurely.
+  primaryResolve!({ at: 2000 });
+  await Promise.resolve();
+  await nextTick();
+  expect(page.getByTestId("primary").element().textContent).not.toBe("2000");
+
+  detailResolve!({ id: "west-0", at: 2000 });
+  await expect.element(page.getByTestId("primary")).toHaveTextContent("2000");
+  await expect.element(page.getByTestId("detail")).toHaveTextContent("2000");
 });

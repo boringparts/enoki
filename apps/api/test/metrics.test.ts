@@ -12,6 +12,8 @@ import {
   metricSampleResponseSchema,
   metricWindowSchema,
   metricWindowSurfaceSchema,
+  nodeAttributesCatalogSchema,
+  nodeAttributeValueResponseSchema,
   nodeMetricsResponseSchema,
 } from "@enoki/core";
 import { readScenarioSamples } from "@enoki/test-scenarios";
@@ -525,4 +527,76 @@ void it("resolves node aliases and retirement snapshots for metric endpoints and
   } finally {
     await center.close();
   }
+});
+
+void it("resolves node observerId and title aliases on /metrics* and /attributes* endpoints", async () => {
+  const [nasSys] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  const [nasNet] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  assert.ok(nasSys && nasNet);
+  await (
+    await createTestWorld({
+      now: Math.min(nasSys.observedAt, nasNet.observedAt),
+    })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    await send(nasSys);
+    await send(nasNet);
+    const customTitle = "Storage Vault";
+    await send({
+      ...nasSys,
+      envelopeId: "rename-nas",
+      observedAt: world.clock.advance(1000),
+      output: { attributes: { "sys.name": customTitle } },
+    });
+
+    const request = centerRequest(world);
+    const { nodes } = await (await request("/api/nodes")).json();
+    const nas = nodes.find((n: { title: string }) => n.title === customTitle);
+    assert.ok(nas);
+
+    for (const ref of ["nas", customTitle]) {
+      const catalog = nodeMetricsResponseSchema.parse(
+        await (
+          await request(`/api/nodes/${encodeURIComponent(ref)}/metrics`)
+        ).json(),
+      );
+      assert.equal(catalog.nodeId, nas.nodeId);
+
+      const point = metricPointResponseSchema.parse(
+        await (
+          await request(
+            `/api/nodes/${encodeURIComponent(ref)}/metrics/net.lan0.rx_bytes/value`,
+          )
+        ).json(),
+      );
+      assert.equal(point.nodeId, nas.nodeId);
+      assert.equal(point.status, "available");
+
+      const attrs = nodeAttributesCatalogSchema.parse(
+        await (
+          await request(`/api/nodes/${encodeURIComponent(ref)}/attributes`)
+        ).json(),
+      );
+      assert.equal(attrs.nodeId, nas.nodeId);
+
+      const attrVal = nodeAttributeValueResponseSchema.parse(
+        await (
+          await request(
+            `/api/nodes/${encodeURIComponent(ref)}/attributes/sys.name`,
+          )
+        ).json(),
+      );
+      assert.equal(attrVal.nodeId, nas.nodeId);
+      assert.equal(attrVal.status, "available");
+      if (attrVal.status === "available") {
+        assert.equal(attrVal.value, customTitle);
+      }
+    }
+  });
 });
