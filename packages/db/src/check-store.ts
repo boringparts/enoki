@@ -11,9 +11,12 @@ import {
   type CheckVerdict,
   type DecodedCheckEvaluationKey,
   type RecordedCheckEvaluation,
+  type TimelineCursor,
+  type TimelineEventEntry,
   type TransitionEvent,
 } from "@enoki/core";
 
+import { collectTimelineSlice } from "./timeline-cursor.ts";
 const hourMs = 3_600_000;
 const dayMs = 86_400_000;
 export const checkRawRetentionMs = 365 * dayMs;
@@ -363,6 +366,15 @@ export function createCheckStore(sqlite: DatabaseSync) {
   const timeline = sqlite.prepare(
     "SELECT event FROM check_transitions WHERE observed_at BETWEEN ? AND ? ORDER BY observed_at DESC, id DESC LIMIT ?",
   );
+  const transitionTimeline = sqlite.prepare(`
+    SELECT event FROM check_transitions
+    WHERE observed_at BETWEEN ? AND ?
+      AND (? IS NULL OR json_extract(event, '$.checkId') = ?)
+    ORDER BY observed_at DESC
+  `);
+  const transitionById = sqlite.prepare(
+    "SELECT event FROM check_transitions WHERE id = ? AND observed_at <= ?",
+  );
   const readSink = sqlite.prepare(
     "SELECT url FROM notification_sink WHERE id = 1",
   );
@@ -650,6 +662,55 @@ export function createCheckStore(sqlite: DatabaseSync) {
       return (timeline.all(from, at, limit) as { event: string }[]).map(
         ({ event }) => storedTransition(JSON.parse(event) as TransitionEvent),
       );
+    },
+    readTransitionTimelineEntries(
+      from: number,
+      at: number,
+      limit: number,
+      options?: {
+        cursor?: TimelineCursor | undefined;
+        nodeId?: string | undefined;
+        checkId?: string | undefined;
+        resolveNodeId?: ((id: string) => string) | undefined;
+      },
+    ): TimelineEventEntry[] {
+      const upperAt =
+        options?.cursor === undefined
+          ? at
+          : Math.min(at, options.cursor.observedAt);
+      if (upperAt < from) return [];
+      const rows = transitionTimeline.iterate(
+        from,
+        upperAt,
+        options?.checkId ?? null,
+        options?.checkId ?? null,
+      ) as Iterable<{ event: string }>;
+      return collectTimelineSlice(
+        rows,
+        ({ event: raw }) => {
+          const parsed = storedTransition(JSON.parse(raw) as TransitionEvent);
+          if (
+            options?.nodeId !== undefined &&
+            (options.resolveNodeId
+              ? options.resolveNodeId(parsed.nodeId)
+              : parsed.nodeId) !== options.nodeId
+          ) {
+            return undefined;
+          }
+          return { ...parsed, eventRef: parsed.eventId };
+        },
+        limit,
+        options?.cursor,
+      );
+    },
+    readTransitionTimelineEvent(
+      id: number,
+      at: number,
+    ): TimelineEventEntry | undefined {
+      const row = transitionById.get(id, at) as { event: string } | undefined;
+      if (row === undefined) return undefined;
+      const parsed = storedTransition(JSON.parse(row.event) as TransitionEvent);
+      return { ...parsed, eventRef: parsed.eventId };
     },
     readNotificationSink(): string | null {
       const row = readSink.get() as { url: string } | undefined;

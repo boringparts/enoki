@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 import {
+  attributeRevisionSchema,
+  claimAuthoritySchema,
+  isCollectorErrorAttributeKey,
+  type AttributeRevision,
+} from "./attributes.ts";
+import {
   checkLinkSchema,
   checkSurfaceSchema,
   checkUptimeSchema,
@@ -32,18 +38,14 @@ import {
   type ObservedNode,
 } from "./topology.ts";
 
-export { provenanceSchema, type Provenance };
-
-export const claimAuthoritySchema = z.enum(["self", "neighbor"]);
-export const attributeRevisionSchema = z.object({
-  value: attributeValueSchema,
-  previousValue: attributeValueSchema.optional(),
-  firstMs: z.number(),
-  lastConfirmedMs: z.number(),
-  claimAuthority: claimAuthoritySchema,
-  provenance: provenanceSchema,
-});
-export type AttributeRevision = z.infer<typeof attributeRevisionSchema>;
+export {
+  attributeRevisionSchema,
+  claimAuthoritySchema,
+  isCollectorErrorAttributeKey,
+  provenanceSchema,
+  type AttributeRevision,
+  type Provenance,
+};
 
 export const scopedAddressSchema = z.object({
   address: z.string(),
@@ -170,7 +172,7 @@ export function collectorErrors(
 ): Pick<NodeSurface, "collectorErrors"> {
   const entries = Object.entries(attributes).filter(
     (entry): entry is [string, string] =>
-      /^edge\.collector\..+\.last_error$/u.test(entry[0]) &&
+      isCollectorErrorAttributeKey(entry[0]) &&
       typeof entry[1] === "string" &&
       entry[1].trim() !== "",
   );

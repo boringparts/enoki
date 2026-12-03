@@ -1,4 +1,8 @@
-import type { TimelineEvent } from "@enoki/core";
+import {
+  encodeTimelineEventRef,
+  type TimelineEvent,
+  type TimelineEventEntry,
+} from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
@@ -14,13 +18,17 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
 }) => {
   const liveAt = Date.UTC(2025, 4, 12, 12);
   vi.setSystemTime(liveAt);
-  const event: TimelineEvent = {
+  const baseEvent: TimelineEvent = {
     kind: "caseArchived",
     observedAt: Date.UTC(2025, 4, 11, 8, 20, 15),
     caseId: "link-recovery",
     title: "链路恢复",
     verdict: "已恢复",
     nodeIds: [],
+  };
+  const event: TimelineEventEntry = {
+    ...baseEvent,
+    eventRef: encodeTimelineEventRef(baseEvent),
   };
   const reads: { at: string | null; signal: AbortSignal | null | undefined }[] =
     [];
@@ -97,7 +105,7 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
     .mockReturnValue("visible");
-  const recoveryEvent: TimelineEvent = {
+  const baseRecoveryEvent: TimelineEvent = {
     kind: "disconnectionRecord",
     observedAt: start - 10_000,
     observerId: "router",
@@ -105,13 +113,21 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
     recoveredAt: start - 10_000,
     frozenSnapshot: { attributes: {}, metrics: [], logs: ["link bounced"] },
   };
-  const backfilledEvent: TimelineEvent = {
+  const recoveryEvent: TimelineEventEntry = {
+    ...baseRecoveryEvent,
+    eventRef: encodeTimelineEventRef(baseRecoveryEvent),
+  };
+  const baseBackfilledEvent: TimelineEvent = {
     kind: "caseArchived",
     observedAt: start - 5_000,
     caseId: "backfill",
     title: "迟到补传事件",
     verdict: "已归档",
     nodeIds: [],
+  };
+  const backfilledEvent: TimelineEventEntry = {
+    ...baseBackfilledEvent,
+    eventRef: encodeTimelineEventRef(baseBackfilledEvent),
   };
   let phase: "initial" | "fail" | "backfill" = "initial";
   const ats: (string | null)[] = [];
