@@ -700,3 +700,65 @@ it("clears stale round and primary failure immediately when switching away from 
     .element(page.getByTestId("detail"))
     .toHaveTextContent(`B@${baseTime + 30_000}`);
 });
+
+it("keeps failed state on an initially failing primary slot with no loaded data when another failure source is cleared", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(() => lockSession());
+  const secondaryKey = ref<string | undefined>("S");
+  const primaryDeferred = Promise.withResolvers<{ at: number }>();
+
+  const Harness = defineComponent({
+    setup() {
+      const screen = useScreenGroup();
+      const primary = screen.query(
+        () => true,
+        () => primaryDeferred.promise,
+      );
+      screen.query(
+        () => secondaryKey.value,
+        () => Promise.reject(new Error("secondary initial load failed")),
+      );
+      return () =>
+        h("div", [
+          h(
+            "button",
+            { onClick: () => (secondaryKey.value = undefined) },
+            "clear-secondary",
+          ),
+          h(
+            "p",
+            { "data-testid": "primary-failed" },
+            primary.failed.value ? "yes" : "no",
+          ),
+          h(
+            "p",
+            { "data-testid": "primary-data" },
+            primary.data.value ? "loaded" : "empty",
+          ),
+        ]);
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: Harness }],
+  });
+  await router.push("/");
+  await render(Harness, { global: { plugins: [router] } });
+
+  await expect
+    .element(page.getByTestId("primary-failed"))
+    .toHaveTextContent("yes");
+  await expect
+    .element(page.getByTestId("primary-data"))
+    .toHaveTextContent("empty");
+
+  await page.getByRole("button", { name: "clear-secondary" }).click();
+  await expect
+    .element(page.getByTestId("primary-data"))
+    .toHaveTextContent("empty");
+  await expect
+    .element(page.getByTestId("primary-failed"))
+    .toHaveTextContent("yes");
+});

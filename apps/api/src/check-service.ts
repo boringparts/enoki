@@ -711,7 +711,7 @@ export function createCheckService(
     const declaredLifecycle =
       attrs["sys.lifecycle"]?.claimAuthority === "self" &&
       typeof attrs["sys.lifecycle"].value === "string"
-        ? attrs["sys.lifecycle"].value.trim()
+        ? attrs["sys.lifecycle"].value
         : undefined;
     const lifecycle =
       declaredLifecycle === "ephemeral" ? "ephemeral" : "alwaysOn";

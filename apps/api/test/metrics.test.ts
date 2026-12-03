@@ -16,6 +16,7 @@ import {
   nodeAttributeValueResponseSchema,
   nodeDirectoryListSchema,
   nodeMetricsResponseSchema,
+  type ObservationEnvelope,
 } from "@enoki/core";
 import { openDatabase } from "@enoki/db";
 import { readScenarioSamples } from "@enoki/test-scenarios";
@@ -768,4 +769,344 @@ void it("returns 404 node_not_found on /metrics* for expired or reporter-retired
   assert.deepEqual(await retainedMetricRes.json(), {
     code: "metric_not_found",
   });
+});
+
+void it("aligns /metrics* node visibility with resolveNeighborId for multi-anchor ownership, primary-only fallback, conflicts, and handover", async (t) => {
+  async function createHarness(tag: string) {
+    const dir = await mkdtemp(join(tmpdir(), `enoki-metric-anchors-${tag}-`));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+
+    let now = 1000;
+    const db = openDatabase(join(dir, "center.db"), () => now);
+    t.after(() => db.close());
+
+    let readObservationsCalls = 0;
+    const spiedDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "readObservations") {
+          return (at: number) => {
+            readObservationsCalls++;
+            return target.readObservations(at);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const telemetry = createObservability({ now: () => now }, () => {});
+    const checkService = createCheckService(
+      spiedDb,
+      telemetry.checkEvaluationFinished,
+    );
+    const adminToken = `metric-anchors-${tag}`;
+    const app = createApp(
+      spiedDb,
+      tokenHash(adminToken),
+      telemetry,
+      undefined,
+      checkService,
+    );
+    const api = async (path: string, method = "GET", body?: unknown) =>
+      app.request(
+        new Request(`http://center.test${path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            ...(body === undefined
+              ? {}
+              : { "Content-Type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+    const tokens = new Map<string, string>();
+    const issueAndIngest = async (
+      observerId: string,
+      envelopes: ObservationEnvelope[],
+    ) => {
+      let edgeToken = tokens.get(observerId);
+      if (edgeToken === undefined) {
+        const tokenRes = await api("/api/edge-tokens", "POST", { observerId });
+        assert.equal(tokenRes.status, 201);
+        ({ edgeToken } = (await tokenRes.json()) as { edgeToken: string });
+        tokens.set(observerId, edgeToken);
+      }
+      for (const envelope of envelopes) {
+        const res = await app.request(
+          new Request("http://center.test/api/ingest", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${edgeToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(envelope),
+          }),
+        );
+        assert.equal(res.status, 202);
+      }
+    };
+    return {
+      spiedDb,
+      api,
+      issueAndIngest,
+      setNow: (value: number) => {
+        now = value;
+      },
+      resetReadCalls: () => {
+        readObservationsCalls = 0;
+      },
+      readCalls: () => readObservationsCalls,
+    };
+  }
+
+  // Counterexample 1: Multi-anchor neighbor claimed by live managed node.
+  {
+    const h = await createHarness("ce1");
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-1",
+        observedAt: 1000,
+        leaseMs: 500,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [{ anchors: ["mac:02:00:00:00:00:aa"] }],
+          },
+        },
+      },
+    ]);
+    await h.issueAndIngest("laptop", [
+      {
+        observerId: "laptop",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "l-1",
+        observedAt: 1600,
+        leaseMs: 60_000,
+        output: {
+          topology: { anchors: ["tailscale:laptop"] },
+          metrics: [
+            { key: "sys.load_1m", kind: "gauge", unit: "count", value: 1.5 },
+          ],
+        },
+      },
+    ]);
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-2",
+        observedAt: 2000,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              { anchors: ["mac:02:00:00:00:00:aa", "tailscale:laptop"] },
+            ],
+          },
+        },
+      },
+    ]);
+    const oldPeerId = "n00000002";
+    const laptopId = h.spiedDb.nodeIdForObserver("laptop")!;
+    h.setNow(2500);
+    const point = metricPointResponseSchema.parse(
+      await (
+        await h.api(`/api/nodes/${laptopId}/metrics/sys.load_1m/value?at=2500`)
+      ).json(),
+    );
+    assert.equal(point.status, "available");
+
+    for (const path of [
+      `/api/nodes/${oldPeerId}/metrics?at=2500`,
+      `/api/nodes/${oldPeerId}/metrics/sys.load_1m?at=2500`,
+      `/api/nodes/${oldPeerId}/metrics/sys.load_1m/value?at=2500`,
+      `/api/nodes/${oldPeerId}/metrics/sys.load_1m/samples/${point.sample.sampleRef}`,
+    ]) {
+      const res = await h.api(path);
+      assert.equal(res.status, 404, path);
+      assert.deepEqual(await res.json(), { code: "node_not_found" }, path);
+    }
+
+    h.resetReadCalls();
+    assert.equal(
+      (await h.api(`/api/nodes/${laptopId}/metrics?at=2500`)).status,
+      200,
+    );
+    assert.equal(
+      (await h.api(`/api/nodes/${laptopId}/metrics/sys.load_1m?at=2500`))
+        .status,
+      200,
+    );
+    assert.equal(
+      (await h.api(`/api/nodes/${laptopId}/metrics/sys.load_1m/value?at=2500`))
+        .status,
+      200,
+    );
+    assert.equal(
+      (
+        await h.api(
+          `/api/nodes/${laptopId}/metrics/sys.load_1m/samples/${point.sample.sampleRef}`,
+        )
+      ).status,
+      200,
+    );
+    assert.equal(h.readCalls(), 0);
+  }
+
+  // Counterexample 2: Pure unmanaged multi-anchor neighbor falls back only to anchors[0].
+  {
+    const h = await createHarness("ce2");
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-1",
+        observedAt: 1000,
+        leaseMs: 500,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              { anchors: ["mac:02:00:00:00:00:01"] },
+              { anchors: ["tailscale:peer2"] },
+            ],
+          },
+        },
+      },
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-2",
+        observedAt: 2000,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              { anchors: ["mac:02:00:00:00:00:01", "tailscale:peer2"] },
+            ],
+          },
+        },
+      },
+    ]);
+    h.setNow(2500);
+    for (const path of [
+      "/api/nodes/n00000003/metrics?at=2500",
+      "/api/nodes/n00000003/metrics/sys.load_1m?at=2500",
+      "/api/nodes/n00000003/metrics/sys.load_1m/value?at=2500",
+    ]) {
+      const res = await h.api(path);
+      assert.equal(res.status, 404, path);
+      assert.deepEqual(await res.json(), { code: "node_not_found" }, path);
+    }
+    h.resetReadCalls();
+    assert.equal(
+      (await h.api("/api/nodes/n00000002/metrics?at=2500")).status,
+      200,
+    );
+    const missingMetric = await h.api(
+      "/api/nodes/n00000002/metrics/sys.load_1m?at=2500",
+    );
+    assert.equal(missingMetric.status, 404);
+    assert.deepEqual(await missingMetric.json(), { code: "metric_not_found" });
+    assert.equal(h.readCalls(), 0);
+  }
+
+  // Counterexample 3: Shared anchor conflict and handover keep /metrics* on canonical owners with 0 graph builds.
+  {
+    const h = await createHarness("ce3");
+    await h.issueAndIngest("nas", [
+      {
+        observerId: "nas",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "nas-1",
+        observedAt: 1000,
+        leaseMs: 400,
+        output: {
+          topology: { anchors: ["tailscale:shared"] },
+          metrics: [
+            { key: "sys.load_1m", kind: "gauge", unit: "count", value: 0.5 },
+          ],
+        },
+      },
+    ]);
+    await h.issueAndIngest("laptop", [
+      {
+        observerId: "laptop",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "laptop-1",
+        observedAt: 1200,
+        leaseMs: 60_000,
+        output: {
+          topology: { anchors: ["tailscale:shared", "tailscale:laptop"] },
+          metrics: [
+            { key: "sys.load_1m", kind: "gauge", unit: "count", value: 1.2 },
+          ],
+        },
+      },
+    ]);
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "router-1",
+        observedAt: 1300,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [{ anchors: ["tailscale:shared"] }],
+          },
+        },
+      },
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "router-2",
+        observedAt: 2000,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [{ anchors: ["tailscale:shared"] }],
+          },
+        },
+      },
+    ]);
+    const nasId = h.spiedDb.nodeIdForObserver("nas")!;
+    const laptopId = h.spiedDb.nodeIdForObserver("laptop")!;
+    for (const at of [1350, 2500]) {
+      h.setNow(at);
+      h.resetReadCalls();
+      const nasPoint = metricPointResponseSchema.parse(
+        await (
+          await h.api(`/api/nodes/${nasId}/metrics/sys.load_1m/value?at=${at}`)
+        ).json(),
+      );
+      const laptopPoint = metricPointResponseSchema.parse(
+        await (
+          await h.api(
+            `/api/nodes/${laptopId}/metrics/sys.load_1m/value?at=${at}`,
+          )
+        ).json(),
+      );
+      assert.equal(nasPoint.status, "available");
+      assert.equal(nasPoint.sample.value, 0.5);
+      assert.equal(laptopPoint.status, "available");
+      assert.equal(laptopPoint.sample.value, 1.2);
+      assert.equal(h.readCalls(), 0);
+    }
+  }
 });

@@ -296,3 +296,185 @@ void it("computes activeNeighborObservedAt over active non-retired neighbor leas
   assert.equal(db.activeNeighborObservedAt(peerAliasId, t0 + 5_000), t0);
   assert.equal(db.activeNeighborObservedAt(canonicalPeerId, t0 + 5_000), t0);
 });
+
+void it("matches resolveNeighborId for live anchor ownership, primary-only fallback, conflicts, handover, and retired targets", (t) => {
+  // Counterexample 1: Multi-anchor neighbor claimed by a live managed node resolves only to that owner.
+  const db1 = openDatabase(":memory:");
+  t.after(() => db1.close());
+
+  db1.appendObservation(
+    topologyEnvelope("router", "builtin:tailscale", "0.3.1", "r-1", 1000, 500, {
+      anchors: ["tailscale:router"],
+      neighbors: [{ anchors: ["mac:02:00:00:00:00:aa"] }],
+    }),
+    1000,
+  );
+  const oldPeerId = "n00000002";
+  db1.appendObservation(
+    topologyEnvelope(
+      "laptop",
+      "builtin:tailscale",
+      "0.3.1",
+      "l-1",
+      1600,
+      60_000,
+      {
+        anchors: ["tailscale:laptop"],
+      },
+    ),
+    1600,
+  );
+  const laptopId = db1.nodeIdForObserver("laptop")!;
+  assert.equal(laptopId, "n00000003");
+  db1.appendObservation(
+    topologyEnvelope(
+      "router",
+      "builtin:tailscale",
+      "0.3.1",
+      "r-2",
+      2000,
+      60_000,
+      {
+        anchors: ["tailscale:router"],
+        neighbors: [{ anchors: ["mac:02:00:00:00:00:aa", "tailscale:laptop"] }],
+      },
+    ),
+    2000,
+  );
+  assert.equal(db1.activeNeighborObservedAt(oldPeerId, 2500), undefined);
+  assert.equal(db1.activeNeighborObservedAt(laptopId, 2500), 2000);
+
+  // Counterexample 2: Pure unmanaged multi-anchor neighbor falls back only to anchors[0].
+  const db2 = openDatabase(":memory:");
+  t.after(() => db2.close());
+
+  db2.appendObservation(
+    topologyEnvelope("router", "builtin:tailscale", "0.3.1", "r-1", 1000, 500, {
+      anchors: ["tailscale:router"],
+      neighbors: [
+        { anchors: ["mac:02:00:00:00:00:01"] },
+        { anchors: ["tailscale:peer2"] },
+      ],
+    }),
+    1000,
+  );
+  db2.appendObservation(
+    topologyEnvelope(
+      "router",
+      "builtin:tailscale",
+      "0.3.1",
+      "r-2",
+      2000,
+      60_000,
+      {
+        anchors: ["tailscale:router"],
+        neighbors: [{ anchors: ["mac:02:00:00:00:00:01", "tailscale:peer2"] }],
+      },
+    ),
+    2000,
+  );
+  assert.equal(db2.activeNeighborObservedAt("n00000002", 2500), 2000);
+  assert.equal(db2.activeNeighborObservedAt("n00000003", 2500), undefined);
+
+  // Counterexample 3: Shared anchor conflict discards claims; expiry hands over ownership; retired target is excluded.
+  const db3 = openDatabase(":memory:");
+  t.after(() => db3.close());
+
+  db3.appendObservation(
+    topologyEnvelope("nas", "builtin:tailscale", "0.3.1", "nas-1", 1000, 400, {
+      anchors: ["tailscale:shared"],
+    }),
+    1000,
+  );
+  db3.appendObservation(
+    topologyEnvelope(
+      "laptop",
+      "builtin:tailscale",
+      "0.3.1",
+      "laptop-1",
+      1200,
+      60_000,
+      {
+        anchors: ["tailscale:shared", "tailscale:laptop"],
+      },
+    ),
+    1200,
+  );
+  db3.appendObservation(
+    topologyEnvelope(
+      "router",
+      "builtin:tailscale",
+      "0.3.1",
+      "router-1",
+      1300,
+      60_000,
+      {
+        anchors: ["tailscale:router"],
+        neighbors: [{ anchors: ["tailscale:shared"] }],
+      },
+    ),
+    1300,
+  );
+  const nasId = db3.nodeIdForObserver("nas")!;
+  const sharedLaptopId = db3.nodeIdForObserver("laptop")!;
+  assert.equal(nasId, "n00000001");
+  assert.equal(sharedLaptopId, "n00000002");
+
+  // At 1350 both nas and laptop actively claim "tailscale:shared" -> conflict -> discarded.
+  assert.equal(db3.activeNeighborObservedAt(nasId, 1350), undefined);
+  assert.equal(db3.activeNeighborObservedAt(sharedLaptopId, 1350), undefined);
+
+  // At 2000 nas has expired; at 2500 laptop is sole live owner of "tailscale:shared".
+  db3.appendObservation(
+    topologyEnvelope(
+      "router",
+      "builtin:tailscale",
+      "0.3.1",
+      "router-2",
+      2000,
+      60_000,
+      {
+        anchors: ["tailscale:router"],
+        neighbors: [{ anchors: ["tailscale:shared"] }],
+      },
+    ),
+    2000,
+  );
+  assert.equal(db3.activeNeighborObservedAt(nasId, 2500), undefined);
+  assert.equal(db3.activeNeighborObservedAt(sharedLaptopId, 2500), 2000);
+
+  // If the target itself is retired at <= at, activeNeighborObservedAt returns undefined.
+  db3.writeRetirement({
+    nodeId: sharedLaptopId,
+    retiredAt: 2400,
+    snapshotAt: 2000,
+    title: "laptop",
+  });
+  assert.equal(db3.activeNeighborObservedAt(sharedLaptopId, 2399), 2000);
+  assert.equal(db3.activeNeighborObservedAt(sharedLaptopId, 2400), undefined);
+});
+
+void it("treats untrimmed sys.lifecycle values as alwaysOn in readNodeOnlineStateAt", (t) => {
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+
+  db.appendObservation(
+    {
+      observerId: "padded",
+      collectorId: "builtin:system",
+      collectorVersion: "0.3.1",
+      envelopeId: "padded-1",
+      observedAt: 1000,
+      leaseMs: 500,
+      output: {
+        topology: { anchors: ["tailscale:padded"] },
+        attributes: { "sys.lifecycle": " ephemeral ", "sys.name": "padded" },
+      },
+    },
+    1000,
+  );
+
+  const paddedId = db.nodeIdForObserver("padded")!;
+  assert.equal(db.readNodeOnlineStateAt(paddedId, 1200), "up");
+  assert.equal(db.readNodeOnlineStateAt(paddedId, 1500), "offline");
+});

@@ -848,19 +848,54 @@ export function createObservationStore(
     WHERE i.node_id = ? AND s.observed_at <= ?
   `);
   const activeNeighborObservation = sqlite.prepare(`
-    SELECT max(t.valid_from) AS observedAt
-    FROM topology_intervals t
-    JOIN json_each(t.output, '$.neighbors') peer
-    JOIN json_each(peer.value, '$.anchors') anchor
-    JOIN topology_identities i ON i.identity = 'anchor:' || anchor.value
-    JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
-    LEFT JOIN retirements r
-      ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= ?
-    WHERE i.node_id = ?
-      AND reporter.node_id != ?
-      AND t.valid_from <= ?
-      AND t.valid_to > ?
-      AND r.node_id IS NULL
+    WITH active_intervals AS (
+      SELECT reporter.node_id AS reporter_id, t.valid_from, t.output
+      FROM topology_intervals t
+      JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
+      LEFT JOIN retirements r
+        ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= ?
+      WHERE t.valid_from <= ? AND t.valid_to > ? AND r.node_id IS NULL
+    ),
+    live_owners AS (
+      SELECT DISTINCT a.value AS anchor, ai.reporter_id AS owner_id
+      FROM active_intervals ai
+      JOIN json_each(ai.output, '$.anchors') a
+    ),
+    neighbor_claims AS (
+      SELECT
+        ai.reporter_id,
+        ai.valid_from,
+        (
+          SELECT count(DISTINCT lo.owner_id)
+          FROM json_each(peer.value, '$.anchors') pa
+          JOIN live_owners lo ON lo.anchor = pa.value
+        ) AS owner_count,
+        (
+          SELECT min(lo.owner_id)
+          FROM json_each(peer.value, '$.anchors') pa
+          JOIN live_owners lo ON lo.anchor = pa.value
+        ) AS unique_owner_id,
+        (
+          SELECT i.node_id
+          FROM topology_identities i
+          WHERE i.identity = 'anchor:' || json_extract(peer.value, '$.anchors[0]')
+          LIMIT 1
+        ) AS fallback_id
+      FROM active_intervals ai
+      JOIN json_each(ai.output, '$.neighbors') peer
+    )
+    SELECT max(valid_from) AS observedAt
+    FROM neighbor_claims
+    WHERE reporter_id != ?
+      AND NOT EXISTS (
+        SELECT 1 FROM retirements tr
+        WHERE tr.node_id = printf('n%08d', ?) AND tr.retired_at <= ?
+      )
+      AND CASE
+            WHEN owner_count = 1 THEN unique_owner_id
+            WHEN owner_count > 1 THEN NULL
+            ELSE fallback_id
+          END = ?
   `);
   const hasAttributeConfirmationAt = sqlite.prepare(`
     SELECT 1 FROM attribute_confirmations
@@ -1499,9 +1534,19 @@ export function createObservationStore(
     ): number | undefined {
       const id = canonicalNodeNumericId(nodeId);
       if (id === undefined) return undefined;
+      const numericId = Number.parseInt(id, 10);
+      if (!Number.isSafeInteger(numericId)) return undefined;
       return (
         (
-          activeNeighborObservation.get(at, id, id, at, at) as {
+          activeNeighborObservation.get(
+            at,
+            at,
+            at,
+            numericId,
+            numericId,
+            at,
+            numericId,
+          ) as {
             observedAt: number | null;
           }
         ).observedAt ?? undefined
@@ -1582,10 +1627,7 @@ export function createObservationStore(
         lifecycleRow === undefined
           ? undefined
           : (JSON.parse(lifecycleRow.value) as AttributeValue);
-      return typeof lifecycleValue === "string" &&
-        lifecycleValue.trim() === "ephemeral"
-        ? "asleep"
-        : "offline";
+      return lifecycleValue === "ephemeral" ? "asleep" : "offline";
     },
     readTopologyClaims(
       this: void,
