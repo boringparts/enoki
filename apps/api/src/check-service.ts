@@ -1,5 +1,7 @@
 import {
   projectCheckTopology,
+  projectRetiredNode,
+  type CheckResultResponse,
   type CheckSurface,
   type CheckVerdict,
   type ObservationEnvelope,
@@ -22,6 +24,7 @@ import type { Observability } from "./observability.ts";
 import {
   checkTarget,
   checkIsRetired,
+  createQueryContext,
   evaluateCheck,
   observationFrame,
   type ObservationFrame,
@@ -55,6 +58,16 @@ export function createCheckService(
   const compiled = new Map<number, ReturnType<typeof createCheckRunner>>();
   let lastSweep: number | undefined;
 
+  function runnerFor(rule: RuleRevision) {
+    let runner = compiled.get(rule.revisionId);
+    if (runner === undefined) {
+      runner = createCheckRunner(rule.javascript);
+      if (compiled.size >= 512) compiled.delete(compiled.keys().next().value!);
+      compiled.set(rule.revisionId, runner);
+    }
+    return runner;
+  }
+
   function run(
     rule: RuleRevision,
     frame: ObservationFrame,
@@ -77,16 +90,7 @@ export function createCheckService(
               },
             }
           : {}),
-        getRunner() {
-          let runner = compiled.get(rule.revisionId);
-          if (runner === undefined) {
-            runner = createCheckRunner(rule.javascript);
-            if (compiled.size >= 512)
-              compiled.delete(compiled.keys().next().value!);
-            compiled.set(rule.revisionId, runner);
-          }
-          return runner;
-        },
+        getRunner: () => runnerFor(rule),
       });
     } catch {
       complete = false;
@@ -382,48 +386,57 @@ export function createCheckService(
     for (const live of pendingReplay.values()) updateLive(live, true);
   }
 
+  function evaluateSurfaceCheck(
+    query: ReturnType<typeof createQueryContext>,
+    rule: RuleRevision,
+  ) {
+    const outcome = query.evaluateCheckRule(rule, reportEvaluation, {
+      getRunner: () => runnerFor(rule),
+      trackIncompleteHistory: false,
+    });
+    if (outcome.status === "inactive") return undefined;
+    const verdict: CheckVerdict =
+      outcome.status === "evaluated"
+        ? outcome.verdict
+        : { state: "unknown", detail: "The check could not be evaluated." };
+    const check: CheckSurface = {
+      checkId: checkId(rule.path),
+      revisionId: rule.revisionId,
+      name: rule.binding.header.name,
+      sourceId: outcome.sourceId,
+      verdict,
+      ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
+    };
+    return {
+      check,
+      ...(outcome.targetAddress === undefined
+        ? {}
+        : { targetAddress: outcome.targetAddress }),
+    };
+  }
+
   /** Projects verdicts at the requested time without recording heartbeats or advancing debounce. */
   function read(
     at: number,
     now: number,
     includeUptime = false,
   ): TopologySurface {
-    const frame = observationFrame(database, at);
+    const query = createQueryContext(database, at, now);
+    const frame = query.frame();
     const summaries: {
       check: CheckSurface;
       targetAddress?: { address: string; scopeKey: string };
     }[] = [];
     const uptime: NonNullable<TopologySurface["uptime"]> = [];
     for (const rule of database.readRules(at)) {
-      const { path, revisionId, binding } = rule;
-      const sourceId = database.resolveNodeId(binding.sourceId);
-      const { nodeId: targetId, targetAddress } = checkTarget(
-        rule,
-        frame,
-        database,
-      );
-      if (
-        frame.retired.has(sourceId) ||
-        (targetId !== undefined && frame.retired.has(targetId))
-      )
-        continue;
-      const { verdict } = run(rule, frame, now);
-      const id = checkId(path);
-      const name = binding.header.name;
-      const summary: CheckSurface = {
-        checkId: id,
-        revisionId,
-        name,
-        sourceId,
-        verdict,
-        ...(targetId === undefined ? {} : { targetId }),
-      };
-      summaries.push({
-        check: summary,
-        ...(targetAddress === undefined ? {} : { targetAddress }),
-      });
+      const summary = evaluateSurfaceCheck(query, rule);
+      if (summary === undefined) continue;
+      summaries.push(summary);
       if (includeUptime)
-        uptime.push({ ...summary, ...database.readCheckUptime(path, at) });
+        uptime.push({
+          ...summary.check,
+          ...database.readCheckUptime(rule.path, at),
+        });
     }
     return projectCheckTopology(
       frame.topology,
@@ -431,6 +444,129 @@ export function createCheckService(
       database.readGuardrails(),
       includeUptime ? uptime : undefined,
     );
+  }
+
+  /** Evaluates only the checks owned by `requestedId`, sharing one observation frame. */
+  function readForNode(requestedId: string, at: number, now: number) {
+    const nodeId = database.resolveNodeId(requestedId);
+    const retirement = database.readRetirement(nodeId, at);
+    if (retirement !== undefined) {
+      const snapshot = database.readRetirementSnapshot(nodeId);
+      if (snapshot === undefined) return undefined;
+      const node = projectRetiredNode(
+        snapshot,
+        retirement,
+        database.readGuardrail(nodeId),
+      );
+      return {
+        node,
+        at: retirement.snapshotAt,
+        topology: {
+          at: retirement.snapshotAt,
+          nodes: [node],
+          lanScopes: [],
+          links: [],
+          checkLinks: [],
+        },
+        frame: undefined,
+      };
+    }
+    const query = createQueryContext(database, at, now);
+    const frame = query.frame();
+    const summaries: {
+      check: CheckSurface;
+      targetAddress?: { address: string; scopeKey: string };
+    }[] = [];
+    for (const rule of database.readRules(at)) {
+      const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+      const { nodeId: targetId } = query.targetOf(rule);
+      if ((targetId ?? sourceId) !== nodeId) continue;
+      const summary = evaluateSurfaceCheck(query, rule);
+      if (summary !== undefined) summaries.push(summary);
+    }
+    const topology = projectCheckTopology(
+      frame.topology,
+      summaries,
+      database.readGuardrails(),
+    );
+    const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
+    if (node === undefined) return undefined;
+    return { node, at: topology.at, topology, frame };
+  }
+
+  function readCheck(
+    id: string,
+    at: number,
+    now: number,
+    query = createQueryContext(database, at, now),
+  ): CheckResultResponse | undefined {
+    const path = `checks/${id}.ts`;
+    const rule = database.readRuleAt(path, at);
+    const lifespan = database.readRuleLifespan(path, at);
+    if (lifespan === undefined) return undefined;
+    if (rule === undefined) {
+      return {
+        at,
+        checkId: id,
+        status: "inactive",
+        firstActivatedAt: lifespan.firstActivatedAt,
+        ...(lifespan.latestEndedAt === undefined
+          ? {}
+          : { latestEndedAt: lifespan.latestEndedAt }),
+      };
+    }
+    const outcome = query.evaluateCheckRule(rule, reportEvaluation, {
+      getRunner: () => runnerFor(rule),
+    });
+    if (outcome.status === "inactive") {
+      return {
+        at,
+        checkId: id,
+        status: "inactive",
+        firstActivatedAt: lifespan.firstActivatedAt,
+        ...(lifespan.latestEndedAt === undefined
+          ? {}
+          : { latestEndedAt: lifespan.latestEndedAt }),
+        retiredAt: outcome.retiredAt,
+      };
+    }
+    const base = {
+      at,
+      checkId: id,
+      revisionId: rule.revisionId,
+      name: rule.binding.header.name,
+      sourceId: outcome.sourceId,
+      ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
+      ownerNodeId: outcome.ownerNodeId,
+    };
+    if (outcome.status === "evaluated") {
+      return { ...base, status: "evaluated", verdict: outcome.verdict };
+    }
+    if (outcome.status === "insufficient") {
+      return {
+        ...base,
+        status: "insufficient",
+        coverage: { retainedFrom: outcome.retainedFrom },
+      };
+    }
+    const runtime = database.readCheckRuntime(path);
+    const confirmedAt =
+      runtime?.stable.confirmedAt ?? runtime?.lastObservationAt;
+    const lastConfirmed =
+      runtime !== undefined && confirmedAt !== undefined && confirmedAt <= at
+        ? {
+            verdict: runtime.stable.verdict,
+            revisionId: runtime.stable.revisionId,
+            confirmedAt,
+          }
+        : undefined;
+    return {
+      ...base,
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: outcome.error,
+      ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
+    };
   }
 
   return {
@@ -475,6 +611,8 @@ export function createCheckService(
       lastSweep = now;
     },
     read,
+    readForNode,
+    readCheck,
   };
 }
 

@@ -76,6 +76,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
     let writing = false;
+    let snapshotDepth = 0;
+    const lockReadSnapshot = sqlite.prepare(
+      "SELECT 1 FROM edge_tokens LIMIT 1",
+    );
     function transact<T>(write: () => T): T {
       sqlite.exec("BEGIN IMMEDIATE");
       writing = true;
@@ -90,8 +94,29 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         writing = false;
       }
     }
+    /** Pins one consistent SQLite read snapshot across related lookups without nesting transactions. */
+    function withReadSnapshot<T>(read: () => T): T {
+      if (writing || snapshotDepth > 0) return read();
+      sqlite.exec("BEGIN DEFERRED");
+      snapshotDepth++;
+      try {
+        lockReadSnapshot.get();
+        const result = read();
+        sqlite.exec("COMMIT");
+        return result;
+      } catch (error) {
+        try {
+          sqlite.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure when SQLite already aborted the transaction.
+        }
+        throw error;
+      } finally {
+        snapshotDepth--;
+      }
+    }
     const maintainMetrics = (at: number): void => {
-      if (!writing && metrics.needsMaintenance(at))
+      if (!writing && snapshotDepth === 0 && metrics.needsMaintenance(at))
         transact(() => metrics.maintain(at));
     };
     if (
@@ -176,6 +201,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       lastAttributeConfirmationAt:
         observationsStore.lastAttributeConfirmationAt,
       transact,
+      withReadSnapshot,
+      readNodeAttributeAt: observationsStore.readNodeAttributeAt,
+      readNodeAttributesAt: observationsStore.readNodeAttributesAt,
+      readNodeOnlineStateAt: observationsStore.readNodeOnlineStateAt,
       /** Throws if the SQLite store cannot serve a query. */
       checkReady: () => void health.get(),
       close: () => sqlite.close(),

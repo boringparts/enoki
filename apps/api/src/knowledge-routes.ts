@@ -152,10 +152,16 @@ export function knowledgeRouter(
       const at = atFor(context, now);
       if (at === undefined)
         return failure(context, 400, "invalid_observation_time");
-      const topology = checks.read(at, now);
+      database.maintainMetrics(now);
       const includeHost = context.req.query("includeHost") === "true";
       return context.json(
-        createBrief(topology, database.readCaseIndex(), includeHost),
+        database.withReadSnapshot(() =>
+          createBrief(
+            checks.read(at, now),
+            database.readCaseIndex(),
+            includeHost,
+          ),
+        ),
       );
     });
 }

@@ -1,7 +1,8 @@
-import { projectCaseSurface, rulePathSchema } from "@enoki/core";
+import { projectCaseSurface } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
+import { checkRouter } from "./check-routes.ts";
 import type { CheckService } from "./check-service.ts";
 import {
   emptyQuery,
@@ -23,29 +24,8 @@ export function mountWebRoutes(
   const { clock } = telemetry;
   const routes = new Hono<Env>()
     .route("/", surfaceRouter(database, checks, telemetry))
+    .route("/", checkRouter(database, checks, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
-    .get("/checks/:checkId", scalarQuery("at"), (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const checkId = context.req.param("checkId");
-      const path = `checks/${checkId}.ts`;
-      const { at: time } = context.req.valid("query");
-      const at = time === undefined ? clock.now() : observedTime(time);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      if (!rulePathSchema.safeParse(path).success)
-        return failure(context, 404, "check_not_found");
-      const revisions = database
-        .readRuleHistory(path, at)
-        .map(({ revisionId, activatedAt, source }) => ({
-          revisionId,
-          activatedAt,
-          source,
-        }));
-      return revisions.length === 0
-        ? failure(context, 404, "check_not_found")
-        : context.json({ checkId, revisions }, 200);
-    })
     .get("/timeline", scalarQuery("at", "from", "limit"), (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
