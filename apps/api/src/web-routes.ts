@@ -11,6 +11,7 @@ import {
   type Env,
 } from "./http.ts";
 import { lensRouter } from "./lens-routes.ts";
+import { metricRouter } from "./metric-routes.ts";
 import type { Observability } from "./observability.ts";
 import { surfaceRouter } from "./surface-routes.ts";
 
@@ -25,6 +26,7 @@ export function mountWebRoutes(
   const routes = new Hono<Env>()
     .route("/", surfaceRouter(database, checks, telemetry))
     .route("/", lensRouter(database, checks, telemetry))
+    .route("/", metricRouter(database, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
     .get("/checks/:checkId", scalarQuery("at"), (context) => {
       if (database === undefined)

@@ -674,6 +674,18 @@ export function createObservationStore(
   `,
     sqlite,
   );
+  const hasSelfObservation = sqlite.prepare(`
+    SELECT 1 FROM self_observations s
+    JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
+    WHERE i.node_id = ? AND s.observed_at <= ?
+    LIMIT 1
+  `);
+  const nodeAttributeValueAt = sqlite.prepare(`
+    SELECT value FROM attribute_revisions
+    WHERE node_id = ? AND key = ? AND first_ms <= ?
+    ORDER BY authority DESC, first_ms DESC
+    LIMIT 1
+  `);
 
   function disconnection({
     observerId,
@@ -852,6 +864,26 @@ export function createObservationStore(
       return (
         /^n[0-9]{8,}$/u.test(nodeId) && findAlias(nodeId.slice(1)) !== undefined
       );
+    },
+    hasSelfObservationAt(this: void, nodeId: string, at: number): boolean {
+      return (
+        /^n[0-9]{8,}$/u.test(nodeId) &&
+        hasSelfObservation.get(nodeId.slice(1), at) !== undefined
+      );
+    },
+    readNodeAttributeAt(
+      this: void,
+      nodeId: string,
+      key: string,
+      at: number,
+    ): AttributeValue | undefined {
+      if (!/^n[0-9]{8,}$/u.test(nodeId)) return undefined;
+      const row = nodeAttributeValueAt.get(nodeId.slice(1), key, at) as
+        | { value: string }
+        | undefined;
+      return row === undefined
+        ? undefined
+        : (JSON.parse(row.value) as AttributeValue);
     },
     lastAttributeConfirmationAt(
       this: void,
