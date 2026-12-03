@@ -260,6 +260,9 @@ export function observationFrame(
     boundAddress,
     scopeForBinding,
     nodeIdForNeighbor: evidence.nodeIdForNeighbor,
+    anchorOwners: evidence.anchorOwners,
+    selfAnchors: evidence.selfAnchors,
+    observedNodes: new Map(observedNodes.map((node) => [node.nodeId, node])),
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
   };

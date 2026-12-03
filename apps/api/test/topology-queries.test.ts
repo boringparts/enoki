@@ -1,0 +1,1327 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { it } from "node:test";
+
+import { startCenter, type CenterLogEvent } from "@enoki/api";
+import { createTestWorld } from "@enoki/api/testing";
+import {
+  addressOwnerResponseSchema,
+  nodeAddressesResponseSchema,
+  nodeIdentityResponseSchema,
+  topologyClaimsResponseSchema,
+  topologyLinkDetailResponseSchema,
+  topologyLinksResponseSchema,
+  topologyScopeDetailSchema,
+  topologyScopesResponseSchema,
+  type ObservationEnvelope,
+} from "@enoki/core";
+import { rawRetentionMs } from "@enoki/db";
+import {
+  loadHighCardinalityNetwork,
+  loadNetworkScenario,
+  readScenarioSamples,
+} from "@enoki/test-scenarios";
+
+import { archivedObserver, centerRequest } from "./center.ts";
+
+function assertNoLayoutCoords(payload: unknown): void {
+  const forbidden = new Set([
+    "x",
+    "y",
+    "width",
+    "height",
+    "position",
+    "layout",
+  ]);
+  function visit(value: unknown): void {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value !== null && typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) {
+        assert.equal(forbidden.has(k), false, `Unexpected layout key ${k}`);
+        visit(v);
+      }
+    }
+  }
+  visit(payload);
+}
+
+void it("validates query parameters after authentication on identity, addresses, and claims endpoints", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const [path, status, code] of [
+      ["/api/nodes/n00000001/identity?typo=1", 400, "invalid_query"],
+      ["/api/nodes/n00000001/identity?at=0&at=1", 400, "invalid_query"],
+      ["/api/nodes/n00000001/identity?at=bad", 400, "invalid_observation_time"],
+      ["/api/nodes/absent/identity?at=0", 404, "node_not_found"],
+      ["/api/nodes/n00000001/addresses?typo=1", 400, "invalid_query"],
+      ["/api/nodes/n00000001/addresses?scope=vpn", 400, "invalid_query"],
+      ["/api/nodes/n00000001/addresses?role=peer", 400, "invalid_query"],
+      [
+        "/api/nodes/n00000001/addresses?at=1.5",
+        400,
+        "invalid_observation_time",
+      ],
+      ["/api/nodes/absent/addresses?at=0", 404, "node_not_found"],
+      ["/api/topology/claims?typo=1", 400, "invalid_query"],
+      ["/api/topology/claims?observer=", 400, "invalid_query"],
+      ["/api/topology/claims?collector=", 400, "invalid_query"],
+      ["/api/topology/claims?envelopeId=", 400, "invalid_query"],
+      ["/api/topology/claims?at=bad", 400, "invalid_observation_time"],
+    ] as const) {
+      const anonymous = await fetch(new URL(path, world.url));
+      assert.equal(anonymous.status, 401, path);
+      assert.deepEqual(await anonymous.json(), { code: "unauthorized" });
+
+      const response = await request(path);
+      assert.equal(response.status, status, path);
+      assert.deepEqual(await response.json(), { code });
+    }
+  });
+});
+
+void it("queries topology claims by observer, collector, envelopeId, and observation time", async (t) => {
+  const [net1, net2] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  const ts1 = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:tailscale",
+  }).find(
+    (s) =>
+      s.observedAt > net1!.observedAt &&
+      s.observedAt < net1!.observedAt + net1!.leaseMs!,
+  );
+  assert.ok(net1 && net2 && ts1);
+
+  await (
+    await createTestWorld({ now: net1.observedAt })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    await send(net1);
+    await send(ts1);
+    const request = centerRequest(world);
+
+    const nasIdentity = nodeIdentityResponseSchema.parse(
+      await (await request("/api/nodes/nas/identity")).json(),
+    );
+
+    const activeClaims = topologyClaimsResponseSchema.parse(
+      await (await request(`/api/topology/claims?at=${ts1.observedAt}`)).json(),
+    );
+    assert.equal(activeClaims.claims.length, 2);
+    assertNoLayoutCoords(activeClaims);
+
+    const netClaim = activeClaims.claims.find(
+      (c) => c.collectorId === "builtin:network",
+    );
+    assert.deepEqual(netClaim, {
+      observerId: "nas",
+      nodeId: nasIdentity.nodeId,
+      collectorId: "builtin:network",
+      collectorVersion: net1.collectorVersion,
+      envelopeId: net1.envelopeId,
+      validFrom: net1.observedAt,
+      validTo: net1.observedAt + net1.leaseMs!,
+      provenance: {
+        observerId: "nas",
+        collectorId: "builtin:network",
+        collectorVersion: net1.collectorVersion,
+        observedAt: net1.observedAt,
+      },
+      topology: net1.output.topology,
+    });
+
+    // Supersede net1 with net2 before net1's original lease expires.
+    const replaceAt = ts1.observedAt + 100;
+    const replacement: ObservationEnvelope = {
+      ...structuredClone(net2),
+      observedAt: replaceAt,
+      envelopeId: "net-replacement",
+    };
+    await send(replacement);
+
+    const afterSupersede = topologyClaimsResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/claims?at=${replaceAt}&observer=nas&collector=builtin:network`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(
+      afterSupersede.claims.map((c) => c.envelopeId),
+      ["net-replacement"],
+    );
+
+    // Querying net1 by envelopeId alone still returns its shortened lease [net1.observedAt, replaceAt].
+    const oldByEnvelope = topologyClaimsResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/claims?envelopeId=${encodeURIComponent(net1.envelopeId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(oldByEnvelope.claims.length, 1);
+    assert.equal(oldByEnvelope.claims[0]?.validFrom, net1.observedAt);
+    assert.equal(oldByEnvelope.claims[0]?.validTo, replaceAt);
+    assert.equal(
+      oldByEnvelope.claims[0]?.provenance.collectorVersion,
+      net1.collectorVersion,
+    );
+
+    // Past all leases: active claims are empty, while envelope lookup still resolves.
+    const expiredAt =
+      Math.max(
+        ts1.observedAt + ts1.leaseMs!,
+        replaceAt + replacement.leaseMs!,
+      ) + 1;
+    const expired = topologyClaimsResponseSchema.parse(
+      await (await request(`/api/topology/claims?at=${expiredAt}`)).json(),
+    );
+    assert.deepEqual(expired, { at: expiredAt, claims: [] });
+
+    const missingEnvelope = topologyClaimsResponseSchema.parse(
+      await (
+        await request("/api/topology/claims?envelopeId=unknown-envelope")
+      ).json(),
+    );
+    assert.deepEqual(missingEnvelope.claims, []);
+  });
+
+  // Legacy database without topology_intervals.collector_version preserves PRAGMA user_version and falls back cleanly.
+  const directory = await mkdtemp(join(tmpdir(), "enoki-http-legacy-claims-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "center.db");
+  const old = new DatabaseSync(databasePath);
+  try {
+    old.exec(`
+      PRAGMA user_version = 1;
+      CREATE TABLE edge_tokens (observer_id TEXT NOT NULL PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, envelope_id)) STRICT;
+      CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
+      CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
+      CREATE TABLE topology_intervals (observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, envelope_id TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL, output TEXT NOT NULL, PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)) STRICT;
+      CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
+      CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, authority, first_ms)) STRICT;
+      INSERT INTO topology_nodes VALUES (1, NULL);
+      INSERT INTO topology_identities VALUES ('observer:nas', 1);
+      INSERT INTO observations VALUES ('nas', 'legacy-env', ${net1.observedAt});
+      INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"nas"', 'nas', 'builtin:network', '0.7.7', 'legacy-env', ${net1.observedAt});
+      INSERT INTO topology_intervals VALUES ('nas', 'builtin:network', 'legacy-env', ${net1.observedAt}, ${net1.observedAt + 60_000}, '${JSON.stringify(net1.output.topology)}');
+    `);
+  } finally {
+    old.close();
+  }
+  const center = await startCenter({
+    adminToken: "legacy-claims-admin",
+    databasePath,
+    port: 0,
+    clock: { now: () => net1.observedAt + 1000 },
+    log() {},
+  });
+  t.after(() => center.close());
+  const legacyReq = centerRequest({
+    url: center.url,
+    adminToken: "legacy-claims-admin",
+  });
+  const legacyClaims = topologyClaimsResponseSchema.parse(
+    await (await legacyReq("/api/topology/claims")).json(),
+  );
+  assert.equal(legacyClaims.claims.length, 1);
+  assert.equal(legacyClaims.claims[0]?.collectorVersion, "0.7.7");
+});
+
+void it("resolves node identity aliases, addresses, lifecycles, and retirement snapshots without running checks or lenses", async () => {
+  const logs: CenterLogEvent[] = [];
+  const [nasNet] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  const [nasTs] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:tailscale",
+  });
+  const [laptopSys] = readScenarioSamples("hybrid-home", {
+    observerId: "laptop",
+    collectorId: "builtin:system",
+  });
+  const [laptopTs] = readScenarioSamples("hybrid-home", {
+    observerId: "laptop",
+    collectorId: "builtin:tailscale",
+  });
+  const [routerSys] = readScenarioSamples("hybrid-home", {
+    observerId: "router",
+    collectorId: "builtin:system",
+  });
+  const [proxy2Egress] = readScenarioSamples("hybrid-home", {
+    observerId: "proxy-2",
+    collectorId: "cloud-egress",
+  });
+  const [proxy2Net] = readScenarioSamples("hybrid-home", {
+    observerId: "proxy-2",
+    collectorId: "builtin:network",
+  });
+  assert.ok(
+    nasNet &&
+      nasTs &&
+      laptopSys &&
+      laptopTs &&
+      routerSys &&
+      proxy2Egress &&
+      proxy2Net,
+  );
+
+  const t0 = Math.min(
+    nasTs.observedAt,
+    nasNet.observedAt,
+    routerSys.observedAt,
+    proxy2Egress.observedAt,
+  );
+  await (
+    await createTestWorld({
+      now: t0,
+      log: (event) => logs.push(event),
+    })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+
+    // 1. Discover laptop as neighbor via nasTs, then enroll laptop first with system (no anchors),
+    //    and finally promote laptopTs (merged alias!).
+    await send(nasTs);
+    await send(nasNet);
+    const beforeEnrol = await (await request("/api/nodes")).json();
+    const laptopNeighbor = beforeEnrol.nodes.find(
+      (n: { title: string }) => n.title === "laptop",
+    );
+    assert.ok(laptopNeighbor);
+    assert.equal(laptopNeighbor.claimAuthority, "neighbor");
+
+    await send(laptopSys);
+    const sysOnly = await (await request("/api/nodes")).json();
+    const tempLaptop = sysOnly.nodes.find(
+      (n: { nodeId: string; claimAuthority: string }) =>
+        !beforeEnrol.nodes.some(
+          (prev: { nodeId: string }) => prev.nodeId === n.nodeId,
+        ) && n.claimAuthority === "self",
+    );
+    assert.ok(tempLaptop, "System-only enrollment creates a temporary node ID");
+
+    // Promote laptopTs -> merges tempLaptop.nodeId as alias_of laptopNeighbor.nodeId.
+    await send(laptopTs);
+    await send(routerSys);
+    await send(proxy2Net);
+    await send(proxy2Egress);
+
+    // Install throwing check and throwing lens to prove identity & address endpoints run 0 sandboxes.
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/boom.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Boom",
+  source: "nas",
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) > ${world.clock.now()}) throw new Error("check must not run");
+    return ctx.up();
+  },
+} satisfies CheckDefinition;`,
+        "lenses/boom.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "boom",
+  title: "Boom",
+  project(ctx) {
+    if (Date.parse(ctx.at) > ${world.clock.now()}) throw new Error("lens must not run");
+    return ctx.notApplicable();
+  },
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+    world.clock.advance(50);
+    const evalsBefore = logs.filter(
+      (e) => e.event === "check_evaluation",
+    ).length;
+    const lensErrsBefore = logs.filter(
+      (e) =>
+        e.event === "internal_error" &&
+        e.errorCode === "lens_projection_failed",
+    ).length;
+
+    // Resolve by canonical ID, merged n0000000X alias, observerId, title, and identityAnchor.
+    const laptopAnchor = laptopTs.output.topology!.anchors![0]!;
+    for (const alias of [
+      laptopNeighbor.nodeId,
+      tempLaptop.nodeId,
+      "laptop",
+      laptopAnchor,
+    ]) {
+      const identity = nodeIdentityResponseSchema.parse(
+        await (
+          await request(`/api/nodes/${encodeURIComponent(alias)}/identity`)
+        ).json(),
+      );
+      assert.equal(identity.nodeId, laptopNeighbor.nodeId);
+      assert.equal(identity.requestedId, alias);
+      assert.equal(identity.lifecycle, "ephemeral");
+      assert.equal(identity.claimAuthority, "self");
+      assert.equal(identity.observerId, "laptop");
+      assert.equal(identity.identityAnchor, laptopAnchor);
+      assert.equal(identity.retiredAt, undefined);
+      assert.equal(identity.snapshotAt, undefined);
+      assertNoLayoutCoords(identity);
+    }
+
+    // Addresses filtering by scope & role on proxy-2 (owned global/lan + egress global).
+    const allProxy2 = nodeAddressesResponseSchema.parse(
+      await (await request("/api/nodes/proxy-2/addresses")).json(),
+    );
+    assert.ok(
+      allProxy2.addresses.some(
+        (a) => a.address === "198.51.100.11" && a.addressRole === "egress",
+      ),
+    );
+    const egressOnly = nodeAddressesResponseSchema.parse(
+      await (await request("/api/nodes/proxy-2/addresses?role=egress")).json(),
+    );
+    assert.deepEqual(
+      egressOnly.addresses.map((a) => a.address),
+      ["198.51.100.11"],
+    );
+    const lanOwned = nodeAddressesResponseSchema.parse(
+      await (
+        await request("/api/nodes/proxy-2/addresses?scope=lan&role=owned")
+      ).json(),
+    );
+    assert.deepEqual(
+      lanOwned.addresses.map((a) => a.address),
+      ["10.12.0.11"],
+    );
+
+    // Zero checks and zero lenses ran during identity & address queries.
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBefore,
+    );
+    assert.equal(
+      logs.filter(
+        (e) =>
+          e.event === "internal_error" &&
+          e.errorCode === "lens_projection_failed",
+      ).length,
+      lensErrsBefore,
+    );
+
+    // Put guardrail on an unmanaged neighbor (switch or phone) and retire it after lease expiry
+    // to verify distinct snapshotAt < retiredAt < at and rebindTo transaction!
+    const preRetire = world.clock.now();
+    const { nodes: liveNodes } = await (await request("/api/nodes")).json();
+    const nasNode = liveNodes.find((n: { title: string }) => n.title === "nas");
+    const unmanagedPeer = liveNodes.find(
+      (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
+    );
+    assert.ok(nasNode && unmanagedPeer);
+
+    const peerGuardrail = {
+      name: "Edge Switch",
+      role: "L2 switch",
+      pointer: ["Check port 1"],
+      taboo: ["Do not reset VLANs"],
+    };
+    assert.equal(
+      (
+        await request(
+          `/api/nodes/${unmanagedPeer.nodeId}/guardrail`,
+          "PUT",
+          peerGuardrail,
+        )
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await request("/api/cases", "POST", {
+          caseId: "retire-case",
+          title: "Switch flap",
+          verdict: "Tracing port",
+          nodeIds: [unmanagedPeer.nodeId],
+        })
+      ).status,
+      201,
+    );
+
+    const peerIdentityLive = nodeIdentityResponseSchema.parse(
+      await (
+        await request(`/api/nodes/${unmanagedPeer.nodeId}/identity`)
+      ).json(),
+    );
+    assert.equal(peerIdentityLive.guardrailScope, "current");
+    assert.equal(peerIdentityLive.title, "Edge Switch");
+    assert.equal(peerIdentityLive.role, "L2 switch");
+
+    // Expire laptop (ephemeral) and retire unmanagedPeer with rebindTo = nasNode.nodeId.
+    world.clock.advance(100);
+    const retiredAt = world.clock.now();
+    const retireRes = await request(
+      `/api/nodes/${unmanagedPeer.nodeId}/retire`,
+      "POST",
+      { rebindTo: nasNode.nodeId },
+    );
+    assert.equal(retireRes.status, 200);
+    assert.deepEqual(await retireRes.json(), {
+      nodeId: unmanagedPeer.nodeId,
+      retiredAt,
+      rebindTo: nasNode.nodeId,
+    });
+
+    const evalsBeforeRetiredRead = logs.filter(
+      (e) => e.event === "check_evaluation",
+    ).length;
+    const lensErrsBeforeRetiredRead = logs.filter(
+      (e) =>
+        e.event === "internal_error" &&
+        e.errorCode === "lens_projection_failed",
+    ).length;
+
+    const queryAfterRetire = world.clock.advance(250);
+    const retiredIdentity = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${unmanagedPeer.nodeId}/identity?at=${queryAfterRetire}`,
+        )
+      ).json(),
+    );
+    assert.equal(retiredIdentity.at, queryAfterRetire);
+    assert.equal(retiredIdentity.retiredAt, retiredAt);
+    assert.equal(retiredIdentity.snapshotAt, retiredAt);
+    assert.equal(retiredIdentity.lifecycle, "retired");
+    assert.equal(retiredIdentity.title, "Edge Switch");
+    assert.equal(retiredIdentity.guardrailScope, undefined);
+
+    // Historical query before retirement shows active pre-retirement identity without retiredAt/snapshotAt.
+    const beforeRetireIdentity = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${unmanagedPeer.nodeId}/identity?at=${preRetire}`,
+        )
+      ).json(),
+    );
+    assert.equal(beforeRetireIdentity.at, preRetire);
+    assert.equal(beforeRetireIdentity.lifecycle, "alwaysOn");
+    assert.equal(beforeRetireIdentity.retiredAt, undefined);
+    assert.equal(beforeRetireIdentity.snapshotAt, undefined);
+
+    // Rebound guardrail and case moved to nasNode.
+    assert.deepEqual(
+      await (await request(`/api/nodes/${nasNode.nodeId}/guardrail`)).json(),
+      peerGuardrail,
+    );
+    assert.deepEqual(
+      (await (await request("/api/cases/retire-case")).json()).nodeIds,
+      [nasNode.nodeId],
+    );
+
+    // Zero checks and zero lenses ran during retired and historical identity queries.
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBeforeRetiredRead,
+    );
+    assert.equal(
+      logs.filter(
+        (e) =>
+          e.event === "internal_error" &&
+          e.errorCode === "lens_projection_failed",
+      ).length,
+      lensErrsBeforeRetiredRead,
+    );
+  });
+});
+
+void it("distinguishes snapshotAt, retiredAt, and at when retiring an expired unreferenced neighbor", async () => {
+  const [nasTs] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:tailscale",
+  });
+  assert.ok(nasTs?.leaseMs);
+  await (
+    await createTestWorld({ now: nasTs.observedAt })
+  ).run(async (world) => {
+    await archivedObserver(world)(nasTs);
+    const request = centerRequest(world);
+    const { nodes } = await (await request("/api/nodes")).json();
+    const peer = nodes.find(
+      (n: { claimAuthority: string }) => n.claimAuthority === "neighbor",
+    );
+    assert.ok(peer);
+    const peerAddrsBefore = nodeAddressesResponseSchema.parse(
+      await (await request(`/api/nodes/${peer.nodeId}/addresses`)).json(),
+    );
+
+    // Let nasTs lease expire without referencing peer, then retire later.
+    world.clock.advance(nasTs.leaseMs! + 100);
+    const retiredAt = world.clock.now();
+    assert.equal(
+      (await request(`/api/nodes/${peer.nodeId}/retire`, "POST", {})).status,
+      200,
+    );
+    const at = world.clock.advance(500);
+
+    const idRes = nodeIdentityResponseSchema.parse(
+      await (
+        await request(`/api/nodes/${peer.nodeId}/identity?at=${at}`)
+      ).json(),
+    );
+    assert.equal(idRes.at, at);
+    assert.equal(idRes.retiredAt, retiredAt);
+    assert.equal(idRes.snapshotAt, nasTs.observedAt);
+    assert.equal(idRes.lifecycle, "retired");
+    assert.ok(
+      idRes.snapshotAt! < idRes.retiredAt! && idRes.retiredAt! < idRes.at,
+    );
+
+    const addrRes = nodeAddressesResponseSchema.parse(
+      await (
+        await request(`/api/nodes/${peer.nodeId}/addresses?at=${at}`)
+      ).json(),
+    );
+    assert.equal(addrRes.at, at);
+    assert.equal(addrRes.retiredAt, retiredAt);
+    assert.equal(addrRes.snapshotAt, nasTs.observedAt);
+    assert.deepEqual(addrRes.addresses, peerAddrsBefore.addresses);
+
+    // Retired node disappears from active directory while historical query before expiry stays active.
+    assert.equal(
+      (await (await request("/api/nodes")).json()).nodes.some(
+        (n: { nodeId: string }) => n.nodeId === peer.nodeId,
+      ),
+      false,
+    );
+    const activeBeforeExpiry = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${peer.nodeId}/identity?at=${nasTs.observedAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(activeBeforeExpiry.lifecycle, "alwaysOn");
+    assert.equal(activeBeforeExpiry.retiredAt, undefined);
+  });
+});
+
+void it("exposes parentId in node identity on all-in-one host-guest topology", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    await loadNetworkScenario(world, "all-in-one");
+    const request = centerRequest(world);
+    const host = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Virtualization host")}/identity`,
+        )
+      ).json(),
+    );
+    const router = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Virtual router")}/identity`,
+        )
+      ).json(),
+    );
+    assert.equal(router.parentId, host.nodeId);
+  });
+});
+
+void it("validates scopes and address-owner queries after authentication", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const [path, status, code] of [
+      ["/api/topology/scopes?typo=1", 400, "invalid_query"],
+      ["/api/topology/scopes?at=bad", 400, "invalid_observation_time"],
+      ["/api/topology/scopes/global?typo=1", 400, "invalid_query"],
+      ["/api/topology/scopes/global?at=bad", 400, "invalid_observation_time"],
+      ["/api/topology/scopes/global?at=0", 404, "scope_not_found"],
+      ["/api/topology/address-owner?scopeKey=global", 400, "invalid_query"],
+      ["/api/topology/address-owner?address=192.0.2.1", 400, "invalid_query"],
+      [
+        "/api/topology/address-owner?scopeKey=&address=192.0.2.1",
+        400,
+        "invalid_query",
+      ],
+      [
+        "/api/topology/address-owner?scopeKey=global&address=not%20an%20ip",
+        400,
+        "invalid_address",
+      ],
+      [
+        "/api/topology/address-owner?scopeKey=global&address=192.0.2.1&at=bad",
+        400,
+        "invalid_observation_time",
+      ],
+    ] as const) {
+      const anonymous = await fetch(new URL(path, world.url));
+      assert.equal(anonymous.status, 401, path);
+      assert.deepEqual(await anonymous.json(), { code: "unauthorized" });
+
+      const response = await request(path);
+      assert.equal(response.status, status, path);
+      assert.deepEqual(await response.json(), { code });
+    }
+  });
+});
+
+void it("reads global, lan, and host scopes and isolates identical addresses across separate domains", async () => {
+  const logs: CenterLogEvent[] = [];
+  await (
+    await createTestWorld({ log: (e) => logs.push(e) })
+  ).run(async (world) => {
+    const at = await loadHighCardinalityNetwork(world);
+    const request = centerRequest(world);
+    const evalsBefore = logs.filter(
+      (e) => e.event === "check_evaluation",
+    ).length;
+
+    const scopesRes = topologyScopesResponseSchema.parse(
+      await (await request(`/api/topology/scopes?at=${at}`)).json(),
+    );
+    assertNoLayoutCoords(scopesRes);
+    const globalScope = scopesRes.scopes.find((s) => s.scope === "global");
+    const lanScopes = scopesRes.scopes.filter((s) => s.scope === "lan");
+    const hostScopes = scopesRes.scopes.filter((s) => s.scope === "host");
+    assert.ok(globalScope && lanScopes.length >= 2 && hostScopes.length >= 1);
+
+    const globalDetail = topologyScopeDetailSchema.parse(
+      await (await request(`/api/topology/scopes/global?at=${at}`)).json(),
+    );
+    assert.equal(globalDetail.scope, "global");
+    assert.ok(globalDetail.nodes.length >= 1);
+    assert.ok(
+      globalDetail.nodes.every((n) =>
+        n.addresses.every((a) => a.scopeKey === "global"),
+      ),
+    );
+    // High-cardinality network includes nas-duplicate colliding with nas-1 on global Tailscale addresses.
+    assert.ok(
+      globalDetail.conflicts.some(
+        (c) => c.kind === "address" && c.address === "100.64.16.1",
+      ),
+    );
+
+    // Same 192.168.10.0/24 site pattern cloned across sites 1 and 2 has distinct LAN scopeKeys and distinct owners.
+    const site1Nas = nodeIdentityResponseSchema.parse(
+      await (await request(`/api/nodes/nas-1/identity?at=${at}`)).json(),
+    );
+    const site2Nas = nodeIdentityResponseSchema.parse(
+      await (await request(`/api/nodes/nas-2/identity?at=${at}`)).json(),
+    );
+    const site1Addrs = nodeAddressesResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${site1Nas.nodeId}/addresses?at=${at}&scope=lan`,
+        )
+      ).json(),
+    );
+    const site2Addrs = nodeAddressesResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${site2Nas.nodeId}/addresses?at=${at}&scope=lan`,
+        )
+      ).json(),
+    );
+    const s1Lan = site1Addrs.addresses[0]!;
+    const s2Lan = site2Addrs.addresses[0]!;
+    assert.notEqual(s1Lan.scopeKey, s2Lan.scopeKey);
+
+    const owner1 = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${at}&scopeKey=${encodeURIComponent(s1Lan.scopeKey)}&address=${encodeURIComponent(s1Lan.address)}`,
+        )
+      ).json(),
+    );
+    assert.equal(owner1.status, "owned");
+    assert.deepEqual(
+      owner1.owners.map((o) => o.nodeId),
+      [site1Nas.nodeId],
+    );
+
+    // Querying site1's address in site2's scopeKey is unowned (disjoint broadcast domains).
+    const crossScope = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${at}&scopeKey=${encodeURIComponent(s2Lan.scopeKey)}&address=${encodeURIComponent(s1Lan.address)}`,
+        )
+      ).json(),
+    );
+    assert.equal(crossScope.status, "unowned");
+    assert.deepEqual(crossScope.owners, []);
+
+    // Host scope lookup returns its single owner without leaking LAN addresses.
+    const hostDetail = topologyScopeDetailSchema.parse(
+      await (
+        await request(
+          `/api/topology/scopes/${encodeURIComponent(hostScopes[0]!.scopeKey)}?at=${at}`,
+        )
+      ).json(),
+    );
+    assert.equal(hostDetail.scope, "host");
+    assert.equal(hostDetail.nodes.length, 1);
+
+    // Zero check sandboxes ran during scopes and address-owner queries.
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBefore,
+    );
+
+    // All three topology conflict kinds (address, anchor, parent) are separately visible across nodes and claims.
+    const topoAll = await (await request(`/api/topology?at=${at}`)).json();
+    const conflictKinds = new Set(
+      topoAll.nodes.flatMap((n: { topologyConflicts: { kind: string }[] }) =>
+        n.topologyConflicts.map((c) => c.kind),
+      ),
+    );
+    assert.deepEqual(conflictKinds, new Set(["address", "anchor", "parent"]));
+
+    const anchorConflictNodes = topoAll.nodes.filter(
+      (n: { topologyConflicts: { kind: string }[] }) =>
+        n.topologyConflicts.some((c) => c.kind === "anchor"),
+    );
+    assert.equal(anchorConflictNodes.length, 2);
+    const parentConflictNodes = topoAll.nodes.filter(
+      (n: { topologyConflicts: { kind: string }[] }) =>
+        n.topologyConflicts.some((c) => c.kind === "parent"),
+    );
+    assert.ok(parentConflictNodes.length >= 2);
+    for (const n of parentConflictNodes) {
+      const id = nodeIdentityResponseSchema.parse(
+        await (
+          await request(`/api/nodes/${n.nodeId}/identity?at=${at}`)
+        ).json(),
+      );
+      assert.equal(id.parentId, undefined);
+    }
+
+    // Links endpoints on high-cardinality: kind=network runs 0 checks; single check:<id> runs only 1 check!
+    const evalsBeforeNetLinks = logs.filter(
+      (e) => e.event === "check_evaluation",
+    ).length;
+    const networkLinks = topologyLinksResponseSchema.parse(
+      await (await request(`/api/topology/links?at=${at}&kind=network`)).json(),
+    );
+    assert.ok(
+      networkLinks.links.some((l) => l.kind === "gateway") &&
+        networkLinks.links.some((l) => l.kind === "neighbor"),
+    );
+    assert.equal(
+      networkLinks.links.some((l) => l.kind === "check"),
+      false,
+    );
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBeforeNetLinks,
+    );
+
+    const firstCross = topoAll.checkLinks[0];
+    assert.ok(firstCross);
+    const singleCheckLink = topologyLinkDetailResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/links/${encodeURIComponent(firstCross.linkId)}?at=${at}`,
+        )
+      ).json(),
+    );
+    assert.equal(singleCheckLink.link.kind, "check");
+    assert.equal(singleCheckLink.link.linkId, firstCross.linkId);
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBeforeNetLinks + 1,
+    );
+  });
+});
+
+void it("validates topology links query parameters and 404 semantics after authentication", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const [path, status, code] of [
+      ["/api/topology/links?typo=1", 400, "invalid_query"],
+      ["/api/topology/links?kind=invalid", 400, "invalid_query"],
+      ["/api/topology/links?kind=", 400, "invalid_query"],
+      ["/api/topology/links?node=", 400, "invalid_query"],
+      ["/api/topology/links?at=bad", 400, "invalid_observation_time"],
+      ["/api/topology/links/absent?typo=1", 400, "invalid_query"],
+      ["/api/topology/links/absent?at=bad", 400, "invalid_observation_time"],
+      ["/api/topology/links/absent?at=0", 404, "link_not_found"],
+      ["/api/topology/links/check%3Aabsent?at=0", 404, "link_not_found"],
+      ["/api/topology/links/check%3A..%2Fbad?at=0", 404, "link_not_found"],
+    ] as const) {
+      const anonymous = await fetch(new URL(path, world.url));
+      assert.equal(anonymous.status, 401, path);
+      assert.deepEqual(await anonymous.json(), { code: "unauthorized" });
+
+      const response = await request(path);
+      assert.equal(response.status, status, path);
+      assert.deepEqual(await response.json(), { code });
+    }
+  });
+});
+
+void it("distinguishes gateway, neighbor, and check links including evaluated, failed, and insufficient single-link reads", async () => {
+  const logs: CenterLogEvent[] = [];
+  const [proxy1Net] = readScenarioSamples("hybrid-home", {
+    observerId: "proxy-1",
+    collectorId: "builtin:network",
+  });
+  const [proxy1Ts] = readScenarioSamples("hybrid-home", {
+    observerId: "proxy-1",
+    collectorId: "builtin:tailscale",
+  });
+  const [proxy2Net] = readScenarioSamples("hybrid-home", {
+    observerId: "proxy-2",
+    collectorId: "builtin:network",
+  });
+  const [proxy2Sys] = readScenarioSamples("hybrid-home", {
+    observerId: "proxy-2",
+    collectorId: "builtin:system",
+  });
+  const [nasTs] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:tailscale",
+  });
+  const [nasSys] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  assert.ok(proxy1Net && proxy1Ts && proxy2Net && proxy2Sys && nasTs && nasSys);
+  const startAt = Math.min(
+    proxy1Net.observedAt,
+    proxy1Ts.observedAt,
+    proxy2Net.observedAt,
+    proxy2Sys.observedAt,
+    nasTs.observedAt,
+    nasSys.observedAt,
+  );
+
+  await (
+    await createTestWorld({ now: startAt, log: (e) => logs.push(e) })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    for (const s of [
+      proxy1Net,
+      proxy1Ts,
+      proxy2Net,
+      proxy2Sys,
+      nasTs,
+      nasSys,
+    ].sort((a, b) => a.observedAt - b.observedAt)) {
+      await send(s);
+    }
+    const request = centerRequest(world);
+
+    // Advance past failAt while leases are still valid.
+    const activeAt = world.clock.advance(10);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    // Push at pre-fail time first so cross-fail passes preview during push.
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/self-only.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Self only",
+  source: "nas",
+  ttlSeconds: 600,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) > ${activeAt}) throw new Error("self check must not run for network or single link");
+    return ctx.up();
+  },
+} satisfies CheckDefinition;`,
+        "checks/cross-ok.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Cross OK",
+  source: "proxy-1",
+  target: { node: "proxy-2" },
+  ttlSeconds: 600,
+  evaluate(ctx) { return ctx.up("ok"); },
+} satisfies CheckDefinition;`,
+        "checks/cross-metric.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Cross Metric",
+  source: "nas",
+  target: { node: "proxy-2" },
+  ttlSeconds: 600,
+  evaluate(ctx) {
+    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up("metric-ok") : ctx.down("bad");
+  },
+} satisfies CheckDefinition;`,
+        "checks/cross-fail.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Cross Fail",
+  source: "proxy-2",
+  target: { node: "nas" },
+  ttlSeconds: 600,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) > ${activeAt}) throw new Error("cross check boom");
+    return ctx.up("ok-before");
+  },
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const failQueryAt = world.clock.advance(50);
+    const evalsBefore = logs.filter(
+      (e) => e.event === "check_evaluation",
+    ).length;
+
+    // kind=gateway, neighbor, network must execute 0 check sandboxes.
+    const gwLinks = topologyLinksResponseSchema.parse(
+      await (
+        await request(`/api/topology/links?at=${failQueryAt}&kind=gateway`)
+      ).json(),
+    );
+    assert.equal(gwLinks.links.length, 2);
+    assert.ok(gwLinks.links.every((l) => l.kind === "gateway"));
+
+    const nbLinks = topologyLinksResponseSchema.parse(
+      await (
+        await request(`/api/topology/links?at=${failQueryAt}&kind=neighbor`)
+      ).json(),
+    );
+    assert.ok(nbLinks.links.length >= 1);
+    assert.ok(nbLinks.links.every((l) => l.kind === "neighbor"));
+
+    const netLinks = topologyLinksResponseSchema.parse(
+      await (
+        await request(`/api/topology/links?at=${failQueryAt}&kind=network`)
+      ).json(),
+    );
+    assert.equal(
+      netLinks.links.length,
+      gwLinks.links.length + nbLinks.links.length,
+    );
+
+    // Single network link lookup also executes 0 check sandboxes.
+    const singleGw = topologyLinkDetailResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/links/${encodeURIComponent(gwLinks.links[0]!.linkId)}?at=${failQueryAt}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(singleGw.link, gwLinks.links[0]);
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBefore,
+    );
+
+    // Self-only check is NOT a cross-node link and returns 404 without running sandbox.
+    const selfLink = await request(
+      `/api/topology/links/${encodeURIComponent("check:self-only")}?at=${failQueryAt}`,
+    );
+    assert.equal(selfLink.status, 404);
+    assert.deepEqual(await selfLink.json(), { code: "link_not_found" });
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBefore,
+    );
+
+    // Single check:<id> lookup evaluates ONLY that check (cross-ok, then cross-fail).
+    const okLink = topologyLinkDetailResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/links/${encodeURIComponent("check:cross-ok")}?at=${failQueryAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(okLink.link.kind, "check");
+    if (okLink.link.kind === "check") {
+      assert.equal(okLink.link.status, "evaluated");
+      assert.deepEqual(okLink.link.verdict, { state: "up", detail: "ok" });
+    }
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBefore + 1,
+    );
+
+    const failLink = topologyLinkDetailResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/links/${encodeURIComponent("check:cross-fail")}?at=${failQueryAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(failLink.link.kind, "check");
+    if (failLink.link.kind === "check") {
+      assert.equal(failLink.link.status, "failed");
+      assert.equal(failLink.link.errorCode, "check_evaluation_failed");
+      assert.equal(failLink.link.error, "cross check boom");
+    }
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBefore + 2,
+    );
+
+    // Filter links by node=proxy-1 (excludes cross-metric & cross-fail between nas and proxy-2).
+    const evalsBeforeProxy1 = logs.filter(
+      (e) => e.event === "check_evaluation",
+    ).length;
+    const proxy1Links = topologyLinksResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/links?at=${failQueryAt}&node=${encodeURIComponent("proxy-1")}`,
+        )
+      ).json(),
+    );
+    assertNoLayoutCoords(proxy1Links);
+    assert.deepEqual(
+      proxy1Links.links.filter((l) => l.kind === "check").map((l) => l.linkId),
+      ["check:cross-ok"],
+    );
+    assert.ok(proxy1Links.links.some((l) => l.kind === "gateway"));
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBeforeProxy1 + 1,
+    );
+
+    // Unknown node filter returns empty links without running check sandboxes.
+    const absentLinks = topologyLinksResponseSchema.parse(
+      await (
+        await request(`/api/topology/links?at=${failQueryAt}&node=absent`)
+      ).json(),
+    );
+    assert.deepEqual(absentLinks, { at: failQueryAt, links: [] });
+    assert.equal(
+      logs.filter((e) => e.event === "check_evaluation").length,
+      evalsBeforeProxy1 + 1,
+    );
+
+    // Advance past 365-day metric retention boundary -> querying cross-metric at activeAt returns insufficient.
+    world.clock.advance(rawRetentionMs + 1000);
+    const oldMetricLink = topologyLinkDetailResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/links/${encodeURIComponent("check:cross-metric")}?at=${activeAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(oldMetricLink.link.kind, "check");
+    if (oldMetricLink.link.kind === "check") {
+      assert.equal(oldMetricLink.link.status, "insufficient");
+      assert.equal(
+        oldMetricLink.link.coverage?.retainedFrom,
+        world.clock.now() - rawRetentionMs,
+      );
+    }
+  });
+});
+
+void it("tracks VIP handover and split-brain conflicts in bypass-gateway across scope detail and address-owner", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = await loadNetworkScenario(world, "bypass-gateway");
+    const request = centerRequest(world);
+    const primary = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Primary router")}/identity`,
+        )
+      ).json(),
+    );
+    const bypass = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Bypass router")}/identity`,
+        )
+      ).json(),
+    );
+    const scopeKey = primary.lanScopes[0]!;
+    assert.ok(scopeKey);
+
+    const tInitial = world.clock.now();
+    const initialOwner = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${tInitial}&scopeKey=${encodeURIComponent(scopeKey)}&address=192.168.2.254`,
+        )
+      ).json(),
+    );
+    assert.equal(initialOwner.status, "owned");
+    assert.deepEqual(
+      initialOwner.owners.map((o) => o.nodeId),
+      [primary.nodeId],
+    );
+
+    // Phase 2: handoff to Bypass router.
+    await scenario.advance();
+    const tHandoff = world.clock.now();
+    const handoffOwner = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${tHandoff}&scopeKey=${encodeURIComponent(scopeKey)}&address=192.168.2.254`,
+        )
+      ).json(),
+    );
+    assert.equal(handoffOwner.status, "owned");
+    assert.deepEqual(
+      handoffOwner.owners.map((o) => o.nodeId),
+      [bypass.nodeId],
+    );
+
+    // Phase 3: conflict (split brain — both routers self-claim 192.168.2.254).
+    await scenario.advance();
+    const tConflict = world.clock.now();
+    const conflictOwner = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${tConflict}&scopeKey=${encodeURIComponent(scopeKey)}&address=192.168.2.254`,
+        )
+      ).json(),
+    );
+    assert.equal(conflictOwner.status, "conflict");
+    assert.deepEqual(
+      conflictOwner.owners.map((o) => o.nodeId).sort(),
+      [primary.nodeId, bypass.nodeId].sort(),
+    );
+    assert.deepEqual(conflictOwner.conflict, {
+      kind: "address",
+      address: "192.168.2.254",
+      scopeKey,
+      nodeIds: [primary.nodeId, bypass.nodeId].sort(),
+    });
+
+    const scopeConflict = topologyScopeDetailSchema.parse(
+      await (
+        await request(
+          `/api/topology/scopes/${encodeURIComponent(scopeKey)}?at=${tConflict}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(scopeConflict.conflicts, [conflictOwner.conflict]);
+
+    // Historical replay at tInitial still shows Primary router as sole owner.
+    const replayInitial = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${tInitial}&scopeKey=${encodeURIComponent(scopeKey)}&address=192.168.2.254`,
+        )
+      ).json(),
+    );
+    assert.equal(replayInitial.status, "owned");
+    assert.deepEqual(
+      replayInitial.owners.map((o) => o.nodeId),
+      [primary.nodeId],
+    );
+  });
+});
+
+void it("normalizes a historical LAN port alias scopeKey in address-owner when the representative expires", async () => {
+  const sample = (id: string) =>
+    readScenarioSamples("all-in-one", {
+      observerId: id,
+      collectorId: "builtin:network",
+    })[0]!;
+  const guest = sample("router");
+  const host = sample("hypervisor");
+  const at = host.observedAt;
+  const port = (s: typeof host) =>
+    s.output.topology!.lanInterfaces!.find((p) => p.cidr === "10.8.10.0/24")!;
+  const guestPort = port(guest);
+  const hostPort = { ...port(host) };
+  delete hostPort.gatewayIp;
+
+  await (
+    await createTestWorld({ now: at })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    await send({
+      ...guest,
+      observedAt: at,
+      leaseMs: 10,
+      output: { topology: { lanInterfaces: [guestPort] } },
+    });
+    await send({
+      ...host,
+      observedAt: at + 1,
+      leaseMs: 100,
+      output: { topology: { lanInterfaces: [hostPort] } },
+    });
+
+    const guestId = nodeIdentityResponseSchema.parse(
+      await (await request("/api/nodes/router/identity")).json(),
+    );
+    const hostId = nodeIdentityResponseSchema.parse(
+      await (await request("/api/nodes/hypervisor/identity")).json(),
+    );
+    const historicalScopeKey = guestId.lanScopes[0]!;
+    assert.ok(historicalScopeKey.includes(guestId.nodeId));
+
+    // Expire guest's lease so only host survives on the shared bridge.
+    const afterExpiry = world.clock.advance(20);
+    // Keep bridge in LAN scope via a case reference on a new address endpoint or guardrail on host's bridge address:
+    // Notice hostPort is a bridge without gatewayIp; install a check targeting 10.8.10.24 so the bridge remains a LAN scope!
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const pushed = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/appliance.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Appliance",
+  source: "hypervisor",
+  target: { address: "10.8.10.24" },
+  ttlSeconds: 90,
+  evaluate(ctx) { return ctx.up(); },
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+
+    const currentHostId = nodeIdentityResponseSchema.parse(
+      await (
+        await request(`/api/nodes/${hostId.nodeId}/identity?at=${afterExpiry}`)
+      ).json(),
+    );
+    const survivingScopeKey = currentHostId.lanScopes[0]!;
+    assert.notEqual(survivingScopeKey, historicalScopeKey);
+
+    const resolvedOwner = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${afterExpiry}&scopeKey=${encodeURIComponent(historicalScopeKey)}&address=${encodeURIComponent(hostPort.address)}`,
+        )
+      ).json(),
+    );
+    assert.equal(resolvedOwner.scopeKey, survivingScopeKey);
+    assert.equal(resolvedOwner.status, "owned");
+    assert.deepEqual(
+      resolvedOwner.owners.map((o) => o.nodeId),
+      [hostId.nodeId],
+    );
+  });
+});
