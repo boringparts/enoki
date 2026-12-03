@@ -1,19 +1,35 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import type {
-  CheckCounts,
-  CheckState,
-  CheckVerdict,
-  TransitionEvent,
+import {
+  decodeCheckEvaluationId,
+  encodeCheckEvaluationCursor,
+  encodeCheckEvaluationId,
+  type CheckCounts,
+  type CheckEvaluationGap,
+  type CheckEvaluationsResponse,
+  type CheckState,
+  type CheckVerdict,
+  type DecodedCheckEvaluationKey,
+  type RecordedCheckEvaluation,
+  type TransitionEvent,
 } from "@enoki/core";
 
-export const checkRawRetentionMs = 7 * 86_400_000;
 const hourMs = 3_600_000;
 const dayMs = 86_400_000;
+export const checkRawRetentionMs = 365 * dayMs;
 export const checkHourRetentionMs = 365 * dayMs;
 
+/** Returns the earliest observation timestamp still within the 365-day raw evaluation retention window. */
+export function checkRawRetainedFrom(now: number): number {
+  return now <= Number.MIN_SAFE_INTEGER + checkRawRetentionMs
+    ? Number.MIN_SAFE_INTEGER
+    : now - checkRawRetentionMs;
+}
+
 function firstRetainedHour(now: number): number {
-  return Math.ceil((now - checkHourRetentionMs) / hourMs) * hourMs;
+  return now <= Number.MIN_SAFE_INTEGER + checkHourRetentionMs
+    ? Number.MIN_SAFE_INTEGER
+    : Math.ceil((now - checkHourRetentionMs) / hourMs) * hourMs;
 }
 
 export type CheckSignal = {
@@ -23,8 +39,8 @@ export type CheckSignal = {
 };
 
 export type CheckRuntime = {
-  stable: { revisionId: number; verdict: CheckVerdict; confirmedAt?: number };
-  latest: CheckVerdict;
+  stable?: { revisionId: number; verdict: CheckVerdict; confirmedAt?: number };
+  latest: CheckVerdict | { state: "failed"; detail: string };
   needsRefresh?: true;
   pendingCount: number;
   lastObservationAt?: number;
@@ -37,7 +53,7 @@ export type CheckEvaluation = {
   trigger: string;
   observedAt: number;
   revisionId: number;
-  verdict: CheckVerdict;
+  outcome: RecordedCheckEvaluation["outcome"];
   signals: CheckSignal[];
 };
 
@@ -56,30 +72,112 @@ function storedTransition(
     : { ...current, transitionCause: current.transitionCause ?? cause };
 }
 
-type EvaluationRow = Omit<CheckEvaluation, "verdict" | "signals"> & {
-  state: CheckState;
+type EvaluationRow = {
+  path: string;
+  trigger: string;
+  observedAt: number;
+  revisionId: number;
+  state: CheckState | "failed";
   detail: string;
   signals: string;
+  lastConfirmedState: CheckState | null;
+  lastConfirmedDetail: string | null;
+  lastConfirmedAt: number | null;
 };
+
+function decodeOutcome(
+  state: EvaluationRow["state"],
+  detail: string,
+  lastConfirmedState: EvaluationRow["lastConfirmedState"],
+  lastConfirmedDetail: EvaluationRow["lastConfirmedDetail"],
+  lastConfirmedAt: EvaluationRow["lastConfirmedAt"],
+): RecordedCheckEvaluation["outcome"] {
+  if (state === "failed") {
+    const lastConfirmed =
+      lastConfirmedState !== null &&
+      lastConfirmedDetail !== null &&
+      lastConfirmedAt !== null
+        ? {
+            verdict: {
+              state: lastConfirmedState,
+              detail: lastConfirmedDetail,
+            },
+            confirmedAt: lastConfirmedAt,
+          }
+        : undefined;
+    return {
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: detail,
+      ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
+    };
+  }
+  return { status: "evaluated", verdict: { state, detail } };
+}
 
 function decodeEvaluation({
   state,
   detail,
   signals,
+  lastConfirmedState,
+  lastConfirmedDetail,
+  lastConfirmedAt,
   ...entry
 }: EvaluationRow): CheckEvaluation {
   return {
     ...entry,
-    verdict: { state, detail },
+    outcome: decodeOutcome(
+      state,
+      detail,
+      lastConfirmedState,
+      lastConfirmedDetail,
+      lastConfirmedAt,
+    ),
     signals: JSON.parse(signals) as CheckSignal[],
   };
+}
+
+function toRecordedEvaluation(
+  checkId: string,
+  row: EvaluationRow,
+): RecordedCheckEvaluation {
+  return {
+    evaluationId: encodeCheckEvaluationId(row.observedAt, row.trigger),
+    checkId,
+    observedAt: row.observedAt,
+    revisionId: row.revisionId,
+    outcome: decodeOutcome(
+      row.state,
+      row.detail,
+      row.lastConfirmedState,
+      row.lastConfirmedDetail,
+      row.lastConfirmedAt,
+    ),
+  };
+}
+
+function checkIdFromPath(path: string): string {
+  return path.slice("checks/".length, -".ts".length);
 }
 
 function blankCounts(): CheckCounts {
   return { up: 0, degraded: 0, down: 0, unknown: 0 };
 }
 
-const evaluationColumns = `path, trigger, observed_at AS observedAt, revision_id AS revisionId, state, detail, signals`;
+function mergeGap(gaps: CheckEvaluationGap[], next: CheckEvaluationGap): void {
+  const previous = gaps.at(-1);
+  if (
+    previous !== undefined &&
+    previous.reason === next.reason &&
+    previous.to >= next.from
+  ) {
+    previous.to = Math.max(previous.to, next.to);
+    return;
+  }
+  gaps.push(next);
+}
+
+const evaluationColumns = `path, trigger, observed_at AS observedAt, revision_id AS revisionId, state, detail, signals, last_confirmed_state AS lastConfirmedState, last_confirmed_detail AS lastConfirmedDetail, last_confirmed_at AS lastConfirmedAt`;
 
 export function createCheckStore(sqlite: DatabaseSync) {
   sqlite.exec(`
@@ -103,10 +201,14 @@ export function createCheckStore(sqlite: DatabaseSync) {
       state TEXT NOT NULL,
       detail TEXT NOT NULL,
       signals TEXT NOT NULL,
+      last_confirmed_state TEXT,
+      last_confirmed_detail TEXT,
+      last_confirmed_at INTEGER,
       PRIMARY KEY (path, trigger)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS check_evaluations_by_age ON check_evaluations(observed_at);
     CREATE INDEX IF NOT EXISTS check_evaluations_by_path_age ON check_evaluations(path, observed_at);
+    CREATE INDEX IF NOT EXISTS check_evaluations_by_path_order ON check_evaluations(path, observed_at DESC, trigger DESC);
     CREATE TABLE IF NOT EXISTS check_hours (
       path TEXT NOT NULL,
       hour_at INTEGER NOT NULL,
@@ -132,6 +234,39 @@ export function createCheckStore(sqlite: DatabaseSync) {
     ) STRICT;
   `);
 
+  const evaluationCols = new Set(
+    (
+      sqlite
+        .prepare("SELECT name FROM pragma_table_info('check_evaluations')")
+        .all() as { name: string }[]
+    ).map(({ name }) => name),
+  );
+  if (
+    !evaluationCols.has("last_confirmed_state") ||
+    !evaluationCols.has("last_confirmed_detail") ||
+    !evaluationCols.has("last_confirmed_at")
+  ) {
+    sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      if (!evaluationCols.has("last_confirmed_state"))
+        sqlite.exec(
+          "ALTER TABLE check_evaluations ADD COLUMN last_confirmed_state TEXT",
+        );
+      if (!evaluationCols.has("last_confirmed_detail"))
+        sqlite.exec(
+          "ALTER TABLE check_evaluations ADD COLUMN last_confirmed_detail TEXT",
+        );
+      if (!evaluationCols.has("last_confirmed_at"))
+        sqlite.exec(
+          "ALTER TABLE check_evaluations ADD COLUMN last_confirmed_at INTEGER",
+        );
+      sqlite.exec("COMMIT");
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   const runtime = sqlite.prepare(
     "SELECT data FROM check_runtime WHERE path = ?",
   );
@@ -155,8 +290,8 @@ export function createCheckStore(sqlite: DatabaseSync) {
     WHERE path IN (SELECT path FROM check_dependencies WHERE node_id = ? AND kind = 'attr' AND key = ?)
   `);
   const setEvaluation = sqlite.prepare(`
-    INSERT INTO check_evaluations VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(path, trigger) DO UPDATE SET state = excluded.state, detail = excluded.detail, signals = excluded.signals
+    INSERT INTO check_evaluations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(path, trigger) DO NOTHING
   `);
   const findEvaluation = sqlite.prepare(
     "SELECT 1 FROM check_evaluations WHERE path = ? AND trigger = ?",
@@ -164,16 +299,41 @@ export function createCheckStore(sqlite: DatabaseSync) {
   const rawAfter =
     sqlite.prepare(`SELECT ${evaluationColumns} FROM check_evaluations
     WHERE observed_at >= ? ORDER BY observed_at, path, trigger`);
-  const retainHours = sqlite.prepare(`
-    INSERT INTO check_hours
-    SELECT path, CAST(floor(observed_at / ${hourMs}.0) AS INTEGER) * ${hourMs}, state, count(*)
-    FROM check_evaluations WHERE observed_at >= ? AND observed_at < ?
-    GROUP BY path, floor(observed_at / ${hourMs}.0), state
-    ON CONFLICT(path, hour_at, state) DO UPDATE SET count = count + excluded.count
+  const evaluationByKey = sqlite.prepare(`
+    SELECT ${evaluationColumns} FROM check_evaluations
+    WHERE path = ? AND trigger = ? AND observed_at = ? AND observed_at >= ?
   `);
-  const addHourCount = sqlite.prepare(`
-    INSERT INTO check_hours VALUES (?, ?, ?, 1)
-    ON CONFLICT(path, hour_at, state) DO UPDATE SET count = count + 1
+  const pageEvaluations = sqlite.prepare(`
+    SELECT ${evaluationColumns} FROM check_evaluations
+    WHERE path = ? AND observed_at BETWEEN ? AND ?
+    ORDER BY observed_at DESC, trigger DESC
+    LIMIT ?
+  `);
+  const pageEvaluationsAfterCursor = sqlite.prepare(`
+    SELECT ${evaluationColumns} FROM check_evaluations
+    WHERE path = ? AND observed_at BETWEEN ? AND ?
+      AND (observed_at < ? OR (observed_at = ? AND trigger < ?))
+    ORDER BY observed_at DESC, trigger DESC
+    LIMIT ?
+  `);
+  const existsRawInWindow = sqlite.prepare(`
+    SELECT 1 FROM check_evaluations
+    WHERE path = ? AND observed_at BETWEEN ? AND ?
+    LIMIT 1
+  `);
+  const hoursForPathWindow = sqlite.prepare(`
+    SELECT DISTINCT hour_at AS hourAt FROM check_hours
+    WHERE path = ? AND hour_at >= ? AND hour_at <= ? AND hour_at + ${hourMs} > ?
+    ORDER BY hour_at ASC
+  `);
+  const minRawInHour = sqlite.prepare(`
+    SELECT min(observed_at) AS minObservedAt FROM check_evaluations
+    WHERE path = ? AND observed_at >= ? AND observed_at < ?
+  `);
+  const hasRawAtExact = sqlite.prepare(`
+    SELECT 1 FROM check_evaluations
+    WHERE path = ? AND observed_at = ?
+    LIMIT 1
   `);
   const removeRaw = sqlite.prepare(
     "DELETE FROM check_evaluations WHERE observed_at < ?",
@@ -185,9 +345,11 @@ export function createCheckStore(sqlite: DatabaseSync) {
     WITH samples AS (
       SELECT observed_at AS time, state, 1 AS count FROM check_evaluations
       WHERE path = ? AND observed_at BETWEEN ? AND ?
+        AND state IN ('up', 'degraded', 'down', 'unknown')
       UNION ALL
       SELECT hour_at, state, count FROM check_hours
       WHERE path = ? AND hour_at >= ? AND hour_at + ${hourMs} <= ?
+        AND state IN ('up', 'degraded', 'down', 'unknown')
     )
     SELECT CAST(floor(time / ${dayMs}.0) AS INTEGER) * ${dayMs} AS day, state, sum(count) AS count
     FROM samples GROUP BY day, state ORDER BY day
@@ -218,6 +380,51 @@ export function createCheckStore(sqlite: DatabaseSync) {
   );
   const done = sqlite.prepare("DELETE FROM notification_outbox WHERE id = ?");
 
+  function evaluationGaps(
+    path: string,
+    from: number,
+    at: number,
+    now: number,
+    retainedFrom: number,
+  ): CheckEvaluationGap[] {
+    const gaps: CheckEvaluationGap[] = [];
+    if (from < retainedFrom) {
+      mergeGap(gaps, { from, to: retainedFrom, reason: "retention" });
+    }
+    const rawFrom = Math.max(from, retainedFrom);
+    const hours = hoursForPathWindow.all(
+      path,
+      firstRetainedHour(now),
+      rawFrom < at ? at - 1 : at,
+      rawFrom,
+    ) as { hourAt: number }[];
+    for (const { hourAt } of hours) {
+      if (rawFrom === at) {
+        if (hasRawAtExact.get(path, at) === undefined) {
+          mergeGap(gaps, { from: at, to: at, reason: "hourly_only" });
+        }
+        continue;
+      }
+      const clippedFrom = Math.max(rawFrom, hourAt);
+      const clippedTo = Math.min(at, hourAt + hourMs);
+      const { minObservedAt } = minRawInHour.get(
+        path,
+        clippedFrom,
+        clippedTo,
+      ) as { minObservedAt: number | null };
+      const gapTo =
+        minObservedAt === null ? clippedTo : Math.min(clippedTo, minObservedAt);
+      if (clippedFrom < gapTo) {
+        mergeGap(gaps, {
+          from: clippedFrom,
+          to: gapTo,
+          reason: "hourly_only",
+        });
+      }
+    }
+    return gaps;
+  }
+
   return {
     invalidateAttributeChecks: (nodeId: string, key: string): void => {
       invalidateAttribute.run(nodeId, key);
@@ -231,9 +438,10 @@ export function createCheckStore(sqlite: DatabaseSync) {
     writeCheckRuntime(
       path: string,
       state: CheckRuntime,
-      signals: readonly CheckSignal[],
+      signals?: readonly CheckSignal[],
     ): void {
       setRuntime.run(path, JSON.stringify(state));
+      if (signals === undefined) return;
       clearSignals.run(path);
       for (const { nodeId, kind, key } of signals)
         addSignal.run(nodeId, kind, key, path);
@@ -256,17 +464,35 @@ export function createCheckStore(sqlite: DatabaseSync) {
       trigger,
       observedAt,
       revisionId,
-      verdict,
+      outcome,
       signals,
     }: CheckEvaluation): void {
+      if (outcome.status === "failed") {
+        setEvaluation.run(
+          path,
+          trigger,
+          observedAt,
+          revisionId,
+          "failed",
+          outcome.error,
+          JSON.stringify(signals),
+          outcome.lastConfirmed?.verdict.state ?? null,
+          outcome.lastConfirmed?.verdict.detail ?? null,
+          outcome.lastConfirmed?.confirmedAt ?? null,
+        );
+        return;
+      }
       setEvaluation.run(
         path,
         trigger,
         observedAt,
         revisionId,
-        verdict.state,
-        verdict.detail,
+        outcome.verdict.state,
+        outcome.verdict.detail,
         JSON.stringify(signals),
+        null,
+        null,
+        null,
       );
     },
     hasCheckEvaluation(path: string, trigger: string): boolean {
@@ -275,33 +501,120 @@ export function createCheckStore(sqlite: DatabaseSync) {
     readCheckEvaluationsSince(at: number): CheckEvaluation[] {
       return (rawAfter.all(at) as EvaluationRow[]).map(decodeEvaluation);
     },
-    /** Adds an exact old evaluation inside the transaction that first accepts its envelope. */
-    recordBackfilledCheckHour(
+    readCheckEvaluation(
       path: string,
-      observedAt: number,
+      evaluationId: string,
       now: number,
-      state: CheckState,
-    ): boolean {
-      const hour = Math.floor(observedAt / hourMs) * hourMs;
-      if (hour < firstRetainedHour(now)) return false;
-      addHourCount.run(path, hour, state);
-      return true;
+    ): RecordedCheckEvaluation | undefined {
+      const decoded = decodeCheckEvaluationId(evaluationId);
+      if (decoded === undefined) return undefined;
+      const row = evaluationByKey.get(
+        path,
+        decoded.trigger,
+        decoded.observedAt,
+        checkRawRetainedFrom(now),
+      ) as EvaluationRow | undefined;
+      return row === undefined
+        ? undefined
+        : toRecordedEvaluation(checkIdFromPath(path), row);
+    },
+    readCheckEvaluations(
+      path: string,
+      {
+        from,
+        at,
+        now,
+        limit,
+        cursor,
+      }: {
+        from: number;
+        at: number;
+        now: number;
+        limit: number;
+        cursor?: DecodedCheckEvaluationKey;
+      },
+    ): CheckEvaluationsResponse {
+      const checkId = checkIdFromPath(path);
+      const retainedFrom = checkRawRetainedFrom(now);
+      if (at < retainedFrom) {
+        return {
+          at,
+          from,
+          checkId,
+          status: "insufficient",
+          evaluations: [],
+          gaps: [{ from, to: at, reason: "retention" }],
+        };
+      }
+      const rawFrom = Math.max(from, retainedFrom);
+      const gaps = evaluationGaps(path, from, at, now, retainedFrom);
+      const rows = (
+        cursor === undefined
+          ? pageEvaluations.all(path, rawFrom, at, limit + 1)
+          : pageEvaluationsAfterCursor.all(
+              path,
+              rawFrom,
+              at,
+              cursor.observedAt,
+              cursor.observedAt,
+              cursor.trigger,
+              limit + 1,
+            )
+      ) as EvaluationRow[];
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const last = pageRows.at(-1);
+      const nextCursor =
+        hasMore && last !== undefined
+          ? encodeCheckEvaluationCursor(last.observedAt, last.trigger)
+          : undefined;
+      const hasRaw =
+        pageRows.length > 0 ||
+        existsRawInWindow.get(path, rawFrom, at) !== undefined;
+      const hourlyDuration = gaps.reduce(
+        (sum, gap) =>
+          gap.reason === "hourly_only" ? sum + (gap.to - gap.from) : sum,
+        0,
+      );
+      const hasRawCoverage =
+        hasRaw || (at > rawFrom && hourlyDuration < at - rawFrom);
+      const status =
+        gaps.length === 0
+          ? "available"
+          : hasRawCoverage
+            ? "partial"
+            : "insufficient";
+      return {
+        at,
+        from,
+        checkId,
+        status,
+        evaluations: pageRows.map((row) => toRecordedEvaluation(checkId, row)),
+        gaps,
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+      };
     },
     maintainEvaluations(now: number): void {
-      const rawFrom = now - checkRawRetentionMs;
-      const hoursFrom = firstRetainedHour(now);
-      retainHours.run(hoursFrom, rawFrom);
-      removeRaw.run(rawFrom);
-      removeHours.run(hoursFrom);
+      removeRaw.run(checkRawRetainedFrom(now));
+      removeHours.run(firstRetainedHour(now));
     },
-    readCheckUptime(path: string, at: number) {
+    readCheckUptime(path: string, at: number, now = at) {
       const start = (Math.floor(at / dayMs) - 89) * dayMs;
       const days = Array.from({ length: 90 }, (_day, index) => ({
         from: start + index * dayMs,
         counts: blankCounts(),
       }));
       const counts = blankCounts();
-      for (const row of dailyCounts.all(path, start, at, path, start, at) as {
+      const rawStart = Math.max(start, checkRawRetainedFrom(now));
+      const hourStart = Math.max(start, firstRetainedHour(now));
+      for (const row of dailyCounts.all(
+        path,
+        rawStart,
+        at,
+        path,
+        hourStart,
+        at,
+      ) as {
         day: number;
         state: CheckState;
         count: number;

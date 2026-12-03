@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  aggregateNodeCheckState,
   projectNodeSurface,
   projectRetiredNode,
   unobservedAddressNode,
@@ -117,4 +118,34 @@ void test("retirement preserves the observed snapshot and clears all current che
   assert.deepEqual(archived.checks, []);
   assert.deepEqual(archived.addresses, observed.addresses);
   assert.equal(observed.nodeIndicator, "critical");
+});
+
+void test("aggregates failed and insufficient check outcomes as unknown", () => {
+  assert.equal(aggregateNodeCheckState([]), "unchecked");
+  assert.equal(aggregateNodeCheckState([{ status: "failed" }]), "unknown");
+  assert.equal(
+    aggregateNodeCheckState([
+      { status: "evaluated", verdict: { state: "up", detail: "ok" } },
+      { status: "failed" },
+    ]),
+    "unknown",
+  );
+  assert.equal(
+    aggregateNodeCheckState([
+      { status: "failed" },
+      { status: "evaluated", verdict: { state: "degraded", detail: "slow" } },
+    ]),
+    "degraded",
+  );
+  assert.equal(
+    aggregateNodeCheckState([
+      { status: "failed" },
+      { status: "evaluated", verdict: { state: "down", detail: "dead" } },
+    ]),
+    "down",
+  );
+  assert.equal(
+    aggregateNodeCheckState([{ status: "insufficient" }]),
+    "unknown",
+  );
 });

@@ -7,6 +7,7 @@ export type {
 } from "./rule-store.ts";
 export {
   checkHourRetentionMs,
+  checkRawRetainedFrom,
   checkRawRetentionMs,
   type CheckEvaluation,
   type CheckRuntime,

@@ -3,6 +3,7 @@ import type {
   caseSurfaceSchema,
   CheckCatalogResponse,
   CheckDefinitionResponse,
+  CheckEvaluationsResponse,
   CheckResultResponse,
   CheckRevisionResponse,
   FleetSurface,
@@ -15,6 +16,7 @@ import type {
   MetricWindow,
   NodeMetricsResponse,
   NodeSurface,
+  RecordedCheckEvaluation,
   TopologySurface,
   checkHistorySchema,
   timelineSurfaceSchema,
@@ -247,6 +249,38 @@ export async function readSingleChecks(
     param: { checkId: "load" },
     // @ts-expect-error Single check result accepts only at.
     query: { node: "n1" },
+  });
+
+  const evaluations = await client.api.checks[":checkId"].evaluations.$get({
+    param: { checkId: "load" },
+    query: { at: "10", from: "0", limit: "25", cursor: "cec_abc" },
+  });
+  expectTypeOf(evaluations.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (evaluations.status === 200)
+    (await evaluations.json()) satisfies CheckEvaluationsResponse;
+  await client.api.checks[":checkId"].evaluations.$get({
+    param: { checkId: "load" },
+    // @ts-expect-error Evaluation list accepts only at, from, limit, and cursor.
+    query: { node: "n1" },
+  });
+
+  const evaluation = await client.api.checks[":checkId"].evaluations[
+    ":evaluationId"
+  ].$get({
+    param: { checkId: "load", evaluationId: "ce_abc" },
+    query: {},
+  });
+  expectTypeOf(evaluation.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (evaluation.status === 200)
+    (await evaluation.json()) satisfies RecordedCheckEvaluation;
+  await client.api.checks[":checkId"].evaluations[":evaluationId"].$get({
+    param: { checkId: "load", evaluationId: "ce_abc" },
+    // @ts-expect-error Single evaluation reads accept no query parameters.
+    query: { at: "0" },
   });
 }
 

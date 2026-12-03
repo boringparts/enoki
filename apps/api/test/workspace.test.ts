@@ -871,3 +871,74 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
     assert.equal(historical.checkLinks[0]?.targetId, target);
   });
 });
+
+void it("keeps recorded unknown counts when a late normal observation makes historical re-evaluation pass", async () => {
+  const samples = readScenarioSamples("bypass-gateway", {
+    observerId: "split",
+    collectorId: "builtin:system",
+  }).sort((a, b) => a.observedAt - b.observedAt);
+  const s0 = samples[0];
+  const s15 = samples[15];
+  const s44 = samples[44];
+  assert.ok(s0 && s15 && s44);
+
+  await (
+    await createTestWorld({ now: s0.observedAt })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const { edgeToken } = await client.issueEdgeToken(s0.observerId);
+    await client.ingest(edgeToken, s0);
+    world.clock.advance(s15.observedAt - world.clock.now());
+    await client.ingest(edgeToken, s15);
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/fresh.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Fresh",
+  source: "Bypass client",
+  ttlSeconds: 10,
+  evaluate(ctx) {
+    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up("fresh") : ctx.down("neg");
+  },
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // Advance to 60s after s0: s15 (+14.001s) is 45.999s old (> 10s TTL), so sweep records unknown.
+    const sweepAt = world.clock.advance(
+      s0.observedAt + 60_000 - world.clock.now(),
+    );
+    const beforeBackfill = await (
+      await request(`/api/checks/fresh/result?at=${sweepAt}`)
+    ).json();
+    assert.equal(beforeBackfill.status, "evaluated");
+    assert.equal(beforeBackfill.verdict.state, "unknown");
+    const countsBefore = (await (await request("/api/global")).json()).uptime[0]
+      .counts;
+    assert.equal(countsBefore.unknown, 1);
+
+    // Ten minutes later, late sample s44 (+59s, i.e., 1s before sweepAt) arrives.
+    world.clock.advance(600_000);
+    await client.ingest(edgeToken, s44);
+
+    // Re-evaluating at sweepAt now passes, while the recorded sweep heartbeat remains unknown.
+    const afterBackfill = await (
+      await request(`/api/checks/fresh/result?at=${sweepAt}`)
+    ).json();
+    assert.equal(afterBackfill.status, "evaluated");
+    assert.equal(afterBackfill.verdict.state, "up");
+    assert.equal(afterBackfill.verdict.detail, "fresh");
+
+    const countsAfter = (
+      await (await request(`/api/global?at=${sweepAt}`)).json()
+    ).uptime[0].counts;
+    assert.equal(countsAfter.unknown, 1);
+  });
+});
