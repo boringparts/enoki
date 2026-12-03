@@ -696,9 +696,6 @@ export function createObservationStore(
   const attributeKeysAt = sqlite.prepare(
     "SELECT DISTINCT key FROM attribute_confirmations WHERE node_id = ? AND observed_at <= ? ORDER BY key",
   );
-  const hasNodeAttribute = sqlite.prepare(
-    "SELECT 1 FROM attribute_confirmations WHERE node_id = ? AND observed_at <= ? LIMIT 1",
-  );
   const firstAttributeObservation = sqlite.prepare(
     "SELECT min(observed_at) AS observedAt FROM attribute_confirmations WHERE node_id = ? AND key = ? AND observed_at <= ?",
   );
@@ -849,6 +846,21 @@ export function createObservationStore(
     SELECT max(s.observed_at) AS observedAt FROM self_observations s
     JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
     WHERE i.node_id = ? AND s.observed_at <= ?
+  `);
+  const activeNeighborObservation = sqlite.prepare(`
+    SELECT max(t.valid_from) AS observedAt
+    FROM topology_intervals t
+    JOIN json_each(t.output, '$.neighbors') peer
+    JOIN json_each(peer.value, '$.anchors') anchor
+    JOIN topology_identities i ON i.identity = 'anchor:' || anchor.value
+    JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
+    LEFT JOIN retirements r
+      ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= ?
+    WHERE i.node_id = ?
+      AND reporter.node_id != ?
+      AND t.valid_from <= ?
+      AND t.valid_to > ?
+      AND r.node_id IS NULL
   `);
   const hasAttributeConfirmationAt = sqlite.prepare(`
     SELECT 1 FROM attribute_confirmations
@@ -1262,10 +1274,6 @@ export function createObservationStore(
         ({ key }) => key,
       );
     },
-    hasNodeAttributeAt(nodeId: string, at: number): boolean {
-      const id = canonicalNodeNumericId(nodeId);
-      return id !== undefined && hasNodeAttribute.get(id, at) !== undefined;
-    },
     firstAttributeObservationAt(
       nodeId: string,
       key: string,
@@ -1482,6 +1490,21 @@ export function createObservationStore(
       return (
         (lastSelfObservation.get(id, at) as { observedAt: number | null })
           .observedAt ?? undefined
+      );
+    },
+    activeNeighborObservedAt(
+      this: void,
+      nodeId: string,
+      at: number,
+    ): number | undefined {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return undefined;
+      return (
+        (
+          activeNeighborObservation.get(at, id, id, at, at) as {
+            observedAt: number | null;
+          }
+        ).observedAt ?? undefined
       );
     },
     lastAttributeConfirmationAt(

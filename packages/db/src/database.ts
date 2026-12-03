@@ -412,6 +412,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       hasObservedNodeAt: observationsStore.hasObservedNodeAt,
       hasSelfObservationAt: observationsStore.hasSelfObservationAt,
       lastSelfObservationAt: observationsStore.lastSelfObservationAt,
+      activeNeighborObservedAt: observationsStore.activeNeighborObservedAt,
       readNodeAttributeAt: observationsStore.readNodeAttributeAt,
       readNodeAttributesAt: observationsStore.readNodeAttributesAt,
       readNodeOnlineStateAt: observationsStore.readNodeOnlineStateAt,
@@ -487,8 +488,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       readNodeBlame: observationsStore.readNodeBlame,
       listAttributeKeys: (nodeId: string, at?: number) =>
         observationsStore.listAttributeKeys(nodeId, at),
-      hasNodeAttributeAt: (nodeId: string, at: number) =>
-        observationsStore.hasNodeAttributeAt(nodeId, at),
       firstAttributeObservationAt: (
         nodeId: string,
         key: string,

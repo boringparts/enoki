@@ -193,3 +193,106 @@ void it("reads collector_version on legacy topology_intervals without altering P
   assert.equal(claims[0]?.provenance.collectorVersion, "0.8.9");
   assert.equal(claims[0]?.nodeId, "n00000001");
 });
+
+void it("computes activeNeighborObservedAt over active non-retired neighbor leases and canonical aliases", (t) => {
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+
+  const t0 = Date.UTC(2025, 0, 1, 10, 0, 0);
+  db.appendObservation(
+    topologyEnvelope("nas", "builtin:tailscale", "0.3.1", "nas-1", t0, 60_000, {
+      anchors: ["tailscale:nas"],
+      neighbors: [
+        { anchors: ["tailscale:nas"] },
+        { anchors: ["tailscale:peer"] },
+      ],
+    }),
+    t0,
+  );
+  db.appendObservation(
+    topologyEnvelope(
+      "router",
+      "builtin:tailscale",
+      "0.3.1",
+      "router-1",
+      t0 + 10_000,
+      60_000,
+      {
+        anchors: ["tailscale:router"],
+        neighbors: [{ anchors: ["tailscale:peer"] }],
+      },
+    ),
+    t0 + 10_000,
+  );
+
+  const nasId = db.nodeIdForObserver("nas");
+  const routerId = db.nodeIdForObserver("router");
+  assert.ok(nasId && routerId);
+  const peerId = "n00000002";
+
+  // Self-listed neighbor does not count as an active neighbor observation.
+  assert.equal(db.activeNeighborObservedAt(nasId, t0), undefined);
+  assert.equal(db.activeNeighborObservedAt("gateway:lan:1", t0), undefined);
+  assert.equal(db.activeNeighborObservedAt("not-a-node", t0), undefined);
+
+  // Half-open interval [t0, t0 + 60_000) and multi-reporter max(valid_from).
+  assert.equal(db.activeNeighborObservedAt(peerId, t0 - 1), undefined);
+  assert.equal(db.activeNeighborObservedAt(peerId, t0), t0);
+  assert.equal(db.activeNeighborObservedAt(peerId, t0 + 10_000), t0 + 10_000);
+  assert.equal(db.activeNeighborObservedAt(peerId, t0 + 59_999), t0 + 10_000);
+
+  // Retiring router excludes router's interval at >= retiredAt while retaining nas's active interval.
+  const retireRouterAt = t0 + 15_000;
+  db.writeRetirement({
+    nodeId: routerId,
+    retiredAt: retireRouterAt,
+    snapshotAt: t0 + 10_000,
+    title: "router",
+  });
+  assert.equal(
+    db.activeNeighborObservedAt(peerId, retireRouterAt - 1),
+    t0 + 10_000,
+  );
+  assert.equal(db.activeNeighborObservedAt(peerId, retireRouterAt), t0);
+
+  // Once nas's lease also expires, no active neighbor interval remains (while historical hasObservedNodeAt stays true).
+  assert.equal(db.activeNeighborObservedAt(peerId, t0 + 60_000), undefined);
+  assert.equal(db.hasObservedNodeAt(peerId, t0 + 60_000), true);
+
+  // Promoting peer via later self observation after initial foreign observer creates an alias;
+  // activeNeighborObservedAt follows canonicalNodeNumericId.
+  db.appendObservation(
+    topologyEnvelope(
+      "peer",
+      "builtin:network",
+      "0.3.1",
+      "peer-initial",
+      t0 + 100_000,
+      60_000,
+      {
+        anchors: ["wg:peer"],
+      },
+    ),
+    t0 + 100_000,
+  );
+  const peerAliasId = db.nodeIdForObserver("peer");
+  assert.ok(peerAliasId && peerAliasId !== peerId);
+  db.appendObservation(
+    topologyEnvelope(
+      "peer",
+      "builtin:tailscale",
+      "0.3.1",
+      "peer-self",
+      t0 + 100_001,
+      60_000,
+      {
+        anchors: ["wg:peer", "tailscale:peer"],
+      },
+    ),
+    t0 + 100_001,
+  );
+  const canonicalPeerId = db.resolveNodeId(peerAliasId);
+  assert.equal(canonicalPeerId, peerId);
+  assert.equal(db.activeNeighborObservedAt(peerAliasId, t0 + 5_000), t0);
+  assert.equal(db.activeNeighborObservedAt(canonicalPeerId, t0 + 5_000), t0);
+});

@@ -576,3 +576,127 @@ it("commits open detail together with primary atomically when switching timeline
   await expect.element(page.getByTestId("primary")).toHaveTextContent("2000");
   await expect.element(page.getByTestId("detail")).toHaveTextContent("2000");
 });
+
+it("clears stale round and primary failure immediately when switching away from a detail slot that caused a refresh-round failure", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval"],
+    shouldAdvanceTime: false,
+  });
+  const baseTime = Date.UTC(2025, 0, 1, 13, 0, 0);
+  vi.setSystemTime(baseTime);
+  const visibility = setVisibility("visible");
+  onTestFinished(() => {
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const selectedId = ref<string>("A");
+  let failA = false;
+  let bDeferred = Promise.withResolvers<{ id: string; at: number }>();
+
+  const Harness = defineComponent({
+    setup() {
+      const screen = useScreenGroup();
+      const primary = screen.query(
+        () => true,
+        async (_sel, at) => ({ label: "topo", at }),
+      );
+      const detail = screen.query(
+        () => selectedId.value,
+        (id, at) => {
+          if (id === "A" && failA) {
+            return Promise.reject(new Error("detail A refresh failed"));
+          }
+          if (id === "B") return bDeferred.promise;
+          return Promise.resolve({ id, at });
+        },
+        { role: "detail" },
+      );
+      return () =>
+        h("div", [
+          h(
+            "button",
+            { onClick: () => (selectedId.value = "B") },
+            "switch-to-b",
+          ),
+          h(
+            "p",
+            { "data-testid": "primary" },
+            primary.data.value ? `${primary.data.value.at}` : "loading",
+          ),
+          h(
+            "p",
+            { "data-testid": "primary-failed" },
+            primary.failed.value ? "yes" : "no",
+          ),
+          h(
+            "p",
+            { "data-testid": "group-failed" },
+            screen.failed.value ? "yes" : "no",
+          ),
+          h(
+            "p",
+            { "data-testid": "detail" },
+            detail.loading.value
+              ? "detail-loading"
+              : detail.failed.value
+                ? "detail-failed"
+                : detail.data.value
+                  ? `${detail.data.value.id}@${detail.data.value.at}`
+                  : "detail-empty",
+          ),
+        ]);
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: Harness }],
+  });
+  await router.push("/");
+  await render(Harness, { global: { plugins: [router] } });
+
+  await expect
+    .element(page.getByTestId("primary"))
+    .toHaveTextContent(String(baseTime));
+  await expect
+    .element(page.getByTestId("detail"))
+    .toHaveTextContent(`A@${baseTime}`);
+
+  // 30s refresh fails on detail A, setting group and primary failure while retaining baseTime data.
+  failA = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect
+    .element(page.getByTestId("group-failed"))
+    .toHaveTextContent("yes");
+  await expect
+    .element(page.getByTestId("primary-failed"))
+    .toHaveTextContent("yes");
+  await expect
+    .element(page.getByTestId("primary"))
+    .toHaveTextContent(String(baseTime));
+  await expect
+    .element(page.getByTestId("detail"))
+    .toHaveTextContent("detail-failed");
+
+  // Switching detail selection A -> B immediately reconciles stale failure state on primary and screen.
+  bDeferred = Promise.withResolvers<{ id: string; at: number }>();
+  await page.getByRole("button", { name: "switch-to-b" }).click();
+  await expect
+    .element(page.getByTestId("detail"))
+    .toHaveTextContent("detail-loading");
+  await expect
+    .element(page.getByTestId("group-failed"))
+    .toHaveTextContent("no");
+  await expect
+    .element(page.getByTestId("primary-failed"))
+    .toHaveTextContent("no");
+
+  bDeferred.resolve({ id: "B", at: baseTime + 30_000 });
+  await expect
+    .element(page.getByTestId("detail"))
+    .toHaveTextContent(`B@${baseTime + 30_000}`);
+});

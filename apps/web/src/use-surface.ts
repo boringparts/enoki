@@ -156,13 +156,17 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     }
   }
 
-  function deactivateSlot(slot: InternalSlot): void {
+  function clearSlotSelection(slot: InternalSlot): void {
     detachFromRound(slot);
     abortSlot(slot);
     const wasFailureSource = slot.causedFailure;
     resetSlotData(slot);
-    slot.loading.value = false;
     if (wasFailureSource) reconcileGroupFailure();
+  }
+
+  function deactivateSlot(slot: InternalSlot): void {
+    clearSlotSelection(slot);
+    slot.loading.value = false;
   }
 
   function updateRefreshSubscription(): void {
@@ -438,9 +442,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
             if (key === undefined) {
               deactivateSlot(slot);
             } else if (keyChanged) {
-              detachFromRound(slot);
-              abortSlot(slot);
-              resetSlotData(slot);
+              clearSlotSelection(slot);
               runSingleSlot(slot, value, targetAt);
             } else if (
               slot.role === "detail" &&
@@ -464,9 +466,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
             if (key === undefined) {
               deactivateSlot(slot);
             } else if (keyChanged) {
-              detachFromRound(slot);
-              abortSlot(slot);
-              resetSlotData(slot);
+              clearSlotSelection(slot);
               runSingleSlot(slot, value, targetAt);
             } else {
               const singleActive =
