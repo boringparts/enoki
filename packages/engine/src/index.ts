@@ -13,6 +13,7 @@ export { createRuleScript } from "./rule-vm.ts";
 export {
   createLensRunner,
   type LensRead,
+  type LensReading,
   type LensNode,
   type LensContext,
 } from "./lens-runner.ts";
