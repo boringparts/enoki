@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { TimelineEvent } from "@enoki/core";
 import { Clock3, FastForward, X } from "@lucide/vue";
 import {
   DialogClose,
@@ -36,21 +35,6 @@ const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
   () => open.value || undefined,
   (_open, at, signal) => readTimeline(at, signal),
 );
-
-function eventKey(event: TimelineEvent, index: number): string {
-  switch (event.kind) {
-    case "transitionEvent":
-      return `transition:${event.eventId}`;
-    case "attributeRevision":
-      return `attr:${event.nodeId}:${event.key}:${event.observedAt}:${index}`;
-    case "disconnectionRecord":
-      return `disconnect:${event.observerId}:${event.startedAt}:${event.recoveredAt}`;
-    case "caseArchived":
-      return `case:${event.caseId}:${event.observedAt}`;
-    case "nodeRetired":
-      return `retired:${event.nodeId}:${event.observedAt}`;
-  }
-}
 
 watch(
   [open, at, () => data.value?.at],
@@ -155,8 +139,8 @@ function apply(): void {
           </p>
           <ol v-else class="divide-y divide-line">
             <li
-              v-for="(event, index) in data?.events"
-              :key="eventKey(event, index)"
+              v-for="event in data?.events"
+              :key="event.eventRef"
               class="py-4"
             >
               <button

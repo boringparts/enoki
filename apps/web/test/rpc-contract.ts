@@ -1,6 +1,10 @@
 import type { WebAppType } from "@enoki/api";
 import type {
   AddressOwnerResponse,
+  AttributeObservationDetailResponse,
+  AttributeObservationsResponse,
+  AttributeRevisionDetailResponse,
+  AttributeRevisionsResponse,
   caseSurfaceSchema,
   CheckCatalogResponse,
   CheckDefinitionResponse,
@@ -20,11 +24,14 @@ import type {
   MetricSampleResponse,
   MetricWindow,
   NodeAddressesResponse,
+  NodeAttributesCatalog,
+  NodeAttributeValueResponse,
   NodeIdentityResponse,
   NodeMetricsResponse,
   NodeSurface,
   NotificationSinkResponse,
   RecordedCheckEvaluation,
+  TimelineEventDetailResponse,
   TopologyClaimsResponse,
   TopologyLinkDetailResponse,
   TopologyLinksResponse,
@@ -115,7 +122,15 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   });
 
   const timeline = await client.api.timeline.$get({
-    query: { at: "0", from: "-1", limit: "100" },
+    query: {
+      at: "0",
+      from: "-1",
+      limit: "100",
+      cursor: "tc_abc",
+      kind: "attributeRevision",
+      node: "n1",
+      check: "load",
+    },
   });
   expectTypeOf(timeline.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (timeline.status === 200)
@@ -124,6 +139,120 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
     >;
   // @ts-expect-error Timeline windows start at from.
   await client.api.timeline.$get({ query: { since: "0" } });
+
+  const timelineEvent = await client.api.timeline[":eventRef"].$get({
+    param: { eventRef: "transition-1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(timelineEvent.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (timelineEvent.status === 200)
+    (await timelineEvent.json()) satisfies TimelineEventDetailResponse;
+  await client.api.timeline[":eventRef"].$get({
+    param: { eventRef: "transition-1" },
+    // @ts-expect-error Timeline event detail accepts only at.
+    query: { kind: "transitionEvent" },
+  });
+}
+
+export async function readAttributes(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const catalog = await client.api.nodes[":nodeId"].attributes.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(catalog.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies NodeAttributesCatalog;
+  await client.api.nodes[":nodeId"].attributes.$get({
+    param: { nodeId: "n1" },
+    // @ts-expect-error Attribute key catalog accepts only at.
+    query: { from: "0" },
+  });
+
+  const value = await client.api.nodes[":nodeId"].attributes[":key"].$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    query: { at: "0" },
+  });
+  expectTypeOf(value.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (value.status === 200)
+    (await value.json()) satisfies NodeAttributeValueResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    // @ts-expect-error Single attribute value accepts only at.
+    query: { limit: "10" },
+  });
+
+  const observations = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].observations.$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    query: { at: "0", from: "0", limit: "10", cursor: "aoc_abc" },
+  });
+  expectTypeOf(observations.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (observations.status === 200)
+    (await observations.json()) satisfies AttributeObservationsResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].observations.$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    // @ts-expect-error Attribute observations do not accept kind.
+    query: { kind: "self" },
+  });
+
+  const observation = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].observations[":observationRef"].$get({
+    param: { nodeId: "n1", key: "sys.name", observationRef: "ao_abc" },
+    query: {},
+  });
+  expectTypeOf(observation.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (observation.status === 200)
+    (await observation.json()) satisfies AttributeObservationDetailResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].observations[
+    ":observationRef"
+  ].$get({
+    param: { nodeId: "n1", key: "sys.name", observationRef: "ao_abc" },
+    // @ts-expect-error Single observation reads accept no query parameters.
+    query: { at: "0" },
+  });
+
+  const revisions = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].revisions.$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    query: { at: "0", from: "0", limit: "10", cursor: "arc_abc" },
+  });
+  expectTypeOf(revisions.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (revisions.status === 200)
+    (await revisions.json()) satisfies AttributeRevisionsResponse;
+
+  const revision = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].revisions[":revisionRef"].$get({
+    param: { nodeId: "n1", key: "sys.name", revisionRef: "ar_abc" },
+    query: { at: "0" },
+  });
+  expectTypeOf(revision.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (revision.status === 200)
+    (await revision.json()) satisfies AttributeRevisionDetailResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].revisions[
+    ":revisionRef"
+  ].$get({
+    param: { nodeId: "n1", key: "sys.name", revisionRef: "ar_abc" },
+    // @ts-expect-error Single revision reads accept only at.
+    query: { from: "0" },
+  });
 }
 
 export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {

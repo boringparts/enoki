@@ -104,13 +104,19 @@ export default { name: "Route", source: "Primary router", ttlSeconds: 60,
     const transitions = timeline.events.filter(
       (e: { kind: string }) => e.kind === "transitionEvent",
     );
+    const [
+      { eventRef: recoveryRef, ...recoveryEvent },
+      { eventRef: alertRef, ...alertEvent },
+    ] = transitions;
+    assert.equal(recoveryRef, recoveryEvent.eventId);
+    assert.equal(alertRef, alertEvent.eventId);
     assert.deepEqual(JSON.parse(attempts[0]!.body), {
       type: "alert",
-      event: transitions[1],
+      event: alertEvent,
     });
     assert.deepEqual(JSON.parse(attempts[1]!.body), {
       type: "recovery",
-      event: transitions[0],
+      event: recoveryEvent,
     });
     const closing = world.close();
     try {
