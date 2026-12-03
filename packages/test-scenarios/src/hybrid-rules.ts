@@ -81,61 +81,80 @@ export default {
     return ctx.up(String(bytes));
   },
 } satisfies CheckDefinition;`,
-  "lenses/hybrid-overview.ts": `import type { LensDefinition } from "@enoki/sdk";
+  "lenses/relay-certificate.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
+  kind: "stat",
+  id: "certificate-days",
+  title: "中继证书剩余天数",
   project(ctx) {
-    const nodes = ctx.nodes();
-    const router = nodes.find((n) => n.title === "router");
-    const backup = nodes.find((n) => n.title === "proxy-2");
-    const relay = nodes.find((n) => n.title === "relay-cn");
-    const blocks = [];
+    const relay = ctx.nodes().find((n) => n.title === "relay-cn");
     const days = relay?.untilDays("probe.tls_expiry");
-    if (days !== undefined) blocks.push(ctx.stat({
-      id: "certificate-days",
-      title: "中继证书剩余天数",
-      value: String(Math.ceil(days)),
-    }));
+    if (days === undefined) return ctx.insufficient();
+    return ctx.stat({ value: String(Math.ceil(days)) });
+  },
+} satisfies LensDefinition;`,
+  "lenses/router-flash.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "meter",
+  id: "router-flash",
+  title: "家庭路由器闪存",
+  project(ctx) {
+    const router = ctx.nodes().find((n) => n.title === "router");
     const used = router?.metric("sys.disk_used_bytes");
     const total = router?.metric("sys.disk_total_bytes");
-    if (used !== undefined && total !== undefined) blocks.push(ctx.meter({
-      id: "router-flash",
-      title: "家庭路由器闪存",
-      current: used, max: total, unit: "bytes",
-    }));
-    if (router) {
-      const rows = [];
-      for (const proxy of ["proxy-1", "proxy-2"]) {
-        const prefix = "probe." + proxy;
-        const v4up = router.attr<boolean>(prefix + ".v4.reachable");
-        const v6up = router.attr<boolean>(prefix + ".v6.reachable");
-        if (v4up !== undefined && v6up !== undefined) rows.push({
+    if (used === undefined || total === undefined) return ctx.insufficient();
+    return ctx.meter({ current: used, max: total, unit: "bytes" });
+  },
+} satisfies LensDefinition;`,
+  "lenses/proxy-regions.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "table",
+  id: "proxy-regions",
+  title: "代理出口地区",
+  project(ctx) {
+    const router = ctx.nodes().find((n) => n.title === "router");
+    const columns = [
+      { key: "proxy" as const, label: "代理" },
+      { key: "v4" as const, label: "IPv4" },
+      { key: "v6" as const, label: "IPv6" },
+    ];
+    if (!router) return ctx.insufficient({ columns });
+    const rows = [];
+    for (const proxy of ["proxy-1", "proxy-2"]) {
+      const prefix = "probe." + proxy;
+      const v4up = router.attr<boolean>(prefix + ".v4.reachable");
+      const v6up = router.attr<boolean>(prefix + ".v6.reachable");
+      if (v4up !== undefined && v6up !== undefined) {
+        rows.push({
           proxy,
           v4: v4up ? router.attr<string>(prefix + ".v4.region") ?? "未知" : "不可达",
           v6: v6up ? router.attr<string>(prefix + ".v6.region") ?? "未知" : "不可达",
         });
       }
-      if (rows.length) blocks.push(ctx.table({
-        id: "proxy-regions",
-        title: "代理出口地区",
-        columns: [
-          { key: "proxy", label: "代理" },
-          { key: "v4", label: "IPv4" },
-          { key: "v6", label: "IPv6" },
-        ],
-        rows,
-      }));
     }
-    if (backup) blocks.push(ctx.series({
-      id: "proxy-traffic",
-      title: "灾备代理流量",
+    if (rows.length === 0) return ctx.insufficient({ columns });
+    return ctx.table({ columns, rows });
+  },
+} satisfies LensDefinition;`,
+  "lenses/proxy-traffic.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "proxy-traffic",
+  title: "灾备代理流量",
+  project(ctx) {
+    const backup = ctx.nodes().find((n) => n.title === "proxy-2");
+    if (!backup) return ctx.insufficient();
+    return ctx.series({
       unit: "bytes",
       lines: [
         { node: backup.id, label: "接收", metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" },
         { node: backup.id, label: "发送", metricKey: "net.lan0.tx_bytes", transform: "cumulative_delta" },
       ],
-    }));
-    return blocks;
+    });
   },
 } satisfies LensDefinition;`,
 };

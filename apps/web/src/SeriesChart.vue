@@ -5,6 +5,7 @@ import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { computed, onUnmounted, useTemplateRef, watch } from "vue";
 
+import LensInspector from "./LensInspector.vue";
 import { metricValue } from "./view-blocks.ts";
 
 const props = defineProps<{ block: SeriesSurface }>();
@@ -124,7 +125,13 @@ onUnmounted(() => {
       class="px-2 pb-2 text-sm font-semibold"
       :class="block.stale ? 'text-muted' : ''"
     >
-      {{ block.title }}
+      <LensInspector
+        v-if="block.lensId"
+        :lens-id="block.lensId"
+        :title="block.title"
+        trigger-class="text-left font-semibold hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
+      />
+      <template v-else>{{ block.title }}</template>
       <span v-if="block.stale" class="sr-only">数据过期</span>
     </figcaption>
     <div
