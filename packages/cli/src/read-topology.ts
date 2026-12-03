@@ -4,6 +4,7 @@ import {
   briefSurfaceSchema,
   metricWindowSchema,
   nodeSurfaceSchema,
+  timelineEventKindSchema,
   timelineSurfaceSchema,
   type BriefSurface,
   type MetricWindow,
@@ -58,15 +59,35 @@ function queryPath(
     at?: string | undefined;
     includeHost?: boolean | undefined;
     from?: string | undefined;
+    limit?: string | undefined;
+    cursor?: string | undefined;
+    kind?: string | undefined;
+    node?: string | undefined;
+    check?: string | undefined;
     windowSeconds?: string | undefined;
     monthlyResetDayAttr?: string | undefined;
   },
 ): string {
   const query = new URLSearchParams();
-  const { at, from, windowSeconds, monthlyResetDayAttr } = options;
+  const {
+    at,
+    from,
+    limit,
+    cursor,
+    kind,
+    node,
+    check,
+    windowSeconds,
+    monthlyResetDayAttr,
+  } = options;
   if (at !== undefined) query.set("at", String(Date.parse(at)));
   if (from !== undefined) query.set("from", String(Date.parse(from)));
   if (options.includeHost) query.set("includeHost", "true");
+  if (limit !== undefined) query.set("limit", limit);
+  if (cursor !== undefined) query.set("cursor", cursor);
+  if (kind !== undefined) query.set("kind", kind);
+  if (node !== undefined) query.set("node", node);
+  if (check !== undefined) query.set("check", check);
   if (windowSeconds !== undefined) query.set("windowSeconds", windowSeconds);
   if (monthlyResetDayAttr !== undefined)
     query.set("monthlyResetDayAttr", monthlyResetDayAttr);
@@ -431,8 +452,51 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
       name: "timeline",
       description:
         "Read changes, recovered outages, case archives and retirements in observation order.",
-      fields: timeFields,
-      input: z.object({ at: isoTime.optional(), from: isoTime.optional() }),
+      fields: {
+        ...timeFields,
+        limit: {
+          kind: "valueOption",
+          longOption: "--limit",
+          placeholder: "count",
+          description: "Maximum number of events per page (1-1000)",
+        },
+        cursor: {
+          kind: "valueOption",
+          longOption: "--cursor",
+          placeholder: "token",
+          description: "Pagination cursor from a previous timeline response",
+        },
+        kind: {
+          kind: "valueOption",
+          longOption: "--kind",
+          placeholder: "kind",
+          description: "Filter by timeline event kind",
+        },
+        node: {
+          kind: "valueOption",
+          longOption: "--node",
+          placeholder: "node",
+          description: "Filter by node ID, observer ID, or title",
+        },
+        check: {
+          kind: "valueOption",
+          longOption: "--check",
+          placeholder: "check-id",
+          description: "Filter transition events by check ID",
+        },
+      },
+      input: z.object({
+        at: isoTime.optional(),
+        from: isoTime.optional(),
+        limit: z
+          .string()
+          .regex(/^[1-9]\d*$/u)
+          .optional(),
+        cursor: z.string().min(1).optional(),
+        kind: timelineEventKindSchema.optional(),
+        node: z.string().min(1).optional(),
+        check: z.string().min(1).optional(),
+      }),
       examples: [{ input: {} }],
       outputs: (mode) => {
         const execution = mode.atomic({
@@ -466,20 +530,25 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
             text: execution.text({
               description: "Timeline events in observation order",
               success: {
-                timeline: ({ events }) => {
-                  const [first, ...rest] = events.map((event) => {
+                timeline: ({ events, nextCursor }) => {
+                  const lines = events.map((event) => {
                     const time = formatTime(event.observedAt);
                     if (event.kind === "disconnectionRecord")
                       return `${time}\t${event.observerId}\tConnection recovered (since ${formatTime(event.startedAt)})\t${JSON.stringify(event.frozenSnapshot)}`;
                     if (event.kind === "caseArchived")
-                      return `${time}	${event.caseId}	Case archived: ${event.title}	${event.verdict}`;
+                      return `${time}\t${event.caseId}\tCase archived: ${event.title}\t${event.verdict}`;
                     if (event.kind === "nodeRetired")
-                      return `${time}	${event.nodeId}	Node retired: ${event.title}${event.rebindTo === undefined ? "" : ` → ${event.rebindTo}`}`;
+                      return `${time}\t${event.nodeId}\tNode retired: ${event.title}${event.rebindTo === undefined ? "" : ` → ${event.rebindTo}`}`;
                     if (event.kind === "transitionEvent")
                       return `${time}\t${event.nodeId}\t${event.name}\t${event.before.state} → ${event.after.state}\t${event.transitionCause}`;
                     const previous = event.revision.previousValue;
-                    return `${time}\t${event.nodeId}\t${event.key}\t${previous === undefined ? "" : `${JSON.stringify(previous)} → `}${JSON.stringify(event.revision.value)}`;
+                    const { observerId, collectorId } =
+                      event.revision.provenance;
+                    return `${time}\t${event.nodeId}\t${event.key}\t${previous === undefined ? "" : `${JSON.stringify(previous)} → `}${JSON.stringify(event.revision.value)}\t${observerId}/${collectorId}`;
                   });
+                  if (nextCursor !== undefined)
+                    lines.push(`Next cursor: ${nextCursor}`);
+                  const [first, ...rest] = lines;
                   return first === undefined
                     ? text.line("No timeline events")
                     : text.lines([first, ...rest]);

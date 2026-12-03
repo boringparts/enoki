@@ -5,6 +5,7 @@ import {
   type LensCardOutcome,
   type LensHeader,
   type LensInputEvidence,
+  type LensInputWindow,
   type LensScope,
   type MetricReading,
   type Provenance,
@@ -36,8 +37,9 @@ type Invocation = { at: number; context?: LensContext };
 export type LensReading = CheckReading & {
   stale: boolean;
   provenance?: Provenance;
+  window?: LensInputWindow;
 };
-type LensMetric = MetricReading & { stale: boolean };
+type LensMetric = MetricReading & { stale: boolean; provenance?: Provenance };
 
 function validateTableShape(
   columns: ReadonlyArray<{ key: string }>,
@@ -128,13 +130,15 @@ function runLens(
     key: string,
     expired: boolean,
     provenance?: Provenance,
+    window?: LensInputWindow,
   ): void {
-    inputs.set(JSON.stringify([nodeId, kind, key]), {
+    inputs.set(JSON.stringify([nodeId, kind, key, window ?? null]), {
       nodeId,
       kind,
       key,
       stale: expired,
       ...(provenance === undefined ? {} : { provenance }),
+      ...(window === undefined ? {} : { window }),
     });
   }
   function request(payload: LensRead): LensReading | LensMetric[] | undefined {
@@ -159,9 +163,9 @@ function runLens(
         payload.key,
         result.stale,
         result.provenance,
+        result.window,
       );
-      if (payload.kind === "metric" || payload.kind === "counter")
-        useMetric(payload.nodeId, payload.key);
+      if (payload.kind === "metric") useMetric(payload.nodeId, payload.key);
     }
     return result;
   }
@@ -182,14 +186,14 @@ function runLens(
           relative,
         }) as LensMetric[] | undefined;
         return (metrics ?? []).map(
-          ({ key, kind, value, unit, stale: expired }) =>
+          ({ key, kind, value, unit, stale: expired, provenance }) =>
             Object.freeze({
               key,
               kind,
               unit,
               get value() {
                 if (expired) stale = true;
-                recordInput(nodeId, "metric", key, expired);
+                recordInput(nodeId, "metric", key, expired, provenance);
                 useMetric(nodeId, key);
                 return value;
               },
@@ -212,6 +216,7 @@ function runLens(
           throw new Error("A lens counter requires at least one key.");
         let sum = 0;
         let available = true;
+        const readKeys: string[] = [];
         for (const key of new Set(list)) {
           const value = scalar({
             nodeId,
@@ -220,10 +225,16 @@ function runLens(
             window,
             relative,
           })?.value;
-          if (typeof value === "number") sum += value;
-          else available = false;
+          if (typeof value === "number") {
+            sum += value;
+            readKeys.push(key);
+          } else available = false;
         }
-        return available && Number.isFinite(sum) ? sum : undefined;
+        if (available && Number.isFinite(sum)) {
+          for (const key of readKeys) useMetric(nodeId, key);
+          return sum;
+        }
+        return undefined;
       },
       untilDays(key: string) {
         const value = attr(key);
@@ -386,8 +397,9 @@ function runLens(
     return { ...base, status: "not_applicable" };
   }
   if (outcome.status === "insufficient") {
-    const partialLines = Array.isArray(outcome.partial?.lines)
-      ? (outcome.partial.lines as Array<{ nodeId: string; metricKey: string }>)
+    const partial = outcome.partial;
+    const partialLines = Array.isArray(partial?.lines)
+      ? (partial.lines as Array<{ nodeId: string; metricKey: string }>)
       : [];
     const presented = new Map<string, { nodeId: string; key: string }>();
     for (const line of partialLines) {
@@ -402,13 +414,30 @@ function runLens(
         key: line.metricKey,
       });
     }
+    let presentedMetrics: Array<{ nodeId: string; key: string }> = [];
+    if (headerKind === "series") {
+      presentedMetrics = [...presented.values()];
+    } else if (partial !== undefined) {
+      const hasPresentedValue =
+        (headerKind === "stat" &&
+          (partial.value !== undefined || partial.subtitle !== undefined)) ||
+        (headerKind === "meter" &&
+          (partial.current !== undefined ||
+            partial.max !== undefined ||
+            partial.displayCurrent !== undefined ||
+            partial.displayMax !== undefined)) ||
+        (headerKind === "table" &&
+          Array.isArray(partial.rows) &&
+          partial.rows.length > 0);
+      if (hasPresentedValue) presentedMetrics = [...consumed.values()];
+    }
     return {
       ...base,
       status: "insufficient",
       stale,
-      ...(outcome.partial === undefined ? {} : { partial: outcome.partial }),
+      ...(partial === undefined ? {} : { partial }),
       inputs: [...inputs.values()],
-      presentedMetrics: [...presented.values()],
+      presentedMetrics,
     };
   }
 

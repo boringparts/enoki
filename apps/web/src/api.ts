@@ -1,19 +1,28 @@
 import type { WebAppType } from "@enoki/api";
 import {
   caseSurfaceSchema,
+  fallbackSeriesResponseSchema,
   fleetSurfaceSchema,
   globalSurfaceSchema,
   lensDefinitionResponseSchema,
+  lensResultResponseSchema,
+  lensResultsCollectionSchema,
   nodeSurfaceSchema,
   type CaseIndexWithIncludes,
+  observedAtSchema,
+  type FallbackSeriesResponse,
   type FleetSurface,
   type GlobalSurface,
+  type LensBlockKind,
   type LensDefinitionResponse,
+  type LensResultResponse,
+  type LensResultsCollection,
+  type LensScope,
   type NodeSurface,
+  type TopologySurface,
   checkHistorySchema,
   timelineSurfaceSchema,
   topologySurfaceSchema,
-  type TopologySurface,
 } from "@enoki/core";
 import { hc } from "hono/client";
 import { readonly, ref } from "vue";
@@ -31,7 +40,20 @@ function storedToken(): string | undefined {
 }
 
 let token = storedToken();
+let centerClockOffset = 0;
 export const sessionStatus = readonly(status);
+
+/** Returns the current center UTC time in milliseconds, adjusted for center clock offset. */
+export function currentCenterNow(): number {
+  return Date.now() + centerClockOffset;
+}
+
+function syncCenterClock(response: Response): void {
+  const header = response.headers.get("X-Center-Time");
+  if (header === null || !/^-?\d+$/u.test(header)) return;
+  const parsed = observedAtSchema.safeParse(Number(header));
+  if (parsed.success) centerClockOffset = parsed.data - Date.now();
+}
 
 function setToken(value: string | undefined): void {
   token = value;
@@ -44,18 +66,21 @@ function setToken(value: string | undefined): void {
 }
 
 export function lockSession(): void {
+  centerClockOffset = 0;
   setToken(undefined);
   status.value = "locked";
 }
 
-function send(
+async function send(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   bearer: string | undefined,
 ): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (bearer !== undefined) headers.set("Authorization", `Bearer ${bearer}`);
-  return fetch(input, { ...init, headers, redirect: "error" });
+  const response = await fetch(input, { ...init, headers, redirect: "error" });
+  if (response.status !== 401) syncCenterClock(response);
+  return response;
 }
 
 async function authenticatedFetch(
@@ -220,6 +245,109 @@ export async function readLensDefinition(lensId: string, signal: AbortSignal) {
   }
   const value = (await response.json()) satisfies LensDefinitionResponse;
   return lensDefinitionResponseSchema.parse(value);
+}
+
+export async function readLensResult(
+  {
+    lensId,
+    nodeId,
+    at,
+    include,
+  }: {
+    lensId: string;
+    nodeId?: string | undefined;
+    at?: number | undefined;
+    include?: "series" | undefined;
+  },
+  signal: AbortSignal,
+) {
+  const response = await api.lenses[":lensId"].result.$get(
+    {
+      param: { lensId: encodeURIComponent(lensId) },
+      query: {
+        ...(at === undefined ? {} : { at: at.toString() }),
+        ...(nodeId === undefined ? {} : { node: nodeId }),
+        ...(include === undefined ? {} : { include }),
+      },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Lens result request failed");
+  }
+  const value = (await response.json()) satisfies LensResultResponse;
+  return lensResultResponseSchema.parse(value);
+}
+
+export async function readLensResults(
+  {
+    scope,
+    nodeId,
+    at,
+    kinds,
+    include,
+  }: {
+    scope: LensScope;
+    nodeId?: string | undefined;
+    at?: number | undefined;
+    kinds?: readonly LensBlockKind[] | undefined;
+    include?: readonly ("series" | "fallback")[] | undefined;
+  },
+  signal: AbortSignal,
+) {
+  const response = await api["lens-results"].$get(
+    {
+      query: {
+        scope,
+        ...(at === undefined ? {} : { at: at.toString() }),
+        ...(nodeId === undefined ? {} : { node: nodeId }),
+        ...(kinds === undefined || kinds.length === 0
+          ? {}
+          : { kinds: kinds.join(",") }),
+        ...(include === undefined || include.length === 0
+          ? {}
+          : { include: include.join(",") }),
+      },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Lens results request failed");
+  }
+  const value = (await response.json()) satisfies LensResultsCollection;
+  return lensResultsCollectionSchema.parse(value);
+}
+
+export async function readFallbackSeries(
+  {
+    scope,
+    nodeId,
+    at,
+  }: {
+    scope: LensScope;
+    nodeId?: string | undefined;
+    at?: number | undefined;
+  },
+  signal: AbortSignal,
+) {
+  const response = await api["fallback-series"].$get(
+    {
+      query: {
+        scope,
+        ...(at === undefined ? {} : { at: at.toString() }),
+        ...(nodeId === undefined ? {} : { node: nodeId }),
+      },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Fallback series request failed");
+  }
+  const value = (await response.json()) satisfies FallbackSeriesResponse;
+  return fallbackSeriesResponseSchema.parse(value);
 }
 
 export async function readTimeline(

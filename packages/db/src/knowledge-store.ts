@@ -5,6 +5,7 @@ import {
   decodeCaseEntryId,
   encodeCaseEntryCursor,
   encodeCaseEntryId,
+  encodeTimelineEventRef,
   withCheckIndicators,
   type CaseEntriesResponse,
   type CaseEntry,
@@ -17,7 +18,11 @@ import {
   type Guardrail,
   type NodeSurface,
   type Retirement,
+  type TimelineCursor,
+  type TimelineEventEntry,
 } from "@enoki/core";
+
+import { collectTimelineSlice } from "./timeline-cursor.ts";
 
 type RetirementRecord = Retirement & { title: string; snapshotAt: number };
 type RetirementRow = Omit<RetirementRecord, "rebindTo"> & {
@@ -101,6 +106,8 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       archived_at INTEGER,
       resolution TEXT
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS cases_by_archived_at
+      ON case_files(archived_at) WHERE archived_at IS NOT NULL;
     CREATE TABLE IF NOT EXISTS case_nodes (
       case_id TEXT NOT NULL REFERENCES case_files(case_id),
       node_id TEXT NOT NULL,
@@ -226,6 +233,9 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   const getRetirement = sqlite.prepare(
     `SELECT ${retirementColumns} FROM retirements WHERE node_id = ? AND retired_at <= ?`,
   );
+  const retirementByTitle = sqlite.prepare(
+    "SELECT node_id AS nodeId FROM retirements WHERE title = ? AND retired_at <= ?",
+  );
   const retirementIds = sqlite.prepare(
     `SELECT node_id AS nodeId FROM retirements WHERE retired_at <= ?
        AND (? IS NULL OR (retired_at, rowid) < (SELECT retired_at, rowid FROM retirements WHERE node_id = ?))`,
@@ -233,6 +243,18 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   const retirementTimeline = sqlite.prepare(`
     SELECT ${retirementColumns} FROM retirements WHERE retired_at BETWEEN ? AND ?
     ORDER BY retired_at DESC, node_id LIMIT ?
+  `);
+  const retirementTimelineAll = sqlite.prepare(`
+    SELECT ${retirementColumns} FROM retirements WHERE retired_at BETWEEN ? AND ?
+    ORDER BY retired_at DESC
+  `);
+  const retirementTimelineByNode = sqlite.prepare(`
+    SELECT ${retirementColumns} FROM retirements WHERE node_id = ? AND retired_at BETWEEN ? AND ?
+    ORDER BY retired_at DESC
+  `);
+  const retirementByRef = sqlite.prepare(`
+    SELECT ${retirementColumns} FROM retirements WHERE node_id = ? AND retired_at = ?
+    LIMIT 1
   `);
   const mergeRetirement = sqlite.prepare(`
     INSERT INTO retirements(node_id, retired_at, snapshot_at, title, rebind_to, snapshot)
@@ -275,6 +297,20 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   const listArchivedCases = sqlite.prepare(`
     SELECT ${caseColumns} FROM case_files WHERE archived_at BETWEEN ? AND ?
     ORDER BY archived_at DESC, case_id LIMIT ?
+  `);
+  const archivedCasesAll = sqlite.prepare(`
+    SELECT ${caseColumns} FROM case_files WHERE archived_at BETWEEN ? AND ?
+    ORDER BY archived_at DESC
+  `);
+  const archivedCasesByNode = sqlite.prepare(`
+    SELECT ${caseColumns} FROM case_files
+    WHERE archived_at BETWEEN ? AND ?
+      AND EXISTS (SELECT 1 FROM case_nodes cn WHERE cn.case_id = case_files.case_id AND cn.node_id = ?)
+    ORDER BY archived_at DESC
+  `);
+  const archivedCaseByRef = sqlite.prepare(`
+    SELECT ${caseColumns} FROM case_files WHERE case_id = ? AND archived_at = ?
+    LIMIT 1
   `);
   const addCase = sqlite.prepare(`
     INSERT INTO case_files(case_id, title, verdict, created_at, updated_at)
@@ -354,6 +390,28 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     deleteCaseNodes.run(aliasId);
   }
 
+  function retirementTimelineEntry(row: RetirementRow): TimelineEventEntry {
+    const { snapshotAt: _snapshotAt, ...rest } = retirement(row);
+    const event = {
+      ...rest,
+      kind: "nodeRetired" as const,
+      observedAt: rest.retiredAt,
+    };
+    return { ...event, eventRef: encodeTimelineEventRef(event) };
+  }
+
+  function caseTimelineEntry(row: CaseRow): TimelineEventEntry {
+    const event = {
+      kind: "caseArchived" as const,
+      observedAt: row.archivedAt!,
+      caseId: row.caseId,
+      title: row.title,
+      verdict: row.verdict,
+      nodeIds: caseIndex(row).nodeIds,
+    };
+    return { ...event, eventRef: encodeTimelineEventRef(event) };
+  }
+
   return {
     missingRetirementSnapshots(): { nodeId: string; snapshotAt: number }[] {
       return missingSnapshots.all() as { nodeId: string; snapshotAt: number }[];
@@ -385,6 +443,10 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       const row = getRetirement.get(nodeId, at) as RetirementRow | undefined;
       return row === undefined ? undefined : retirement(row);
     },
+    readRetiredNodeIdByTitle(title: string, at: number): string | undefined {
+      const rows = retirementByTitle.all(title, at) as { nodeId: string }[];
+      return rows.length === 1 ? rows[0]!.nodeId : undefined;
+    },
     readRetirementTimeline(from: number, at: number, limit: number) {
       return (retirementTimeline.all(from, at, limit) as RetirementRow[]).map(
         (row) => {
@@ -396,6 +458,43 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
           };
         },
       );
+    },
+    readRetirementTimelineEntries(
+      from: number,
+      at: number,
+      limit: number,
+      options?: {
+        cursor?: TimelineCursor | undefined;
+        nodeId?: string | undefined;
+      },
+    ): TimelineEventEntry[] {
+      const upperAt =
+        options?.cursor === undefined
+          ? at
+          : Math.min(at, options.cursor.observedAt);
+      if (upperAt < from) return [];
+      const rows = (
+        options?.nodeId === undefined
+          ? retirementTimelineAll.iterate(from, upperAt)
+          : retirementTimelineByNode.iterate(options.nodeId, from, upperAt)
+      ) as Iterable<RetirementRow>;
+      return collectTimelineSlice(
+        rows,
+        retirementTimelineEntry,
+        limit,
+        options?.cursor,
+      );
+    },
+    readRetirementTimelineEvent(
+      nodeId: string,
+      retiredAt: number,
+      at: number,
+    ): TimelineEventEntry | undefined {
+      if (retiredAt > at) return undefined;
+      const row = retirementByRef.get(nodeId, retiredAt) as
+        | RetirementRow
+        | undefined;
+      return row === undefined ? undefined : retirementTimelineEntry(row);
     },
     writeRetirement({
       nodeId,
@@ -541,6 +640,43 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
           nodeIds: caseIndex(row).nodeIds,
         }),
       );
+    },
+    readCaseTimelineEntries(
+      from: number,
+      at: number,
+      limit: number,
+      options?: {
+        cursor?: TimelineCursor | undefined;
+        nodeId?: string | undefined;
+      },
+    ): TimelineEventEntry[] {
+      const upperAt =
+        options?.cursor === undefined
+          ? at
+          : Math.min(at, options.cursor.observedAt);
+      if (upperAt < from) return [];
+      const rows = (
+        options?.nodeId === undefined
+          ? archivedCasesAll.iterate(from, upperAt)
+          : archivedCasesByNode.iterate(from, upperAt, options.nodeId)
+      ) as Iterable<CaseRow>;
+      return collectTimelineSlice(
+        rows,
+        caseTimelineEntry,
+        limit,
+        options?.cursor,
+      );
+    },
+    readCaseTimelineEvent(
+      caseId: string,
+      archivedAt: number,
+      at: number,
+    ): TimelineEventEntry | undefined {
+      if (archivedAt > at) return undefined;
+      const row = archivedCaseByRef.get(caseId, archivedAt) as
+        | CaseRow
+        | undefined;
+      return row === undefined ? undefined : caseTimelineEntry(row);
     },
     /** Multi-step writes run within the caller's transaction. */
     createCase(

@@ -1,8 +1,10 @@
 import {
   projectCheckTopology,
   projectRetiredNode,
+  rulePathSchema,
   type CheckResultResponse,
   type CheckSurface,
+  type CheckTopologyLinkItem,
   type CheckVerdict,
   type ObservationEnvelope,
   type TopologySurface,
@@ -25,7 +27,9 @@ import {
   createQueryContext,
   evaluateCheck,
   observationFrame,
+  type CheckEvaluationOutcome,
   type ObservationFrame,
+  type QueryContext,
 } from "./rule-data.ts";
 
 const sweepInterval = 30_000;
@@ -457,8 +461,8 @@ export function createCheckService(
     at: number,
     now: number,
     includeUptime = false,
+    query = createQueryContext(database, at, now),
   ): TopologySurface {
-    const query = createQueryContext(database, at, now);
     const frame = query.frame();
     const summaries: {
       check: CheckSurface;
@@ -606,6 +610,100 @@ export function createCheckService(
     };
   }
 
+  function formatCheckLink(
+    id: string,
+    name: string,
+    outcome: CheckEvaluationOutcome,
+  ): CheckTopologyLinkItem | undefined {
+    if (
+      outcome.status === "inactive" ||
+      outcome.targetId === undefined ||
+      outcome.targetId === outcome.sourceId
+    )
+      return undefined;
+    const base = {
+      kind: "check" as const,
+      linkId: `check:${id}`,
+      checkId: id,
+      name,
+      sourceId: outcome.sourceId,
+      targetId: outcome.targetId,
+    };
+    if (outcome.status === "evaluated") {
+      return { ...base, status: "evaluated", verdict: outcome.verdict };
+    }
+    if (outcome.status === "insufficient") {
+      return {
+        ...base,
+        status: "insufficient",
+        coverage: { retainedFrom: outcome.retainedFrom },
+      };
+    }
+    return {
+      ...base,
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: outcome.error,
+    };
+  }
+
+  function evaluateCrossCheckRule(
+    query: QueryContext,
+    rule: RuleRevision,
+  ): CheckTopologyLinkItem | undefined {
+    const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+    const { nodeId: targetId } = query.targetOf(rule);
+    if (targetId === undefined || targetId === sourceId) return undefined;
+    if (
+      query.retiredAt(sourceId) !== undefined ||
+      query.retiredAt(targetId) !== undefined
+    )
+      return undefined;
+    const outcome = query.evaluateCheckRule(rule, reportEvaluation, {
+      getRunner: () => runnerFor(rule),
+    });
+    return formatCheckLink(
+      checkId(rule.path),
+      rule.binding.header.name,
+      outcome,
+    );
+  }
+
+  function readCheckLinks(
+    at: number,
+    now: number,
+    filterNodeId?: string,
+    query: QueryContext = createQueryContext(database, at, now),
+  ): CheckTopologyLinkItem[] {
+    const links: CheckTopologyLinkItem[] = [];
+    for (const rule of database.readRules(at)) {
+      const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+      const { nodeId: targetId } = query.targetOf(rule);
+      if (targetId === undefined || targetId === sourceId) continue;
+      if (
+        filterNodeId !== undefined &&
+        sourceId !== filterNodeId &&
+        targetId !== filterNodeId
+      )
+        continue;
+      const link = evaluateCrossCheckRule(query, rule);
+      if (link !== undefined) links.push(link);
+    }
+    return links;
+  }
+
+  function readCheckLink(
+    id: string,
+    at: number,
+    now: number,
+  ): CheckTopologyLinkItem | undefined {
+    const path = `checks/${id}.ts`;
+    if (!rulePathSchema.safeParse(path).success) return undefined;
+    const rule = database.readRuleAt(path, at);
+    if (rule === undefined) return undefined;
+    return evaluateCrossCheckRule(createQueryContext(database, at, now), rule);
+  }
+
   return {
     /** Called inside the transaction that accepts a first-seen observation. */
     accept,
@@ -650,6 +748,8 @@ export function createCheckService(
     read,
     readForNode,
     readCheck,
+    readCheckLinks,
+    readCheckLink,
   };
 }
 

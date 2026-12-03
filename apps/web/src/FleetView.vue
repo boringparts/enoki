@@ -6,15 +6,17 @@ import CompactBlocks from "./CompactBlocks.vue";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
 
 const {
   data: fleet,
+  loading,
   failed,
+  lastSuccessAt,
   reload,
-} = useSurfaceData(
+} = useScreenQuery(
   () => true,
   (_, at, signal) => readFleet(at, signal),
 );
@@ -23,7 +25,8 @@ const {
 <template>
   <SurfaceStatus
     :failed="failed"
-    :loading="fleet === undefined"
+    :loading="loading || fleet === undefined"
+    :last-success-at="lastSuccessAt"
     @retry="reload"
   >
     <p v-if="fleet?.nodes.length === 0" class="text-sm text-muted">

@@ -1,6 +1,6 @@
 import { text, type DefineCli } from "@boringparts/cli-contract";
 import {
-  edgeTokenSummarySchema,
+  edgeTokenListResponseSchema,
   issuedEdgeTokenSchema,
   observerIdSchema,
 } from "@enoki/core";
@@ -20,7 +20,7 @@ const observerInput = z.object({ observerId: observerIdSchema });
 const observerFields = {
   observerId: { kind: "positional", description: "Observer identifier" },
 } as const;
-const listSchema = z.object({ tokens: z.array(edgeTokenSummarySchema) });
+const listSchema = edgeTokenListResponseSchema;
 const failures = {
   centerError: {
     description: "The center could not complete the operation",

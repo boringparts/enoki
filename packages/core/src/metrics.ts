@@ -1,11 +1,11 @@
 import { z } from "zod";
 
-import { decodeUtf8Base64Url, encodeUtf8Base64Url } from "./base64url.ts";
 import {
   metricSampleSchema,
   observedAtSchema,
   provenanceSchema,
 } from "./observation-envelope.ts";
+import { decodeTaggedRef, encodeTaggedRef } from "./ref-encoding.ts";
 
 export const metricDescriptorSchema = metricSampleSchema.omit({ value: true });
 export type MetricDescriptor = z.infer<typeof metricDescriptorSchema>;
@@ -136,24 +136,21 @@ export function encodeMetricSampleRef(
   envelopeId: string,
   sampleIndex: number,
 ): string {
-  return `ms_${encodeUtf8Base64Url(JSON.stringify([seriesId, observedAt, envelopeId, sampleIndex]))}`;
+  return encodeTaggedRef("ms_", [
+    seriesId,
+    observedAt,
+    envelopeId,
+    sampleIndex,
+  ]);
 }
 
 /** Decodes and validates a metric sample reference, returning undefined on malformed tokens. */
 export function decodeMetricSampleRef(
   ref: string,
 ): DecodedMetricSampleRef | undefined {
-  if (!ref.startsWith("ms_")) return undefined;
-  const json = decodeUtf8Base64Url(ref.slice(3));
-  if (json === undefined) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 4) return undefined;
-  const [seriesId, observedAt, envelopeId, sampleIndex] = parsed as unknown[];
+  const parsed = decodeTaggedRef("ms_", ref);
+  if (parsed === undefined || parsed.length !== 4) return undefined;
+  const [seriesId, observedAt, envelopeId, sampleIndex] = parsed;
   if (
     typeof seriesId !== "number" ||
     !Number.isSafeInteger(seriesId) ||

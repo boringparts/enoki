@@ -21,6 +21,7 @@ import { compactBlocks, meterCurrent } from "./view-blocks.ts";
 const props = defineProps<{
   topology: TopologySurface;
   selected: string | undefined;
+  exposedInset?: { right: number; bottom: number } | undefined;
 }>();
 const emit = defineEmits<{
   select: [node: NodeSurface, trigger: HTMLAnchorElement];
@@ -48,6 +49,8 @@ const aspectRatio = computed(() =>
   size.value ? size.value.width / size.value.height : undefined,
 );
 const camera = ref({ x: 0, y: 0, scale: 1 });
+let hasFitted = false;
+let userAdjustedCamera = false;
 const hoveredNode = ref<string>();
 const hoveredLink = ref<TopologyPath>();
 const showChecks = ref(false);
@@ -93,22 +96,42 @@ function fit(): void {
   };
 }
 
+function resetCamera(): void {
+  userAdjustedCamera = false;
+  fit();
+}
+
 watch(
   [() => props.topology, aspectRatio, layoutAttempt],
-  async ([surface, ratio], _previous, cleanup) => {
+  async ([surface, ratio], previous, cleanup) => {
     if (ratio === undefined) return;
     const controller = new AbortController();
     cleanup(() => controller.abort());
-    // Tiles and fit controls must use coordinates for the current viewport.
-    layout.value = undefined;
-    hoveredNode.value = undefined;
-    hoveredLink.value = undefined;
+    const ratioChanged = previous !== undefined && ratio !== previous[1];
+    // Clear stale tiles across aspect-ratio changes so controls match the active viewport,
+    // while keeping the existing drawing and camera across same-viewport data refreshes.
+    if (ratioChanged) layout.value = undefined;
     layoutError.value = false;
     try {
       const drawing = await layoutTopology(surface, ratio, controller.signal);
-      if (!controller.signal.aborted) {
-        layout.value = drawing;
+      if (controller.signal.aborted) return;
+      layout.value = drawing;
+      if (
+        hoveredNode.value !== undefined &&
+        !drawing.tiles.some((tile) => tile.node.nodeId === hoveredNode.value)
+      ) {
+        hoveredNode.value = undefined;
+      }
+      if (
+        hoveredLink.value !== undefined &&
+        !drawing.paths.some((path) => path.linkId === hoveredLink.value?.linkId)
+      ) {
+        hoveredLink.value = undefined;
+      }
+      if (!hasFitted || ratioChanged) {
+        userAdjustedCamera = false;
         fit();
+        hasFitted = true;
       }
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -124,7 +147,7 @@ const resize = new ResizeObserver(([entry]) => {
   const { width, height } = entry.contentRect;
   if (width === 0 || height === 0) return;
   size.value = { width, height };
-  fit();
+  if (hasFitted && !userAdjustedCamera) fit();
 });
 onMounted(() => {
   if (viewport.value !== null) resize.observe(viewport.value);
@@ -144,6 +167,7 @@ function zoom(event: WheelEvent): void {
     5,
     Math.max(0.04, current.scale * Math.exp(-delta * 0.0015)),
   );
+  userAdjustedCamera = true;
   camera.value = {
     scale,
     x: current.x + x / current.scale - x / scale,
@@ -170,6 +194,9 @@ function startPan(event: PointerEvent): void {
 
 function pan(event: PointerEvent): void {
   if (drag.value?.id !== event.pointerId) return;
+  if (event.clientX !== drag.value.x || event.clientY !== drag.value.y) {
+    userAdjustedCamera = true;
+  }
   camera.value = {
     ...camera.value,
     x: drag.value.originX - (event.clientX - drag.value.x) / camera.value.scale,
@@ -211,7 +238,7 @@ function tileOpacity(nodeId: string): number {
 </script>
 
 <template>
-  <div class="absolute inset-0 overflow-hidden bg-panel">
+  <div data-topology-canvas class="absolute inset-0 overflow-hidden bg-panel">
     <label
       v-if="layout && topology.checkLinks.length"
       class="absolute top-3 left-15 z-1 flex h-10 items-center gap-2 rounded-lg border border-line bg-panel px-3 text-sm shadow-sm"
@@ -229,31 +256,41 @@ function tileOpacity(nodeId: string): number {
       title="适应画布"
       aria-label="适应画布"
       class="icon-button absolute top-3 left-3 z-1 bg-panel shadow-sm"
-      @click="fit"
+      @click="resetCamera"
     >
       <Scan :size="18" />
     </button>
     <div
-      v-if="layoutError"
-      role="alert"
-      class="absolute top-4 left-4 z-1 flex items-center gap-4 text-sm text-muted"
+      v-if="layoutError || !layout"
+      data-topology-status-overlay
+      class="pointer-events-none absolute top-0 left-0 z-1 flex items-center justify-center p-4"
+      :style="{
+        right: `${exposedInset?.right ?? 0}px`,
+        bottom: `${exposedInset?.bottom ?? 0}px`,
+      }"
     >
-      <p>暂时无法绘制拓扑。</p>
-      <button
-        type="button"
-        class="font-medium text-action underline underline-offset-4"
-        @click="layoutAttempt++"
+      <div
+        v-if="layoutError"
+        role="alert"
+        class="pointer-events-auto flex items-center gap-4 rounded-lg border border-line bg-panel/95 px-4 py-2 text-sm text-muted shadow-sm"
       >
-        重试
-      </button>
+        <p>暂时无法绘制拓扑。</p>
+        <button
+          type="button"
+          class="font-medium text-action underline underline-offset-4"
+          @click="layoutAttempt++"
+        >
+          重试
+        </button>
+      </div>
+      <p
+        v-else
+        role="status"
+        class="rounded-lg border border-line bg-panel/95 px-4 py-2 text-sm text-muted shadow-sm"
+      >
+        正在绘制拓扑…
+      </p>
     </div>
-    <p
-      v-else-if="!layout"
-      role="status"
-      class="absolute top-4 left-4 text-sm text-muted"
-    >
-      正在绘制拓扑…
-    </p>
     <svg
       ref="viewport"
       role="group"

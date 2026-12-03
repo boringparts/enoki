@@ -72,9 +72,11 @@ export function createApp(
               : database?.edgeObserver(tokenHash(token).toString("hex"));
           if (observerId !== undefined) {
             context.set("observerId", observerId);
+            context.header("X-Center-Time", String(telemetry.clock.now()));
             return await next();
           }
         } else if (token !== undefined && matchesToken(token, adminHash)) {
+          context.header("X-Center-Time", String(telemetry.clock.now()));
           return await next();
         }
         context.header("WWW-Authenticate", "Bearer");
@@ -128,11 +130,6 @@ export function createApp(
       }
       return context.json({ observerId, createdAt, edgeToken }, 201);
     })
-    .get("/api/edge-tokens", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      return context.json({ tokens: database.listEdgeTokens() });
-    })
     .delete("/api/edge-tokens/:observerId", (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
@@ -169,11 +166,6 @@ export function createApp(
       }
       if (request.data.dryRun !== true) notifications?.flush();
       return context.json(result.result);
-    })
-    .get("/api/notification-sink", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      return context.json({ url: database.readNotificationSink() });
     })
     .put("/api/notification-sink", async (context) => {
       if (database === undefined)

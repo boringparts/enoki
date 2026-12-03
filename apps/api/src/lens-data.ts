@@ -1,11 +1,17 @@
 import {
+  counterWindowStart,
   projectLensSurface,
+  seriesPoints,
   type LensBlockKind,
   type LensCardOutcome,
   type LensCatalogEntry,
+  type LensInputEvidence,
+  type LensMetricRef,
   type LensPreview,
   type LensScope,
+  type MetricUnit,
   type NodeSurface,
+  type Provenance,
   type TopologySurface,
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
@@ -17,11 +23,8 @@ import {
 } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
-import {
-  observationFrame,
-  readObservedValue,
-  type ObservationFrame,
-} from "./rule-data.ts";
+import { createQueryContext, type ObservationFrame } from "./rule-data.ts";
+import { seriesWindowFrom, type SeriesSpec } from "./series-surface.ts";
 
 const freshnessMs = 300_000;
 
@@ -72,45 +75,196 @@ function lensNode(node: NodeSurface): LensNode {
   };
 }
 
-/** Shares live observations and lookup caches across all projections in one request. */
+/** Shares live observations and lookup caches across all projections while tracking evidence per card. */
 export function createLensProjection(
   database: CenterDatabase,
   frame: ObservationFrame,
   now: number,
+  query = createQueryContext(database, frame.topology.at, now, frame),
 ) {
   const at = frame.topology.at;
   const nodes = frame.topology.nodes.map(lensNode);
   const readers = new Map(nodes.map((node) => [node.id, node]));
-  const cache = new Map<string, ReturnType<typeof read>>();
-  function read({ kind, nodeId, key, ...rest }: LensRead) {
-    const expired = (observedAt: number): boolean =>
+
+  function expired(nodeId: string, observedAt: number): boolean {
+    return (
       at - observedAt > freshnessMs ||
-      frame.nodes.get(nodeId)?.onlineState !== "up";
-    if (kind === "list")
-      return database.readLatestMetrics(nodeId, at, now).map((metric) => ({
+      frame.nodes.get(nodeId)?.onlineState !== "up"
+    );
+  }
+
+  function read(request: LensRead) {
+    const { kind, nodeId, key } = request;
+    if (kind === "list") {
+      return query.readLatestMetrics(nodeId).map((metric) => ({
         ...metric,
-        stale: expired(metric.observedAt),
+        stale: expired(nodeId, metric.observedAt),
       }));
-    const result = readObservedValue(database, frame, now, {
-      kind,
-      nodeId,
-      key,
-      ...rest,
-    });
-    if (result === undefined) return undefined;
+    }
     const node = frame.nodes.get(nodeId);
-    const provenance =
-      kind === "attr" &&
-      node !== undefined &&
-      Object.hasOwn(node.attributeRevisions, key)
-        ? node.attributeRevisions[key]!.provenance
+    if (kind === "attr") {
+      if (node === undefined || !Object.hasOwn(node.attributeRevisions, key))
+        return undefined;
+      const attr = node.attributeRevisions[key]!;
+      return {
+        value: attr.value,
+        observedAt: attr.lastConfirmedMs,
+        stale: expired(nodeId, attr.lastConfirmedMs),
+        provenance: attr.provenance,
+      } satisfies LensReading;
+    }
+    if (kind === "metric") {
+      const point = query.readMetricPoint(nodeId, key);
+      if (point?.status !== "available") return undefined;
+      return {
+        value: point.sample.value,
+        observedAt: point.sample.observedAt,
+        stale: expired(nodeId, point.sample.observedAt),
+        provenance: point.sample.provenance,
+      } satisfies LensReading;
+    }
+    if (kind !== "counter" || request.window === undefined) return undefined;
+    const resetDay =
+      "monthlyResetDayAttr" in request.window
+        ? node?.attributeRevisions[request.window.monthlyResetDayAttr]?.value
         : undefined;
+    const from = counterWindowStart(at, request.window, resetDay);
+    if (from === undefined) return undefined;
+    const result = query.readMetricWindow(nodeId, key, from);
+    if (
+      result?.kind !== "counter" ||
+      result.status !== "available" ||
+      result.delta === undefined ||
+      result.latestAt === undefined
+    ) {
+      return undefined;
+    }
+    const lastSegment = result.segments.at(-1);
+    const lastRawPoint =
+      lastSegment?.granularity === "raw"
+        ? lastSegment.points.at(-1)
+        : undefined;
+    let provenance: Provenance | undefined;
+    if (lastRawPoint !== undefined) {
+      const point = query.readMetricPoint(nodeId, key);
+      provenance =
+        point?.status === "available" &&
+        point.sample.observedAt === lastRawPoint.observedAt
+          ? point.sample.provenance
+          : query.readMetricSampleProvenance(
+              nodeId,
+              key,
+              lastRawPoint.sampleRef,
+            );
+    }
     return {
-      ...result,
-      stale: expired(result.observedAt),
+      value: result.delta,
+      observedAt: result.latestAt,
+      stale: expired(nodeId, result.latestAt),
+      window: { from: result.from, to: result.to },
       ...(provenance === undefined ? {} : { provenance }),
     } satisfies LensReading;
   }
+
+  function reconcileSeriesOutcome(
+    outcome: Extract<LensCardOutcome, { status: "available" | "insufficient" }>,
+    lines: SeriesSpec["lines"],
+    unit: MetricUnit,
+    mode: "line" | "area" | undefined,
+    initialStale: boolean,
+  ): LensCardOutcome {
+    const from = seriesWindowFrom(at);
+    const inputMap = new Map<string, LensInputEvidence>(
+      (outcome.inputs ?? []).map((entry) => [
+        JSON.stringify([
+          entry.nodeId,
+          entry.kind,
+          entry.key,
+          entry.window ?? null,
+        ]),
+        entry,
+      ]),
+    );
+    const presented = new Map<string, LensMetricRef>();
+    let stale = initialStale;
+    let allAvailable = true;
+
+    for (const line of lines) {
+      const window = query.readMetricWindow(line.nodeId, line.metricKey, from);
+      const points =
+        window === undefined ? [] : seriesPoints(window, line.transform);
+      const hasPoints =
+        window !== undefined &&
+        window.status === "available" &&
+        points.some(([, value]) => value !== null);
+
+      const plainKey = JSON.stringify([
+        line.nodeId,
+        "metric",
+        line.metricKey,
+        null,
+      ]);
+      const windowKey = JSON.stringify([
+        line.nodeId,
+        "metric",
+        line.metricKey,
+        { from, to: at },
+      ]);
+      const existing = inputMap.get(plainKey);
+      if (existing !== undefined) {
+        inputMap.delete(plainKey);
+        inputMap.set(windowKey, { ...existing, window: { from, to: at } });
+      } else if (!inputMap.has(windowKey) && window?.latestAt !== undefined) {
+        const lineStale = expired(line.nodeId, window.latestAt);
+        if (lineStale) stale = true;
+        inputMap.set(windowKey, {
+          nodeId: line.nodeId,
+          kind: "metric",
+          key: line.metricKey,
+          stale: lineStale,
+          window: { from, to: at },
+        });
+      }
+
+      if (hasPoints) {
+        presented.set(JSON.stringify([line.nodeId, line.metricKey]), {
+          nodeId: line.nodeId,
+          key: line.metricKey,
+        });
+      } else {
+        allAvailable = false;
+      }
+    }
+
+    const inputs = [...inputMap.values()];
+    const presentedMetrics = [...presented.values()];
+    if (outcome.status === "available" && allAvailable) {
+      return {
+        ...outcome,
+        block: { ...outcome.block, stale },
+        inputs,
+        presentedMetrics,
+      };
+    }
+    return {
+      status: "insufficient",
+      lensId: outcome.lensId,
+      blockId: outcome.blockId,
+      scope: outcome.scope,
+      ...(outcome.nodeId === undefined ? {} : { nodeId: outcome.nodeId }),
+      kind: "series",
+      title: outcome.title,
+      stale,
+      partial: {
+        unit,
+        ...(mode === undefined ? {} : { mode }),
+        lines: [...lines],
+      },
+      inputs,
+      presentedMetrics,
+    };
+  }
+
   function project(
     runner: LensRunner,
     rule: LensActivation,
@@ -137,23 +291,47 @@ export function createLensProjection(
       },
       (request) => {
         onRead?.(request);
-        const key = JSON.stringify(request);
-        if (!cache.has(key)) cache.set(key, read(request));
-        const result = cache.get(key);
+        const result = read(request);
         return Array.isArray(result)
           ? result.filter((metric) => metric.key.startsWith(request.key))
           : result;
       },
     );
   }
+
   function projectOutcome(
     runner: LensRunner,
     rule: LensActivation,
     nodeId?: string,
     onRead?: (request: LensRead) => void,
   ): LensCardOutcome {
+    query.recordLensRun();
     try {
-      return project(runner, rule, nodeId, onRead);
+      const outcome = project(runner, rule, nodeId, onRead);
+      if (outcome.status === "available" && outcome.block.kind === "series") {
+        return reconcileSeriesOutcome(
+          outcome,
+          outcome.block.lines,
+          outcome.block.unit,
+          outcome.block.mode,
+          outcome.block.stale,
+        );
+      }
+      if (
+        outcome.status === "insufficient" &&
+        outcome.kind === "series" &&
+        outcome.partial?.lines !== undefined &&
+        outcome.partial.lines.length > 0
+      ) {
+        return reconcileSeriesOutcome(
+          outcome,
+          outcome.partial.lines,
+          outcome.partial.unit ?? "count",
+          outcome.partial.mode,
+          outcome.stale ?? false,
+        );
+      }
+      return outcome;
     } catch (error) {
       const meta = lensMetadata(rule);
       return {
@@ -172,7 +350,9 @@ export function createLensProjection(
       };
     }
   }
+
   return {
+    query,
     project,
     projectOutcome,
     preview(
@@ -204,9 +384,15 @@ export function projectNodeLenses(
   targetId?: string,
   includeGlobal = false,
   cachedFrame?: ObservationFrame,
+  query = createQueryContext(
+    database,
+    topology.at,
+    telemetry.clock.now(),
+    cachedFrame,
+  ),
 ) {
   const rules = database.readLenses();
-  const frame = cachedFrame ?? observationFrame(database, topology.at);
+  const frame = cachedFrame ?? query.frame();
   const projection = createLensProjection(
     database,
     {
@@ -215,10 +401,12 @@ export function projectNodeLenses(
       nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     },
     telemetry.clock.now(),
+    query,
   );
   const results: Array<{
     nodeId?: string;
     blocks: Extract<LensCardOutcome, { status: "available" }>["block"][];
+    outcomes: LensCardOutcome[];
     consumed: readonly { nodeId: string; key: string }[];
   }> = [];
   for (const rule of rules) {
@@ -227,17 +415,23 @@ export function projectNodeLenses(
       const outcome = projection.projectOutcome(runner, rule, nodeId);
       if (outcome.status === "failed") {
         telemetry.internalError("lens_projection_failed", performance.now());
+        results.push({
+          ...(nodeId === undefined ? {} : { nodeId }),
+          blocks: [],
+          outcomes: [outcome],
+          consumed: [],
+        });
         return;
       }
+      if (outcome.status === "not_applicable") return;
       results.push({
         ...(nodeId === undefined ? {} : { nodeId }),
         blocks: outcome.status === "available" ? [outcome.block] : [],
+        outcomes: [outcome],
         consumed:
           outcome.status === "available"
             ? outcome.presentedMetrics
-            : outcome.status === "insufficient"
-              ? (outcome.presentedMetrics ?? [])
-              : [],
+            : (outcome.presentedMetrics ?? []),
       });
     };
     if (rule.binding.scope === "global") {

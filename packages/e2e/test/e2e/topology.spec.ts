@@ -1,4 +1,7 @@
-import { loadNetworkScenario } from "@enoki/test-scenarios";
+import {
+  loadNetworkScenario,
+  loadScenarioContent,
+} from "@enoki/test-scenarios";
 
 import { expect, test } from "./fixtures.ts";
 
@@ -204,4 +207,266 @@ test("keeps the shared cloud gateway label readable at both viewport sizes", asy
   await expect(page).toHaveURL(new URL(href!, world.url).href);
   await page.reload();
   await expect(heading).toBeVisible();
+});
+
+test("refreshes live topology and drawer together while keeping camera, handles out-of-order switch, and renders full-width node view", async ({
+  page,
+  world,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const scenario = await loadNetworkScenario(world, "hybrid-home");
+  await loadScenarioContent(world, "hybrid-home");
+  // Advance to baseline so router, nas and laptop all have steady metrics and attributes.
+  await scenario.advance();
+
+  await page.clock.install();
+  const apiRequests: { path: string; at: string | null }[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (
+      url.pathname === "/api/topology" ||
+      url.pathname.startsWith("/api/nodes/")
+    ) {
+      apiRequests.push({ path: url.pathname, at: url.searchParams.get("at") });
+    }
+  });
+
+  await page.goto(new URL("/topology", world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  const canvas = page.getByRole("group", { name: "网络拓扑", exact: true });
+  const routerTile = canvas
+    .getByRole("link", { name: "router", exact: true })
+    .first();
+  const nasTile = canvas
+    .getByRole("link", { name: "nas", exact: true })
+    .first();
+  const laptopTile = canvas
+    .getByRole("link", { name: "laptop", exact: true })
+    .first();
+  await expect(routerTile).toBeVisible();
+
+  // Zoom canvas and toggle check links before opening drawer.
+  const toggle = page.getByRole("checkbox", { name: "显示检查" });
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  const viewport = (await canvas.boundingBox())!;
+  await page.mouse.move(viewport.x + 120, viewport.y + 120);
+  await page.mouse.wheel(0, -180);
+  await expect
+    .poll(async () => (await routerTile.boundingBox())!.width)
+    .toBeGreaterThan(100);
+  const zoomedBox = (await routerTile.boundingBox())!;
+
+  await routerTile.click();
+  const routerDrawer = page.getByRole("dialog", { name: "router" });
+  await expect(
+    routerDrawer.getByRole("heading", { name: "router" }),
+  ).toBeVisible();
+  await routerDrawer.getByRole("tab", { name: "护栏与属性" }).click();
+  await routerDrawer.getByText("历史修订", { exact: true }).first().click();
+  const scrollBox = routerDrawer.locator(".overflow-y-auto");
+  const savedScroll = await scrollBox.evaluate((el) => {
+    el.scrollTop = 50;
+    return el.scrollTop;
+  });
+  expect(savedScroll).toBe(50);
+
+  // Advance scenario & clock together; 30s live refresh fetches topology + open drawer with the exact same `at`.
+  const before = world.clock.now();
+  const nextAt = (await scenario.advance()) ?? before;
+  const elapsed = Math.max(30_000, nextAt - before);
+  apiRequests.length = 0;
+  await page.clock.fastForward(elapsed);
+  await expect.poll(() => apiRequests.length).toBeGreaterThanOrEqual(2);
+  const roundRequests = apiRequests.slice(-2);
+  expect(roundRequests.map((entry) => entry.path).sort()).toEqual([
+    expect.stringMatching(/^\/api\/nodes\//u),
+    "/api/topology",
+  ]);
+  expect(roundRequests[0]!.at).toBeTruthy();
+  expect(roundRequests[0]!.at).toBe(roundRequests[1]!.at);
+
+  const afterBox = (await routerTile.boundingBox())!;
+  expect(afterBox.width).toBeCloseTo(zoomedBox.width, 0);
+  expect(afterBox.x).toBeCloseTo(zoomedBox.x, 0);
+  expect(afterBox.y).toBeCloseTo(zoomedBox.y, 0);
+  await expect(toggle).toBeChecked();
+  await expect(routerTile).toHaveAttribute("aria-expanded", "true");
+  expect(await scrollBox.evaluate((el) => el.scrollTop)).toBe(savedScroll);
+  expect(
+    await routerDrawer
+      .getByRole("tab", { name: "护栏与属性" })
+      .getAttribute("data-state"),
+  ).toBe("active");
+
+  // Out-of-order drawer switch: hold nas slow, click laptop (fails first -> retries inside drawer), late nas stays out.
+  const nasHref = await nasTile.getAttribute("href");
+  const laptopHref = await laptopTile.getAttribute("href");
+  const releaseNas = Promise.withResolvers<void>();
+  let laptopFailedOnce = false;
+  await page.route(`**/api${nasHref}*`, async (route) => {
+    await releaseNas.promise;
+    await route.continue();
+  });
+  await page.route(`**/api${laptopHref}*`, async (route) => {
+    if (!laptopFailedOnce) {
+      laptopFailedOnce = true;
+      await route.fulfill({ status: 500 });
+      return;
+    }
+    await route.continue();
+  });
+
+  await nasTile.click();
+  await laptopTile.click();
+  const laptopDrawer = page.getByRole("dialog", { name: "laptop" });
+  await expect(
+    laptopDrawer.getByRole("button", { name: "重试" }),
+  ).toBeVisible();
+  releaseNas.resolve();
+  await page.waitForTimeout(100);
+  await expect(laptopDrawer.getByRole("heading", { name: "nas" })).toHaveCount(
+    0,
+  );
+  await laptopDrawer.getByRole("button", { name: "重试" }).click();
+  await expect(
+    laptopDrawer.getByRole("heading", { name: "laptop" }),
+  ).toBeVisible();
+
+  // Drawer width is bounded by drawer container, while standalone NodeView fills full available width.
+  const drawerArticleWidth = await laptopDrawer
+    .locator("article")
+    .evaluate((el) => el.getBoundingClientRect().width);
+  expect(drawerArticleWidth).toBeLessThanOrEqual(528);
+
+  await laptopDrawer.getByRole("link", { name: "打开完整白板" }).click();
+  await expect(
+    page.getByRole("heading", { name: "laptop", exact: true }),
+  ).toBeVisible();
+  const fullWidth = await page
+    .locator("main article")
+    .evaluate((el) => el.getBoundingClientRect().width);
+  const mainInnerWidth = await page.locator("main").evaluate((el) => {
+    const style = getComputedStyle(el);
+    return (
+      el.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight)
+    );
+  });
+  expect(fullWidth).toBeCloseTo(mainInnerWidth, 0);
+  expect(fullWidth).toBeGreaterThan(1024);
+});
+
+test("absorbs late historical backfill on visibility return and centers retry inside exposed canvas", async ({
+  page,
+  context,
+  world,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 820 });
+  const scenario = await loadNetworkScenario(world, "bypass-gateway");
+  await loadScenarioContent(world, "bypass-gateway");
+  // Advance up to `unplugged` (stopping before `recovered` uploads buffered samples).
+  while (scenario.phase !== "unplugged") {
+    await scenario.advance();
+  }
+  const historicalAt = world.clock.now();
+
+  // Strip immutable caching on elk-worker responses so timeline-triggered failure tests can abort a fresh worker load.
+  let failNextWorker = false;
+  await context.route("**/assets/elk-worker*.js", async (route) => {
+    if (failNextWorker) {
+      failNextWorker = false;
+      await route.abort("connectionreset");
+      return;
+    }
+    const response = await route.fetch();
+    const headers = { ...response.headers(), "cache-control": "no-store" };
+    await route.fulfill({ response, headers });
+  });
+
+  await page.goto(new URL(`/topology?at=${historicalAt}`, world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  const canvas = page.getByRole("group", { name: "网络拓扑", exact: true });
+  const splitTile = canvas.getByRole("link", {
+    name: "Bypass client",
+    exact: true,
+  });
+  await expect(splitTile).toBeVisible();
+  await splitTile.click();
+  const drawer = page.getByRole("dialog", { name: "Bypass client" });
+  await expect(drawer.getByRole("group", { name: "节点在线态" })).toHaveText(
+    "失联",
+  );
+
+  // Upload `recovered` phase containing buffered observations with observedAt <= historicalAt.
+  await scenario.advance();
+  const seenHistoricalAts: (string | null)[] = [];
+  await page.route("**/api/nodes/*", async (route) => {
+    seenHistoricalAts.push(
+      new URL(route.request().url()).searchParams.get("at"),
+    );
+    await route.continue();
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(drawer.getByRole("group", { name: "节点在线态" })).toHaveText(
+    "在线",
+  );
+  expect(seenHistoricalAts).toEqual([String(historicalAt)]);
+
+  // Change historical moment via Timeline UI while drawer is open and fail the worker script download once.
+  const earlierAt = historicalAt - 1000;
+  const localInput = await page.evaluate((at) => {
+    const input = document.createElement("input");
+    input.type = "datetime-local";
+    input.step = "0.001";
+    input.value = new Date(at).toISOString().slice(0, -1);
+    return input.value;
+  }, earlierAt);
+  await page.getByRole("button", { name: "时间线" }).click();
+  const timelineDialog = page.getByRole("dialog", { name: "观察时间线" });
+  await timelineDialog.getByLabel(/观察时刻/u).fill(localInput);
+  failNextWorker = true;
+  await timelineDialog.getByRole("button", { name: "应用" }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toBeVisible();
+  await expect
+    .poll(() =>
+      drawer.evaluate((el) =>
+        Math.abs(
+          el.getBoundingClientRect().left - (el as HTMLElement).offsetLeft,
+        ),
+      ),
+    )
+    .toBeLessThan(1);
+  const canvasBox = (await canvas.boundingBox())!;
+  const drawerBox = (await drawer.boundingBox())!;
+  const alertBox = (await alert.boundingBox())!;
+  expect(alertBox.x + alertBox.width / 2).toBeCloseTo(
+    canvasBox.x + (drawerBox.x - canvasBox.x) / 2,
+    0,
+  );
+  expect(alertBox.y + alertBox.height / 2).toBeCloseTo(
+    canvasBox.y + canvasBox.height / 2,
+    0,
+  );
+  await alert.getByRole("button", { name: "重试" }).click();
+  await expect(splitTile).toBeVisible();
 });

@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 import {
+  attributeRevisionSchema,
+  claimAuthoritySchema,
+  isCollectorErrorAttributeKey,
+  type AttributeRevision,
+} from "./attributes.ts";
+import {
   checkLinkSchema,
   checkSurfaceSchema,
   checkUptimeSchema,
@@ -15,6 +21,7 @@ import {
 } from "./knowledge.ts";
 import {
   fallbackMetricGroupSchema,
+  lensCardOutcomeSchema,
   seriesSurfaceSchema,
   viewBlockSchema,
 } from "./lenses.ts";
@@ -31,18 +38,14 @@ import {
   type ObservedNode,
 } from "./topology.ts";
 
-export { provenanceSchema, type Provenance };
-
-export const claimAuthoritySchema = z.enum(["self", "neighbor"]);
-export const attributeRevisionSchema = z.object({
-  value: attributeValueSchema,
-  previousValue: attributeValueSchema.optional(),
-  firstMs: z.number(),
-  lastConfirmedMs: z.number(),
-  claimAuthority: claimAuthoritySchema,
-  provenance: provenanceSchema,
-});
-export type AttributeRevision = z.infer<typeof attributeRevisionSchema>;
+export {
+  attributeRevisionSchema,
+  claimAuthoritySchema,
+  isCollectorErrorAttributeKey,
+  provenanceSchema,
+  type AttributeRevision,
+  type Provenance,
+};
 
 export const scopedAddressSchema = z.object({
   address: z.string(),
@@ -115,6 +118,7 @@ export const nodeSurfaceSchema = z.object({
     })
     .optional(),
   blocks: z.array(viewBlockSchema).default([]),
+  lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
   series: z.array(seriesSurfaceSchema).optional(),
   fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
   checks: z.array(checkSurfaceSchema).default([]),
@@ -146,6 +150,7 @@ export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
 export const globalSurfaceSchema = fleetSurfaceSchema.extend({
   openCaseCount: z.number().int().positive().optional(),
   blocks: z.array(viewBlockSchema).default([]),
+  lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
   series: z.array(seriesSurfaceSchema).optional(),
   fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
 });
@@ -167,7 +172,7 @@ export function collectorErrors(
 ): Pick<NodeSurface, "collectorErrors"> {
   const entries = Object.entries(attributes).filter(
     (entry): entry is [string, string] =>
-      /^edge\.collector\..+\.last_error$/u.test(entry[0]) &&
+      isCollectorErrorAttributeKey(entry[0]) &&
       typeof entry[1] === "string" &&
       entry[1].trim() !== "",
   );

@@ -21,7 +21,7 @@ import {
   useObservationTime,
 } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 
 const causeLabels = {
   realityChange: "现实变化",
@@ -31,14 +31,22 @@ const causeLabels = {
 const open = ref(false);
 const selection = ref("");
 const { at, changeObservationTime, replayLink } = useObservationTime();
-const { data, failed, reload } = useSurfaceData(
+const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
   () => open.value || undefined,
   (_open, at, signal) => readTimeline(at, signal),
 );
+
 watch(
-  () => at.value ?? data.value?.at,
-  (time) => {
-    if (time !== undefined) selection.value = dateTimeInput(time);
+  [open, at, () => data.value?.at],
+  ([isOpen, routeAt, dataAt], [wasOpen, prevRouteAt, prevDataAt]) => {
+    const candidate = routeAt ?? dataAt;
+    if (candidate === undefined) return;
+    const justOpened = isOpen && !wasOpen;
+    const routeChanged = routeAt !== prevRouteAt;
+    const initialLoad = dataAt !== undefined && prevDataAt === undefined;
+    if (justOpened || routeChanged || initialLoad || selection.value === "") {
+      selection.value = dateTimeInput(candidate);
+    }
   },
   { immediate: true },
 );
@@ -122,7 +130,8 @@ function apply(): void {
         </form>
         <SurfaceStatus
           :failed="failed"
-          :loading="data === undefined"
+          :loading="loading || data === undefined"
+          :last-success-at="lastSuccessAt"
           @retry="reload"
         >
           <p v-if="data?.events.length === 0" class="py-6 text-sm text-muted">
@@ -130,8 +139,8 @@ function apply(): void {
           </p>
           <ol v-else class="divide-y divide-line">
             <li
-              v-for="(event, index) in data?.events"
-              :key="index"
+              v-for="event in data?.events"
+              :key="event.eventRef"
               class="py-4"
             >
               <button

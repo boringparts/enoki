@@ -23,6 +23,8 @@ export const centerErrorMessages = {
   invalid_metric_window: "The center rejected the metric window.",
   invalid_observation_time: "The center rejected the observation time.",
   invalid_timeline_window: "The center rejected the timeline window.",
+  invalid_cursor: "The center rejected the pagination cursor.",
+  invalid_query: "The center rejected the query parameters.",
   invalid_workspace: "The center rejected the workspace.",
   workspace_conflict: "The workspace has concurrent changes.",
   typecheck_failed: "The workspace failed TypeScript checking.",
@@ -37,8 +39,6 @@ export const centerErrorMessages = {
   case_not_found: "No case matches the requested ID.",
   case_entry_not_found: "No case entry matches the requested ID.",
   case_archived: "The case is already archived.",
-  invalid_query: "The center rejected the query parameters.",
-  invalid_cursor: "The center rejected the pagination cursor.",
   invalid_case_window: "The center rejected the case entry window.",
   invalid_entry_id: "The center rejected the case entry ID.",
   final_verdict_required:
