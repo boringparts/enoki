@@ -11,19 +11,26 @@ import {
   addressOwnerResponseSchema,
   nodeAddressesResponseSchema,
   nodeAttributesCatalogSchema,
+  nodeDirectoryListSchema,
   nodeIdentityResponseSchema,
   nodeMetricsResponseSchema,
+  nodeStatusFullSchema,
+  nodeStatusOnlineSchema,
+  nodeSurfaceSchema,
   topologyClaimsResponseSchema,
+  topologyGraphSchema,
   topologyLinkDetailResponseSchema,
   topologyLinksResponseSchema,
   topologyScopeDetailSchema,
   topologyScopesResponseSchema,
+  topologyWithStatusAndCheckLinksSchema,
   type ObservationEnvelope,
 } from "@enoki/core";
 import { rawRetentionMs } from "@enoki/db";
 import {
   loadHighCardinalityNetwork,
   loadNetworkScenario,
+  loadScenarioContent,
   readScenarioSamples,
 } from "@enoki/test-scenarios";
 
@@ -1236,6 +1243,431 @@ void it("tracks VIP handover and split-brain conflicts in bypass-gateway across 
       replayInitial.owners.map((o) => o.nodeId),
       [primary.nodeId],
     );
+  });
+});
+
+void it("exposes the synthetic address-* VIP target across all node and topology endpoints during a split-brain conflict and shadows it under unique ownership", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = await loadNetworkScenario(world, "bypass-gateway");
+    await loadScenarioContent(world, "bypass-gateway");
+    const request = centerRequest(world);
+
+    const primary = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Primary router")}/identity`,
+        )
+      ).json(),
+    );
+    const bypass = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Bypass router")}/identity`,
+        )
+      ).json(),
+    );
+    const scopeKey = primary.lanScopes[0]!;
+    assert.ok(scopeKey);
+
+    const tInitial = world.clock.now();
+    await scenario.advance();
+    const tHandoff = world.clock.now();
+    await scenario.advance();
+    const tConflict = world.clock.now();
+
+    // At tConflict, both routers claim 192.168.2.254 so gateway-vip falls back to the synthetic address-* node.
+    const conflictExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+      await (
+        await request(`/api/topology?at=${tConflict}&include=status,checkLinks`)
+      ).json(),
+    );
+    const vipCheckLink = conflictExpanded.checkLinks.find(
+      (link) => link.checkId === "gateway-vip",
+    );
+    assert.ok(vipCheckLink);
+    const addressId = vipCheckLink.targetId;
+    assert.match(addressId, /^address-/u);
+    assert.ok(
+      conflictExpanded.nodes.some((node) => node.nodeId === addressId),
+      "expected synthetic address-* node in expanded topology during VIP conflict",
+    );
+
+    const conflictGraph = topologyGraphSchema.parse(
+      await (await request(`/api/topology?at=${tConflict}`)).json(),
+    );
+    assert.ok(
+      conflictGraph.nodes.some((node) => node.nodeId === addressId),
+      "expected synthetic address-* node in default topology during VIP conflict",
+    );
+
+    const conflictDirectory = nodeDirectoryListSchema.parse(
+      await (await request(`/api/nodes?at=${tConflict}`)).json(),
+    );
+    assert.ok(
+      conflictDirectory.nodes.some((node) => node.nodeId === addressId),
+      "expected synthetic address-* node in default /api/nodes during VIP conflict",
+    );
+
+    // Every single-node endpoint for the synthetic address-* node returns 200 OK at tConflict.
+    const detailRes = await request(`/api/nodes/${addressId}?at=${tConflict}`);
+    assert.equal(detailRes.status, 200);
+    const detail = nodeSurfaceSchema.parse(await detailRes.json());
+    assert.equal(detail.nodeId, addressId);
+
+    const statusRes = await request(
+      `/api/nodes/${addressId}/status?at=${tConflict}`,
+    );
+    assert.equal(statusRes.status, 200);
+    const status = nodeStatusFullSchema.parse(await statusRes.json());
+    assert.equal(status.nodeId, addressId);
+    assert.equal(status.onlineState, "unmanaged");
+    assert.equal(status.nodeCheckState, "unknown");
+    assert.equal(status.nodeIndicator, "unknown");
+    assert.deepEqual(status.topologyConflicts, []);
+
+    const guardrailRes = await request(
+      `/api/nodes/${addressId}/guardrail?at=${tConflict}`,
+    );
+    assert.equal(guardrailRes.status, 200);
+    assert.deepEqual(await guardrailRes.json(), { pointer: [], taboo: [] });
+
+    const onlineRes = await request(
+      `/api/nodes/${addressId}/status?part=online&at=${tConflict}`,
+    );
+    assert.equal(onlineRes.status, 200);
+    const online = nodeStatusOnlineSchema.parse(await onlineRes.json());
+    assert.equal(online.nodeId, addressId);
+    assert.equal(online.onlineState, "unmanaged");
+
+    const identityRes = await request(
+      `/api/nodes/${addressId}/identity?at=${tConflict}`,
+    );
+    assert.equal(identityRes.status, 200);
+    const identity = nodeIdentityResponseSchema.parse(await identityRes.json());
+    assert.equal(identity.nodeId, addressId);
+
+    const addressesRes = await request(
+      `/api/nodes/${addressId}/addresses?at=${tConflict}`,
+    );
+    assert.equal(addressesRes.status, 200);
+    const addresses = nodeAddressesResponseSchema.parse(
+      await addressesRes.json(),
+    );
+    assert.deepEqual(
+      addresses.addresses.map((entry) => ({
+        address: entry.address,
+        scopeKey: entry.scopeKey,
+      })),
+      [{ address: "192.168.2.254", scopeKey }],
+    );
+
+    const metricsRes = await request(
+      `/api/nodes/${addressId}/metrics?at=${tConflict}`,
+    );
+    assert.equal(metricsRes.status, 200);
+    const metrics = nodeMetricsResponseSchema.parse(await metricsRes.json());
+    assert.equal(metrics.nodeId, addressId);
+
+    const attrsRes = await request(
+      `/api/nodes/${addressId}/attributes?at=${tConflict}`,
+    );
+    assert.equal(attrsRes.status, 200);
+    const attrs = nodeAttributesCatalogSchema.parse(await attrsRes.json());
+    assert.equal(attrs.nodeId, addressId);
+
+    // address-owner and scope conflicts must NOT be polluted by the synthetic address-* node.
+    const conflictOwner = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${tConflict}&scopeKey=${encodeURIComponent(scopeKey)}&address=192.168.2.254`,
+        )
+      ).json(),
+    );
+    assert.equal(conflictOwner.status, "conflict");
+    assert.deepEqual(
+      conflictOwner.owners.map((o) => o.nodeId).sort(),
+      [primary.nodeId, bypass.nodeId].sort(),
+    );
+    assert.deepEqual(conflictOwner.conflict, {
+      kind: "address",
+      address: "192.168.2.254",
+      scopeKey,
+      nodeIds: [primary.nodeId, bypass.nodeId].sort(),
+    });
+
+    const scopeConflict = topologyScopeDetailSchema.parse(
+      await (
+        await request(
+          `/api/topology/scopes/${encodeURIComponent(scopeKey)}?at=${tConflict}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(scopeConflict.conflicts, [conflictOwner.conflict]);
+
+    // At tInitial and tHandoff (unique owner), the synthetic address-* node is shadowed.
+    for (const [at, expectedOwnerId] of [
+      [tInitial, primary.nodeId],
+      [tHandoff, bypass.nodeId],
+    ] as const) {
+      const expanded = topologyWithStatusAndCheckLinksSchema.parse(
+        await (
+          await request(`/api/topology?at=${at}&include=status,checkLinks`)
+        ).json(),
+      );
+      assert.equal(
+        expanded.checkLinks.find((link) => link.checkId === "gateway-vip")
+          ?.targetId,
+        expectedOwnerId,
+      );
+      assert.equal(
+        expanded.nodes.some((node) => node.nodeId === addressId),
+        false,
+      );
+
+      const narrowTopo = topologyGraphSchema.parse(
+        await (await request(`/api/topology?at=${at}`)).json(),
+      );
+      assert.equal(
+        narrowTopo.nodes.some((node) => node.nodeId === addressId),
+        false,
+      );
+
+      const narrowDir = nodeDirectoryListSchema.parse(
+        await (await request(`/api/nodes?at=${at}`)).json(),
+      );
+      assert.equal(
+        narrowDir.nodes.some((node) => node.nodeId === addressId),
+        false,
+      );
+
+      const shadowedDetail = await request(`/api/nodes/${addressId}?at=${at}`);
+      assert.equal(shadowedDetail.status, 404);
+      assert.deepEqual(await shadowedDetail.json(), { code: "node_not_found" });
+
+      const shadowedGuardrail = await request(
+        `/api/nodes/${addressId}/guardrail?at=${at}`,
+      );
+      assert.equal(shadowedGuardrail.status, 404);
+      assert.deepEqual(await shadowedGuardrail.json(), {
+        code: "node_not_found",
+      });
+    }
+  });
+});
+
+void it("hides an unreferenced address-* VIP target once its check source is retired", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = await loadNetworkScenario(world, "bypass-gateway");
+    await loadScenarioContent(world, "bypass-gateway");
+    const request = centerRequest(world);
+
+    const primary = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Primary router")}/identity`,
+        )
+      ).json(),
+    );
+    const client = nodeIdentityResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${encodeURIComponent("Primary client")}/identity`,
+        )
+      ).json(),
+    );
+    const scopeKey = primary.lanScopes[0]!;
+
+    await scenario.advance();
+    await scenario.advance();
+    const tConflict = world.clock.now();
+
+    const conflictExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+      await (
+        await request(`/api/topology?at=${tConflict}&include=status,checkLinks`)
+      ).json(),
+    );
+    const addressId = conflictExpanded.checkLinks.find(
+      (link) => link.checkId === "gateway-vip",
+    )?.targetId;
+    assert.ok(addressId?.startsWith("address-"));
+
+    // Retire the check's source node while the VIP conflict is still active.
+    const tSourceRetired = world.clock.advance(10);
+    const retireSourceRes = await request(
+      `/api/nodes/${client.nodeId}/retire`,
+      "POST",
+      {},
+    );
+    assert.equal(retireSourceRes.status, 200);
+
+    const conflictStillActive = addressOwnerResponseSchema.parse(
+      await (
+        await request(
+          `/api/topology/address-owner?at=${tSourceRetired}&scopeKey=${encodeURIComponent(scopeKey)}&address=192.168.2.254`,
+        )
+      ).json(),
+    );
+    assert.equal(conflictStillActive.status, "conflict");
+
+    const afterSourceRetiredExpanded =
+      topologyWithStatusAndCheckLinksSchema.parse(
+        await (
+          await request(
+            `/api/topology?at=${tSourceRetired}&include=status,checkLinks`,
+          )
+        ).json(),
+      );
+    assert.equal(
+      afterSourceRetiredExpanded.checkLinks.some(
+        (link) => link.checkId === "gateway-vip",
+      ),
+      false,
+    );
+    assert.equal(
+      afterSourceRetiredExpanded.nodes.some(
+        (node) => node.nodeId === addressId,
+      ),
+      false,
+    );
+
+    const afterSourceRetiredGraph = topologyGraphSchema.parse(
+      await (await request(`/api/topology?at=${tSourceRetired}`)).json(),
+    );
+    assert.equal(
+      afterSourceRetiredGraph.nodes.some((node) => node.nodeId === addressId),
+      false,
+    );
+
+    const afterSourceRetiredDir = nodeDirectoryListSchema.parse(
+      await (await request(`/api/nodes?at=${tSourceRetired}`)).json(),
+    );
+    assert.equal(
+      afterSourceRetiredDir.nodes.some((node) => node.nodeId === addressId),
+      false,
+    );
+
+    const missingDetail = await request(
+      `/api/nodes/${addressId}?at=${tSourceRetired}`,
+    );
+    assert.equal(missingDetail.status, 404);
+    assert.deepEqual(await missingDetail.json(), { code: "node_not_found" });
+
+    const missingGuardrailRead = await request(
+      `/api/nodes/${addressId}/guardrail?at=${tSourceRetired}`,
+    );
+    assert.equal(missingGuardrailRead.status, 404);
+    assert.deepEqual(await missingGuardrailRead.json(), {
+      code: "node_not_found",
+    });
+
+    const missingGuardrail = await request(
+      `/api/nodes/${addressId}/guardrail`,
+      "PUT",
+      { pointer: ["Should not attach to retired check target"], taboo: [] },
+    );
+    assert.equal(missingGuardrail.status, 404);
+    assert.deepEqual(await missingGuardrail.json(), { code: "node_not_found" });
+
+    const missingCase = await request("/api/cases", "POST", {
+      caseId: "retired-source-address-case",
+      title: "Retired source check target",
+      verdict: "Should be rejected",
+      nodeIds: [addressId],
+    });
+    assert.equal(missingCase.status, 404);
+    assert.deepEqual(await missingCase.json(), { code: "node_not_found" });
+
+    // Replay before source retirement still exposes the active address-* target.
+    const replayDetail = await request(
+      `/api/nodes/${addressId}?at=${tConflict}`,
+    );
+    assert.equal(replayDetail.status, 200);
+  });
+});
+
+void it("retires an active address-* VIP target cleanly and preserves its retirement snapshot", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = await loadNetworkScenario(world, "bypass-gateway");
+    await loadScenarioContent(world, "bypass-gateway");
+    const request = centerRequest(world);
+
+    await scenario.advance();
+    await scenario.advance();
+    const tConflict = world.clock.now();
+
+    const conflictExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+      await (
+        await request(`/api/topology?at=${tConflict}&include=status,checkLinks`)
+      ).json(),
+    );
+    const addressId = conflictExpanded.checkLinks.find(
+      (link) => link.checkId === "gateway-vip",
+    )?.targetId;
+    assert.ok(addressId?.startsWith("address-"));
+
+    const tTargetRetired = world.clock.advance(10);
+    const retireTargetRes = await request(
+      `/api/nodes/${addressId}/retire`,
+      "POST",
+      {},
+    );
+    assert.equal(retireTargetRes.status, 200);
+
+    const afterRetireExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+      await (
+        await request(
+          `/api/topology?at=${tTargetRetired}&include=status,checkLinks`,
+        )
+      ).json(),
+    );
+    assert.equal(
+      afterRetireExpanded.checkLinks.some(
+        (link) => link.checkId === "gateway-vip",
+      ),
+      false,
+    );
+    assert.equal(
+      afterRetireExpanded.nodes.some((node) => node.nodeId === addressId),
+      false,
+    );
+
+    const afterRetireDir = nodeDirectoryListSchema.parse(
+      await (await request(`/api/nodes?at=${tTargetRetired}`)).json(),
+    );
+    assert.equal(
+      afterRetireDir.nodes.some((node) => node.nodeId === addressId),
+      false,
+    );
+
+    const retiredDetail = nodeSurfaceSchema.parse(
+      await (
+        await request(`/api/nodes/${addressId}?at=${tTargetRetired}`)
+      ).json(),
+    );
+    assert.equal(retiredDetail.lifecycle, "retired");
+    assert.equal(retiredDetail.retiredAt, tTargetRetired);
+
+    const retiredIdentity = nodeIdentityResponseSchema.parse(
+      await (
+        await request(`/api/nodes/${addressId}/identity?at=${tTargetRetired}`)
+      ).json(),
+    );
+    assert.equal(retiredIdentity.lifecycle, "retired");
+    assert.equal(retiredIdentity.retiredAt, tTargetRetired);
+
+    const preRetireIdentity = nodeIdentityResponseSchema.parse(
+      await (
+        await request(`/api/nodes/${addressId}/identity?at=${tConflict}`)
+      ).json(),
+    );
+    assert.equal(preRetireIdentity.lifecycle, "alwaysOn");
+    assert.equal(preRetireIdentity.retiredAt, undefined);
   });
 });
 

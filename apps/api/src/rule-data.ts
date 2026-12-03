@@ -154,11 +154,13 @@ export function observationFrame(
     if (
       binding.targetAddress &&
       binding.targetId &&
-      !retired.has(binding.targetId)
+      !retired.has(database.resolveNodeId(binding.sourceId)) &&
+      !retired.has(database.resolveNodeId(binding.targetId))
     ) {
       const target = boundAddress(binding, activatedAt)!;
       const { scopeKey } = target;
-      const owner = graph.nodes.find((n) =>
+      const targetId = database.resolveNodeId(binding.targetId);
+      const owners = graph.nodes.filter((n) =>
         n.addresses.some(
           (entry) =>
             entry.addressRole === "owned" &&
@@ -166,13 +168,14 @@ export function observationFrame(
             entry.address === target.address,
         ),
       );
+      const owner = owners.length === 1 ? owners[0] : undefined;
       targetMembers.push({
-        nodeId: owner?.nodeId ?? binding.targetId,
+        nodeId: owner?.nodeId ?? targetId,
         lanScopes: [scopeKey],
       });
       if (owner === undefined) {
-        referenced.add(binding.targetId);
-        unownedTargets.set(binding.targetId, target);
+        referenced.add(targetId);
+        unownedTargets.set(targetId, target);
       }
     }
   }
