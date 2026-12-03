@@ -5,6 +5,7 @@ import { Hono } from "hono";
 import { attributeRouter } from "./attribute-routes.ts";
 import { checkRouter } from "./check-routes.ts";
 import type { CheckService } from "./check-service.ts";
+import { edgeTokenRouter } from "./edge-token-routes.ts";
 import {
   emptyQuery,
   failure,
@@ -35,6 +36,7 @@ export function mountWebRoutes(
     .route("/", topologyRouter(database, checks, telemetry))
     .route("/", attributeRouter(database, telemetry))
     .route("/", timelineRouter(database, telemetry))
+    .route("/", edgeTokenRouter(database))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
     .get("/cases", scalarQuery("at", "node"), (context) => {
       if (database === undefined)

@@ -10,6 +10,7 @@ import {
   type DecodedAttributeRevisionRef,
   type DecodedTimelineEventRef,
   type DisconnectionReport,
+  type EdgeTokenSummary,
   type ObservationEnvelope,
   type TimelineCursor,
   type TimelineEventEntry,
@@ -431,7 +432,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
             .run().changes === 1
         );
       },
-      listEdgeTokens() {
+      listEdgeTokens(): EdgeTokenSummary[] {
         return db
           .select({
             observerId: edgeTokens.observerId,
@@ -440,6 +441,16 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           .from(edgeTokens)
           .orderBy(edgeTokens.observerId)
           .all();
+      },
+      readEdgeToken(observerId: string): EdgeTokenSummary | undefined {
+        return db
+          .select({
+            observerId: edgeTokens.observerId,
+            createdAt: edgeTokens.createdAt,
+          })
+          .from(edgeTokens)
+          .where(eq(edgeTokens.observerId, observerId))
+          .get();
       },
       revokeEdgeToken(observerId: string): boolean {
         return (

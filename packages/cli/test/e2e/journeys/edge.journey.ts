@@ -88,6 +88,36 @@ const journey: CliJourney = {
     );
     assert.ok(!listed.stdout.includes(wire.data.edgeToken));
 
+    const listedStructured = await command([
+      "edge",
+      "list",
+      "--output=structured",
+    ]);
+    assert.equal(listedStructured.exitCode, 0);
+    assert.equal(listedStructured.stderr, "");
+    const listedTokens = JSON.parse(listedStructured.stdout) as {
+      data: { tokens: { observerId: string; createdAt: number }[] };
+    };
+    assert.deepEqual(listedTokens.data.tokens, [
+      { observerId: sample.observerId, createdAt: world.clock.now() },
+    ]);
+
+    const adminHeaders = { Authorization: `Bearer ${world.adminToken}` };
+    const tokenLookup = await fetch(
+      new URL(
+        `/api/edge-tokens/${encodeURIComponent(sample.observerId)}`,
+        world.url,
+      ),
+      { headers: adminHeaders },
+    );
+    assert.equal(tokenLookup.status, 200);
+    const tokenSummary = (await tokenLookup.json()) as Record<string, unknown>;
+    assert.deepEqual(tokenSummary, listedTokens.data.tokens[0]);
+    assert.deepEqual(Object.keys(tokenSummary).toSorted(), [
+      "createdAt",
+      "observerId",
+    ]);
+
     for (const expected of [202, 401]) {
       if (expected === 401) {
         const revoked = await command([
@@ -99,6 +129,18 @@ const journey: CliJourney = {
         assert.equal(revoked.exitCode, 0);
         assert.equal(revoked.stderr, "");
         assert.equal(revoked.stdout, `Revoked ${sample.observerId}\n`);
+
+        const revokedLookup = await fetch(
+          new URL(
+            `/api/edge-tokens/${encodeURIComponent(sample.observerId)}`,
+            world.url,
+          ),
+          { headers: adminHeaders },
+        );
+        assert.equal(revokedLookup.status, 404);
+        assert.deepEqual(await revokedLookup.json(), {
+          code: "edge_token_not_found",
+        });
       }
       const response = await fetch(new URL("/api/ingest", world.url), {
         method: "POST",
