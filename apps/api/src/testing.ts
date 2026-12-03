@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { startCenter, type CenterOptions } from "./center.ts";
 import type { CenterLogEvent, CenterLogWriter } from "./observability.ts";
 
-export type TestWorldOptions = Pick<CenterOptions, "webRoot"> & {
+export type TestWorldOptions = Pick<CenterOptions, "webRoot" | "log"> & {
   /** Starting time in epoch milliseconds. */
   readonly now?: number;
   readonly writeFailureLog?: CenterLogWriter;
@@ -57,6 +57,7 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
         log(event) {
           logs.push(event);
           if (logs.length > 100) logs.shift();
+          options.log?.(event);
         },
       });
     let center = await start();

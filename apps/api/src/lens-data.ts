@@ -1,11 +1,20 @@
 import {
   projectLensSurface,
+  type LensBlockKind,
+  type LensCardOutcome,
+  type LensCatalogEntry,
   type LensPreview,
+  type LensScope,
   type NodeSurface,
   type TopologySurface,
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
-import { createLensRunner, type LensNode, type LensRead } from "@enoki/engine";
+import {
+  createLensRunner,
+  type LensNode,
+  type LensRead,
+  type LensReading,
+} from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
 import {
@@ -17,7 +26,42 @@ import {
 const freshnessMs = 300_000;
 
 type LensRunner = ReturnType<typeof createLensRunner>;
-type Projection = ReturnType<LensRunner["project"]>;
+
+export function lensIdForPath(path: string): string {
+  return path.slice("lenses/".length, -".ts".length);
+}
+
+/** Extracts single-card static metadata from the binding, falling back to compiled code for legacy rows. */
+export function lensMetadata(rule: LensActivation): LensCatalogEntry {
+  const lensId = lensIdForPath(rule.path);
+  const { binding } = rule;
+  let scope: LensScope = binding.scope;
+  let kind: LensBlockKind | undefined = binding.blockKind;
+  let id: string | undefined = binding.id;
+  let title: string | undefined = binding.title;
+  if (kind === undefined || id === undefined || title === undefined) {
+    try {
+      const header = createLensRunner(rule.javascript).header(0);
+      scope = header.scope;
+      kind = header.kind;
+      id = header.id ?? lensId;
+      title = header.title;
+    } catch {
+      kind ??= "stat";
+      id ??= lensId;
+      title ??= lensId;
+    }
+  }
+  return {
+    lensId,
+    path: rule.path,
+    scope,
+    kind,
+    id,
+    title,
+    hash: rule.hash,
+  };
+}
 
 function lensNode(node: NodeSurface): LensNode {
   return {
@@ -53,16 +97,26 @@ export function createLensProjection(
       key,
       ...rest,
     });
-    return result === undefined
-      ? undefined
-      : { ...result, stale: expired(result.observedAt) };
+    if (result === undefined) return undefined;
+    const node = frame.nodes.get(nodeId);
+    const provenance =
+      kind === "attr" &&
+      node !== undefined &&
+      Object.hasOwn(node.attributeRevisions, key)
+        ? node.attributeRevisions[key]!.provenance
+        : undefined;
+    return {
+      ...result,
+      stale: expired(result.observedAt),
+      ...(provenance === undefined ? {} : { provenance }),
+    } satisfies LensReading;
   }
   function project(
     runner: LensRunner,
     rule: LensActivation,
     nodeId?: string,
     onRead?: (request: LensRead) => void,
-  ): Projection {
+  ): LensCardOutcome {
     return runner.project(
       at,
       {
@@ -92,8 +146,35 @@ export function createLensProjection(
       },
     );
   }
+  function projectOutcome(
+    runner: LensRunner,
+    rule: LensActivation,
+    nodeId?: string,
+    onRead?: (request: LensRead) => void,
+  ): LensCardOutcome {
+    try {
+      return project(runner, rule, nodeId, onRead);
+    } catch (error) {
+      const meta = lensMetadata(rule);
+      return {
+        status: "failed",
+        lensId: meta.lensId,
+        blockId: JSON.stringify([rule.path, nodeId ?? null, meta.id]),
+        scope: meta.scope,
+        ...(nodeId === undefined ? {} : { nodeId }),
+        kind: meta.kind,
+        title: meta.title,
+        errorCode: "lens_evaluation_failed",
+        error:
+          error instanceof Error && error.message
+            ? error.message
+            : "Lens evaluation failed.",
+      };
+    }
+  }
   return {
     project,
+    projectOutcome,
     preview(
       rule: LensActivation,
       onRead?: (request: LensRead) => void,
@@ -102,14 +183,14 @@ export function createLensProjection(
       if (rule.binding.scope === "global")
         return {
           scope: "global",
-          blocks: project(runner, rule, undefined, onRead).blocks,
+          outcome: project(runner, rule, undefined, onRead),
         };
       return {
         scope: "node",
         nodes: nodes.map(({ id, title }) => ({
           nodeId: id,
           title,
-          blocks: project(runner, rule, id, onRead).blocks,
+          outcome: project(runner, rule, id, onRead),
         })),
       };
     },
@@ -122,9 +203,10 @@ export function projectNodeLenses(
   telemetry: Observability,
   targetId?: string,
   includeGlobal = false,
+  cachedFrame?: ObservationFrame,
 ) {
   const rules = database.readLenses();
-  const frame = observationFrame(database, topology.at);
+  const frame = cachedFrame ?? observationFrame(database, topology.at);
   const projection = createLensProjection(
     database,
     {
@@ -134,18 +216,29 @@ export function projectNodeLenses(
     },
     telemetry.clock.now(),
   );
-  const results: (Projection & { nodeId?: string })[] = [];
+  const results: Array<{
+    nodeId?: string;
+    blocks: Extract<LensCardOutcome, { status: "available" }>["block"][];
+    consumed: readonly { nodeId: string; key: string }[];
+  }> = [];
   for (const rule of rules) {
     const runner = createLensRunner(rule.javascript);
     const project = (nodeId?: string) => {
-      try {
-        results.push({
-          ...projection.project(runner, rule, nodeId),
-          ...(nodeId === undefined ? {} : { nodeId }),
-        });
-      } catch {
+      const outcome = projection.projectOutcome(runner, rule, nodeId);
+      if (outcome.status === "failed") {
         telemetry.internalError("lens_projection_failed", performance.now());
+        return;
       }
+      results.push({
+        ...(nodeId === undefined ? {} : { nodeId }),
+        blocks: outcome.status === "available" ? [outcome.block] : [],
+        consumed:
+          outcome.status === "available"
+            ? outcome.presentedMetrics
+            : outcome.status === "insufficient"
+              ? (outcome.presentedMetrics ?? [])
+              : [],
+      });
     };
     if (rule.binding.scope === "global") {
       if (includeGlobal) project();

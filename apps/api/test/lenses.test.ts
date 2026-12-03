@@ -1,13 +1,33 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
+import { startCenter } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
+import {
+  lensCatalogResponseSchema,
+  lensDefinitionResponseSchema,
+  lensResultResponseSchema,
+} from "@enoki/core";
 import {
   readScenarioSamples,
   loadNetworkScenario,
 } from "@enoki/test-scenarios";
 
 import { archivedObserver, centerRequest, metric } from "./center.ts";
+
+const v1DefaultHashes = {
+  "lenses/system.ts":
+    "485621e6ca967f0f7540c2c3a60e385687241818552be9f55b6819b2d4fa364e",
+  "lenses/network.ts":
+    "cdebf737d2208f53f88716dc58fd353acaeded6d8e9067bf74cb4d6639258b91",
+  "lenses/billing.ts":
+    "d9febb6454fb99590c0a0e7f3cd1a76ff382764ea58a3a15d612b4b05af7379a",
+} as const;
 
 void it("reads distinct global and fleet surfaces at a single observation time", async () => {
   await (
@@ -82,9 +102,12 @@ void it("previews a node lens across the live fleet before its blocks appear on 
     const source = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
+  kind: "stat",
+  id: "limit",
+  title: "Limit",
   project(ctx) {
     const limit = ctx.self.attr("probe.switch_http_status");
-    return limit === undefined ? [] : [ctx.stat({ id: "limit", title: "Limit", value: String(limit) })];
+    return limit === undefined ? ctx.notApplicable() : ctx.stat({ value: String(limit) });
   }
 } satisfies LensDefinition;`;
     const draft = { state, files: { ...files, [path]: source } };
@@ -101,8 +124,14 @@ export default {
         after: {
           scope: "node",
           nodes: [
-            { title: "dns", blocks: [] },
-            { title: "router", blocks: [{ title: "Limit", value: "200" }] },
+            { title: "dns", outcome: { status: "not_applicable" } },
+            {
+              title: "router",
+              outcome: {
+                status: "available",
+                block: { title: "Limit", value: "200" },
+              },
+            },
           ],
         },
       },
@@ -127,7 +156,7 @@ export default {
     );
     assert.deepEqual(projected.blocks, router.blocks);
     assert.partialDeepStrictEqual(router.blocks, [
-      { title: "Limit", value: "200", stale: false },
+      { lensId: "limit", title: "Limit", value: "200", stale: false },
     ]);
   });
 });
@@ -166,33 +195,66 @@ void it("hydrates global series, hides consumed fallback metrics and replays sta
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    const path = "lenses/overview.ts";
-    const source = `import type { LensDefinition } from "@enoki/sdk";
+    const limitPath = "lenses/overview-limit.ts";
+    const loadPath = "lenses/overview-load.ts";
+    const tablePath = "lenses/overview-table.ts";
+    const limitSource = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
+  kind: "meter",
+  id: "limit",
+  title: "Limit",
   project(ctx) {
     const value = ctx.nodes().find(n=>n.title==="Bypass client")?.metric("sys.uptime_seconds");
-    if (value === undefined) return [];
-    return [
-      ctx.meter({ id: "limit", title: "Limit", current: value, max: 0 }),
-      ctx.series({ id: "load", title: "Load history", unit: "count", lines: [
-        { label: "Working", node: "Bypass client", metricKey: "sys.uptime_seconds" },
-      ] }),
-      ctx.table({ id: "load-table", title: "Load detail", columns: [{ key: "load", label: "Load" }], rows: [{ load: value }] }),
-    ];
+    if (value === undefined) return ctx.insufficient();
+    return ctx.meter({ current: value, max: 0 });
   }
 } satisfies LensDefinition;`;
-    const push = (file: string, options: object = {}) =>
+    const loadSource = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "load",
+  title: "Load history",
+  project(ctx) {
+    const value = ctx.nodes().find(n=>n.title==="Bypass client")?.metric("sys.uptime_seconds");
+    if (value === undefined) return ctx.insufficient();
+    return ctx.series({
+      unit: "count",
+      lines: [{ label: "Working", node: "Bypass client", metricKey: "sys.uptime_seconds" }],
+    });
+  }
+} satisfies LensDefinition;`;
+    const tableSource = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "table",
+  id: "load-table",
+  title: "Load detail",
+  project(ctx) {
+    const value = ctx.nodes().find(n=>n.title==="Bypass client")?.metric("sys.uptime_seconds");
+    if (value === undefined) return ctx.insufficient();
+    return ctx.table({ columns: [{ key: "load", label: "Load" }], rows: [{ load: value }] });
+  }
+} satisfies LensDefinition;`;
+    const push = (
+      updates: Record<string, string>,
+      options: object = {},
+      baseState = state,
+      baseFiles = files,
+    ) =>
       request("/api/workspace/push", {
-        state,
-        files: { ...files, [path]: file },
+        state: baseState,
+        files: { ...baseFiles, ...updates },
         ...options,
       });
     const typo = await push(
-      source.replace(
-        'metric("sys.uptime_seconds")',
-        'metric("sys.uptime_secondss")',
-      ),
+      {
+        [limitPath]: limitSource.replace(
+          'metric("sys.uptime_seconds")',
+          'metric("sys.uptime_secondss")',
+        ),
+      },
       { dryRun: true },
     );
     assert.equal(typo.status, 422);
@@ -201,7 +263,12 @@ export default {
       /Closest keys: sys\.uptime_seconds/u,
     );
     const unknownNode = await push(
-      source.replace('node: "Bypass client"', 'node: "Other" as never'),
+      {
+        [loadPath]: loadSource.replace(
+          'node: "Bypass client"',
+          'node: "Other" as never',
+        ),
+      },
       { dryRun: true },
     );
     assert.equal(unknownNode.status, 422);
@@ -209,27 +276,77 @@ export default {
       (await unknownNode.json()).diagnostics[0].message,
       /Unknown or ambiguous node reference/u,
     );
-    const badMeter = await push(source.replace("max: 0", "max: NaN"));
+    const badMeter = await push({
+      [limitPath]: limitSource.replace("max: 0", "max: NaN"),
+    });
     assert.equal(badMeter.status, 422);
     assert.equal((await badMeter.json()).code, "preview_failed");
-    const preview = await push(source, { dryRun: true });
+    const preview = await push(
+      {
+        [limitPath]: limitSource,
+        [loadPath]: loadSource,
+        [tablePath]: tableSource,
+      },
+      { dryRun: true },
+    );
     assert.equal(preview.status, 200, await preview.clone().text());
-    const change = (await preview.json()).changes[0].after;
-    assert.partialDeepStrictEqual(change, {
-      scope: "global",
-      blocks: [
-        { kind: "meter", ratio: 0, current: metric(last, key), stale: false },
+    const previewChanges = (await preview.json()).changes;
+    assert.partialDeepStrictEqual(
+      previewChanges.map((c: { after: unknown }) => c.after),
+      [
         {
-          kind: "series",
-          lines: [{ label: "Working", metricKey: "sys.uptime_seconds" }],
+          scope: "global",
+          outcome: {
+            status: "available",
+            block: {
+              kind: "meter",
+              ratio: 0,
+              current: metric(last, key),
+              stale: false,
+            },
+          },
         },
-        { kind: "table", rows: [{ load: metric(last, key) }] },
+        {
+          scope: "global",
+          outcome: {
+            status: "available",
+            block: {
+              kind: "series",
+              lines: [{ label: "Working", metricKey: "sys.uptime_seconds" }],
+            },
+          },
+        },
+        {
+          scope: "global",
+          outcome: {
+            status: "available",
+            block: { kind: "table", rows: [{ load: metric(last, key) }] },
+          },
+        },
       ],
-    });
-    assert.equal("points" in change.blocks[1].lines[0], false);
-    assert.equal((await push(source)).status, 200);
+    );
+    assert.equal(
+      "points" in previewChanges[1].after.outcome.block.lines[0],
+      false,
+    );
+    assert.equal(
+      (
+        await push({
+          [limitPath]: limitSource,
+          [loadPath]: loadSource,
+          [tablePath]: tableSource,
+        })
+      ).status,
+      200,
+    );
     const surface = await (await request("/api/global")).json();
-    assert.deepEqual(surface.blocks, change.blocks);
+    assert.deepEqual(
+      surface.blocks,
+      previewChanges.map(
+        (c: { after: { outcome: { block: unknown } } }) =>
+          c.after.outcome.block,
+      ),
+    );
     assert.deepEqual(surface.series[0].lines[0].points, [
       [start, metric(first, key)],
       [last.observedAt, metric(last, key)],
@@ -253,6 +370,43 @@ export default {
       stale: false,
       blockId: surface.blocks[0].blockId,
     });
+
+    // Editing a lens title keeps its blockId and replays old readings under the new title.
+    const nextPull = await (await request("/api/workspace/pull")).json();
+    const renamedSource = limitSource.replace(
+      'title: "Limit"',
+      'title: "Uptime limit"',
+    );
+    const renamed = await push(
+      { [limitPath]: renamedSource },
+      {},
+      nextPull.state,
+      nextPull.files,
+    );
+    assert.equal(renamed.status, 200, await renamed.clone().text());
+    const replayedRenamed = await (
+      await request(`/api/global?at=${start}`)
+    ).json();
+    assert.partialDeepStrictEqual(replayedRenamed.blocks[0], {
+      lensId: "overview-limit",
+      blockId: surface.blocks[0].blockId,
+      title: "Uptime limit",
+      current: metric(first, key),
+      stale: false,
+    });
+    const singleReplay = lensResultResponseSchema.parse(
+      await (
+        await request(`/api/lenses/overview-limit/result?at=${start}`)
+      ).json(),
+    );
+    assert.equal(singleReplay.versionScope, "current");
+    assert.equal(singleReplay.item.status, "available");
+    assert.equal(singleReplay.item.title, "Uptime limit");
+    assert.equal(singleReplay.item.blockId, surface.blocks[0].blockId);
+    if (singleReplay.item.block.kind === "meter") {
+      assert.equal(singleReplay.item.block.current, metric(first, key));
+    }
+
     const timeline = await (await request("/api/timeline")).json();
     assert.equal(
       timeline.events.some(
@@ -300,21 +454,36 @@ void it("drops retired lines from published lenses while preserving historical c
     const { files, state } = await (
       await request("/api/workspace/pull")
     ).json();
-    const source = `import type { LensDefinition } from "@enoki/sdk";
+    const uptimeSource = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
+  kind: "series",
+  id: "uptime",
+  title: "Uptime",
+  project(ctx) {
+    const guest = {label: "Guest", node: "${guest.nodeId}", metricKey: "sys.uptime_seconds"} as const;
+    return ctx.series({ unit: "s", lines: [guest] });
+  }
+} satisfies LensDefinition;`;
+    const mixedSource = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "mixed",
+  title: "Mixed",
   project(ctx) {
     const guest = {label: "Guest", node: "${guest.nodeId}", metricKey: "sys.uptime_seconds"} as const;
     const router = {label: "Router", node: "${router.nodeId}", metricKey: "sys.uptime_seconds"} as const;
-    return [
-      ctx.series({ id: "uptime", title: "Uptime", unit: "s", lines: [guest] }),
-      ctx.series({ id: "mixed", title: "Mixed", unit: "s", lines: [guest, router] }),
-    ];
+    return ctx.series({ unit: "s", lines: [guest, router] });
   }
 } satisfies LensDefinition;`;
     const pushed = await request("/api/workspace/push", {
       state,
-      files: { ...files, "lenses/uptime.ts": source },
+      files: {
+        ...files,
+        "lenses/uptime.ts": uptimeSource,
+        "lenses/mixed.ts": mixedSource,
+      },
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     const before = world.clock.now();
@@ -324,6 +493,10 @@ export default {
     const current = await (await request("/api/global")).json();
     assert.partialDeepStrictEqual(past.series, [
       {
+        title: "Mixed",
+        lines: [{ nodeId: guest.nodeId }, { nodeId: router.nodeId }],
+      },
+      {
         title: "Uptime",
         lines: [
           {
@@ -331,10 +504,6 @@ export default {
             points: [[second.observedAt, metric(second, "sys.uptime_seconds")]],
           },
         ],
-      },
-      {
-        title: "Mixed",
-        lines: [{ nodeId: guest.nodeId }, { nodeId: router.nodeId }],
       },
     ]);
     assert.deepEqual(
@@ -345,6 +514,11 @@ export default {
       current.series[0].lines.map((line: { nodeId: string }) => line.nodeId),
       [router.nodeId],
     );
+    const retiredSingle = lensResultResponseSchema.parse(
+      await (await request("/api/lenses/uptime/result")).json(),
+    );
+    assert.equal(retiredSingle.item.status, "not_applicable");
+    assert.equal(retiredSingle.item.title, "Uptime");
   });
 });
 
@@ -365,9 +539,13 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     const fleet = async () =>
       (await fetch(new URL("/api/nodes", world.url), { headers })).json();
     const { files, state } = await pull();
-    assert.match(files["lenses/system.ts"], /satisfies LensDefinition/u);
+    assert.match(files["lenses/system-disk.ts"], /satisfies LensDefinition/u);
+    assert.match(files["lenses/system-memory.ts"], /satisfies LensDefinition/u);
+    assert.match(files["lenses/system-load.ts"], /satisfies LensDefinition/u);
+    assert.match(files["lenses/system-uptime.ts"], /satisfies LensDefinition/u);
     assert.match(files["lenses/network.ts"], /ctx\.table/u);
-    assert.match(files["lenses/billing.ts"], /monthlyResetDayAttr/u);
+    assert.match(files["lenses/billing-traffic.ts"], /monthlyResetDayAttr/u);
+    assert.match(files["lenses/billing-expiry.ts"], /untilDays/u);
     const first = (await fleet()).nodes.find(
       (n: { title: string }) => n.title === "Virtual NAS",
     );
@@ -388,6 +566,11 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
         max: metric(latest, "sys.disk_total_bytes"),
       },
       {
+        kind: "stat",
+        title: "负载",
+        value: metric(latest, "sys.load_1m").toFixed(2),
+      },
+      {
         kind: "meter",
         title: "内存",
         current:
@@ -397,11 +580,17 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       },
       {
         kind: "stat",
-        title: "负载",
-        value: metric(latest, "sys.load_1m").toFixed(2),
+        title: "运行时长",
       },
     ]);
-    delete files["lenses/system.ts"];
+    for (const path of [
+      "lenses/system-disk.ts",
+      "lenses/system-memory.ts",
+      "lenses/system-load.ts",
+      "lenses/system-uptime.ts",
+    ]) {
+      delete files[path];
+    }
     const deleted = await fetch(new URL("/api/workspace/push", world.url), {
       method: "POST",
       headers,
@@ -409,7 +598,15 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     });
     assert.equal(deleted.status, 200, await deleted.clone().text());
     await world.restart();
-    assert.equal((await pull()).files["lenses/system.ts"], undefined);
+    const afterPull = await pull();
+    for (const path of [
+      "lenses/system-disk.ts",
+      "lenses/system-memory.ts",
+      "lenses/system-load.ts",
+      "lenses/system-uptime.ts",
+    ]) {
+      assert.equal(afterPull.files[path], undefined);
+    }
     const restarted = (await fleet()).nodes.find(
       (n: { nodeId: string }) => n.nodeId === first.nodeId,
     );
@@ -419,4 +616,351 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       ["网卡吞吐"],
     );
   });
+});
+
+void it("rejects static and dynamic multi-card arrays atomically without replacing previously active rules", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const [sample] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:system",
+    });
+    assert.ok(sample);
+    await archivedObserver(world)(sample);
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const validCheck = `import type { CheckDefinition } from "@enoki/sdk";
+export default { name: "Original check", source: "Bypass client", ttlSeconds: 60, evaluate(ctx) { return ctx.up("Initial"); } } satisfies CheckDefinition;`;
+    const validLens = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "stat",
+  id: "valid",
+  title: "Original lens",
+  project(ctx) {
+    const up = ctx.nodes().find(n => n.title === "Bypass client")?.metric("sys.uptime_seconds");
+    return up === undefined ? ctx.insufficient() : ctx.stat({ value: String(up) });
+  }
+} satisfies LensDefinition;`;
+    const seed = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/guard.ts": validCheck,
+        "lenses/valid.ts": validLens,
+      },
+    });
+    assert.equal(seed.status, 200, await seed.clone().text());
+    const pulled = await (await request("/api/workspace/pull")).json();
+
+    // Static multi-card array fails typecheck_failed atomically alongside a check edit.
+    const staticMulti = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "stat",
+  id: "valid",
+  title: "Original lens",
+  project(ctx) {
+    return [ctx.stat({ value: "1" }), ctx.stat({ value: "2" })];
+  }
+} satisfies LensDefinition;`;
+    const staticRejected = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "checks/guard.ts": validCheck.replace("Initial", "Should not activate"),
+        "lenses/valid.ts": staticMulti,
+      },
+    });
+    assert.equal(staticRejected.status, 422);
+    const staticBody = await staticRejected.json();
+    assert.equal(staticBody.code, "typecheck_failed");
+    assert.equal(staticBody.diagnostics[0].path, "lenses/valid.ts");
+
+    // Dynamic `as any` multi-card array fails preview_failed atomically alongside a check edit.
+    const dynamicMulti = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "stat",
+  id: "valid",
+  title: "Original lens",
+  project(ctx) {
+    return [ctx.stat({ value: "1" })] as any;
+  }
+} satisfies LensDefinition;`;
+    const dynamicRejected = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "checks/guard.ts": validCheck.replace("Initial", "Should not activate"),
+        "lenses/valid.ts": dynamicMulti,
+      },
+    });
+    assert.equal(dynamicRejected.status, 422);
+    const dynamicBody = await dynamicRejected.json();
+    assert.equal(dynamicBody.code, "preview_failed");
+    assert.equal(dynamicBody.diagnostics[0].path, "lenses/valid.ts");
+    assert.match(dynamicBody.diagnostics[0].message, /single result/u);
+
+    // Previously active check and lens remain untouched.
+    const afterPull = await (await request("/api/workspace/pull")).json();
+    assert.equal(afterPull.files["checks/guard.ts"], validCheck);
+    assert.equal(afterPull.files["lenses/valid.ts"], validLens);
+    const globalSurface = await (await request("/api/global")).json();
+    assert.equal(
+      globalSurface.uptime.find(
+        (c: { checkId: string }) => c.checkId === "guard",
+      ).verdict.detail,
+      "Initial",
+    );
+  });
+});
+
+void it("lists lenses, returns current source definitions, and projects single lens results including insufficient and failed outcomes", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const [network] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:network",
+    });
+    const [sample] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "builtin:system",
+    });
+    const [upstream] = readScenarioSamples("bypass-gateway", {
+      observerId: "split",
+      collectorId: "upstream",
+    });
+    assert.ok(
+      network && sample && upstream && sample.observedAt < upstream.observedAt,
+    );
+    const send = archivedObserver(world);
+    await send(network);
+    await send(sample);
+    await send(upstream);
+    const request = centerRequest(world);
+
+    const catalog = lensCatalogResponseSchema.parse(
+      await (await request("/api/lenses")).json(),
+    );
+    assert.equal(catalog.versionScope, "current");
+    assert.ok(catalog.lenses.some((l) => l.lensId === "system-disk"));
+    const globalOnly = lensCatalogResponseSchema.parse(
+      await (await request("/api/lenses?scope=global")).json(),
+    );
+    assert.deepEqual(globalOnly.lenses, []);
+    assert.equal((await request("/api/lenses?scope=invalid")).status, 400);
+    assert.equal((await request("/api/lenses/missing")).status, 404);
+    assert.equal((await request("/api/lenses/system-disk?at=0")).status, 400);
+
+    const diskDef = lensDefinitionResponseSchema.parse(
+      await (await request("/api/lenses/system-disk")).json(),
+    );
+    assert.equal(diskDef.versionScope, "current");
+    assert.equal(diskDef.title, "根分区");
+    assert.match(diskDef.source, /sys\.disk_total_bytes/u);
+
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const brokenNode = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "boom",
+  title: "Broken card",
+  project(ctx) {
+    if (ctx.self.metric("lan.upstream_connected") !== undefined) throw new Error("Card calculation crashed");
+    return ctx.insufficient();
+  }
+} satisfies LensDefinition;`;
+    const globalSeries = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "uptime-chart",
+  title: "Split uptime",
+  project(ctx) {
+    const split = ctx.nodes().find((n) => n.title === "Bypass client");
+    if (!split) return ctx.insufficient();
+    return ctx.series({
+      unit: "s",
+      lines: [{ label: "Uptime", node: split.id, metricKey: "sys.uptime_seconds" }],
+    });
+  }
+} satisfies LensDefinition;`;
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "lenses/boom.ts": brokenNode,
+        "lenses/uptime-chart.ts": globalSeries,
+      },
+      at: new Date(sample.observedAt).toISOString(),
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const splitNode = (await (await request("/api/nodes")).json()).nodes.find(
+      (n: { title: string }) => n.title === "Bypass client",
+    );
+    assert.ok(splitNode);
+    const splitId = splitNode.nodeId as string;
+
+    // Node lens requires ?node= and rejects global lens with ?node=.
+    assert.equal((await request("/api/lenses/boom/result")).status, 400);
+    assert.equal(
+      (await request("/api/lenses/boom/result?node=missing")).status,
+      404,
+    );
+    assert.equal(
+      (
+        await request(
+          `/api/lenses/uptime-chart/result?node=${encodeURIComponent(splitId)}`,
+        )
+      ).status,
+      400,
+    );
+    assert.equal(
+      (await request("/api/lenses/uptime-chart/result?include=unknown")).status,
+      400,
+    );
+
+    // At earlier time before upstream arrived, brokenNode returns insufficient with stable header info.
+    const earlier = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/boom/result?node=${encodeURIComponent(splitId)}&at=${sample.observedAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(earlier.item.status, "insufficient");
+    assert.equal(earlier.item.kind, "stat");
+    assert.equal(earlier.item.title, "Broken card");
+
+    // At upstream time, brokenNode throws -> 200 with status: "failed" and identical blockId/title/kind.
+    const failed = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/boom/result?node=${encodeURIComponent(splitId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(failed.item.status, "failed");
+    assert.equal(failed.item.blockId, earlier.item.blockId);
+    assert.equal(failed.item.title, "Broken card");
+    if (failed.item.status === "failed") {
+      assert.equal(failed.item.errorCode, "lens_evaluation_failed");
+      assert.match(failed.item.error, /Card calculation crashed/u);
+    }
+
+    // Global series lens returns hydrated points when ?include=series is requested.
+    const chart = lensResultResponseSchema.parse(
+      await (
+        await request("/api/lenses/uptime-chart/result?include=series")
+      ).json(),
+    );
+    assert.equal(chart.item.status, "available");
+    assert.equal(chart.series?.title, "Split uptime");
+    assert.deepEqual(chart.series?.lines[0]?.points, [
+      [sample.observedAt, metric(sample, "sys.uptime_seconds")],
+    ]);
+  });
+});
+
+void it("migrates unmodified v1 default lenses on markLensSeed(2) while keeping user deletions and edits intact", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-lens-migrate-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const databasePath = join(dir, "center.db");
+  const legacy = new DatabaseSync(databasePath);
+  try {
+    legacy.exec(`
+      PRAGMA user_version = 1;
+      CREATE TABLE active_lenses (
+        path TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        javascript TEXT NOT NULL,
+        binding TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE lens_seeds (
+        version INTEGER PRIMARY KEY
+      ) STRICT;
+      INSERT INTO lens_seeds VALUES (1);
+    `);
+    const customNetwork = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "net",
+  title: "Custom net",
+  project(ctx) { return ctx.stat({ value: "ok" }); }
+} satisfies LensDefinition;`;
+    const insert = legacy.prepare(
+      "INSERT INTO active_lenses VALUES (?, ?, ?, ?, ?)",
+    );
+    insert.run(
+      "lenses/system.ts",
+      "// v1 default system",
+      v1DefaultHashes["lenses/system.ts"],
+      "exports.default = {};",
+      JSON.stringify({ kind: "lens", scope: "node", refs: {} }),
+    );
+    insert.run(
+      "lenses/network.ts",
+      customNetwork,
+      createHash("sha256").update(customNetwork).digest("hex"),
+      'exports.default = { scope: "node", kind: "stat", id: "net", title: "Custom net", project(ctx) { return ctx.stat({ value: "ok" }); } };',
+      JSON.stringify({ kind: "lens", scope: "node", refs: {} }),
+    );
+    // Note: lenses/billing.ts was deleted by the user before upgrade.
+  } finally {
+    legacy.close();
+  }
+
+  for (let boot = 0; boot < 2; boot++) {
+    const center = await startCenter({
+      adminToken: "lens-migrate-token",
+      databasePath,
+      port: 0,
+      log() {},
+    });
+    try {
+      const request = centerRequest({
+        ...center,
+        adminToken: "lens-migrate-token",
+      });
+      const catalog = lensCatalogResponseSchema.parse(
+        await (await request("/api/lenses")).json(),
+      );
+      const ids = catalog.lenses.map((l) => l.lensId).sort();
+      assert.deepEqual(ids, [
+        "network",
+        "system-disk",
+        "system-load",
+        "system-memory",
+        "system-uptime",
+      ]);
+      const net = lensDefinitionResponseSchema.parse(
+        await (await request("/api/lenses/network")).json(),
+      );
+      assert.equal(net.title, "Custom net");
+    } finally {
+      await center.close();
+    }
+  }
+
+  const checkDb = new DatabaseSync(databasePath);
+  try {
+    assert.equal(
+      (checkDb.prepare("PRAGMA user_version").get() as { user_version: number })
+        .user_version,
+      1,
+    );
+  } finally {
+    checkDb.close();
+  }
 });

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 
-import { briefSurfaceSchema, topologySurfaceSchema } from "@enoki/core";
+import {
+  briefSurfaceSchema,
+  metricWindowSchema,
+  topologySurfaceSchema,
+} from "@enoki/core";
 import { loadHighCardinalityNetwork } from "@enoki/test-scenarios";
 
 import type { CliJourney } from "../journey.ts";
@@ -9,7 +13,7 @@ const journey: CliJourney = {
   name: "high-cardinality",
   modes: ["packed"],
   async run({ world, command }) {
-    await loadHighCardinalityNetwork(world);
+    const at = await loadHighCardinalityNetwork(world);
     const response = await fetch(new URL("/api/topology", world.url), {
       headers: { Authorization: "Bearer " + world.adminToken },
     });
@@ -59,6 +63,58 @@ const journey: CliJourney = {
     );
     for (const node of topology.nodes)
       assert.ok(compact.stdout.includes(node.title), node.title);
+
+    const meter = topology.nodes.find((n) => n.title === "proxy-2-9")!;
+    const metricResponse = await fetch(
+      new URL(
+        `/api/nodes/${meter.nodeId}/metrics/net.lan0.rx_bytes?at=${at}&monthlyResetDayAttr=billing.reset_day`,
+        world.url,
+      ),
+      {
+        headers: { Authorization: "Bearer " + world.adminToken },
+      },
+    );
+    assert.equal(metricResponse.status, 200);
+    const expectedWindow = metricWindowSchema.parse(
+      await metricResponse.json(),
+    );
+    assert.equal(expectedWindow.status, "available");
+    assert.equal(expectedWindow.delta, 29278);
+    assert.equal(expectedWindow.segments.length, 1);
+    assert.equal(expectedWindow.segments[0]?.granularity, "raw");
+    assert.equal(expectedWindow.segments[0]?.points.length, 2929);
+
+    const isoAt = new Date(at).toISOString();
+    const cliMetricStructured = await command([
+      "node",
+      meter.nodeId,
+      "--at",
+      isoAt,
+      "--metric",
+      "net.lan0.rx_bytes",
+      "--monthly-reset-day-attr",
+      "billing.reset_day",
+      "--output=structured",
+    ]);
+    assert.equal(cliMetricStructured.exitCode, 0, cliMetricStructured.stderr);
+    assert.deepEqual(
+      JSON.parse(cliMetricStructured.stdout).data.nodes[0].metricWindow,
+      expectedWindow,
+    );
+
+    const cliMetricText = await command([
+      "node",
+      meter.nodeId,
+      "--at",
+      isoAt,
+      "--metric",
+      "net.lan0.rx_bytes",
+      "--monthly-reset-day-attr",
+      "billing.reset_day",
+    ]);
+    assert.equal(cliMetricText.exitCode, 0, cliMetricText.stderr);
+    assert.match(cliMetricText.stdout, /net\.lan0\.rx_bytes: 29278 bytes/u);
+    assert.match(cliMetricText.stdout, /Raw samples .* \(2929\)/u);
   },
 };
 

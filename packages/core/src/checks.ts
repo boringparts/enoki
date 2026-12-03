@@ -135,10 +135,122 @@ export const checkHistorySchema = z.object({
     z.object({
       revisionId: z.number(),
       activatedAt: z.number(),
+      endedAt: z.number().optional(),
       source: z.string(),
     }),
   ),
 });
+export type CheckHistory = z.infer<typeof checkHistorySchema>;
+
+export const checkCatalogItemSchema = z.object({
+  checkId: z.string(),
+  revisionId: z.number(),
+  activatedAt: z.number(),
+  name: z.string(),
+  sourceId: z.string(),
+  targetId: z.string().optional(),
+  target: checkHeaderSchema.shape.target,
+  ttlSeconds: z.number(),
+  debounce: z.number().int().min(1),
+});
+export type CheckCatalogItem = z.infer<typeof checkCatalogItemSchema>;
+
+export const checkCatalogResponseSchema = z.object({
+  at: z.number(),
+  checks: z.array(checkCatalogItemSchema),
+});
+export type CheckCatalogResponse = z.infer<typeof checkCatalogResponseSchema>;
+
+export const checkDefinitionResponseSchema = z.discriminatedUnion("status", [
+  z.object({
+    at: z.number(),
+    checkId: z.string(),
+    status: z.literal("active"),
+    revisionId: z.number(),
+    activatedAt: z.number(),
+    endedAt: z.number().optional(),
+    header: checkHeaderSchema,
+    sourceId: z.string(),
+    targetId: z.string().optional(),
+    source: z.string(),
+  }),
+  z.object({
+    at: z.number(),
+    checkId: z.string(),
+    status: z.literal("inactive"),
+    firstActivatedAt: z.number(),
+    latestEndedAt: z.number().optional(),
+  }),
+]);
+export type CheckDefinitionResponse = z.infer<
+  typeof checkDefinitionResponseSchema
+>;
+
+export const checkRevisionResponseSchema = z.object({
+  checkId: z.string(),
+  revisionId: z.number(),
+  activatedAt: z.number(),
+  endedAt: z.number().optional(),
+  header: checkHeaderSchema,
+  source: z.string(),
+});
+export type CheckRevisionResponse = z.infer<typeof checkRevisionResponseSchema>;
+
+export const lastConfirmedVerdictSchema = z.object({
+  verdict: checkVerdictSchema,
+  revisionId: z.number(),
+  confirmedAt: z.number(),
+});
+export type LastConfirmedVerdict = z.infer<typeof lastConfirmedVerdictSchema>;
+
+const checkResultIdentity = {
+  at: z.number(),
+  checkId: z.string(),
+  revisionId: z.number(),
+  name: z.string(),
+  sourceId: z.string(),
+  targetId: z.string().optional(),
+  ownerNodeId: z.string(),
+};
+
+export const checkResultEvaluatedSchema = z.object({
+  ...checkResultIdentity,
+  status: z.literal("evaluated"),
+  verdict: checkVerdictSchema,
+});
+
+export const checkResultFailedSchema = z.object({
+  ...checkResultIdentity,
+  status: z.literal("failed"),
+  errorCode: z.literal("check_evaluation_failed"),
+  error: z.string(),
+  lastConfirmed: lastConfirmedVerdictSchema.optional(),
+});
+
+export const checkResultInactiveSchema = z.object({
+  at: z.number(),
+  checkId: z.string(),
+  status: z.literal("inactive"),
+  firstActivatedAt: z.number().optional(),
+  latestEndedAt: z.number().optional(),
+  retiredAt: z.number().optional(),
+});
+
+export const checkResultInsufficientSchema = z.object({
+  ...checkResultIdentity,
+  status: z.literal("insufficient"),
+  coverage: z.object({
+    retainedFrom: z.number(),
+  }),
+});
+
+export const checkResultResponseSchema = z.discriminatedUnion("status", [
+  checkResultEvaluatedSchema,
+  checkResultFailedSchema,
+  checkResultInactiveSchema,
+  checkResultInsufficientSchema,
+]);
+export type CheckResultResponse = z.infer<typeof checkResultResponseSchema>;
 
 export const ruleDiagnosticSchema = z.object({
   path: rulePathSchema.optional(),

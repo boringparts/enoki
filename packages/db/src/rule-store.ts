@@ -22,14 +22,22 @@ export type RuleActivation = {
 export type RuleRevision = RuleActivation & {
   revisionId: number;
   activatedAt: number;
+  endedAt?: number;
 };
-type RuleRow = Omit<RuleRevision, "binding"> & { binding: string };
+type RuleRow = Omit<RuleRevision, "binding" | "endedAt"> & {
+  binding: string;
+  endedAt: number | null;
+};
 
 const revisionColumns = `revision_id AS revisionId, path, source, hash, javascript,
-  binding, activated_at AS activatedAt`;
+  binding, activated_at AS activatedAt, ended_at AS endedAt`;
 
-function revision(row: RuleRow): RuleRevision {
-  return { ...row, binding: JSON.parse(row.binding) as CheckBinding };
+function revision({ endedAt, ...row }: RuleRow): RuleRevision {
+  return {
+    ...row,
+    ...(endedAt === null ? {} : { endedAt }),
+    binding: JSON.parse(row.binding) as CheckBinding,
+  };
 }
 
 export function createRuleStore(sqlite: DatabaseSync) {
@@ -63,6 +71,16 @@ export function createRuleStore(sqlite: DatabaseSync) {
   const byId = sqlite.prepare(
     `SELECT ${revisionColumns} FROM rule_revisions WHERE revision_id = ?`,
   );
+  const forPathAt = sqlite.prepare(`
+    SELECT ${revisionColumns} FROM rule_revisions
+    WHERE path = ? AND activated_at <= ? AND (ended_at IS NULL OR ended_at > ?)
+    ORDER BY revision_id DESC LIMIT 1
+  `);
+  const pathLifespan = sqlite.prepare(`
+    SELECT min(activated_at) AS firstActivatedAt,
+      max(CASE WHEN ended_at <= ? THEN ended_at END) AS latestEndedAt
+    FROM rule_revisions WHERE path = ?
+  `);
   const byAddressTarget = sqlite.prepare(`
     SELECT binding, activated_at AS activatedAt FROM rule_revisions
     WHERE activated_at <= ? AND json_extract(binding, '$.targetId') = ?
@@ -87,6 +105,26 @@ export function createRuleStore(sqlite: DatabaseSync) {
     readRuleRevision(revisionId: number): RuleRevision | undefined {
       const row = byId.get(revisionId) as RuleRow | undefined;
       return row === undefined ? undefined : revision(row);
+    },
+    readRuleAt(path: string, at: number): RuleRevision | undefined {
+      const row = forPathAt.get(path, at, at) as RuleRow | undefined;
+      return row === undefined ? undefined : revision(row);
+    },
+    /** Distinguishes never-registered check paths from checks inactive at `at`. */
+    readRuleLifespan(
+      path: string,
+      at: number,
+    ): { firstActivatedAt: number; latestEndedAt?: number } | undefined {
+      const row = pathLifespan.get(at, path) as
+        | { firstActivatedAt: number | null; latestEndedAt: number | null }
+        | undefined;
+      if (row === undefined || row.firstActivatedAt === null) return undefined;
+      return {
+        firstActivatedAt: row.firstActivatedAt,
+        ...(row.latestEndedAt === null
+          ? {}
+          : { latestEndedAt: row.latestEndedAt }),
+      };
     },
     readAddressTarget(nodeId: string, at: number) {
       const row = byAddressTarget.get(at, nodeId) as

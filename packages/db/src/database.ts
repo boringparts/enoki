@@ -34,6 +34,9 @@ const observations = sqliteTable(
     observerId: text("observer_id").notNull(),
     envelopeId: text("envelope_id").notNull(),
     observedAt: integer("observed_at").notNull(),
+    collectorId: text("collector_id"),
+    collectorVersion: text("collector_version"),
+    leaseMs: integer("lease_ms"),
   },
   (table) => [primaryKey({ columns: [table.observerId, table.envelopeId] })],
 );
@@ -61,6 +64,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         observer_id TEXT NOT NULL,
         envelope_id TEXT NOT NULL,
         observed_at INTEGER NOT NULL,
+        collector_id TEXT,
+        collector_version TEXT,
+        lease_ms INTEGER,
         PRIMARY KEY (observer_id, envelope_id)
       ) STRICT;
       COMMIT;
@@ -73,10 +79,61 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       knowledge.mergeNodeKnowledge,
       checks.invalidateAttributeChecks,
     );
+    const observationColumns = new Set(
+      (
+        sqlite
+          .prepare("SELECT name FROM pragma_table_info('observations')")
+          .all() as { name: string }[]
+      ).map(({ name }) => name),
+    );
+    if (
+      !observationColumns.has("collector_id") ||
+      !observationColumns.has("collector_version") ||
+      !observationColumns.has("lease_ms")
+    ) {
+      sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        if (!observationColumns.has("collector_id"))
+          sqlite.exec("ALTER TABLE observations ADD COLUMN collector_id TEXT");
+        if (!observationColumns.has("collector_version"))
+          sqlite.exec(
+            "ALTER TABLE observations ADD COLUMN collector_version TEXT",
+          );
+        if (!observationColumns.has("lease_ms"))
+          sqlite.exec("ALTER TABLE observations ADD COLUMN lease_ms INTEGER");
+        if (!observationColumns.has("payload")) {
+          sqlite.exec(`
+            UPDATE observations AS o
+            SET
+              collector_id = coalesce(
+                collector_id,
+                (SELECT c.collector_id FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
+                (SELECT t.collector_id FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
+              ),
+              collector_version = coalesce(
+                collector_version,
+                (SELECT c.collector_version FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
+                (SELECT t.collector_version FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
+              )
+            WHERE collector_id IS NULL OR collector_version IS NULL
+          `);
+        }
+        sqlite.exec("COMMIT");
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    }
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
     let writing = false;
+    let snapshotDepth = 0;
+    const health = sqlite.prepare(
+      "SELECT observer_id FROM edge_tokens LIMIT 1",
+    );
     function transact<T>(write: () => T): T {
+      if (snapshotDepth > 0)
+        throw new Error("Cannot open write transaction inside read snapshot");
       sqlite.exec("BEGIN IMMEDIATE");
       writing = true;
       try {
@@ -90,37 +147,57 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         writing = false;
       }
     }
-    const maintainMetrics = (at: number): void => {
+    /** Pins one consistent SQLite read snapshot across related lookups without nesting transactions. */
+    function withReadSnapshot<T>(read: () => T): T {
+      if (writing || snapshotDepth > 0) return read();
+      sqlite.exec("BEGIN DEFERRED");
+      snapshotDepth++;
+      try {
+        health.get();
+        const result = read();
+        sqlite.exec("COMMIT");
+        return result;
+      } catch (error) {
+        try {
+          sqlite.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure when SQLite already aborted the transaction.
+        }
+        throw error;
+      } finally {
+        snapshotDepth--;
+      }
+    }
+    const maintainMetrics = (at = now()): void => {
       if (!writing && metrics.needsMaintenance(at))
         transact(() => metrics.maintain(at));
     };
-    if (
-      sqlite
-        .prepare(
-          "SELECT 1 FROM pragma_table_info('observations') WHERE name = 'payload'",
-        )
-        .get() !== undefined
-    ) {
+    if (observationColumns.has("payload")) {
+      const updateEnvelopeMeta = sqlite.prepare(
+        "UPDATE observations SET collector_id = ?, collector_version = ?, lease_ms = ? WHERE observer_id = ? AND envelope_id = ?",
+      );
       transact(() => {
-        // Import chronologically before compaction so even the oldest retained increments have a baseline.
+        // Import chronologically before retention trimming so even the oldest retained increments have a baseline.
         for (const { payload } of sqlite
           .prepare(
             "SELECT payload FROM observations ORDER BY observed_at, observer_id, envelope_id",
           )
           .iterate()) {
-          metrics.record(
-            JSON.parse(String(payload)) as ObservationEnvelope,
-            Number.MIN_SAFE_INTEGER,
+          const envelope = JSON.parse(String(payload)) as ObservationEnvelope;
+          updateEnvelopeMeta.run(
+            envelope.collectorId,
+            envelope.collectorVersion,
+            envelope.leaseMs ?? null,
+            envelope.observerId,
+            envelope.envelopeId,
           );
+          metrics.record(envelope, Number.MIN_SAFE_INTEGER);
         }
         metrics.maintain(now());
         sqlite.exec("ALTER TABLE observations DROP COLUMN payload");
       });
     }
     const db = drizzle({ client: sqlite });
-    const health = sqlite.prepare(
-      "SELECT observer_id FROM edge_tokens LIMIT 1",
-    );
     function appendObservations(
       envelopes: readonly ObservationEnvelope[],
       at = now(),
@@ -134,10 +211,24 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         if (metrics.needsMaintenance(at)) metrics.maintain(at);
         const accepted = envelopes
           .filter(
-            ({ observerId, envelopeId, observedAt }) =>
+            ({
+              observerId,
+              envelopeId,
+              observedAt,
+              collectorId,
+              collectorVersion,
+              leaseMs,
+            }) =>
               db
                 .insert(observations)
-                .values({ observerId, envelopeId, observedAt })
+                .values({
+                  observerId,
+                  envelopeId,
+                  observedAt,
+                  collectorId,
+                  collectorVersion,
+                  leaseMs: leaseMs ?? null,
+                })
                 .onConflictDoNothing()
                 .run().changes === 1,
           )
@@ -170,12 +261,17 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...checks,
       ...knowledge,
       hasObservedNode: observationsStore.hasObservedNode,
+      hasSelfObservationAt: observationsStore.hasSelfObservationAt,
+      readNodeAttributeAt: observationsStore.readNodeAttributeAt,
+      readNodeAttributesAt: observationsStore.readNodeAttributesAt,
+      readNodeOnlineStateAt: observationsStore.readNodeOnlineStateAt,
       lastObservedAt: observationsStore.lastObservedAt,
       sharedGatewayObservationTimes:
         observationsStore.sharedGatewayObservationTimes,
       lastAttributeConfirmationAt:
         observationsStore.lastAttributeConfirmationAt,
       transact,
+      withReadSnapshot,
       /** Throws if the SQLite store cannot serve a query. */
       checkReady: () => void health.get(),
       close: () => sqlite.close(),
@@ -241,23 +337,36 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         at: number,
         current = now(),
       ) {
-        maintainMetrics(current);
         return metrics.readLatestMetric(nodeId, key, at, current);
       },
       readLatestMetrics(nodeId: string, at: number, current = now()) {
-        maintainMetrics(current);
         return metrics.readLatestMetrics(nodeId, at, current);
       },
       listMetricDescriptors(nodeId: string, at: number, current = now()) {
-        maintainMetrics(current);
         return metrics.listMetricDescriptors(nodeId, at, current);
+      },
+      readMetricPoint(
+        nodeId: string,
+        key: string,
+        at: number,
+        current = now(),
+        knownBefore?: number,
+      ) {
+        return metrics.readMetricPoint(nodeId, key, at, current, knownBefore);
+      },
+      readMetricSample(
+        nodeId: string,
+        key: string,
+        sampleRef: string,
+        current = now(),
+      ) {
+        return metrics.readMetricSample(nodeId, key, sampleRef, current);
       },
       readMetricWindow(
         nodeId: string,
         key: string,
         window: { from: number; at: number; now: number },
       ) {
-        maintainMetrics(window.now);
         return metrics.readMetricWindow(nodeId, key, window);
       },
       nodeIdForObserver: observationsStore.nodeIdForObserver,

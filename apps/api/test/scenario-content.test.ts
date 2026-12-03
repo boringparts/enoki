@@ -5,6 +5,9 @@ import { createTestWorld } from "@enoki/api/testing";
 import {
   caseSurfaceSchema,
   globalSurfaceSchema,
+  lensCatalogResponseSchema,
+  lensDefinitionResponseSchema,
+  lensResultResponseSchema,
   topologySurfaceSchema,
   timelineSurfaceSchema,
 } from "@enoki/core";
@@ -216,6 +219,61 @@ void it("replays the proxy's region drift under both standards across a center r
         },
       );
     }
+
+    // Verify all 4 split hybrid-home global single-card lenses with real readings, columns, and legends.
+    const catalog = lensCatalogResponseSchema.parse(
+      await (await request("/api/lenses?scope=global")).json(),
+    );
+    assert.deepEqual(
+      catalog.lenses.map((l) => l.lensId),
+      ["proxy-regions", "proxy-traffic", "relay-certificate", "router-flash"],
+    );
+    const dashboard = globalSurfaceSchema.parse(
+      await (await request(`/api/global?at=${drift}`)).json(),
+    );
+    assert.ok(
+      dashboard.blocks.some(
+        (b) =>
+          b.kind === "stat" &&
+          b.title === "中继证书剩余天数" &&
+          Number(b.value) > 0,
+      ),
+    );
+    const flash = dashboard.blocks.find((b) => b.title === "家庭路由器闪存");
+    assert.ok(flash?.kind === "meter" && flash.max > 0 && flash.current > 0);
+    const regions = dashboard.blocks.find((b) => b.title === "代理出口地区");
+    assert.ok(regions?.kind === "table");
+    assert.deepEqual(regions.columns, [
+      { key: "proxy", label: "代理" },
+      { key: "v4", label: "IPv4" },
+      { key: "v6", label: "IPv6" },
+    ]);
+    assert.partialDeepStrictEqual(
+      regions.rows.find((r) => r.proxy === "proxy-1"),
+      { proxy: "proxy-1", v4: "CN", v6: "CN" },
+    );
+    const trafficDef = lensDefinitionResponseSchema.parse(
+      await (await request("/api/lenses/proxy-traffic")).json(),
+    );
+    assert.equal(trafficDef.title, "灾备代理流量");
+    const trafficResult = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/proxy-traffic/result?at=${drift}&include=series`,
+        )
+      ).json(),
+    );
+    assert.equal(trafficResult.item.status, "available");
+    assert.equal(trafficResult.series?.title, "灾备代理流量");
+    assert.deepEqual(
+      trafficResult.series?.lines.map((l) => l.label),
+      ["接收", "发送"],
+    );
+    assert.ok(
+      trafficResult.series?.lines.every((line) =>
+        line.points.some(([, value]) => value !== null),
+      ),
+    );
     const timeline = timelineSurfaceSchema.parse(
       await (
         await request(`/api/timeline?from=${baseline}&at=${revised}&limit=1000`)

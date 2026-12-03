@@ -2,9 +2,13 @@
 import type { ViewBlock } from "@enoki/core";
 import { computed } from "vue";
 
+import LensInspector from "./LensInspector.vue";
 import { compactBlocks, meterCurrent, metricValue } from "./view-blocks.ts";
 
-const props = defineProps<{ blocks: ViewBlock[] }>();
+const props = defineProps<{
+  blocks: ViewBlock[];
+  inspectable?: boolean;
+}>();
 const compact = computed(() => compactBlocks(props.blocks));
 const meters = computed(() =>
   compact.value.filter((block) => block.kind === "meter"),
@@ -25,7 +29,13 @@ const stats = computed(() =>
         <div
           class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs"
         >
-          <span class="font-medium">{{ block.title }}</span>
+          <LensInspector
+            v-if="inspectable && block.lensId"
+            :lens-id="block.lensId"
+            :title="block.title"
+            trigger-class="text-left font-medium hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
+          />
+          <span v-else class="font-medium">{{ block.title }}</span>
           <span class="text-muted tabular-nums">
             {{ meterCurrent(block) }} /
             {{ block.displayMax ?? metricValue(block.max, block.unit) }}
@@ -53,7 +63,13 @@ const stats = computed(() =>
         class="inline-flex flex-wrap items-baseline gap-x-2 rounded-md border border-line px-2 py-1 text-xs"
         :class="block.stale ? 'bg-paper text-muted' : 'bg-panel text-ink'"
       >
-        <span class="text-muted">{{ block.title }}</span>
+        <LensInspector
+          v-if="inspectable && block.lensId"
+          :lens-id="block.lensId"
+          :title="block.title"
+          trigger-class="text-left text-muted hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
+        />
+        <span v-else class="text-muted">{{ block.title }}</span>
         <strong class="font-semibold tabular-nums">{{ block.value }}</strong>
         <span v-if="block.subtitle" class="text-muted">{{
           block.subtitle

@@ -66,8 +66,9 @@ ${attributes}
     evaluate(ctx: CheckEvalContext<N, A, M>): CheckVerdict;
   }
   export type MetricUnit = "bytes" | "bps" | "s" | "ms" | "pct" | "count" | "celsius" | "watts" | "volts";
-  const viewBlock: unique symbol;
-  export type ViewBlock = { readonly [viewBlock]: true };
+  const lensResult: unique symbol;
+  export type ViewBlock = { readonly [lensResult]: "block" };
+  export type LensOutcome = ViewBlock | { readonly [lensResult]: "empty" };
   export interface LensNodeReader<A = Attributes, M extends string = MetricKey, N extends string = NodeRef> {
     readonly id: N;
     readonly title: string;
@@ -84,21 +85,38 @@ ${attributes}
     readonly at: string;
     readonly self: LensNodeReader<A, M, N>;
     nodes(): Array<LensNodeReader<A, M, N>>;
-    stat(spec: { id: string; title: string; value: string; subtitle?: string }): ViewBlock;
-    meter(spec: { id: string; title: string; current: number; max: number; unit?: MetricUnit; displayCurrent?: string; displayMax?: string }): ViewBlock;
+    notApplicable(): LensOutcome;
+    insufficient(partial?: {
+      value?: string;
+      subtitle?: string;
+      current?: number;
+      max?: number;
+      unit?: MetricUnit;
+      displayCurrent?: string;
+      displayMax?: string;
+      columns?: Array<{ key: string; label: string; align?: "left" | "right" }>;
+      rows?: Array<Record<string, string | number>>;
+      mode?: "line" | "area";
+      lines?: Array<{ label: string; node: N; metricKey: M | (string & {}); transform?: "raw" | "rate" | "cumulative_delta" }>;
+    }): LensOutcome;
+    stat(spec: { id?: string; title?: string; value: string; subtitle?: string }): ViewBlock;
+    meter(spec: { id?: string; title?: string; current: number; max: number; unit?: MetricUnit; displayCurrent?: string; displayMax?: string }): ViewBlock;
     table<Row extends Record<string, string | number>>(spec: {
-      id: string; title: string;
+      id?: string; title?: string;
       columns: Array<{ key: keyof Row & string; label: string; align?: "left" | "right" }>;
       rows: Row[];
     }): ViewBlock;
     series(spec: {
-      id: string; title: string; unit: MetricUnit; mode?: "line" | "area";
+      id?: string; title?: string; unit: MetricUnit; mode?: "line" | "area";
       lines: Array<{ label: string; node: N; metricKey: M | (string & {}); transform?: "raw" | "rate" | "cumulative_delta" }>;
     }): ViewBlock;
   }
   export interface LensDefinition<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
     scope: "node" | "global";
-    project(ctx: LensProjectContext<N, A, M>): ViewBlock[];
+    id?: string;
+    kind: "stat" | "meter" | "table" | "series";
+    title: string;
+    project(ctx: LensProjectContext<N, A, M>): LensOutcome;
   }
 }
 `;

@@ -8,28 +8,46 @@ import {
   networkAddressSchema,
   projectTopologySurface,
   unobservedAddressNode,
+  type AttributeRevision,
+  type CheckCatalogItem,
   type CheckHeader,
   type CheckVerdict,
   type LanScope,
+  type MetricReading,
+  type MetricWindow,
   type NodeSurface,
   type ObservationGraph,
   type ScopedAddress,
 } from "@enoki/core";
-import type {
-  CenterDatabase,
-  CheckBinding,
-  RuleActivation,
-  RuleRevision,
+import {
+  hourRetentionMs,
+  rawRetentionMs,
+  type CenterDatabase,
+  type CheckBinding,
+  type CheckSignal,
+  type RuleActivation,
+  type RuleRevision,
 } from "@enoki/db";
 import {
   attributeType,
   createCheckRunner,
+  type CheckNode,
   type CheckRead,
   type CheckReading,
   type RuleCatalog,
 } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
+
+function readSignals(read: CheckRead): CheckSignal[] {
+  const { nodeId, key, kind } = read;
+  if (kind === "fresh")
+    return [
+      { nodeId, key, kind: "attr" },
+      { nodeId, key, kind: "metric" },
+    ];
+  return [{ nodeId, key, kind: kind === "counter" ? "metric" : kind }];
+}
 
 function readGraph(
   database: CenterDatabase,
@@ -465,6 +483,481 @@ export function checkTarget(
 }
 
 /** Resolve the endpoints at observation time; late evaluation also honors retirements since then. */
+export type QueryDiagnostics = {
+  graphBuilds: number;
+  checkRuns: number;
+  attributeReads: number;
+  metricPointReads: number;
+  metricWindowReads: number;
+  onlineStateReads: number;
+};
+
+export type CheckEvaluationOutcome =
+  | {
+      status: "evaluated";
+      sourceId: string;
+      targetId?: string;
+      ownerNodeId: string;
+      targetAddress?: { address: string; scopeKey: string };
+      verdict: CheckVerdict;
+      signals: CheckSignal[];
+    }
+  | {
+      status: "failed";
+      sourceId: string;
+      targetId?: string;
+      ownerNodeId: string;
+      targetAddress?: { address: string; scopeKey: string };
+      error: string;
+      signals: CheckSignal[];
+    }
+  | {
+      status: "insufficient";
+      sourceId: string;
+      targetId?: string;
+      ownerNodeId: string;
+      targetAddress?: { address: string; scopeKey: string };
+      retainedFrom: number;
+      signals: CheckSignal[];
+    }
+  | {
+      status: "inactive";
+      sourceId: string;
+      targetId?: string;
+      ownerNodeId: string;
+      retiredAt: number;
+    };
+
+/** Tiered lazy query context that shares one optional observation frame and caches raw lookups per request. */
+export function createQueryContext(
+  database: CenterDatabase,
+  at: number,
+  now: number,
+  initialFrame?: ObservationFrame,
+) {
+  let cachedFrame = initialFrame;
+  const resolvedIds = new Map<string, string>();
+  const retirementCache = new Map<string, number | undefined>();
+  const attributeCache = new Map<string, AttributeRevision | undefined>();
+  const onlineStateCache = new Map<string, NodeSurface["onlineState"]>();
+  const metricPointCache = new Map<string, MetricReading | undefined>();
+  const metricWindowCache = new Map<string, MetricWindow | undefined>();
+  const diagnostics: QueryDiagnostics = {
+    graphBuilds: 0,
+    checkRuns: 0,
+    attributeReads: 0,
+    metricPointReads: 0,
+    metricWindowReads: 0,
+    onlineStateReads: 0,
+  };
+
+  function frame(): ObservationFrame {
+    if (cachedFrame === undefined) {
+      diagnostics.graphBuilds++;
+      cachedFrame = observationFrame(database, at);
+    }
+    return cachedFrame;
+  }
+
+  function resolveKnownNodeId(id: string): string {
+    let resolved = resolvedIds.get(id);
+    if (resolved !== undefined) return resolved;
+    resolved = /^n[0-9]{8,}$/u.test(id) ? database.resolveNodeId(id) : id;
+    resolvedIds.set(id, resolved);
+    return resolved;
+  }
+
+  function resolveEndpoint(id: string): string {
+    if (
+      /^n[0-9]{8,}$/u.test(id) ||
+      id.startsWith("address-") ||
+      id.startsWith("gateway:")
+    )
+      return resolveKnownNodeId(id);
+    const fromFrame = frame().refs[id];
+    if (fromFrame !== undefined) return fromFrame;
+    return database.nodeIdForObserver(id) ?? id;
+  }
+
+  function retiredAt(nodeId: string): number | undefined {
+    const canonical = resolveKnownNodeId(nodeId);
+    if (retirementCache.has(canonical)) return retirementCache.get(canonical);
+    const retired = database.readRetirement(canonical, at)?.retiredAt;
+    retirementCache.set(canonical, retired);
+    return retired;
+  }
+
+  function targetOf(
+    rule: Pick<RuleActivation, "binding"> & { activatedAt?: number },
+  ) {
+    if (rule.binding.targetAddress !== undefined)
+      return checkTarget(rule, frame(), database);
+    const { targetId } = rule.binding;
+    return {
+      nodeId: targetId === undefined ? undefined : resolveEndpoint(targetId),
+      targetAddress: undefined,
+    };
+  }
+
+  function readAttribute(
+    nodeId: string,
+    key: string,
+    trustedEndpoint: boolean,
+  ): AttributeRevision | undefined {
+    const canonical = resolveKnownNodeId(nodeId);
+    const cacheKey = JSON.stringify([canonical, key]);
+    if (attributeCache.has(cacheKey)) return attributeCache.get(cacheKey);
+    if (retiredAt(canonical) !== undefined) {
+      attributeCache.set(cacheKey, undefined);
+      return undefined;
+    }
+    let revision: AttributeRevision | undefined;
+    if (cachedFrame !== undefined) {
+      revision = cachedFrame.nodes.get(canonical)?.attributeRevisions[key];
+    } else if (trustedEndpoint) {
+      diagnostics.attributeReads++;
+      revision = database.readNodeAttributeAt(canonical, key, at);
+    } else {
+      revision = frame().nodes.get(canonical)?.attributeRevisions[key];
+    }
+    attributeCache.set(cacheKey, revision);
+    return revision;
+  }
+
+  function readOnlineState(
+    nodeId: string,
+    trustedEndpoint: boolean,
+  ): NodeSurface["onlineState"] {
+    const canonical = resolveKnownNodeId(nodeId);
+    const cached = onlineStateCache.get(canonical);
+    if (cached !== undefined) return cached;
+    if (retiredAt(canonical) !== undefined) {
+      onlineStateCache.set(canonical, "unmanaged");
+      return "unmanaged";
+    }
+    let onlineState: NodeSurface["onlineState"];
+    if (cachedFrame !== undefined) {
+      onlineState =
+        cachedFrame.nodes.get(canonical)?.onlineState ?? "unmanaged";
+    } else if (trustedEndpoint) {
+      diagnostics.onlineStateReads++;
+      onlineState = database.readNodeOnlineStateAt(canonical, at);
+    } else {
+      onlineState = frame().nodes.get(canonical)?.onlineState ?? "unmanaged";
+    }
+    onlineStateCache.set(canonical, onlineState);
+    return onlineState;
+  }
+
+  function readLatestMetricCached(
+    nodeId: string,
+    key: string,
+  ): MetricReading | undefined {
+    const canonical = resolveKnownNodeId(nodeId);
+    const cacheKey = JSON.stringify([canonical, key]);
+    if (metricPointCache.has(cacheKey)) return metricPointCache.get(cacheKey);
+    diagnostics.metricPointReads++;
+    const metric = database.readLatestMetric(canonical, key, at, now);
+    metricPointCache.set(cacheKey, metric);
+    return metric;
+  }
+
+  function readMetricWindowCached(
+    nodeId: string,
+    key: string,
+    from: number,
+  ): MetricWindow | undefined {
+    const canonical = resolveKnownNodeId(nodeId);
+    const cacheKey = JSON.stringify([canonical, key, from]);
+    if (metricWindowCache.has(cacheKey)) return metricWindowCache.get(cacheKey);
+    diagnostics.metricWindowReads++;
+    const windowResult = database.readMetricWindow(canonical, key, {
+      from,
+      at,
+      now,
+    });
+    metricWindowCache.set(cacheKey, windowResult);
+    return windowResult;
+  }
+
+  function readCheckCatalog(nodeFilter?: string): CheckCatalogItem[] {
+    const rules = database.readRules(at);
+    if (rules.length === 0) return [];
+    const filterId =
+      nodeFilter === undefined ? undefined : resolveEndpoint(nodeFilter);
+    const items: CheckCatalogItem[] = [];
+    for (const rule of rules) {
+      const { binding, revisionId, activatedAt, path } = rule;
+      const sourceId = resolveEndpoint(binding.sourceId);
+      const { nodeId: targetId } = targetOf(rule);
+      const ownerNodeId = targetId ?? sourceId;
+      if (filterId !== undefined && ownerNodeId !== filterId) continue;
+      if (
+        retiredAt(sourceId) !== undefined ||
+        (targetId !== undefined && retiredAt(targetId) !== undefined)
+      )
+        continue;
+      const { header } = binding;
+      items.push({
+        checkId: path.slice("checks/".length, -".ts".length),
+        revisionId,
+        activatedAt,
+        name: header.name,
+        sourceId,
+        ...(targetId === undefined ? {} : { targetId }),
+        ...(header.target === undefined ? {} : { target: header.target }),
+        ttlSeconds: header.ttlSeconds,
+        debounce: header.debounce ?? 1,
+      });
+    }
+    return items;
+  }
+
+  function incompleteMetricRetainedFrom(
+    canonical: string,
+    key: string,
+    time: number,
+  ): number | undefined {
+    const point = database.readMetricPoint(canonical, key, time, now);
+    return point?.status === "insufficient" &&
+      point.reason !== "before_first_sample"
+      ? point.retainedFrom
+      : undefined;
+  }
+
+  function readObservedValueForCheck(
+    { nodeId, kind, key, window }: CheckRead,
+    {
+      trustedEndpoints,
+      onIncompleteHistory,
+    }: {
+      trustedEndpoints?: ReadonlySet<string>;
+      onIncompleteHistory?: (retainedFrom: number) => void;
+    } = {},
+  ): CheckReading | undefined {
+    const canonical = resolveKnownNodeId(nodeId);
+    const trusted = trustedEndpoints?.has(canonical) ?? false;
+    if (kind === "health") {
+      return {
+        value: readOnlineState(canonical, trusted),
+        observedAt: at,
+      };
+    }
+    if (kind === "attr" || kind === "fresh") {
+      const attr = readAttribute(canonical, key, trusted);
+      if (attr !== undefined) {
+        return { value: attr.value, observedAt: attr.lastConfirmedMs };
+      }
+      if (kind === "attr") return undefined;
+    }
+    if (kind === "metric" || kind === "fresh") {
+      const metric = readLatestMetricCached(canonical, key);
+      if (metric?.granularity === "raw") {
+        return { value: metric.value, observedAt: metric.observedAt };
+      }
+      if (onIncompleteHistory !== undefined) {
+        const retainedFrom =
+          metric !== undefined || at < now - rawRetentionMs
+            ? now - rawRetentionMs
+            : incompleteMetricRetainedFrom(canonical, key, at);
+        if (retainedFrom !== undefined) {
+          onIncompleteHistory(retainedFrom);
+          return undefined;
+        }
+      }
+      return metric === undefined
+        ? undefined
+        : { value: metric.value, observedAt: metric.observedAt };
+    }
+    if (kind !== "counter" || window === undefined) return undefined;
+    const resetDay =
+      "monthlyResetDayAttr" in window
+        ? readAttribute(canonical, window.monthlyResetDayAttr, trusted)?.value
+        : undefined;
+    const from = counterWindowStart(at, window, resetDay);
+    if (from === undefined) return undefined;
+    const result = readMetricWindowCached(canonical, key, from);
+    if (
+      onIncompleteHistory !== undefined &&
+      (at < now - rawRetentionMs || result?.status !== "available")
+    ) {
+      const retainedFrom =
+        at < now - rawRetentionMs || from < now - hourRetentionMs
+          ? now - rawRetentionMs
+          : (incompleteMetricRetainedFrom(canonical, key, at) ??
+            (from < at
+              ? incompleteMetricRetainedFrom(canonical, key, from)
+              : undefined));
+      if (retainedFrom !== undefined) {
+        onIncompleteHistory(retainedFrom);
+        return undefined;
+      }
+    }
+    return result?.kind !== "counter" ||
+      result.status !== "available" ||
+      result.delta === undefined ||
+      result.latestAt === undefined
+      ? undefined
+      : { value: result.delta, observedAt: result.latestAt };
+  }
+
+  function evaluateCheckRule(
+    rule: RuleActivation & { activatedAt?: number },
+    report: Observability["checkEvaluationFinished"],
+    {
+      getRunner = () => createCheckRunner(rule.javascript),
+      trackIncompleteHistory = true,
+    }: {
+      getRunner?: () => ReturnType<typeof createCheckRunner>;
+      trackIncompleteHistory?: boolean;
+    } = {},
+  ): CheckEvaluationOutcome {
+    const sourceId = resolveEndpoint(rule.binding.sourceId);
+    const { nodeId: targetId, targetAddress } = targetOf(rule);
+    const ownerNodeId = targetId ?? sourceId;
+    const retiredTimes = [
+      retiredAt(sourceId),
+      targetId === undefined ? undefined : retiredAt(targetId),
+    ].filter((value): value is number => value !== undefined);
+    if (retiredTimes.length > 0) {
+      return {
+        status: "inactive",
+        sourceId,
+        ...(targetId === undefined ? {} : { targetId }),
+        ownerNodeId,
+        retiredAt: Math.min(...retiredTimes),
+      };
+    }
+
+    const trustedEndpoints = new Set<string>([
+      sourceId,
+      ...(targetId === undefined ? [] : [targetId]),
+    ]);
+    const dependencies = new Map<string, CheckSignal>();
+    let incompleteFrom: number | undefined;
+    diagnostics.checkRuns++;
+    try {
+      const verdict = executeCheck(
+        rule,
+        at,
+        targetId,
+        (id) => ({
+          id: resolveEndpoint(id),
+          onlineState: "unmanaged",
+        }),
+        (request) => {
+          for (const signal of readSignals(request)) {
+            dependencies.set(JSON.stringify(signal), signal);
+          }
+          return readObservedValueForCheck(request, {
+            trustedEndpoints,
+            ...(trackIncompleteHistory
+              ? {
+                  onIncompleteHistory: (retainedFrom) => {
+                    incompleteFrom = retainedFrom;
+                  },
+                }
+              : {}),
+          });
+        },
+        report,
+        getRunner,
+      );
+      const signals = [...dependencies.values()];
+      if (incompleteFrom !== undefined) {
+        return {
+          status: "insufficient",
+          sourceId,
+          ...(targetId === undefined ? {} : { targetId }),
+          ownerNodeId,
+          ...(targetAddress === undefined ? {} : { targetAddress }),
+          retainedFrom: incompleteFrom,
+          signals,
+        };
+      }
+      return {
+        status: "evaluated",
+        sourceId,
+        ...(targetId === undefined ? {} : { targetId }),
+        ownerNodeId,
+        ...(targetAddress === undefined ? {} : { targetAddress }),
+        verdict,
+        signals,
+      };
+    } catch (error) {
+      return {
+        status: "failed",
+        sourceId,
+        ...(targetId === undefined ? {} : { targetId }),
+        ownerNodeId,
+        ...(targetAddress === undefined ? {} : { targetAddress }),
+        error:
+          error instanceof Error
+            ? error.message
+            : "The check could not be evaluated.",
+        signals: [...dependencies.values()],
+      };
+    }
+  }
+
+  return {
+    at,
+    now,
+    diagnostics,
+    rawRetainedFrom: now - rawRetentionMs,
+    frame,
+    resolveEndpoint,
+    resolveNodeFilter: resolveEndpoint,
+    retiredAt,
+    targetOf,
+    readAttribute,
+    readOnlineState,
+    readLatestMetric: readLatestMetricCached,
+    readMetricWindow: readMetricWindowCached,
+    readCheckCatalog,
+    evaluateCheckRule,
+  };
+}
+
+export type QueryContext = ReturnType<typeof createQueryContext>;
+
+function executeCheck(
+  rule: RuleActivation,
+  at: number,
+  target: string | undefined,
+  resolveNode: (id: string) => CheckNode,
+  read: (request: CheckRead) => CheckReading | undefined,
+  report: Observability["checkEvaluationFinished"],
+  getRunner: () => ReturnType<typeof createCheckRunner>,
+): CheckVerdict {
+  const startedAt = performance.now();
+  let errorCode: "check_evaluation_failed" | null = null;
+  try {
+    const runner = getRunner();
+    const { binding } = rule;
+    return runner.evaluate(
+      {
+        at,
+        self: resolveNode(binding.sourceId),
+        target: target === undefined ? null : resolveNode(target),
+        nodes: Object.fromEntries(
+          Object.entries(binding.refs).map(([ref, id]) => [
+            ref,
+            resolveNode(id),
+          ]),
+        ),
+        ttlSeconds: binding.header.ttlSeconds,
+      },
+      read,
+    );
+  } catch (error) {
+    errorCode = "check_evaluation_failed";
+    throw error;
+  } finally {
+    report(startedAt, errorCode);
+  }
+}
+
 export function checkIsRetired(
   rule: RuleActivation,
   frame: ObservationFrame,
@@ -500,48 +993,32 @@ export function evaluateCheck(
       state: "unknown",
       detail: "This node is retired.",
     } satisfies CheckVerdict;
-  const startedAt = performance.now();
-  let errorCode: "check_evaluation_failed" | null = null;
-  try {
-    const runner = getRunner();
-    const at = frame.topology.at;
-    const { binding } = rule;
-    const { nodeId: target } = checkTarget(rule, frame, database);
-    const reader = (id: string) => {
+  const { nodeId: target } = checkTarget(rule, frame, database);
+  return executeCheck(
+    rule,
+    frame.topology.at,
+    target,
+    (id) => {
       const nodeId = database.resolveNodeId(id);
       return {
         id: nodeId,
         onlineState:
           frame.nodes.get(nodeId)?.onlineState ?? ("unmanaged" as const),
       };
-    };
-    return runner.evaluate(
-      {
-        at,
-        self: reader(binding.sourceId),
-        target: target === undefined ? null : reader(target),
-        nodes: Object.fromEntries(
-          Object.entries(binding.refs).map(([ref, id]) => [ref, reader(id)]),
-        ),
-        ttlSeconds: binding.header.ttlSeconds,
-      },
-      (request) => {
-        onRead?.(request);
-        return readObservedValue(
-          database,
-          frame,
-          now,
-          request,
-          onIncompleteHistory,
-        );
-      },
-    );
-  } catch (error) {
-    errorCode = "check_evaluation_failed";
-    throw error;
-  } finally {
-    report(startedAt, errorCode);
-  }
+    },
+    (request) => {
+      onRead?.(request);
+      return readObservedValue(
+        database,
+        frame,
+        now,
+        request,
+        onIncompleteHistory,
+      );
+    },
+    report,
+    getRunner,
+  );
 }
 
 export function readObservedValue(

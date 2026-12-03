@@ -1,8 +1,19 @@
 import type { WebAppType } from "@enoki/api";
 import type {
   caseSurfaceSchema,
+  CheckCatalogResponse,
+  CheckDefinitionResponse,
+  CheckResultResponse,
+  CheckRevisionResponse,
   FleetSurface,
   GlobalSurface,
+  LensCatalogResponse,
+  LensDefinitionResponse,
+  LensResultResponse,
+  MetricPointResponse,
+  MetricSampleResponse,
+  MetricWindow,
+  NodeMetricsResponse,
   NodeSurface,
   TopologySurface,
   checkHistorySchema,
@@ -100,6 +111,145 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   await client.api.timeline.$get({ query: { since: "0" } });
 }
 
+export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
+  const catalog = await client.api.lenses.$get({ query: { scope: "global" } });
+  expectTypeOf(catalog.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies LensCatalogResponse;
+  // @ts-expect-error Lens catalog filters only by scope.
+  await client.api.lenses.$get({ query: { at: "0" } });
+
+  const definition = await client.api.lenses[":lensId"].$get({
+    param: { lensId: "router-flash" },
+    query: {},
+  });
+  expectTypeOf(definition.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (definition.status === 200)
+    (await definition.json()) satisfies LensDefinitionResponse;
+  await client.api.lenses[":lensId"].$get({
+    param: { lensId: "x" },
+    // @ts-expect-error Lens definitions accept no query fields.
+    query: { at: "0" },
+  });
+
+  const result = await client.api.lenses[":lensId"].result.$get({
+    param: { lensId: "router-flash" },
+    query: { at: "0", include: "series" },
+  });
+  expectTypeOf(result.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (result.status === 200) (await result.json()) satisfies LensResultResponse;
+}
+
+export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
+  const catalog = await client.api.nodes[":nodeId"].metrics.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(catalog.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies NodeMetricsResponse;
+
+  const window = await client.api.nodes[":nodeId"].metrics[":key"].$get({
+    param: { nodeId: "n1", key: "sys.load_1m" },
+    query: { at: "0", from: "0", view: "chart" },
+  });
+  expectTypeOf(window.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (window.status === 200) (await window.json()) satisfies MetricWindow;
+
+  const point = await client.api.nodes[":nodeId"].metrics[":key"].value.$get({
+    param: { nodeId: "n1", key: "sys.load_1m" },
+    query: { at: "0" },
+  });
+  expectTypeOf(point.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (point.status === 200) (await point.json()) satisfies MetricPointResponse;
+
+  const sample = await client.api.nodes[":nodeId"].metrics[":key"].samples[
+    ":sampleRef"
+  ].$get({
+    param: { nodeId: "n1", key: "sys.load_1m", sampleRef: "ms_abc" },
+    query: {},
+  });
+  expectTypeOf(sample.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (sample.status === 200)
+    (await sample.json()) satisfies MetricSampleResponse;
+
+  await client.api.nodes[":nodeId"].metrics[":key"].samples[":sampleRef"].$get({
+    param: { nodeId: "n1", key: "sys.load_1m", sampleRef: "ms_abc" },
+    // @ts-expect-error Sample reads accept no query parameters.
+    query: { at: "0" },
+  });
+}
+
+export async function readSingleChecks(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const catalog = await client.api.checks.$get({
+    query: { at: "0", node: "n1" },
+  });
+  expectTypeOf(catalog.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies CheckCatalogResponse;
+  // @ts-expect-error Checks catalog only accepts at and node.
+  await client.api.checks.$get({ query: { typo: "1" } });
+
+  const definition = await client.api.checks[":checkId"].definition.$get({
+    param: { checkId: "load" },
+    query: { at: "0" },
+  });
+  expectTypeOf(definition.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (definition.status === 200)
+    (await definition.json()) satisfies CheckDefinitionResponse;
+  await client.api.checks[":checkId"].definition.$get({
+    param: { checkId: "load" },
+    // @ts-expect-error Check definition accepts only at.
+    query: { node: "n1" },
+  });
+
+  const revision = await client.api.checks[":checkId"].revisions[
+    ":revisionId"
+  ].$get({
+    param: { checkId: "load", revisionId: "1" },
+    query: {},
+  });
+  expectTypeOf(revision.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (revision.status === 200)
+    (await revision.json()) satisfies CheckRevisionResponse;
+  await client.api.checks[":checkId"].revisions[":revisionId"].$get({
+    param: { checkId: "load", revisionId: "1" },
+    // @ts-expect-error Specific revisions accept no query parameters.
+    query: { at: "0" },
+  });
+
+  const result = await client.api.checks[":checkId"].result.$get({
+    param: { checkId: "load" },
+    query: { at: "0" },
+  });
+  expectTypeOf(result.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (result.status === 200)
+    (await result.json()) satisfies CheckResultResponse;
+  await client.api.checks[":checkId"].result.$get({
+    param: { checkId: "load" },
+    // @ts-expect-error Single check result accepts only at.
+    query: { node: "n1" },
+  });
+}
+
 export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   // @ts-expect-error Workspace pushes are restricted to workspace clients.
   void client.api.workspace.push.$post;
@@ -109,6 +259,4 @@ export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   void client.api["edge-tokens"].$post;
   // @ts-expect-error The anonymous health check is outside the Web contract.
   void client.api.health.$get;
-  // @ts-expect-error Node metric windows are separate HTTP resources.
-  void client.api.nodes[":nodeId"].metrics;
 }
