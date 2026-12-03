@@ -531,6 +531,7 @@ export function createCheckService(
     requestedId: string,
     at: number,
     now: number,
+    query = createQueryContext(database, at, now),
   ):
     | {
         kind: "retired";
@@ -543,7 +544,6 @@ export function createCheckService(
         query: QueryContext;
       }
     | undefined {
-    const query = createQueryContext(database, at, now);
     const resolved = resolveNodeAt(database, requestedId, at, () =>
       query.frame(),
     );
@@ -701,10 +701,9 @@ export function createCheckService(
     nodeId: string,
     at: number,
   ): NodeStatusOnline | undefined {
-    if (
-      !database.hasObservedNodeAt(nodeId, at) &&
-      !database.hasRuleReferenceToNode(nodeId, at)
-    ) {
+    const hasSelf = database.hasSelfObservationAt(nodeId, at);
+    const activeNeighborAt = database.activeNeighborObservedAt(nodeId, at);
+    if (!hasSelf && activeNeighborAt === undefined) {
       return undefined;
     }
     const onlineState = database.readNodeOnlineStateAt(nodeId, at);
@@ -739,11 +738,10 @@ export function createCheckService(
           ? lastSelfAt
           : Math.max(lastSelfAt ?? contactAt, contactAt);
     } else {
-      const observedAt = database.lastObservedAt(nodeId, at);
       lastSeenAt =
-        observedAt === undefined
+        activeNeighborAt === undefined
           ? lastSelfAt
-          : Math.max(lastSelfAt ?? observedAt, observedAt);
+          : Math.max(lastSelfAt ?? activeNeighborAt, activeNeighborAt);
     }
     const errors = extractCollectorErrors(
       Object.fromEntries(
@@ -773,8 +771,8 @@ export function createCheckService(
     | NodeStatusConflicts
     | NodeStatusIndicator
     | undefined {
+    let cachedQuery: QueryContext | undefined;
     if (part === "online") {
-      let cachedQuery: QueryContext | undefined;
       const resolved = resolveNodeAt(database, requestedId, at, () =>
         (cachedQuery ??= createQueryContext(database, at, now)).frame(),
       );
@@ -796,10 +794,11 @@ export function createCheckService(
         };
       }
       if (/^n[0-9]{8,}$/u.test(resolved.nodeId)) {
-        return readCanonicalOnlineStatus(resolved.nodeId, at);
+        const online = readCanonicalOnlineStatus(resolved.nodeId, at);
+        if (online !== undefined) return online;
       }
     }
-    const found = findNodeAt(requestedId, at, now);
+    const found = findNodeAt(requestedId, at, now, cachedQuery);
     if (found === undefined) return undefined;
     if (found.kind === "retired") {
       const retired = projectRetiredNode(

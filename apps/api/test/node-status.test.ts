@@ -19,6 +19,7 @@ import {
   topologyGraphSchema,
   topologyWithCheckLinksSchema,
   topologyWithStatusAndCheckLinksSchema,
+  type ObservationEnvelope,
 } from "@enoki/core";
 import { openDatabase } from "@enoki/db";
 import {
@@ -572,7 +573,10 @@ void it("serves canonical and retired ?part=online with zero observation-graph b
       return typeof value === "function" ? value.bind(target) : value;
     },
   });
-  const telemetry = createObservability({ now: () => now }, () => {});
+  const logs: CenterLogEvent[] = [];
+  const telemetry = createObservability({ now: () => now }, (event) =>
+    logs.push(event),
+  );
   const checkService = createCheckService(
     spiedDb,
     telemetry.checkEvaluationFinished,
@@ -683,4 +687,383 @@ void it("serves canonical and retired ?part=online with zero observation-graph b
   );
   assert.equal(readObservationsCalls, 0);
   assert.equal(retiredOnline.lifecycle, "retired");
+});
+
+void it("keeps ?part=online parity with full /status on neighbor expiry, reporter retirement, retained peers, asleep nodes, and tailnet offline contacts", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "enoki-status-m1-m2-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let now = 1000;
+  const db = openDatabase(join(dir, "center.db"), () => now);
+  t.after(() => db.close());
+
+  let readObservationsCalls = 0;
+  const spiedDb = new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === "readObservations") {
+        return (at: number) => {
+          readObservationsCalls++;
+          return target.readObservations(at);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const logs: CenterLogEvent[] = [];
+  const telemetry = createObservability({ now: () => now }, (event) =>
+    logs.push(event),
+  );
+  const checkService = createCheckService(
+    spiedDb,
+    telemetry.checkEvaluationFinished,
+  );
+  const adminToken = "m1-m2-admin";
+  const app = createApp(
+    spiedDb,
+    tokenHash(adminToken),
+    telemetry,
+    undefined,
+    checkService,
+  );
+  const api = async (path: string, method = "GET", body?: unknown) =>
+    app.request(
+      new Request(`http://center.test${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+
+  async function issueAndIngest(
+    observerId: string,
+    envelopes: ObservationEnvelope[],
+  ) {
+    const tokenRes = await api("/api/edge-tokens", "POST", { observerId });
+    assert.equal(tokenRes.status, 201);
+    const { edgeToken } = (await tokenRes.json()) as { edgeToken: string };
+    for (const envelope of envelopes) {
+      const res = await app.request(
+        new Request("http://center.test/api/ingest", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${edgeToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(envelope),
+        }),
+      );
+      assert.equal(res.status, 202);
+    }
+  }
+
+  async function assertOnlineMatchesFull(nodeId: string, at: number) {
+    const fullRes = await api(`/api/nodes/${nodeId}/status?at=${at}`);
+    assert.equal(fullRes.status, 200, `${nodeId}@${at} full status`);
+    const full = nodeStatusFullSchema.parse(await fullRes.json());
+    readObservationsCalls = 0;
+    const onlineRes = await api(
+      `/api/nodes/${nodeId}/status?part=online&at=${at}`,
+    );
+    assert.equal(onlineRes.status, 200, `${nodeId}@${at} part=online`);
+    const online = nodeStatusOnlineSchema.parse(await onlineRes.json());
+    assert.equal(
+      readObservationsCalls,
+      0,
+      `part=online for ${nodeId}@${at} must not build observationFrame`,
+    );
+    assert.equal(online.onlineState, full.onlineState);
+    assert.equal(online.lifecycle, full.lifecycle);
+    assert.equal(online.lastSelfAt, full.lastSelfAt);
+    assert.equal(online.lastSeenAt, full.lastSeenAt);
+    assert.deepEqual(online.collectorErrors, full.collectorErrors);
+    return { full, online };
+  }
+
+  // nas self-reports at t=1000 (leaseMs=60_000).
+  await issueAndIngest("nas", [
+    {
+      observerId: "nas",
+      collectorId: "builtin:tailscale",
+      collectorVersion: "0.3.1",
+      envelopeId: "nas-self-1",
+      observedAt: 1000,
+      leaseMs: 60_000,
+      output: {
+        topology: {
+          anchors: ["tailscale:nas"],
+          neighbors: [
+            {
+              anchors: ["tailscale:ephemeral-peer"],
+              attributes: { "overlay.dns_name": "peer.home.enoki.test" },
+            },
+            {
+              anchors: ["tailscale:offline-with-lastseen"],
+              attributes: {
+                "overlay.dns_name": "off-ls.home.enoki.test",
+                "overlay.tailnet.online": false,
+                "overlay.tailnet.last_seen_at": 500,
+              },
+            },
+            {
+              anchors: ["tailscale:offline-no-lastseen"],
+              attributes: {
+                "overlay.dns_name": "off-nls.home.enoki.test",
+                "overlay.tailnet.online": true,
+              },
+            },
+          ],
+        },
+        attributes: { "sys.name": "nas" },
+      },
+    },
+    {
+      observerId: "nas",
+      collectorId: "builtin:tailscale",
+      collectorVersion: "0.3.1",
+      envelopeId: "nas-self-2",
+      observedAt: 1500,
+      leaseMs: 60_000,
+      output: {
+        topology: {
+          anchors: ["tailscale:nas"],
+          neighbors: [
+            {
+              anchors: ["tailscale:ephemeral-peer"],
+              attributes: { "overlay.dns_name": "peer.home.enoki.test" },
+            },
+            {
+              anchors: ["tailscale:offline-with-lastseen"],
+              attributes: {
+                "overlay.dns_name": "off-ls.home.enoki.test",
+                "overlay.tailnet.online": false,
+                "overlay.tailnet.last_seen_at": 500,
+              },
+            },
+            {
+              anchors: ["tailscale:offline-no-lastseen"],
+              attributes: {
+                "overlay.dns_name": "off-nls.home.enoki.test",
+                "overlay.tailnet.online": false,
+              },
+            },
+            {
+              anchors: ["tailscale:offline-never-online"],
+              attributes: {
+                "overlay.dns_name": "off-never.home.enoki.test",
+                "overlay.tailnet.online": false,
+              },
+            },
+          ],
+        },
+      },
+    },
+  ]);
+
+  // Ephemeral managed node (asleep after lease expiry) + router reporting nas as neighbor at t=2000.
+  now = 2000;
+  await issueAndIngest("roamer", [
+    {
+      observerId: "roamer",
+      collectorId: "builtin:system",
+      collectorVersion: "0.3.1",
+      envelopeId: "roamer-1",
+      observedAt: 1200,
+      leaseMs: 60_000,
+      output: {
+        topology: { anchors: ["tailscale:roamer"] },
+        attributes: { "sys.lifecycle": "ephemeral", "sys.name": "roamer" },
+      },
+    },
+  ]);
+  await issueAndIngest("router", [
+    {
+      observerId: "router",
+      collectorId: "builtin:tailscale",
+      collectorVersion: "0.3.1",
+      envelopeId: "router-1",
+      observedAt: 2000,
+      leaseMs: 60_000,
+      output: {
+        topology: {
+          anchors: ["tailscale:router"],
+          neighbors: [{ anchors: ["tailscale:nas"] }],
+        },
+        attributes: { "sys.name": "router" },
+      },
+    },
+  ]);
+
+  const nasId = spiedDb.nodeIdForObserver("nas")!;
+  const routerId = spiedDb.nodeIdForObserver("router")!;
+  const roamerId = spiedDb.nodeIdForObserver("roamer")!;
+  const directory = nodeDirectoryListSchema.parse(
+    await (await api("/api/nodes")).json(),
+  ).nodes;
+  const peer = directory.find((n) => n.title === "peer")!;
+  const offlineWithLastSeen = directory.find((n) => n.title === "off-ls")!;
+  const offlineNoLastSeen = directory.find((n) => n.title === "off-nls")!;
+  const offlineNeverOnline = directory.find((n) => n.title === "off-never")!;
+  assert.ok(
+    peer && offlineWithLastSeen && offlineNoLastSeen && offlineNeverOnline,
+  );
+
+  // Active managed + active neighbor: nas lastSelfAt=1500, router reports nas at 2000 -> lastSeenAt=2000.
+  const activeNas = await assertOnlineMatchesFull(nasId, 2500);
+  assert.equal(activeNas.online.lastSelfAt, 1500);
+  assert.equal(activeNas.online.lastSeenAt, 2000);
+
+  // Active unmanaged peers (including tailnet offline with/without last_seen_at) match full /status with 0 graphBuilds.
+  const activePeer = await assertOnlineMatchesFull(peer.nodeId, 2500);
+  assert.equal(activePeer.online.onlineState, "unmanaged");
+  assert.equal(activePeer.online.lastSeenAt, 1500);
+
+  const offLs = await assertOnlineMatchesFull(offlineWithLastSeen.nodeId, 2500);
+  assert.equal(offLs.online.lastSeenAt, 500);
+
+  const offNls = await assertOnlineMatchesFull(offlineNoLastSeen.nodeId, 2500);
+  assert.equal(offNls.online.lastSeenAt, 1000);
+
+  const offNever = await assertOnlineMatchesFull(
+    offlineNeverOnline.nodeId,
+    2500,
+  );
+  assert.equal(offNever.online.lastSeenAt, undefined);
+
+  // Counterexample 1 (both leases expired at at=100_000): nas reverts to lastSelfAt=1500; roamer is asleep.
+  now = 100_000;
+  const expiredNas = await assertOnlineMatchesFull(nasId, 100_000);
+  assert.equal(expiredNas.online.onlineState, "offline");
+  assert.equal(expiredNas.online.lastSelfAt, 1500);
+  assert.equal(expiredNas.online.lastSeenAt, 1500);
+  const asleepRoamer = await assertOnlineMatchesFull(roamerId, 100_000);
+  assert.equal(asleepRoamer.online.onlineState, "asleep");
+
+  // Counterexample 2 (router retired at t=3000): at=2500 had lastSeenAt=2000, at=5000 excludes router -> 1500.
+  now = 3000;
+  assert.equal(
+    (await api(`/api/nodes/${routerId}/retire`, "POST", {})).status,
+    200,
+  );
+  const beforeRouterRetire = await assertOnlineMatchesFull(nasId, 2500);
+  assert.equal(beforeRouterRetire.online.lastSeenAt, 2000);
+  const afterRouterRetire = await assertOnlineMatchesFull(nasId, 5000);
+  assert.equal(afterRouterRetire.online.lastSeenAt, 1500);
+
+  // M1: Expired unreferenced neighbor returns 404 node_not_found across ?part=online and all other endpoints.
+  now = 100_000;
+  for (const path of [
+    `/api/nodes/${peer.nodeId}/status?part=online`,
+    `/api/nodes/${peer.nodeId}/status`,
+    `/api/nodes/${peer.nodeId}/status?part=checks`,
+    `/api/nodes/${peer.nodeId}/status?part=conflicts`,
+    `/api/nodes/${peer.nodeId}/status?part=indicator`,
+    `/api/nodes/${peer.nodeId}`,
+    `/api/nodes/${peer.nodeId}/identity`,
+    `/api/nodes/${peer.nodeId}/addresses`,
+  ]) {
+    const res = await api(path);
+    assert.equal(res.status, 404, path);
+    assert.deepEqual(await res.json(), { code: "node_not_found" }, path);
+  }
+
+  // Retained expired neighbor (via guardrail or case) returns 200 OK matching full /status.
+  assert.equal(
+    (
+      await api(`/api/nodes/${peer.nodeId}/guardrail`, "PUT", {
+        name: "Retained Peer",
+        pointer: [],
+        taboo: [],
+      })
+    ).status,
+    200,
+  );
+  const retainedFull = nodeStatusFullSchema.parse(
+    await (await api(`/api/nodes/${peer.nodeId}/status`)).json(),
+  );
+  const retainedOnline = nodeStatusOnlineSchema.parse(
+    await (await api(`/api/nodes/${peer.nodeId}/status?part=online`)).json(),
+  );
+  assert.equal(retainedOnline.onlineState, retainedFull.onlineState);
+  assert.equal(retainedOnline.lifecycle, retainedFull.lifecycle);
+  assert.equal(retainedOnline.lastSelfAt, retainedFull.lastSelfAt);
+  assert.equal(retainedOnline.lastSeenAt, retainedFull.lastSeenAt);
+
+  // Retained via case as well (using offlineWithLastSeen, which has no guardrail).
+  assert.equal(
+    (
+      await api("/api/cases", "POST", {
+        caseId: "peer-case",
+        title: "Offline peer",
+        verdict: "Investigating",
+        nodeIds: [offlineWithLastSeen.nodeId],
+      })
+    ).status,
+    201,
+  );
+  const caseFull = nodeStatusFullSchema.parse(
+    await (await api(`/api/nodes/${offlineWithLastSeen.nodeId}/status`)).json(),
+  );
+  const caseOnline = nodeStatusOnlineSchema.parse(
+    await (
+      await api(`/api/nodes/${offlineWithLastSeen.nodeId}/status?part=online`)
+    ).json(),
+  );
+  assert.equal(caseOnline.onlineState, caseFull.onlineState);
+  assert.equal(caseOnline.lastSeenAt, caseFull.lastSeenAt);
+
+  // Retained via active check rule too (using offlineNeverOnline); ?part=online runs 0 check sandboxes
+  // and reuses the cached query when resolved by title.
+  const checkEvalsBefore = logs.filter(
+    (e) => e.event === "check_evaluation",
+  ).length;
+  spiedDb.activateRule("checks/peer-check.ts", now, {
+    path: "checks/peer-check.ts",
+    source: "",
+    hash: "peer-check-h1",
+    javascript: `exports.default = {
+      name: "Peer check",
+      source: "${nasId}",
+      target: { node: "${offlineNeverOnline.nodeId}" },
+      ttlSeconds: 60,
+      evaluate(ctx) { return ctx.up("ok"); }
+    };`,
+    binding: {
+      kind: "check",
+      header: {
+        name: "Peer check",
+        source: nasId,
+        target: { node: offlineNeverOnline.nodeId },
+        ttlSeconds: 60,
+      },
+      sourceId: nasId,
+      targetId: offlineNeverOnline.nodeId,
+      refs: {},
+    },
+  });
+  readObservationsCalls = 0;
+  const ruleFull = nodeStatusFullSchema.parse(
+    await (await api(`/api/nodes/${offlineNeverOnline.nodeId}/status`)).json(),
+  );
+  const fullGraphReads = readObservationsCalls;
+  const evalsAfterFull = logs.filter(
+    (e) => e.event === "check_evaluation",
+  ).length;
+  assert.equal(evalsAfterFull, checkEvalsBefore + 1);
+  readObservationsCalls = 0;
+  const ruleOnline = nodeStatusOnlineSchema.parse(
+    await (await api(`/api/nodes/off-never/status?part=online`)).json(),
+  );
+  // Single observationFrame build (reusing cachedQuery): 1 read at `now` + 1 read at retained `peerAt`.
+  assert.equal(readObservationsCalls, fullGraphReads);
+  assert.equal(readObservationsCalls, 2);
+  assert.equal(
+    logs.filter((e) => e.event === "check_evaluation").length,
+    evalsAfterFull,
+  );
+  assert.equal(ruleOnline.onlineState, ruleFull.onlineState);
+  assert.equal(ruleOnline.lastSeenAt, ruleFull.lastSeenAt);
 });

@@ -49,8 +49,7 @@ function resolveAttributeNode(
   if (
     /^n[0-9]{8,}$/u.test(found.nodeId) &&
     !database.hasSelfObservationAt(found.nodeId, at) &&
-    !database.hasNodeAttributeAt(found.nodeId, at) &&
-    !database.hasObservedNodeAt(found.nodeId, at) &&
+    database.activeNeighborObservedAt(found.nodeId, at) === undefined &&
     !getFrame().nodes.has(found.nodeId)
   ) {
     return undefined;

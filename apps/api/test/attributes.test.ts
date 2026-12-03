@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
@@ -9,11 +12,17 @@ import {
   attributeRevisionsResponseSchema,
   nodeAttributesCatalogSchema,
   nodeAttributeValueResponseSchema,
+  nodeDirectoryListSchema,
   timelineEventDetailResponseSchema,
   timelineSurfaceSchema,
 } from "@enoki/core";
+import { openDatabase } from "@enoki/db";
 import { readScenarioSamples } from "@enoki/test-scenarios";
 
+import { tokenHash } from "../src/auth.ts";
+import { createCheckService } from "../src/check-service.ts";
+import { createObservability } from "../src/observability.ts";
+import { createApp } from "../src/runtime.ts";
 import { archivedObserver, centerRequest, laptopPeer } from "./center.ts";
 
 void it("validates authentication before attribute parameter and reference checks", async () => {
@@ -581,4 +590,199 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
 
     assert.equal(evaluations.length, 0);
   });
+});
+
+void it("returns 404 node_not_found on /attributes* for expired or reporter-retired unreferenced neighbors while keeping active, managed, and retained neighbors", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "enoki-attr-neighbor-expiry-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const [nasSys] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  const [nasTs] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:tailscale",
+  });
+  assert.ok(nasSys && nasTs && nasTs.leaseMs !== undefined);
+  const start = Math.max(nasSys.observedAt, nasTs.observedAt);
+  let now = start;
+  const db = openDatabase(join(dir, "center.db"), () => now);
+  t.after(() => db.close());
+
+  let readObservationsCalls = 0;
+  const spiedDb = new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === "readObservations") {
+        return (at: number) => {
+          readObservationsCalls++;
+          return target.readObservations(at);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const telemetry = createObservability({ now: () => now }, () => {});
+  const checkService = createCheckService(
+    spiedDb,
+    telemetry.checkEvaluationFinished,
+  );
+  const adminToken = "attr-neighbor-admin";
+  const app = createApp(
+    spiedDb,
+    tokenHash(adminToken),
+    telemetry,
+    undefined,
+    checkService,
+  );
+  const api = async (path: string, method = "GET", body?: unknown) =>
+    app.request(
+      new Request(`http://center.test${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+
+  const tokenRes = await api("/api/edge-tokens", "POST", { observerId: "nas" });
+  assert.equal(tokenRes.status, 201);
+  const { edgeToken } = (await tokenRes.json()) as { edgeToken: string };
+  for (const envelope of [nasSys, nasTs]) {
+    const ingestRes = await app.request(
+      new Request("http://center.test/api/ingest", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(envelope),
+      }),
+    );
+    assert.equal(ingestRes.status, 202);
+  }
+
+  const nasId = spiedDb.nodeIdForObserver("nas")!;
+  const nodes = nodeDirectoryListSchema.parse(
+    await (await api("/api/nodes")).json(),
+  ).nodes;
+  const peer = nodes.find((n) => n.claimAuthority === "neighbor");
+  assert.ok(peer);
+
+  const peerCatalog = nodeAttributesCatalogSchema.parse(
+    await (await api(`/api/nodes/${peer.nodeId}/attributes`)).json(),
+  );
+  const peerKey = peerCatalog.keys[0]?.key;
+  assert.ok(peerKey);
+
+  // Active neighbor and managed node use zero observation-graph builds.
+  readObservationsCalls = 0;
+  assert.equal((await api(`/api/nodes/${nasId}/attributes`)).status, 200);
+  assert.equal(
+    (await api(`/api/nodes/${nasId}/attributes/sys.name`)).status,
+    200,
+  );
+  assert.equal((await api(`/api/nodes/${peer.nodeId}/attributes`)).status, 200);
+  const peerVal = nodeAttributeValueResponseSchema.parse(
+    await (await api(`/api/nodes/${peer.nodeId}/attributes/${peerKey}`)).json(),
+  );
+  assert.equal(peerVal.status, "available");
+  const peerObs = attributeObservationsResponseSchema.parse(
+    await (
+      await api(`/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations`)
+    ).json(),
+  );
+  const peerObsRef = peerObs.observations[0]?.observationRef;
+  assert.ok(peerObsRef);
+  const peerRevs = attributeRevisionsResponseSchema.parse(
+    await (
+      await api(`/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions`)
+    ).json(),
+  );
+  assert.ok(peerRevs.revisions.length > 0);
+  assert.equal(
+    (
+      await api(
+        `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations/${peerObsRef}`,
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await api(
+        `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions/${peerVal.revisionRef}`,
+      )
+    ).status,
+    200,
+  );
+  assert.equal(readObservationsCalls, 0);
+
+  // Advance past lease expiry: managed node still uses fast path, unreferenced peer returns 404 node_not_found.
+  now += 60 * 60_000;
+  readObservationsCalls = 0;
+  assert.equal((await api(`/api/nodes/${nasId}/attributes`)).status, 200);
+  assert.equal(readObservationsCalls, 0);
+
+  for (const path of [
+    `/api/nodes/${peer.nodeId}/attributes`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations/${peerObsRef}`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions/${peerVal.revisionRef}`,
+  ]) {
+    const res = await api(path);
+    assert.equal(res.status, 404, path);
+    assert.deepEqual(await res.json(), { code: "node_not_found" }, path);
+  }
+
+  // Reporter retired before lease expiry also hides unreferenced neighbor at >= retiredAt.
+  const retireAt = nasTs.observedAt + 1000;
+  assert.ok(retireAt < nasTs.observedAt + nasTs.leaseMs);
+  now = retireAt;
+  assert.equal(
+    (await api(`/api/nodes/${nasId}/retire`, "POST", {})).status,
+    200,
+  );
+
+  readObservationsCalls = 0;
+  assert.equal(
+    (await api(`/api/nodes/${peer.nodeId}/attributes?at=${retireAt - 1}`))
+      .status,
+    200,
+  );
+  assert.equal(readObservationsCalls, 0);
+
+  const retiredReporterRes = await api(
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}?at=${retireAt}`,
+  );
+  assert.equal(retiredReporterRes.status, 404);
+  assert.deepEqual(await retiredReporterRes.json(), {
+    code: "node_not_found",
+  });
+
+  // Adding a guardrail retains the expired neighbor, matching full node visibility (200 OK).
+  now = start + 60 * 60_000;
+  assert.equal(
+    (
+      await api(`/api/nodes/${peer.nodeId}/guardrail`, "PUT", {
+        name: "Peer Gateway",
+        pointer: [],
+        taboo: [],
+      })
+    ).status,
+    200,
+  );
+  for (const path of [
+    `/api/nodes/${peer.nodeId}/attributes`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations`,
+    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions`,
+  ]) {
+    assert.equal((await api(path)).status, 200, path);
+  }
 });
