@@ -15,7 +15,11 @@ import GlobalView from "../src/GlobalView.vue";
 import LensInspector from "../src/LensInspector.vue";
 import NodeView from "../src/NodeView.vue";
 import TopologyView from "../src/TopologyView.vue";
-import { networkSurface } from "./network-surface.ts";
+import {
+  emptyNodeLensResults,
+  networkSurface,
+  topologyWithStatus,
+} from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
@@ -314,7 +318,10 @@ it("opens current lens source from a block title inside the topology drawer with
     fallbackMetrics,
   };
   await renderSurfaceView(TopologyView, "/topology?at=1000", {
-    "/api/topology?at=1000": topology,
+    "/api/topology?at=1000&include=status%2CcheckLinks":
+      topologyWithStatus(topology),
+    "/api/lens-results?scope=node&at=1000&kinds=meter%2Cstat":
+      emptyNodeLensResults(1000),
     [`/api${node.href}?at=1000`]: node,
     "/api/lenses/proxy-regions": lensDefinition(
       "proxy-regions",

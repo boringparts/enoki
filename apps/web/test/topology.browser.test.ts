@@ -10,7 +10,11 @@ import TopologyCanvas from "../src/TopologyCanvas.vue";
 import TopologyView from "../src/TopologyView.vue";
 
 import "../src/style.css";
-import { networkSurface } from "./network-surface.ts";
+import {
+  emptyNodeLensResults,
+  networkSurface,
+  topologyWithStatus,
+} from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
 it("fits nested LAN and host frames and routes the dense graph around its tiles", async () => {
@@ -167,11 +171,39 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
 
 it("spotlights direct paths and opens the selected node's whiteboard drawer", async () => {
   await page.viewport(1100, 820);
-  const topology = networkSurface();
-  const gateway = topology.nodes.find(({ nodeId }) => nodeId === "west-0")!;
+  const topology = topologyWithStatus(networkSurface());
   await renderSurfaceView(TopologyView, "/topology", {
-    "/api/topology": topology,
-    "/api/nodes/west-0": { ...gateway, role: "Site gateway" },
+    "/api/topology?include=status%2CcheckLinks": topology,
+    "/api/lens-results?scope=node&kinds=meter%2Cstat": {
+      at: topology.at,
+      scope: "node",
+      versionScope: "current",
+      items: [
+        {
+          status: "available",
+          lensId: "load",
+          blockId: "load:west-0",
+          scope: "node",
+          nodeId: "west-0",
+          kind: "stat",
+          title: "负载",
+          block: {
+            kind: "stat",
+            lensId: "load",
+            blockId: "load:west-0",
+            title: "负载",
+            value: "0.75",
+            stale: false,
+          },
+          inputs: [],
+          presentedMetrics: [],
+        },
+      ],
+    },
+    "/api/nodes/west-0": {
+      ...networkSurface().nodes.find(({ nodeId }) => nodeId === "west-0")!,
+      role: "Site gateway",
+    },
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const tile = (name: string) =>
@@ -191,6 +223,7 @@ it("spotlights direct paths and opens the selected node's whiteboard drawer", as
     Number(getComputedStyle(element).opacity);
 
   await gatewayTile.hover();
+  await expect.element(gatewayTile.getByText("0.75")).toBeVisible();
   expect(tileOpacity(host.element())).toBeGreaterThan(
     tileOpacity(remote.element()),
   );
@@ -244,22 +277,35 @@ it("spotlights direct paths and opens the selected node's whiteboard drawer", as
 });
 
 it("retries a replay with missing check links or node fields and accepts empty links", async () => {
-  const { at, nodes } = networkSurface();
-  const node = nodes[0]!;
-  const topology = { at, links: [], lanScopes: [], nodes: [node] };
-  const path = `/api/topology?at=${at}`;
-  const responses: Record<string, unknown> = { [path]: topology };
-  await renderSurfaceView(TopologyView, `/topology?at=${at}`, responses);
+  const topology = topologyWithStatus(networkSurface());
+  const node = topology.nodes[0]!;
+  const minimal = {
+    at: topology.at,
+    links: [],
+    lanScopes: [],
+    nodes: [node],
+  };
+  const path = `/api/topology?at=${topology.at}&include=status%2CcheckLinks`;
+  const lensesPath = `/api/lens-results?scope=node&at=${topology.at}&kinds=meter%2Cstat`;
+  const responses: Record<string, unknown> = {
+    [path]: minimal,
+    [lensesPath]: emptyNodeLensResults(topology.at),
+  };
+  await renderSurfaceView(
+    TopologyView,
+    `/topology?at=${topology.at}`,
+    responses,
+  );
   const retry = page.getByRole("button", { name: "重试" });
   await expect.element(retry).toBeVisible();
   responses[path] = {
-    ...topology,
+    ...minimal,
     checkLinks: [],
-    nodes: [{ ...node, checks: undefined }],
+    nodes: [{ ...node, topologyConflicts: undefined }],
   };
   await retry.click();
   await expect.element(retry).toBeVisible();
-  responses[path] = { ...topology, checkLinks: [] };
+  responses[path] = { ...minimal, checkLinks: [] };
   await retry.click();
   await expect
     .element(page.getByRole("link", { name: node.title, exact: true }))
@@ -287,8 +333,12 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
         location.href,
       );
       switch (url.pathname + url.search) {
-        case "/api/topology?at=0":
-          return Promise.resolve(Response.json({ ...topology, at: 0 }));
+        case "/api/topology?at=0&include=status%2CcheckLinks":
+          return Promise.resolve(
+            Response.json({ ...topologyWithStatus(topology), at: 0 }),
+          );
+        case "/api/lens-results?scope=node&at=0&kinds=meter%2Cstat":
+          return Promise.resolve(Response.json(emptyNodeLensResults(0)));
         case "/api/nodes/west-0?at=0": {
           const { promise, resolve } = Promise.withResolvers<Response>();
           pending.push({ signal: init?.signal, resolve });
@@ -509,14 +559,23 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
       );
       if (url.pathname === "/api/topology") {
         requests.push({ path: url.pathname, at: url.searchParams.get("at") });
+        const topoSurface = topologyWithStatus(topology);
         return Promise.resolve(
           Response.json({
-            ...topology,
+            ...topoSurface,
             at: Number(url.searchParams.get("at") ?? t0),
-            nodes: topology.nodes.map((node) =>
+            nodes: topoSurface.nodes.map((node) =>
               node.nodeId === "west-0" ? { ...node, role: roundLabel } : node,
             ),
           }),
+        );
+      }
+      if (url.pathname === "/api/lens-results") {
+        requests.push({ path: url.pathname, at: url.searchParams.get("at") });
+        return Promise.resolve(
+          Response.json(
+            emptyNodeLensResults(Number(url.searchParams.get("at") ?? t0)),
+          ),
         );
       }
       if (url.pathname === "/api/nodes/west-0") {
@@ -594,9 +653,10 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await vi.advanceTimersByTimeAsync(30_000);
   const t2 = Number(requests.at(-1)!.at);
   expect(t2).toBeGreaterThanOrEqual(t0 + 30_000);
-  // Both topology and open drawer used the exact same `at`.
-  expect(requests.slice(-2)).toEqual([
+  // Topology, compact card lenses, and open drawer all used the exact same `at`.
+  expect(requests.slice(-3)).toEqual([
     { path: "/api/topology", at: String(t2) },
+    { path: "/api/lens-results", at: String(t2) },
     { path: "/api/nodes/west-0", at: String(t2) },
   ]);
 
@@ -676,9 +736,16 @@ it("centers layout progress and error retry in the exposed canvas area and updat
       if (url.pathname === "/api/topology") {
         return Promise.resolve(
           Response.json({
-            ...topology,
+            ...topologyWithStatus(topology),
             at: Number(url.searchParams.get("at") ?? 1000),
           }),
+        );
+      }
+      if (url.pathname === "/api/lens-results") {
+        return Promise.resolve(
+          Response.json(
+            emptyNodeLensResults(Number(url.searchParams.get("at") ?? 1000)),
+          ),
         );
       }
       if (url.pathname === "/api/nodes/west-0") {
@@ -786,9 +853,16 @@ it("centers layout error retry in the upper exposed canvas on narrow viewports w
       if (url.pathname === "/api/topology") {
         return Promise.resolve(
           Response.json({
-            ...topology,
+            ...topologyWithStatus(topology),
             at: Number(url.searchParams.get("at") ?? 1000),
           }),
+        );
+      }
+      if (url.pathname === "/api/lens-results") {
+        return Promise.resolve(
+          Response.json(
+            emptyNodeLensResults(Number(url.searchParams.get("at") ?? 1000)),
+          ),
         );
       }
       if (url.pathname === "/api/nodes/west-0") {

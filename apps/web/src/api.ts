@@ -5,28 +5,32 @@ import {
   checkResultsCollectionSchema,
   checkUptimeDetailSchema,
   fallbackSeriesResponseSchema,
-  fleetSurfaceSchema,
   globalSurfaceSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
+  nodeDirectoryWithStatusSchema,
   nodeSurfaceSchema,
   type CaseIndexWithIncludes,
   observedAtSchema,
   timelineSurfaceSchema,
-  topologySurfaceSchema,
+  topologyWithStatusAndCheckLinksSchema,
   type CheckResultsCollection,
   type CheckUptimeDetail,
   type FallbackSeriesResponse,
-  type FleetSurface,
   type GlobalSurface,
   type LensBlockKind,
   type LensDefinitionResponse,
   type LensResultResponse,
   type LensResultsCollection,
   type LensScope,
+  type NodeDirectoryList,
+  type NodeDirectoryWithStatus,
   type NodeSurface,
-  type TopologySurface,
+  type TopologyGraph,
+  type TopologyWithCheckLinks,
+  type TopologyWithStatus,
+  type TopologyWithStatusAndCheckLinks,
 } from "@enoki/core";
 import { hc } from "hono/client";
 import { readonly, ref } from "vue";
@@ -100,21 +104,9 @@ async function authenticatedFetch(
 const api = hc<WebAppType>(location.origin, { fetch: authenticatedFetch }).api;
 
 // HTTP responses must contain the collections the center projected, including empty ones.
-const nodeResponseSchema = nodeSurfaceSchema.extend({
-  blocks: nodeSurfaceSchema.shape.blocks.removeDefault(),
-  checks: nodeSurfaceSchema.shape.checks.removeDefault(),
-});
-const fleetResponseSchema = fleetSurfaceSchema.extend({
-  nodes: nodeResponseSchema.array(),
-});
 const globalResponseSchema = globalSurfaceSchema.extend({
-  nodes: fleetResponseSchema.shape.nodes,
+  nodes: nodeSurfaceSchema.array(),
   blocks: globalSurfaceSchema.shape.blocks.removeDefault(),
-});
-
-const topologyResponseSchema = topologySurfaceSchema.extend({
-  nodes: fleetResponseSchema.shape.nodes,
-  checkLinks: topologySurfaceSchema.shape.checkLinks.removeDefault(),
 });
 
 export async function readTopology(
@@ -122,15 +114,19 @@ export async function readTopology(
   signal: AbortSignal,
 ) {
   const response = await api.topology.$get(
-    { query: { at: at?.toString() } },
+    { query: { at: at?.toString(), include: "status,checkLinks" } },
     { init: { signal } },
   );
   if (response.status !== 200) {
     await response.body?.cancel();
     throw new Error("Topology request failed");
   }
-  const value = (await response.json()) satisfies TopologySurface;
-  return topologyResponseSchema.parse(value);
+  const value = (await response.json()) satisfies
+    | TopologyGraph
+    | TopologyWithStatus
+    | TopologyWithCheckLinks
+    | TopologyWithStatusAndCheckLinks;
+  return topologyWithStatusAndCheckLinksSchema.parse(value);
 }
 
 export async function readGlobal(at: number | undefined, signal: AbortSignal) {
@@ -148,15 +144,17 @@ export async function readGlobal(at: number | undefined, signal: AbortSignal) {
 
 export async function readFleet(at: number | undefined, signal: AbortSignal) {
   const response = await api.nodes.$get(
-    { query: { at: at?.toString() } },
+    { query: { at: at?.toString(), include: "status" } },
     { init: { signal } },
   );
   if (response.status !== 200) {
     await response.body?.cancel();
     throw new Error("Fleet request failed");
   }
-  const value = (await response.json()) satisfies FleetSurface;
-  return fleetResponseSchema.parse(value);
+  const value = (await response.json()) satisfies
+    | NodeDirectoryList
+    | NodeDirectoryWithStatus;
+  return nodeDirectoryWithStatusSchema.parse(value);
 }
 
 export async function readNode(
@@ -176,7 +174,7 @@ export async function readNode(
     throw new Error("Node detail request failed");
   }
   const value = (await response.json()) satisfies NodeSurface;
-  return nodeResponseSchema.parse(value);
+  return nodeSurfaceSchema.parse(value);
 }
 
 export async function readCases(

@@ -225,6 +225,7 @@ test("refreshes live topology and drawer together while keeping camera, handles 
     const url = new URL(request.url());
     if (
       url.pathname === "/api/topology" ||
+      url.pathname === "/api/lens-results" ||
       url.pathname.startsWith("/api/nodes/")
     ) {
       apiRequests.push({ path: url.pathname, at: url.searchParams.get("at") });
@@ -280,14 +281,16 @@ test("refreshes live topology and drawer together while keeping camera, handles 
   const elapsed = Math.max(30_000, nextAt - before);
   apiRequests.length = 0;
   await page.clock.fastForward(elapsed);
-  await expect.poll(() => apiRequests.length).toBeGreaterThanOrEqual(2);
-  const roundRequests = apiRequests.slice(-2);
+  await expect.poll(() => apiRequests.length).toBeGreaterThanOrEqual(3);
+  const roundRequests = apiRequests.slice(-3);
   expect(roundRequests.map((entry) => entry.path).sort()).toEqual([
+    "/api/lens-results",
     expect.stringMatching(/^\/api\/nodes\//u),
     "/api/topology",
   ]);
   expect(roundRequests[0]!.at).toBeTruthy();
   expect(roundRequests[0]!.at).toBe(roundRequests[1]!.at);
+  expect(roundRequests[1]!.at).toBe(roundRequests[2]!.at);
 
   const afterBox = (await routerTile.boundingBox())!;
   expect(afterBox.width).toBeCloseTo(zoomedBox.width, 0);

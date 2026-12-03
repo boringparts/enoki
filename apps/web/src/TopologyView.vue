@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import type { NodeSurface } from "@enoki/core";
+import type {
+  NodeSurface,
+  TopologyNodeWithStatus,
+  ViewBlock,
+} from "@enoki/core";
 import { Maximize2, X } from "@lucide/vue";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "reka-ui";
 import {
@@ -12,7 +16,8 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import { readNode, readTopology } from "./api.ts";
+import { readLensResults, readNode, readTopology } from "./api.ts";
+import { groupNodeCompactCards } from "./node-compact-cards.ts";
 import NodeOverview from "./NodeOverview.vue";
 import {
   displayObservationTime,
@@ -25,7 +30,7 @@ import { useScreenGroup } from "./use-surface.ts";
 const { replayLink } = useObservationTime();
 const root = useTemplateRef<HTMLDivElement>("root");
 const selectedNodeId = ref<string>();
-const fallbackSelection = shallowRef<NodeSurface>();
+const fallbackSelection = shallowRef<TopologyNodeWithStatus | NodeSurface>();
 // The open drawer can switch nodes, so restore focus to the latest trigger.
 let selectionTrigger: HTMLAnchorElement | undefined;
 
@@ -34,10 +39,18 @@ const {
   data: topology,
   loading: topologyLoading,
   failed: topologyFailed,
-  reload: reloadTopology,
 } = screen.query(
   () => true,
   (_sel, at, signal) => readTopology(at, signal),
+);
+const {
+  data: lensResults,
+  loading: lensesLoading,
+  failed: lensesFailed,
+} = screen.query(
+  () => true,
+  (_sel, at, signal) =>
+    readLensResults({ scope: "node", kinds: ["meter", "stat"], at }, signal),
 );
 const {
   data: node,
@@ -49,6 +62,16 @@ const {
   (nodeId, at, signal) => readNode(nodeId, at, signal),
   { role: "detail" },
 );
+
+const compactBlocksByNode = computed(() => {
+  const blocks = new Map<string, ViewBlock[]>();
+  for (const [nodeId, group] of groupNodeCompactCards(
+    lensResults.value?.items,
+  )) {
+    blocks.set(nodeId, group.blocks);
+  }
+  return blocks;
+});
 
 const selection = computed(() => {
   if (selectedNodeId.value === undefined) return undefined;
@@ -62,7 +85,7 @@ const selection = computed(() => {
 });
 
 function selectNode(
-  selectedNode: NodeSurface,
+  selectedNode: TopologyNodeWithStatus | NodeSurface,
   trigger: HTMLAnchorElement,
 ): void {
   selectedNodeId.value = selectedNode.nodeId;
@@ -134,9 +157,14 @@ onUnmounted(() => layoutObserver?.disconnect());
 <template>
   <div ref="root" class="px-4 sm:px-8">
     <SurfaceStatus
-      :failed="topologyFailed && topology === undefined"
-      :loading="topologyLoading || topology === undefined"
-      @retry="reloadTopology"
+      :failed="(topologyFailed || lensesFailed) && topology === undefined"
+      :loading="
+        topologyLoading ||
+        lensesLoading ||
+        topology === undefined ||
+        lensResults === undefined
+      "
+      @retry="screen.reload()"
     >
       <DialogRoot
         :open="selection !== undefined"
@@ -153,6 +181,7 @@ onUnmounted(() => layoutObserver?.disconnect());
         <TopologyCanvas
           v-if="topology?.nodes.length"
           :topology="topology"
+          :compact-blocks="compactBlocksByNode"
           :selected="selection?.nodeId"
           :exposed-inset="exposedInset"
           @select="selectNode"

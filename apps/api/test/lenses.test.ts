@@ -145,8 +145,12 @@ export default {
       },
     ]);
     const fleet = await (await request("/api/nodes")).json();
+    assert.equal("blocks" in fleet.nodes[0], false);
+    const previewRouter = await (
+      await request(`/api/nodes/${fleet.nodes[0].nodeId}`)
+    ).json();
     assert.equal(
-      fleet.nodes[0].blocks.some(
+      previewRouter.blocks.some(
         ({ title }: { title: string }) => title === "Limit",
       ),
       false,
@@ -159,13 +163,27 @@ export default {
     ).nodeId;
     const router = await (await request(`/api/nodes/${routerId}`)).json();
     const topology = await (await request("/api/topology")).json();
-    const projected = topology.nodes.find(
-      ({ nodeId }: { nodeId: string }) => nodeId === routerId,
+    assert.equal(
+      "blocks" in
+        topology.nodes.find(
+          ({ nodeId }: { nodeId: string }) => nodeId === routerId,
+        ),
+      false,
     );
-    assert.deepEqual(projected.blocks, router.blocks);
+    const lensCards = lensResultsCollectionSchema.parse(
+      await (
+        await request(`/api/lens-results?scope=node&node=${routerId}`)
+      ).json(),
+    );
     assert.partialDeepStrictEqual(router.blocks, [
       { lensId: "limit", title: "Limit", value: "200", stale: false },
     ]);
+    assert.deepEqual(
+      lensCards.items
+        .filter((item) => item.status === "available")
+        .map((item) => item.block),
+      router.blocks,
+    );
   });
 });
 
@@ -557,6 +575,13 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     const first = (await fleet()).nodes.find(
       (n: { title: string }) => n.title === "Virtual NAS",
     );
+    assert.ok(first);
+    assert.equal("blocks" in first, false);
+    const firstDetail = (await (
+      await fetch(new URL(`/api/nodes/${first.nodeId}`, world.url), {
+        headers,
+      })
+    ).json()) as { nodeId: string; blocks: unknown[] };
     const latest = readScenarioSamples(
       "all-in-one",
       { observerId: "nas", collectorId: "builtin:system" },
@@ -565,7 +590,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       .filter((s) => s.observedAt <= world.clock.now())
       .at(-1);
     assert.ok(latest);
-    assert.partialDeepStrictEqual(first.blocks, [
+    assert.partialDeepStrictEqual(firstDetail.blocks, [
       { kind: "table", title: "网卡吞吐" },
       {
         kind: "meter",
@@ -615,12 +640,17 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     ]) {
       assert.equal(afterPull.files[path], undefined);
     }
-    const restarted = (await fleet()).nodes.find(
+    const restartedEntry = (await fleet()).nodes.find(
       (n: { nodeId: string }) => n.nodeId === first.nodeId,
     );
-    assert.equal(restarted.nodeId, first.nodeId);
+    assert.equal(restartedEntry.nodeId, first.nodeId);
+    const restarted = (await (
+      await fetch(new URL(`/api/nodes/${first.nodeId}`, world.url), {
+        headers,
+      })
+    ).json()) as { nodeId: string; blocks: { title: string }[] };
     assert.deepEqual(
-      restarted.blocks.map(({ title }: { title: string }) => title),
+      restarted.blocks.map(({ title }) => title),
       ["网卡吞吐"],
     );
     // Verify real counter and listMetrics inputs carry provenance and window bounds.

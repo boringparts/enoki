@@ -139,11 +139,16 @@ export default {
       assert.match(details.stdout, /Cloned NAS[^\n]*critical/u);
       assert.ok(details.stdout.includes(anchor));
       assert.match(details.stdout, /Collector.*route.*Invalid gateway/u);
-      if (args[0] === "node")
+      if (args[0] === "node") {
         assert.match(
           details.stdout,
           /Online state: up.*Check state: unchecked/u,
         );
+        assert.match(
+          details.stdout,
+          /Collector error:.*\(copy\/builtin:tailscale at /u,
+        );
+      }
     }
     const missing = await command(["node", "missing", "--output=structured"]);
     assert.equal(missing.exitCode, 1);

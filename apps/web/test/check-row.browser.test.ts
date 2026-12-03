@@ -14,7 +14,11 @@ import { h } from "vue";
 import GlobalView from "../src/GlobalView.vue";
 import NodeView from "../src/NodeView.vue";
 import TopologyView from "../src/TopologyView.vue";
-import { networkSurface } from "./network-surface.ts";
+import {
+  emptyNodeLensResults,
+  networkSurface,
+  topologyWithStatus,
+} from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
 const dayMs = 86_400_000;
@@ -496,7 +500,12 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
   const topology = networkSurface();
   const target = topology.nodes[0]!;
   await renderSurfaceView(TopologyView, `/topology?at=${at}`, {
-    [`/api/topology?at=${at}`]: { ...topology, at },
+    [`/api/topology?at=${at}&include=status%2CcheckLinks`]: {
+      ...topologyWithStatus(topology),
+      at,
+    },
+    [`/api/lens-results?scope=node&at=${at}&kinds=meter%2Cstat`]:
+      emptyNodeLensResults(at),
     [`/api${target.href}?at=${at}`]: { ...target, uptime: [row], checks: [] },
   });
   await page

@@ -16,7 +16,7 @@ import {
   observationBatchSchema,
   observationEnvelopeSchema,
   timelineSurfaceSchema,
-  topologySurfaceSchema,
+  topologyGraphSchema,
   type DisconnectionReport,
   type ObservationEnvelope,
 } from "@enoki/core";
@@ -374,12 +374,15 @@ test("retries the same committed observation and replays older samples after a r
         ...forwarded.map(({ observedAt }) => observedAt),
       );
       world.clock.advance(at - world.clock.now());
-      const now = topologySurfaceSchema.parse(
+      const now = topologyGraphSchema.parse(
         await readCenter(world, "/api/topology"),
       );
-      const currentNode = now.nodes.find(({ title }) => title === currentName);
-      expect(currentNode).toBeDefined();
-      if (currentNode === undefined) throw new Error("Missing current router");
+      const currentRef = now.nodes.find(({ title }) => title === currentName);
+      expect(currentRef).toBeDefined();
+      if (currentRef === undefined) throw new Error("Missing current router");
+      const currentNode = nodeSurfaceSchema.parse(
+        await readCenter(world, `/api${currentRef.href}`),
+      );
       expect(currentNode.addresses.map(({ address }) => address)).toContain(
         currentAddress,
       );
@@ -695,7 +698,7 @@ path = "healthy.js"`,
       Math.max(...[...accepted.values()].map(({ observedAt }) => observedAt)) -
         world.clock.now(),
     );
-    const topology = topologySurfaceSchema.parse(
+    const topology = topologyGraphSchema.parse(
       await readCenter(world, "/api/topology"),
     );
     const node = topology.nodes.find((candidate) => candidate.title === name);

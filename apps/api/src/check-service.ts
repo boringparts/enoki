@@ -1,12 +1,24 @@
 import {
+  aggregateNodeCheckState,
+  nodeIndicator,
   projectCheckTopology,
+  projectNodeSurface,
   projectRetiredNode,
   rulePathSchema,
+  unobservedAddressNode,
+  withGuardrail,
   type CheckResultCollectionItem,
   type CheckResultResponse,
   type CheckSurface,
   type CheckTopologyLinkItem,
   type CheckVerdict,
+  type NodeStatusChecks,
+  type NodeStatusConflicts,
+  type NodeStatusFull,
+  type NodeStatusIndicator,
+  type NodeStatusOnline,
+  type NodeStatusPart,
+  type NodeSurface,
   type ObservationEnvelope,
   type TopologySurface,
   type TransitionEvent,
@@ -457,6 +469,125 @@ export function createCheckService(
     };
   }
 
+  function collectTargetAddressNodes(
+    at: number,
+    query: QueryContext,
+    baseNodes: readonly NodeSurface[],
+  ): NodeSurface[] {
+    const nodes = new Map(baseNodes.map((node) => [node.nodeId, node]));
+    const guardrails = database.readGuardrails();
+    for (const rule of database.readRules(at)) {
+      const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+      const { nodeId: targetId, targetAddress } = query.targetOf(rule);
+      if (
+        query.retiredAt(sourceId) !== undefined ||
+        (targetId !== undefined && query.retiredAt(targetId) !== undefined)
+      ) {
+        continue;
+      }
+      if (
+        targetAddress !== undefined &&
+        targetId !== undefined &&
+        !nodes.has(targetId)
+      ) {
+        nodes.set(
+          targetId,
+          withGuardrail(
+            projectNodeSurface(unobservedAddressNode(targetId, targetAddress)),
+            guardrails.get(targetId),
+          ),
+        );
+      }
+    }
+    return [...nodes.values()];
+  }
+
+  function resolveRetiredNode(
+    nodeId: string,
+    at: number,
+  ):
+    | {
+        kind: "retired";
+        retirement: NonNullable<ReturnType<CenterDatabase["readRetirement"]>>;
+        snapshot: NodeSurface;
+      }
+    | undefined {
+    const retirement = database.readRetirement(nodeId, at);
+    if (retirement === undefined) return undefined;
+    const snapshot = database.readRetirementSnapshot(nodeId);
+    return snapshot === undefined
+      ? undefined
+      : { kind: "retired", retirement, snapshot };
+  }
+
+  function findNodeAt(
+    requestedId: string,
+    at: number,
+    now: number,
+  ):
+    | {
+        kind: "retired";
+        retirement: NonNullable<ReturnType<CenterDatabase["readRetirement"]>>;
+        snapshot: NodeSurface;
+      }
+    | {
+        kind: "active";
+        nodeId: string;
+        query: QueryContext;
+      }
+    | undefined {
+    const aliasId = database.resolveNodeId(requestedId);
+    const directRetired = resolveRetiredNode(aliasId, at);
+    if (directRetired !== undefined) return directRetired;
+
+    const byObserver = database.nodeIdForObserver(requestedId);
+    if (byObserver !== undefined) {
+      const observerRetired = resolveRetiredNode(byObserver, at);
+      if (observerRetired !== undefined) return observerRetired;
+    }
+
+    const query = createQueryContext(database, at, now);
+    const frame = query.frame();
+    let canonical: string | undefined;
+    const isDirectId =
+      /^n[0-9]{8,}$/u.test(aliasId) ||
+      aliasId.startsWith("gateway:") ||
+      aliasId.startsWith("address-");
+    if (isDirectId) {
+      if (/^n[0-9]{8,}$/u.test(aliasId) && !database.hasObservedNode(aliasId))
+        return undefined;
+      canonical = aliasId;
+    } else if (frame.refs[requestedId] !== undefined) {
+      canonical = frame.refs[requestedId];
+    } else {
+      const anchorCandidates = new Set<string>(
+        frame.anchorOwners.get(requestedId) ?? [],
+      );
+      if (anchorCandidates.size === 0) {
+        for (const observed of frame.observedNodes.values()) {
+          if (observed.identityAnchor === requestedId) {
+            anchorCandidates.add(observed.nodeId);
+          }
+        }
+      }
+      if (anchorCandidates.size === 1) {
+        canonical = anchorCandidates.values().next().value;
+      } else {
+        const retiredByTitle = database.readRetiredNodeIdByTitle(
+          requestedId,
+          at,
+        );
+        if (retiredByTitle !== undefined)
+          return resolveRetiredNode(retiredByTitle, at);
+        return undefined;
+      }
+    }
+    if (canonical === undefined) return undefined;
+    const resolvedRetired = resolveRetiredNode(canonical, at);
+    if (resolvedRetired !== undefined) return resolvedRetired;
+    return { kind: "active", nodeId: canonical, query };
+  }
+
   /** Projects verdicts at the requested time without recording heartbeats or advancing debounce. */
   function read(
     at: number,
@@ -493,23 +624,59 @@ export function createCheckService(
     );
   }
 
+  /** Projects node directory and topology without evaluating omitted status or cross-node checks. */
+  function readDirectory(
+    at: number,
+    now: number,
+    includes: { status: boolean; checkLinks: boolean },
+    query = createQueryContext(database, at, now),
+  ): TopologySurface {
+    if (includes.status) return read(at, now, false, query);
+    const frame = query.frame();
+    if (!includes.checkLinks) {
+      return {
+        ...frame.topology,
+        nodes: collectTargetAddressNodes(at, query, frame.topology.nodes),
+      };
+    }
+    const summaries: {
+      check: CheckSurface;
+      targetAddress?: { address: string; scopeKey: string };
+    }[] = [];
+    for (const rule of database.readRules(at)) {
+      const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+      const { nodeId: targetId } = query.targetOf(rule);
+      if (targetId === undefined || targetId === sourceId) continue;
+      const summary = evaluateSurfaceCheck(query, rule);
+      if (summary !== undefined) summaries.push(summary);
+    }
+    const topology = projectCheckTopology(
+      frame.topology,
+      summaries,
+      database.readGuardrails(),
+    );
+    return {
+      ...topology,
+      nodes: collectTargetAddressNodes(at, query, topology.nodes),
+    };
+  }
+
   /** Evaluates only the checks owned by `requestedId`, sharing one observation frame. */
   function readForNode(requestedId: string, at: number, now: number) {
-    const nodeId = database.resolveNodeId(requestedId);
-    const retirement = database.readRetirement(nodeId, at);
-    if (retirement !== undefined) {
-      const snapshot = database.readRetirementSnapshot(nodeId);
-      if (snapshot === undefined) return undefined;
+    const found = findNodeAt(requestedId, at, now);
+    if (found === undefined) return undefined;
+    if (found.kind === "retired") {
       const node = projectRetiredNode(
-        snapshot,
-        retirement,
-        database.readGuardrail(nodeId),
+        found.snapshot,
+        found.retirement,
+        database.readGuardrail(found.retirement.nodeId),
       );
       return {
         node,
-        at: retirement.snapshotAt,
+        at: found.retirement.snapshotAt,
+        requestedAt: at,
         topology: {
-          at: retirement.snapshotAt,
+          at: found.retirement.snapshotAt,
           nodes: [node],
           lanScopes: [],
           links: [],
@@ -518,7 +685,7 @@ export function createCheckService(
         frame: undefined,
       };
     }
-    const query = createQueryContext(database, at, now);
+    const { nodeId, query } = found;
     const frame = query.frame();
     const summaries: {
       check: CheckSurface;
@@ -531,14 +698,134 @@ export function createCheckService(
       const summary = evaluateSurfaceCheck(query, rule);
       if (summary !== undefined) summaries.push(summary);
     }
+    const baseTopology = frame.nodes.has(nodeId)
+      ? frame.topology
+      : {
+          ...frame.topology,
+          nodes: collectTargetAddressNodes(at, query, frame.topology.nodes),
+        };
     const topology = projectCheckTopology(
-      frame.topology,
+      baseTopology,
       summaries,
       database.readGuardrails(),
     );
     const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
     if (node === undefined) return undefined;
-    return { node, at: topology.at, topology, frame };
+    return { node, at: topology.at, requestedAt: at, topology, frame };
+  }
+
+  function onlineFields(node: NodeSurface) {
+    return {
+      ...(node.lastSelfAt === undefined ? {} : { lastSelfAt: node.lastSelfAt }),
+      ...(node.lastSeenAt === undefined ? {} : { lastSeenAt: node.lastSeenAt }),
+      ...(node.collectorErrors === undefined
+        ? {}
+        : { collectorErrors: node.collectorErrors }),
+    };
+  }
+
+  function readNodeStatus(
+    requestedId: string,
+    at: number,
+    now: number,
+    part?: NodeStatusPart,
+  ):
+    | NodeStatusFull
+    | NodeStatusOnline
+    | NodeStatusChecks
+    | NodeStatusConflicts
+    | NodeStatusIndicator
+    | undefined {
+    const found = findNodeAt(requestedId, at, now);
+    if (found === undefined) return undefined;
+    if (found.kind === "retired") {
+      const retired = projectRetiredNode(
+        found.snapshot,
+        found.retirement,
+        database.readGuardrail(found.retirement.nodeId),
+      );
+      const base = {
+        at,
+        nodeId: retired.nodeId,
+        lifecycle: retired.lifecycle,
+        retiredAt: found.retirement.retiredAt,
+        snapshotAt: found.retirement.snapshotAt,
+      };
+      if (part === "online") {
+        return {
+          ...base,
+          onlineState: retired.onlineState,
+          ...onlineFields(retired),
+        };
+      }
+      if (part === "checks") {
+        return { ...base, nodeCheckState: "unchecked", checks: [] };
+      }
+      if (part === "conflicts") {
+        return { ...base, topologyConflicts: retired.topologyConflicts };
+      }
+      if (part === "indicator") {
+        return { ...base, nodeIndicator: retired.nodeIndicator };
+      }
+      return {
+        ...base,
+        onlineState: retired.onlineState,
+        nodeCheckState: "unchecked",
+        topologyConflicts: retired.topologyConflicts,
+        nodeIndicator: retired.nodeIndicator,
+        ...onlineFields(retired),
+      };
+    }
+
+    const { nodeId, query } = found;
+    const frame = query.frame();
+    const surface =
+      frame.nodes.get(nodeId) ??
+      collectTargetAddressNodes(at, query, []).find(
+        (entry) => entry.nodeId === nodeId,
+      );
+    if (surface === undefined) return undefined;
+    const base = {
+      at,
+      nodeId: surface.nodeId,
+      lifecycle: surface.lifecycle,
+    };
+    if (part === "online") {
+      return {
+        ...base,
+        onlineState: surface.onlineState,
+        ...onlineFields(surface),
+      };
+    }
+    if (part === "conflicts") {
+      return { ...base, topologyConflicts: surface.topologyConflicts };
+    }
+    const { items } = readCheckResults(
+      at,
+      now,
+      { node: surface.nodeId },
+      query,
+    );
+    const nodeCheckState = aggregateNodeCheckState(items);
+    if (part === "checks") {
+      return { ...base, nodeCheckState, checks: items };
+    }
+    const indicator = nodeIndicator(
+      surface.onlineState,
+      surface.topologyConflicts,
+      nodeCheckState,
+    );
+    if (part === "indicator") {
+      return { ...base, nodeIndicator: indicator };
+    }
+    return {
+      ...base,
+      onlineState: surface.onlineState,
+      nodeCheckState,
+      topologyConflicts: surface.topologyConflicts,
+      nodeIndicator: indicator,
+      ...onlineFields(surface),
+    };
   }
 
   function buildCheckItem(
@@ -812,7 +1099,9 @@ export function createCheckService(
       lastSweep = now;
     },
     read,
+    readDirectory,
     readForNode,
+    readNodeStatus,
     readCheck,
     readCheckResults,
     readCheckLinks,

@@ -2,6 +2,7 @@ import {
   addressRoleSchema,
   addressScopeSchema,
   networkAddressSchema,
+  nodeStatusPartSchema,
   projectRetiredNode,
   type AddressOwnerEntry,
   type AddressTopologyConflict,
@@ -662,5 +663,27 @@ export function topologyRouter(
         );
         return context.json({ at, claims }, 200);
       },
-    );
+    )
+    .get("/nodes/:nodeId/status", scalarQuery("at", "part"), (context) => {
+      if (database === undefined || checks === undefined)
+        return failure(context, 503, "database_unavailable");
+      const now = clock.now();
+      const { at: atQuery, part: partQuery } = context.req.valid("query");
+      const at = atQuery === undefined ? now : observedTime(atQuery);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      const part =
+        partQuery === undefined
+          ? undefined
+          : nodeStatusPartSchema.safeParse(partQuery).data;
+      if (partQuery !== undefined && part === undefined)
+        return failure(context, 400, "invalid_query");
+      const requestedId = context.req.param("nodeId");
+      return database.withReadSnapshot(() => {
+        const status = checks.readNodeStatus(requestedId, at, now, part);
+        if (status === undefined)
+          return failure(context, 404, "node_not_found");
+        return context.json(status, 200);
+      });
+    });
 }

@@ -3,11 +3,15 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  checkResultsCollectionSchema,
   metricSampleResponseSchema,
   metricWindowSchema,
   globalSurfaceSchema,
-  fleetSurfaceSchema,
-  topologySurfaceSchema,
+  nodeDirectoryListSchema,
+  nodeDirectoryWithStatusSchema,
+  nodeSurfaceSchema,
+  topologyGraphSchema,
+  topologyWithStatusAndCheckLinksSchema,
 } from "@enoki/core";
 import { loadHighCardinalityNetwork } from "@enoki/test-scenarios";
 
@@ -36,7 +40,14 @@ void it(
         t.diagnostic(`${path} returned in ${elapsed} ms`);
         return data;
       }
-      const surface = topologySurfaceSchema.parse(await read("/api/topology"));
+      const graph = topologyGraphSchema.parse(await read("/api/topology"));
+      const surface = topologyWithStatusAndCheckLinksSchema.parse(
+        await read("/api/topology?include=status,checkLinks"),
+      );
+      assert.deepEqual(
+        graph.nodes.map((n) => n.nodeId),
+        surface.nodes.map((n) => n.nodeId),
+      );
       assert.ok(surface.nodes.length >= 40);
       assert.deepEqual(
         new Set(surface.nodes.map((n) => n.onlineState)),
@@ -50,12 +61,16 @@ void it(
       );
       assert.ok(surface.nodes.some((n) => n.parentId));
       assert.ok(surface.checkLinks.length >= 15);
-      const local = surface.nodes
-        .flatMap((n) => n.checks)
-        .filter((c) => c.targetId === undefined);
+      const allChecks = checkResultsCollectionSchema.parse(
+        await read(`/api/check-results?at=${at}`),
+      );
+      const local = allChecks.items.filter((c) => c.targetId === undefined);
       assert.ok(local.length >= 15);
-      for (const check of local)
-        assert.equal(check.verdict.state, "up", check.name);
+      for (const check of local) {
+        assert.equal(check.status, "evaluated", check.name);
+        if (check.status === "evaluated")
+          assert.equal(check.verdict.state, "up", check.name);
+      }
       const offline = surface.nodes.find((node) => node.title === "relay-cn-1");
       assert.ok(offline?.onlineState === "offline");
       assert.ok(
@@ -118,11 +133,23 @@ void it(
         (c) => c.name === "Backup interface counter",
       );
       assert.ok(heartbeat && heartbeat.counts.up >= 2930);
-      const matrix = fleetSurfaceSchema.parse(await read("/api/nodes"));
+      const directory = nodeDirectoryListSchema.parse(await read("/api/nodes"));
+      assert.deepEqual(
+        directory.nodes.map((n) => n.nodeId),
+        surface.nodes.map((n) => n.nodeId),
+      );
+      const matrix = nodeDirectoryWithStatusSchema.parse(
+        await read("/api/nodes?include=status"),
+      );
       assert.deepEqual(matrix.nodes, surface.nodes);
+      const offlineDetail = nodeSurfaceSchema.parse(
+        await read(`/api${offline.href}?at=${at}`),
+      );
+      assert.equal(offlineDetail.onlineState, offline.onlineState);
+      assert.equal(offlineDetail.nodeIndicator, offline.nodeIndicator);
       assert.deepEqual(
         global.uptime?.map((c) => c.checkId).sort(),
-        surface.nodes.flatMap((n) => n.checks.map((c) => c.checkId)).sort(),
+        allChecks.items.map((c) => c.checkId).sort(),
       );
       // On an ordinary full day, 96 quarter-hour observations and six
       // four-hour maintenance sweeps each produce a real rule evaluation.
@@ -173,13 +200,15 @@ void it(
         (c) => c.checkId === heartbeat.checkId,
       );
       assert.deepEqual(retained, heartbeat);
-      const expired = topologySurfaceSchema.parse(await read("/api/topology"));
+      const expired = topologyWithStatusAndCheckLinksSchema.parse(
+        await read("/api/topology?include=status,checkLinks"),
+      );
       assert.ok(
         expired.nodes.filter((n) => n.onlineState === "up").length <
           surface.nodes.filter((n) => n.onlineState === "up").length,
       );
-      const historical = topologySurfaceSchema.parse(
-        await read("/api/topology?at=" + at),
+      const historical = topologyWithStatusAndCheckLinksSchema.parse(
+        await read("/api/topology?at=" + at + "&include=status,checkLinks"),
       );
       assert.deepEqual(historical, surface);
       t.diagnostic(

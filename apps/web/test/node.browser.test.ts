@@ -27,6 +27,9 @@ it("retries incomplete node detail at the same encoded path and observation time
   await renderSurfaceView(() => h(NodeView, { nodeId }), path, responses);
   const retry = page.getByRole("button", { name: "重试" });
   await expect.element(retry).toBeVisible();
+  responses[`/api${path}`] = { ...node, checks: undefined };
+  await retry.click();
+  await expect.element(retry).toBeVisible();
   responses[`/api${path}`] = node;
   await retry.click();
   await expect
@@ -35,13 +38,35 @@ it("retries incomplete node detail at the same encoded path and observation time
 });
 
 it.each(["alwaysOn", "retired"] as const)(
-  "presents independent status and diagnostics for a %s node",
+  "presents independent status, provenance, and retirement snapshot timestamps for a %s node",
   async (lifecycle) => {
+    const errorKey = "edge.collector.temperature.last_error";
+    const retiredAt = Date.UTC(2025, 0, 1, 10, 0, 0);
+    const snapshotAt = Date.UTC(2025, 0, 1, 9, 30, 0);
+    const observedAt = Date.UTC(2025, 0, 1, 9, 15, 0);
+    const base = networkSurface().nodes[0]!;
     const node = {
-      ...networkSurface().nodes[0]!,
+      ...base,
       lifecycle,
+      ...(lifecycle === "retired" ? { retiredAt, snapshotAt } : {}),
       onlineState: "unmanaged" as const,
       nodeCheckState: "up" as const,
+      guardrail: { pointer: ["Check serial console"], taboo: [] },
+      attributes: { [errorKey]: "Probe timed out" },
+      attributeRevisions: {
+        [errorKey]: {
+          value: "Probe timed out",
+          firstMs: observedAt,
+          lastConfirmedMs: observedAt,
+          claimAuthority: "self" as const,
+          provenance: {
+            observerId: "north-0",
+            collectorId: "builtin:temperature",
+            collectorVersion: "1.2.3",
+            observedAt,
+          },
+        },
+      },
       topologyConflicts: [
         {
           kind: "parent" as const,
@@ -51,13 +76,14 @@ it.each(["alwaysOn", "retired"] as const)(
         },
       ],
       collectorErrors: {
-        "edge.collector.temperature.last_error": "Probe timed out",
+        [errorKey]: "Probe timed out",
       },
     };
+    const at = Date.UTC(2025, 0, 1, 11, 0, 0);
     await renderSurfaceView(
       () => h(NodeView, { nodeId: node.nodeId }),
-      node.href,
-      { [`/api${node.href}`]: node },
+      `${node.href}?at=${at}`,
+      { [`/api${node.href}?at=${at}`]: node },
     );
     await expect
       .element(page.getByRole("heading", { name: node.title }))
@@ -68,6 +94,9 @@ it.each(["alwaysOn", "retired"] as const)(
       .closest("header")!;
     if (lifecycle === "retired") {
       expect(header.textContent).toContain("已退役");
+      expect(header.textContent).toContain(displayObservationTime(retiredAt));
+      expect(header.textContent).toContain(displayObservationTime(snapshotAt));
+      expect(header.textContent).toContain("快照截至");
       for (const hidden of ["无代理", "全部通过", "拓扑冲突"])
         expect(header.textContent).not.toContain(hidden);
     } else {
@@ -79,7 +108,12 @@ it.each(["alwaysOn", "retired"] as const)(
       await expect
         .element(page.getByText(/temperature.*Probe timed out/u))
         .toBeVisible();
+      await expect
+        .element(page.getByText(/north-0 · builtin:temperature · 1\.2\.3/u))
+        .toBeVisible();
     }
+    await page.getByRole("tab", { name: "护栏与属性" }).click();
+    await expect.element(page.getByText("当前保存护栏").first()).toBeVisible();
   },
 );
 

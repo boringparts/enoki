@@ -1,4 +1,4 @@
-import { topologySurfaceSchema } from "@enoki/core";
+import { topologyWithStatusAndCheckLinksSchema } from "@enoki/core";
 
 import type { NetworkScenario } from "./network-scenarios.ts";
 import { scenarioRequest, type ScenarioContext } from "./scenario-client.ts";
@@ -37,8 +37,15 @@ export async function loadScenarioKnowledge(
   name: NetworkScenario,
 ) {
   const scenario = knowledge[name];
-  const response = await scenarioRequest(url, "GET", "topology", adminToken);
-  const topology = topologySurfaceSchema.parse(await response.json());
+  const response = await scenarioRequest(
+    url,
+    "GET",
+    "topology?include=status,checkLinks",
+    adminToken,
+  );
+  const topology = topologyWithStatusAndCheckLinksSchema.parse(
+    await response.json(),
+  );
   const nodeId =
     "targetCheck" in scenario
       ? topology.checkLinks.find(

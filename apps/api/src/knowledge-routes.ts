@@ -1,6 +1,5 @@
 import {
   archiveCaseSchema,
-  createBrief,
   caseEntryInputSchema,
   createCaseSchema,
   guardrailSchema,
@@ -11,7 +10,7 @@ import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
 import type { CheckService } from "./check-service.ts";
-import { atFor, failure, readJson, type Env } from "./http.ts";
+import { failure, readJson, type Env } from "./http.ts";
 import {
   changeCase,
   resolveKnownKnowledgeNode,
@@ -125,23 +124,5 @@ export function knowledgeRouter(
       return "code" in result
         ? failure(context, result.status, result.code)
         : context.json(result);
-    })
-    .get("/brief", (context) => {
-      if (database === undefined || checks === undefined)
-        return failure(context, 503, "database_unavailable");
-      const now = clock.now();
-      const at = atFor(context, now);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      const includeHost = context.req.query("includeHost") === "true";
-      return context.json(
-        database.withReadSnapshot(() =>
-          createBrief(
-            checks.read(at, now),
-            database.readCaseIndex(),
-            includeHost,
-          ),
-        ),
-      );
     });
 }

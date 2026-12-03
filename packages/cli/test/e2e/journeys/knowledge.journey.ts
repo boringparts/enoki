@@ -207,11 +207,35 @@ const journey: CliJourney = {
     const missingCase = await command(["case", "show", "missing-case"]);
     assert.equal(missingCase.exitCode, 1);
 
-    // Verify the CLI rejects truncated payloads missing required fields.
+    // Verify the CLI rejects truncated payloads missing required fields across cases, brief, and node.
     const truncatedServer = createServer((req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
       if (req.url === "/api/cases") {
         res.end(JSON.stringify({ cases: [] }));
+        return;
+      }
+      if (req.url?.startsWith("/api/brief")) {
+        res.end(JSON.stringify({ at: 0, lanScopes: [], nodes: [], cases: [] }));
+        return;
+      }
+      if (req.url?.startsWith("/api/nodes/")) {
+        res.end(
+          JSON.stringify({
+            nodeId: "n1",
+            href: "/nodes/n1",
+            title: "n1",
+            onlineState: "up",
+            nodeCheckState: "unchecked",
+            nodeIndicator: "unchecked",
+            claimAuthority: "self",
+            lifecycle: "alwaysOn",
+            lanScopes: [],
+            addresses: [],
+            attributes: {},
+            attributeRevisions: {},
+            topologyConflicts: [],
+          }),
+        );
         return;
       }
       res.end(
@@ -233,22 +257,19 @@ const journey: CliJourney = {
       const address = truncatedServer.address();
       assert.ok(address && typeof address === "object");
       const mockUrl = `http://127.0.0.1:${address.port}`;
-      const truncatedList = await command(["case", "list"], {
-        ENOKI_URL: mockUrl,
-      });
-      assert.equal(truncatedList.exitCode, 1);
-      assert.match(
-        `${truncatedList.stdout}${truncatedList.stderr}`,
-        /unexpected response/u,
-      );
-      const truncatedShow = await command(["case", "show", "nat-loss"], {
-        ENOKI_URL: mockUrl,
-      });
-      assert.equal(truncatedShow.exitCode, 1);
-      assert.match(
-        `${truncatedShow.stdout}${truncatedShow.stderr}`,
-        /unexpected response/u,
-      );
+      for (const args of [
+        ["case", "list"],
+        ["case", "show", "nat-loss"],
+        ["brief"],
+        ["node", "n1"],
+      ]) {
+        const truncated = await command(args, { ENOKI_URL: mockUrl });
+        assert.equal(truncated.exitCode, 1, args.join(" "));
+        assert.match(
+          `${truncated.stdout}${truncated.stderr}`,
+          /unexpected response/u,
+        );
+      }
     } finally {
       await new Promise<void>((resolve) =>
         truncatedServer.close(() => resolve()),

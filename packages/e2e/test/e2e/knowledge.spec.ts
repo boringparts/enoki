@@ -1,4 +1,4 @@
-import { fleetSurfaceSchema } from "@enoki/core";
+import { nodeDirectoryListSchema } from "@enoki/core";
 import { loadNetworkScenario } from "@enoki/test-scenarios";
 
 import { expect, test } from "./fixtures.ts";
@@ -20,7 +20,7 @@ test("opens related nodes from cases and shows observation provenance in the sha
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  const node = fleetSurfaceSchema
+  const node = nodeDirectoryListSchema
     .parse(await (await request("/api/nodes")).json())
     .nodes.find(({ title }) => title === "Bypass client");
   if (!node) throw new Error("Missing bypass client");

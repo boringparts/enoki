@@ -1,13 +1,71 @@
+import type { LensResultsCollection, ViewBlock } from "@enoki/core";
 import { expect, it } from "vitest";
 import { page } from "vitest/browser";
 
 import FleetView from "../src/FleetView.vue";
-import { networkSurface } from "./network-surface.ts";
+import {
+  directoryWithStatus,
+  emptyNodeLensResults,
+  networkSurface,
+} from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
-it("shows each node state as a labeled dot and keeps the check count visible when present", async () => {
-  const { at, nodes } = networkSurface();
-  await renderSurfaceView(FleetView, "/nodes", { "/api/nodes": { at, nodes } });
+it("shows each node state as a labeled dot and pairs compact lens cards in parallel without check counts", async () => {
+  const surface = networkSurface();
+  const directory = directoryWithStatus(surface);
+  const statBlock: ViewBlock = {
+    kind: "stat",
+    lensId: "load",
+    blockId: "load:north-0",
+    title: "负载",
+    value: "0.42",
+    stale: false,
+  };
+  const meterBlock: ViewBlock = {
+    kind: "meter",
+    lensId: "memory",
+    blockId: "memory:north-0",
+    title: "内存",
+    current: 512,
+    max: 1024,
+    ratio: 0.5,
+    stale: false,
+  };
+  const lensResults: LensResultsCollection = {
+    at: surface.at,
+    scope: "node",
+    versionScope: "current",
+    items: [
+      {
+        status: "available",
+        lensId: "load",
+        blockId: statBlock.blockId,
+        scope: "node",
+        nodeId: "north-0",
+        kind: "stat",
+        title: statBlock.title,
+        block: statBlock,
+        inputs: [],
+        presentedMetrics: [],
+      },
+      {
+        status: "available",
+        lensId: "memory",
+        blockId: meterBlock.blockId,
+        scope: "node",
+        nodeId: "north-0",
+        kind: "meter",
+        title: meterBlock.title,
+        block: meterBlock,
+        inputs: [],
+        presentedMetrics: [],
+      },
+    ],
+  };
+  await renderSurfaceView(FleetView, "/nodes", {
+    "/api/nodes?include=status": directory,
+    "/api/lens-results?scope=node&kinds=meter%2Cstat": lensResults,
+  });
   const cards = page.getByRole("list").getByRole("link");
   await expect.element(cards.first()).toBeVisible();
   expect(cards.elements()).toHaveLength(24);
@@ -37,23 +95,33 @@ it("shows each node state as a labeled dot and keeps the check count visible whe
     }
   }
   expect(colors.size).toBe(5);
+  const firstCard = page.getByRole("link", { name: /\bnorth-0\b/u });
+  await expect.element(firstCard.getByText("0.42")).toBeVisible();
+  await expect
+    .element(firstCard.getByRole("progressbar", { name: "内存" }))
+    .toBeVisible();
 });
 
 it.each([
-  { field: "blocks", value: undefined },
-  { field: "checks", value: undefined },
-  { field: "checks", value: {} },
+  { field: "topologyConflicts", value: undefined },
+  { field: "nodeIndicator", value: undefined },
+  { field: "topologyConflicts", value: {} },
 ])(
-  "retries a node card with $field set to $value and accepts empty collections",
+  "retries a node directory entry with $field set to $value and accepts empty collections",
   async ({ field, value }) => {
-    const { at, nodes } = networkSurface();
-    const node = { ...nodes[0]!, blocks: [], checks: [] };
-    const path = `/api/nodes?at=${at}`;
-    const responses = { [path]: { at, nodes: [{ ...node, [field]: value }] } };
-    await renderSurfaceView(FleetView, `/nodes?at=${at}`, responses);
+    const surface = networkSurface();
+    const directory = directoryWithStatus(surface);
+    const node = { ...directory.nodes[0]!, topologyConflicts: [] };
+    const statusPath = `/api/nodes?at=${directory.at}&include=status`;
+    const lensesPath = `/api/lens-results?scope=node&at=${directory.at}&kinds=meter%2Cstat`;
+    const responses: Record<string, unknown> = {
+      [statusPath]: { at: directory.at, nodes: [{ ...node, [field]: value }] },
+      [lensesPath]: emptyNodeLensResults(directory.at),
+    };
+    await renderSurfaceView(FleetView, `/nodes?at=${directory.at}`, responses);
     const retry = page.getByRole("button", { name: "重试" });
     await expect.element(retry).toBeVisible();
-    responses[path] = { at, nodes: [node] };
+    responses[statusPath] = { at: directory.at, nodes: [node] };
     await retry.click();
     await expect
       .element(page.getByRole("heading", { name: node.title }))

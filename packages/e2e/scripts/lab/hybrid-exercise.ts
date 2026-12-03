@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 
 import {
   metricWindowSchema,
+  nodeSurfaceSchema,
   timelineSurfaceSchema,
-  topologySurfaceSchema,
 } from "@enoki/core";
 import { reviseHybridStandard } from "@enoki/test-scenarios";
 
@@ -205,13 +205,12 @@ UNIT`,
     assert.equal(window.delta, expected);
     total += expected;
   }
-  const historical = topologySurfaceSchema.parse(
-    await readApi(lab, `topology?at=${at}`),
+  const historical = nodeSurfaceSchema.parse(
+    await readApi(lab, `nodes/${encodeURIComponent(backupId)}?at=${at}`),
   );
   assert.equal(
-    historical.nodes
-      .find((n) => n.nodeId === backupId)
-      ?.checks.find((c) => c.checkId === "monthly-traffic")?.verdict.detail,
+    historical.checks.find((c) => c.checkId === "monthly-traffic")?.verdict
+      .detail,
     String(total),
   );
 }
