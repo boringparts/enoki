@@ -2,8 +2,14 @@ import type { DatabaseSync } from "node:sqlite";
 
 import {
   collectorErrors,
+  decodeCaseEntryId,
+  encodeCaseEntryCursor,
+  encodeCaseEntryId,
   encodeTimelineEventRef,
   withCheckIndicators,
+  type CaseEntriesResponse,
+  type CaseEntry,
+  type CaseEntryDetail,
   type CaseEntryInput,
   type CaseFile,
   type CaseIndex,
@@ -38,6 +44,22 @@ type CaseRow = {
   resolution: string | null;
 };
 
+type CaseEntryRow = {
+  id: number;
+  kind: CaseEntryInput["kind"];
+  text: string;
+  at: number;
+};
+
+function toCaseEntry({ id, kind, text, at }: CaseEntryRow): CaseEntry {
+  return {
+    entryId: encodeCaseEntryId(id),
+    kind,
+    text,
+    at,
+  };
+}
+
 function caseIndex({
   caseId,
   title,
@@ -51,6 +73,7 @@ function caseIndex({
     caseId,
     title,
     verdict,
+    verdictScope: "current",
     nodeIds: JSON.parse(nodeIds) as string[],
     createdAt,
     updatedAt,
@@ -99,6 +122,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       at INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS entries_by_case ON case_entries(case_id, id);
+    CREATE INDEX IF NOT EXISTS entries_by_case_time ON case_entries(case_id, at, id);
   `);
   if (
     !sqlite
@@ -178,6 +202,9 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   const getGuardrail = sqlite.prepare(
     "SELECT value FROM guardrails WHERE node_id = ?",
   );
+  const hasGuardrail = sqlite.prepare(
+    "SELECT 1 FROM guardrails WHERE node_id = ? AND created_at <= ? LIMIT 1",
+  );
   const listGuardrails = sqlite.prepare(
     "SELECT node_id AS nodeId, value FROM guardrails WHERE created_at <= ? ORDER BY node_id",
   );
@@ -253,6 +280,20 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     SELECT ${caseColumns} FROM case_files
     ORDER BY archived_at IS NOT NULL, coalesce(archived_at, updated_at) DESC, case_id
   `);
+  const listCasesAt = sqlite.prepare(`
+    SELECT ${caseColumns} FROM case_files
+    WHERE created_at <= ?
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM case_nodes WHERE case_id = case_files.case_id AND node_id = ?))
+    ORDER BY (archived_at IS NOT NULL AND archived_at <= ?),
+             coalesce(CASE WHEN archived_at <= ? THEN archived_at END, updated_at) DESC,
+             case_id ASC
+  `);
+  const hasCaseNode = sqlite.prepare(`
+    SELECT 1 FROM case_nodes cn
+    JOIN case_files cf ON cf.case_id = cn.case_id
+    WHERE cn.node_id = ? AND cf.created_at <= ?
+    LIMIT 1
+  `);
   const listArchivedCases = sqlite.prepare(`
     SELECT ${caseColumns} FROM case_files WHERE archived_at BETWEEN ? AND ?
     ORDER BY archived_at DESC, case_id LIMIT ?
@@ -286,8 +327,27 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     "DELETE FROM case_nodes WHERE node_id = ?",
   );
   const getEntries = sqlite.prepare(
-    "SELECT kind, text, at FROM case_entries WHERE case_id = ? ORDER BY id",
+    "SELECT id, kind, text, at FROM case_entries WHERE case_id = ? ORDER BY at ASC, id ASC",
   );
+  const getEntriesAt = sqlite.prepare(
+    "SELECT id, kind, text, at FROM case_entries WHERE case_id = ? AND at <= ? ORDER BY at ASC, id ASC",
+  );
+  const getEntry = sqlite.prepare(
+    "SELECT id, kind, text, at FROM case_entries WHERE case_id = ? AND id = ?",
+  );
+  const pageEntries = sqlite.prepare(`
+    SELECT id, kind, text, at FROM case_entries
+    WHERE case_id = ? AND at BETWEEN ? AND ?
+    ORDER BY at ASC, id ASC
+    LIMIT ?
+  `);
+  const pageEntriesAfterCursor = sqlite.prepare(`
+    SELECT id, kind, text, at FROM case_entries
+    WHERE case_id = ? AND at BETWEEN ? AND ?
+      AND (at > ? OR (at = ? AND id > ?))
+    ORDER BY at ASC, id ASC
+    LIMIT ?
+  `);
   const writeVerdict = sqlite.prepare(
     "UPDATE case_files SET verdict = ?, updated_at = ? WHERE case_id = ?",
   );
@@ -295,25 +355,34 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     "UPDATE case_files SET updated_at = ? WHERE case_id = ?",
   );
   const addEntry = sqlite.prepare(
-    "INSERT INTO case_entries(case_id, kind, text, at) VALUES (?, ?, ?, ?)",
+    "INSERT INTO case_entries(case_id, kind, text, at) VALUES (?, ?, ?, ?) RETURNING id",
   );
   const closeCase = sqlite.prepare(`
     UPDATE case_files SET verdict = ?, updated_at = ?, archived_at = ?, resolution = ?
     WHERE case_id = ?
   `);
 
-  function file(row: CaseRow): CaseFile {
+  function file(row: CaseRow, at?: number): CaseFile {
+    const archived =
+      row.archivedAt !== null && (at === undefined || row.archivedAt <= at);
+    const entries = (
+      (at === undefined
+        ? getEntries.all(row.caseId)
+        : getEntriesAt.all(row.caseId, at)) as CaseEntryRow[]
+    ).map(toCaseEntry);
     return {
-      ...caseIndex(row),
-      entries: getEntries.all(row.caseId) as CaseFile["entries"],
-      ...(row.resolution === null
-        ? {}
-        : { resolution: JSON.parse(row.resolution) as CaseResolution }),
+      ...caseIndex({ ...row, archivedAt: archived ? row.archivedAt : null }),
+      entries,
+      ...(archived && row.resolution !== null
+        ? { resolution: JSON.parse(row.resolution) as CaseResolution }
+        : {}),
     };
   }
-  function readCase(caseId: string): CaseFile | undefined {
+  function readCase(caseId: string, at?: number): CaseFile | undefined {
     const row = getCase.get(caseId) as CaseRow | undefined;
-    return row === undefined ? undefined : file(row);
+    if (row === undefined || (at !== undefined && row.createdAt > at))
+      return undefined;
+    return file(row, at);
   }
 
   function rebindCaseKnowledge(nodeId: string, aliasId: string): void {
@@ -454,9 +523,112 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       rebindCaseKnowledge(to, from);
     },
     readCase,
-    readCases: (): CaseFile[] => (listCases.all() as CaseRow[]).map(file),
+    readCaseMeta(caseId: string): CaseIndex | undefined {
+      const row = getCase.get(caseId) as CaseRow | undefined;
+      return row === undefined ? undefined : caseIndex(row);
+    },
+    readCases: (): CaseFile[] =>
+      (listCases.all() as CaseRow[]).map((row) => file(row)),
     readCaseIndex: (): CaseIndex[] =>
       (listCases.all() as CaseRow[]).map(caseIndex),
+    readCasesAt(
+      at: number,
+      options: {
+        nodeId?: string;
+        includeEntries: boolean;
+        includeResolution: boolean;
+      },
+    ): (CaseIndex & {
+      entries?: CaseEntry[];
+      resolution?: CaseResolution;
+    })[] {
+      const rows = listCasesAt.all(
+        at,
+        options.nodeId ?? null,
+        options.nodeId ?? null,
+        at,
+        at,
+      ) as CaseRow[];
+      return rows.map((row) => {
+        const archived = row.archivedAt !== null && row.archivedAt <= at;
+        return {
+          ...caseIndex({
+            ...row,
+            archivedAt: archived ? row.archivedAt : null,
+          }),
+          ...(options.includeEntries
+            ? {
+                entries: (
+                  getEntriesAt.all(row.caseId, at) as CaseEntryRow[]
+                ).map(toCaseEntry),
+              }
+            : {}),
+          ...(options.includeResolution && archived && row.resolution !== null
+            ? { resolution: JSON.parse(row.resolution) as CaseResolution }
+            : {}),
+        };
+      });
+    },
+    readCaseEntries(
+      caseId: string,
+      {
+        from,
+        at,
+        limit,
+        cursor,
+      }: {
+        from?: number;
+        at: number;
+        limit: number;
+        cursor?: { at: number; id: number };
+      },
+    ): CaseEntriesResponse | undefined {
+      const row = getCase.get(caseId) as CaseRow | undefined;
+      if (row === undefined || row.createdAt > at) return undefined;
+      const effectiveFrom = from ?? row.createdAt;
+      const rows = (
+        cursor === undefined
+          ? pageEntries.all(caseId, effectiveFrom, at, limit + 1)
+          : pageEntriesAfterCursor.all(
+              caseId,
+              effectiveFrom,
+              at,
+              cursor.at,
+              cursor.at,
+              cursor.id,
+              limit + 1,
+            )
+      ) as CaseEntryRow[];
+      const hasMore = rows.length > limit;
+      const pageRows = hasMore ? rows.slice(0, limit) : rows;
+      const last = pageRows.at(-1);
+      const nextCursor =
+        hasMore && last !== undefined
+          ? encodeCaseEntryCursor(last.at, last.id)
+          : undefined;
+      return {
+        at,
+        from: effectiveFrom,
+        caseId,
+        entries: pageRows.map(toCaseEntry),
+        ...(nextCursor === undefined ? {} : { nextCursor }),
+      };
+    },
+    readCaseEntry(
+      caseId: string,
+      entryId: string,
+    ): CaseEntryDetail | undefined {
+      const id = decodeCaseEntryId(entryId);
+      if (id === undefined) return undefined;
+      const row = getEntry.get(caseId, id) as CaseEntryRow | undefined;
+      return row === undefined ? undefined : { caseId, ...toCaseEntry(row) };
+    },
+    hasCaseReferenceToNode(nodeId: string, at: number): boolean {
+      return hasCaseNode.get(nodeId, at) !== undefined;
+    },
+    hasGuardrailAt(nodeId: string, at: number): boolean {
+      return hasGuardrail.get(nodeId, at) !== undefined;
+    },
     readCaseTimeline(from: number, at: number, limit: number) {
       return (listArchivedCases.all(from, at, limit) as CaseRow[]).map(
         (row) => ({
@@ -523,9 +695,10 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       caseId: string,
       { kind, text }: CaseEntryInput,
       at: number,
-    ): void {
-      addEntry.run(caseId, kind, text, at);
+    ): string {
+      const { id } = addEntry.get(caseId, kind, text, at) as { id: number };
       touchCase.run(at, caseId);
+      return encodeCaseEntryId(id);
     },
     archiveCase(
       caseId: string,

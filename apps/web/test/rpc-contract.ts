@@ -1,11 +1,15 @@
 import type { WebAppType } from "@enoki/api";
 import type {
+  CaseEntriesResponse,
+  CaseEntryDetail,
+  CaseFile,
+  CaseIndexList,
+  CaseIndexWithIncludes,
   AddressOwnerResponse,
   AttributeObservationDetailResponse,
   AttributeObservationsResponse,
   AttributeRevisionDetailResponse,
   AttributeRevisionsResponse,
-  caseSurfaceSchema,
   CheckCatalogResponse,
   CheckDefinitionResponse,
   CheckEvaluationsResponse,
@@ -16,6 +20,7 @@ import type {
   FallbackSeriesResponse,
   FleetSurface,
   GlobalSurface,
+  Guardrail,
   LensCatalogResponse,
   LensDefinitionResponse,
   LensResultResponse,
@@ -52,15 +57,66 @@ export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
 
   const result = await client.api.cases.$get({ query: { node: "n", at: "0" } });
   expectTypeOf(result.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
-  if (result.status === 200)
-    (await result.json()) satisfies ReturnType<typeof caseSurfaceSchema.parse>;
+  if (result.status === 200) (await result.json()) satisfies CaseIndexList;
+
+  const expanded = await client.api.cases.$get({
+    query: { node: "n", at: "0", include: "entries,resolution" },
+  });
+  expectTypeOf(expanded.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (expanded.status === 200)
+    (await expanded.json()) satisfies CaseIndexWithIncludes;
+
+  const singleCase = await client.api.cases[":caseId"].$get({
+    param: { caseId: "c1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(singleCase.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (singleCase.status === 200) (await singleCase.json()) satisfies CaseFile;
+
+  const caseEntries = await client.api.cases[":caseId"].entries.$get({
+    param: { caseId: "c1" },
+    query: { at: "10", from: "0", limit: "20", cursor: "cek_abc" },
+  });
+  expectTypeOf(caseEntries.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (caseEntries.status === 200)
+    (await caseEntries.json()) satisfies CaseEntriesResponse;
+
+  const caseEntry = await client.api.cases[":caseId"].entries[":entryId"].$get({
+    param: { caseId: "c1", entryId: "entry-1" },
+    query: {},
+  });
+  expectTypeOf(caseEntry.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (caseEntry.status === 200)
+    (await caseEntry.json()) satisfies CaseEntryDetail;
+
+  const guardrail = await client.api.nodes[":nodeId"].guardrail.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(guardrail.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (guardrail.status === 200) (await guardrail.json()) satisfies Guardrail;
 
   // @ts-expect-error Session checks accept no query fields.
   await client.api.session.$get({ query: { at: "0" } });
   // @ts-expect-error The node filter is named node.
   await client.api.cases.$get({ query: { nodde: "n" } });
+  await client.api.cases[":caseId"].entries[":entryId"].$get({
+    param: { caseId: "c1", entryId: "entry-1" },
+    // @ts-expect-error Single case entry reads accept no query fields.
+    query: { at: "0" },
+  });
   // @ts-expect-error Case writes are outside the Web read contract.
   await client.api.cases.$post({});
+  // @ts-expect-error Guardrail writes are outside the Web read contract.
+  await client.api.nodes[":nodeId"].guardrail.$put({});
 }
 
 export async function readFleetSurfaces(

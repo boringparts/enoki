@@ -273,6 +273,7 @@ it("rereads fixed historical at on visibility return to absorb backfills while k
               caseId: "c1",
               title: "网关排查",
               verdict: "待定位",
+              verdictScope: "current",
               nodeIds: [],
               createdAt: historicalAt - 1000,
               updatedAt: historicalAt,
@@ -280,6 +281,7 @@ it("rereads fixed historical at on visibility return to absorb backfills while k
                 round === 1
                   ? [
                       {
+                        entryId: "entry-1",
                         kind: "finding",
                         text: "首次条目",
                         at: historicalAt - 500,
@@ -287,11 +289,13 @@ it("rereads fixed historical at on visibility return to absorb backfills while k
                     ]
                   : [
                       {
+                        entryId: "entry-1",
                         kind: "finding",
                         text: "首次条目",
                         at: historicalAt - 500,
                       },
                       {
+                        entryId: "entry-2",
                         kind: "decision",
                         text: "迟到补传条目",
                         at: historicalAt - 100,

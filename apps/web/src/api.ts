@@ -8,6 +8,7 @@ import {
   lensResultResponseSchema,
   lensResultsCollectionSchema,
   nodeSurfaceSchema,
+  type CaseIndexWithIncludes,
   observedAtSchema,
   type FallbackSeriesResponse,
   type FleetSurface,
@@ -180,16 +181,20 @@ export async function readCases(
   signal: AbortSignal,
 ) {
   const response = await api.cases.$get(
-    { query: { node, at: at?.toString() } },
+    {
+      query: {
+        node,
+        at: at?.toString(),
+        include: "entries,resolution",
+      },
+    },
     { init: { signal } },
   );
   if (response.status !== 200) {
     await response.body?.cancel();
     throw new Error("Case request failed");
   }
-  const value = (await response.json()) satisfies ReturnType<
-    typeof caseSurfaceSchema.parse
-  >;
+  const value = (await response.json()) satisfies CaseIndexWithIncludes;
   return caseSurfaceSchema.parse(value);
 }
 

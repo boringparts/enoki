@@ -3,6 +3,7 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  caseIndexListSchema,
   caseSurfaceSchema,
   fallbackSeriesResponseSchema,
   globalSurfaceSchema,
@@ -112,7 +113,7 @@ void it("follows the gateway VIP and retains its investigation through failover 
     }
     const bypass = graph.nodes.find((n) => n.title === "Bypass router");
     assert.ok(bypass?.guardrail?.pointer.length);
-    const cases = caseSurfaceSchema.parse(
+    const cases = caseIndexListSchema.parse(
       await (await request("/api/cases")).json(),
     );
     assert.ok(
@@ -121,6 +122,10 @@ void it("follows the gateway VIP and retains its investigation through failover 
           c.title === "旁路切换时网关冲突" && c.nodeIds.includes(bypass.nodeId),
       ),
     );
+    const expandedCases = caseSurfaceSchema.parse(
+      await (await request("/api/cases?include=entries,resolution")).json(),
+    );
+    assert.ok(expandedCases.cases.some((c) => c.entries.length > 0));
   });
 });
 

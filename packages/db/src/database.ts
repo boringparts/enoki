@@ -409,6 +409,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...checks,
       ...knowledge,
       hasObservedNode: observationsStore.hasObservedNode,
+      hasObservedNodeAt: observationsStore.hasObservedNodeAt,
       hasSelfObservationAt: observationsStore.hasSelfObservationAt,
       readNodeAttributeAt: observationsStore.readNodeAttributeAt,
       readNodeAttributesAt: observationsStore.readNodeAttributesAt,

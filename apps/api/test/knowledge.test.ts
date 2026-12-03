@@ -5,8 +5,18 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it, type TestContext } from "node:test";
 
-import { startCenter } from "@enoki/api";
+import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
+import {
+  caseEntriesResponseSchema,
+  caseEntryAppendResponseSchema,
+  caseEntryDetailSchema,
+  caseFileSchema,
+  caseIndexListSchema,
+  caseIndexWithIncludesSchema,
+  caseSurfaceSchema,
+  guardrailSchema,
+} from "@enoki/core";
 import {
   createScenarioClient,
   loadNetworkScenario,
@@ -108,16 +118,21 @@ void it("validates single case filters and replay times after authentication", a
     const path = `/api/cases?node=${encodeURIComponent(nas.nodeId)}`;
     const live = await request(path);
     assert.equal(live.status, 200);
-    assert.partialDeepStrictEqual(await live.json(), {
-      cases: [file],
+    const liveIndex = caseIndexListSchema.parse(await live.json());
+    assert.partialDeepStrictEqual(liveIndex, {
+      cases: [{ ...file, verdictScope: "current" }],
       nodes: [{ nodeId: nas.nodeId, title: "nas" }],
     });
-    const replay = await request(`${path}&at=0`);
-    assert.equal(replay.status, 200);
-    assert.partialDeepStrictEqual(await replay.json(), {
-      cases: [file],
-      nodes: [{ nodeId: nas.nodeId, title: nas.nodeId }],
-    });
+    const beforeCase = await request(`${path}&at=0`);
+    assert.equal(beforeCase.status, 200);
+    assert.deepEqual(await beforeCase.json(), { cases: [], nodes: [] });
+    for (const invalidInclude of ["", "entries,entries", "bogus", "entries,"]) {
+      const bad = await request(
+        `/api/cases?include=${encodeURIComponent(invalidInclude)}`,
+      );
+      assert.equal(bad.status, 400, invalidInclude);
+      assert.deepEqual(await bad.json(), { code: "invalid_query" });
+    }
     const filtered = await request("/api/cases?node=absent&at=0");
     assert.equal(filtered.status, 200);
     assert.deepEqual(await filtered.json(), { cases: [], nodes: [] });
@@ -881,4 +896,483 @@ void it("migrates a materialized retirement without losing its frozen conflicts 
   });
   for (const key of ["healthState", "coverageState", "addressConflicts"])
     assert.equal(Object.hasOwn(archived, key), false);
+});
+
+void it("reads compact case indexes, individual entries, and guardrails across replay times with zero check runs", async () => {
+  const logs: CenterLogEvent[] = [];
+  const [nasSample] = homeSamples("nas", "builtin:tailscale");
+  const [laptopSample] = homeSamples("laptop", "builtin:tailscale");
+  assert.ok(nasSample && laptopSample);
+  const anchor = nasSample.output.topology?.anchors?.[0];
+  assert.ok(anchor);
+
+  const world = await createTestWorld({
+    now: nasSample.observedAt,
+    log: (event) => logs.push(event),
+  });
+  await world.run(async () => {
+    const send = archivedObserver(world);
+    await send(nasSample);
+    const request = centerRequest(world);
+
+    // Discover neighbor laptop first (gets a provisional nodeId), then promote & merge it later.
+    const nasGraph = await (await request("/api/topology")).json();
+    const nas = nasGraph.nodes.find(
+      (n: { title: string }) => n.title === "nas",
+    );
+    const provisionalLaptop = nasGraph.nodes.find(
+      (n: { title: string }) => n.title === "laptop",
+    );
+    assert.ok(nas && provisionalLaptop);
+    const provisionalId = provisionalLaptop.nodeId as string;
+
+    // Push a blackbox address check AND a check that throws if evaluated later so any full-network check evaluation is caught.
+    world.clock.advance(10);
+    const rulePushAt = world.clock.now();
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    files["checks/blackbox.ts"] =
+      `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Blackbox",
+  source: "${nas.nodeId}",
+  target: { address: "203.0.113.55" },
+  ttlSeconds: 60,
+  evaluate(ctx) { return ctx.up("ok"); }
+} satisfies CheckDefinition;`;
+    files["checks/exploding.ts"] =
+      `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Exploding",
+  source: "${nas.nodeId}",
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) > ${rulePushAt}) {
+      throw new Error("must not run on case or guardrail reads");
+    }
+    return ctx.up("ok");
+  }
+} satisfies CheckDefinition;`;
+    const pushed = await request("/api/workspace/push", "POST", {
+      state,
+      files,
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+
+    const checkLinks = (await (await request("/api/topology")).json())
+      .checkLinks as { checkId: string; targetId: string }[];
+    const blackboxId = checkLinks.find(
+      (l) => l.checkId === "blackbox",
+    )?.targetId;
+    assert.ok(blackboxId);
+
+    // Put guardrail v1 on provisional neighbor, then merge provisionalId into self-claimed laptop node.
+    const guardrailV1 = {
+      name: "Laptop peer",
+      pointer: ["Initial pointer"],
+      taboo: ["Do not reboot"],
+    };
+    assert.equal(
+      (
+        await request(
+          `/api/nodes/${provisionalId}/guardrail`,
+          "PUT",
+          guardrailV1,
+        )
+      ).status,
+      200,
+    );
+    world.clock.advance(50);
+    await send({
+      ...laptopSample,
+      observedAt: world.clock.now(),
+      output: {
+        ...laptopSample.output,
+        topology: {
+          ...laptopSample.output.topology,
+          anchors: [
+            ...(laptopSample.output.topology?.anchors ?? []),
+            ...(provisionalLaptop.identityAnchor
+              ? [provisionalLaptop.identityAnchor]
+              : []),
+          ],
+        },
+      },
+    });
+    const afterMerge = await (await request("/api/nodes")).json();
+    const canonicalLaptop = afterMerge.nodes.find(
+      (n: { title: string }) => n.title === "laptop",
+    );
+    assert.ok(canonicalLaptop);
+
+    // Replace guardrail via canonical ID and verify alias reads/writes resolve identically.
+    world.clock.advance(50);
+    const guardrailV2 = {
+      pointer: ["SSH via tailnet"],
+      taboo: ["Keep kernel pinned"],
+    };
+    assert.equal(
+      (
+        await request(
+          `/api/nodes/${canonicalLaptop.nodeId}/guardrail`,
+          "PUT",
+          guardrailV2,
+        )
+      ).status,
+      200,
+    );
+    // Querying at historical time returns the currently saved version; before first observation returns 404.
+    const beforeObserved = nasSample.observedAt - 1;
+    assert.equal(
+      (
+        await request(
+          `/api/nodes/${canonicalLaptop.nodeId}/guardrail?at=${beforeObserved}`,
+        )
+      ).status,
+      404,
+    );
+    assert.deepEqual(
+      guardrailSchema.parse(
+        await (
+          await request(
+            `/api/nodes/${provisionalId}/guardrail?at=${nasSample.observedAt}`,
+          )
+        ).json(),
+      ),
+      guardrailV2,
+    );
+    // Rule-referenced blackbox node is valid at active time and 404 before rule activation.
+    assert.equal(
+      (
+        await request(
+          `/api/nodes/${blackboxId}/guardrail?at=${nasSample.observedAt}`,
+        )
+      ).status,
+      404,
+    );
+    assert.deepEqual(
+      guardrailSchema.parse(
+        await (await request(`/api/nodes/${blackboxId}/guardrail`)).json(),
+      ),
+      { pointer: [], taboo: [] },
+    );
+
+    // Verify auth and query validation on guardrail read and write.
+    const edgeClient = createScenarioClient(world);
+    const { edgeToken } = await edgeClient.issueEdgeToken("edge-reader");
+    assert.equal(
+      (
+        await fetch(
+          new URL(`/api/nodes/${canonicalLaptop.nodeId}/guardrail`, world.url),
+        )
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(
+          new URL(`/api/nodes/${canonicalLaptop.nodeId}/guardrail`, world.url),
+          { headers: { Authorization: `Bearer ${edgeToken}` } },
+        )
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(
+          new URL(`/api/nodes/${canonicalLaptop.nodeId}/guardrail`, world.url),
+          {
+            method: "PUT",
+            headers: {
+              Authorization: `Bearer ${edgeToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(guardrailV2),
+          },
+        )
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await request(`/api/nodes/${canonicalLaptop.nodeId}/guardrail?typo=1`))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await request(`/api/nodes/${canonicalLaptop.nodeId}/guardrail?at=bad`))
+        .status,
+      400,
+    );
+
+    // Create a case, append two entries in the exact same millisecond + one later, update verdict, and archive.
+    world.clock.advance(100);
+    const createdAt = world.clock.now();
+    assert.equal(
+      (
+        await request("/api/cases", "POST", {
+          caseId: "same-ms-case",
+          title: "Same millisecond entries",
+          verdict: "Initial verdict",
+          nodeIds: [provisionalId, blackboxId],
+        })
+      ).status,
+      201,
+    );
+
+    world.clock.advance(100);
+    const sameMsAt = world.clock.now();
+    const append1 = await request("/api/cases/same-ms-case/entries", "POST", {
+      kind: "hypothesis_rejected",
+      text: "Not DNS",
+    });
+    assert.equal(append1.status, 201);
+    const appended1 = caseEntryAppendResponseSchema.parse(await append1.json());
+    assert.equal(appended1.entries.length, 1);
+    assert.equal(appended1.entries[0]?.entryId, appended1.entryId);
+
+    const append2 = await request("/api/cases/same-ms-case/entries", "POST", {
+      kind: "finding",
+      text: "Packet drop on WAN",
+    });
+    assert.equal(append2.status, 201);
+    const appended2 = caseEntryAppendResponseSchema.parse(await append2.json());
+    assert.equal(appended2.entries.length, 2);
+    assert.notEqual(appended1.entryId, appended2.entryId);
+    assert.equal(appended2.entries[1]?.entryId, appended2.entryId);
+
+    world.clock.advance(100);
+    const laterAt = world.clock.now();
+    const append3 = await request("/api/cases/same-ms-case/entries", "POST", {
+      kind: "decision",
+      text: "Reroute via backup",
+    });
+    assert.equal(append3.status, 201);
+    const appended3 = caseEntryAppendResponseSchema.parse(await append3.json());
+
+    world.clock.advance(100);
+    const archivedAt = world.clock.now();
+    assert.equal(
+      (
+        await request("/api/cases/same-ms-case/archive", "POST", {
+          verdict: "Restored primary path",
+          exemption: "Temporary ISP outage",
+        })
+      ).status,
+      200,
+    );
+
+    // Record evaluation count right before performing read queries.
+    const evalsBeforeReads = logs.filter(
+      (event) => event.event === "check_evaluation",
+    ).length;
+
+    // 1. Default compact index at archivedAt omits entries/resolution and attaches node titles.
+    const compactLive = caseIndexListSchema.parse(
+      await (await request("/api/cases")).json(),
+    );
+    assert.equal(compactLive.cases.length, 1);
+    assert.equal(compactLive.cases[0]?.verdictScope, "current");
+    assert.equal(compactLive.cases[0]?.archivedAt, archivedAt);
+    assert.deepEqual(
+      compactLive.nodes.map((n) => ({ nodeId: n.nodeId, title: n.title })),
+      [
+        { nodeId: blackboxId, title: "203.0.113.55" },
+        { nodeId: canonicalLaptop.nodeId, title: "laptop" },
+      ].sort((a, b) => a.nodeId.localeCompare(b.nodeId)),
+    );
+
+    // 2. Historical index at sameMsAt treats case as open, filters entries <= sameMsAt, keeps verdictScope: "current".
+    const atSameMsExpanded = caseSurfaceSchema.parse(
+      await (
+        await request(
+          `/api/cases?at=${sameMsAt}&include=entries,resolution&node=${encodeURIComponent(provisionalId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(atSameMsExpanded.cases.length, 1);
+    assert.equal(atSameMsExpanded.cases[0]?.archivedAt, undefined);
+    assert.equal(atSameMsExpanded.cases[0]?.resolution, undefined);
+    assert.equal(atSameMsExpanded.cases[0]?.verdict, "Restored primary path");
+    assert.equal(atSameMsExpanded.cases[0]?.verdictScope, "current");
+    assert.deepEqual(
+      atSameMsExpanded.cases[0]?.entries.map((e) => e.entryId),
+      [appended1.entryId, appended2.entryId],
+    );
+
+    // Individual include options (entries only vs resolution only) omit the unselected field.
+    const entriesOnly = caseIndexWithIncludesSchema.parse(
+      await (await request("/api/cases?include=entries")).json(),
+    );
+    assert.equal(entriesOnly.cases[0]?.entries?.length, 3);
+    assert.equal(entriesOnly.cases[0]?.resolution, undefined);
+
+    const resolutionOnly = caseIndexWithIncludesSchema.parse(
+      await (await request("/api/cases?include=resolution")).json(),
+    );
+    assert.equal(resolutionOnly.cases[0]?.entries, undefined);
+    assert.deepEqual(resolutionOnly.cases[0]?.resolution, {
+      exemption: "Temporary ISP outage",
+    });
+
+    // Empty index check and open-before-archived sort at an earlier observation time.
+    assert.deepEqual(
+      caseIndexListSchema.parse(
+        await (await request(`/api/cases?at=${createdAt - 1}`)).json(),
+      ),
+      { cases: [], nodes: [] },
+    );
+
+    // 3. Single case GET /api/cases/:caseId?at= returns 404 before creation and slices entries/archive state at sameMsAt.
+    assert.equal(
+      (await request(`/api/cases/same-ms-case?at=${createdAt - 1}`)).status,
+      404,
+    );
+    const singleAtSameMs = caseFileSchema.parse(
+      await (await request(`/api/cases/same-ms-case?at=${sameMsAt}`)).json(),
+    );
+    assert.equal(singleAtSameMs.archivedAt, undefined);
+    assert.equal(singleAtSameMs.resolution, undefined);
+    assert.equal(singleAtSameMs.verdictScope, "current");
+    assert.deepEqual(
+      singleAtSameMs.entries.map((e) => e.entryId),
+      [appended1.entryId, appended2.entryId],
+    );
+
+    const singleCurrent = caseFileSchema.parse(
+      await (await request("/api/cases/same-ms-case")).json(),
+    );
+    assert.equal(singleCurrent.archivedAt, archivedAt);
+    assert.deepEqual(singleCurrent.resolution, {
+      exemption: "Temporary ISP outage",
+    });
+    assert.equal(singleCurrent.entries.length, 3);
+
+    // 4. Paginate entries across same-millisecond boundary and read each entry individually.
+    const entriesPage1 = caseEntriesResponseSchema.parse(
+      await (
+        await request(
+          `/api/cases/same-ms-case/entries?from=${sameMsAt}&at=${laterAt}&limit=1`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(
+      entriesPage1.entries.map((e) => e.entryId),
+      [appended1.entryId],
+    );
+    assert.ok(entriesPage1.nextCursor);
+    const entriesPage2 = caseEntriesResponseSchema.parse(
+      await (
+        await request(
+          `/api/cases/same-ms-case/entries?from=${sameMsAt}&at=${laterAt}&limit=2&cursor=${encodeURIComponent(entriesPage1.nextCursor)}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(
+      entriesPage2.entries.map((e) => e.entryId),
+      [appended2.entryId, appended3.entryId],
+    );
+    assert.equal(entriesPage2.nextCursor, undefined);
+
+    for (const [badPath, status, code] of [
+      [
+        `/api/cases/same-ms-case/entries?from=${laterAt}&at=${sameMsAt}`,
+        400,
+        "invalid_case_window",
+      ],
+      ["/api/cases/same-ms-case/entries?from=bad", 400, "invalid_case_window"],
+      ["/api/cases/same-ms-case/entries?limit=0", 400, "invalid_case_window"],
+      [
+        "/api/cases/same-ms-case/entries?limit=1001",
+        400,
+        "invalid_case_window",
+      ],
+      ["/api/cases/same-ms-case/entries?cursor=bad", 400, "invalid_cursor"],
+      ["/api/cases/same-ms-case/entries?typo=1", 400, "invalid_query"],
+      [
+        `/api/cases/same-ms-case/entries?at=${createdAt - 1}`,
+        404,
+        "case_not_found",
+      ],
+      ["/api/cases/missing-case/entries", 404, "case_not_found"],
+    ] as const) {
+      const reply = await request(badPath);
+      assert.equal(reply.status, status, badPath);
+      assert.deepEqual(await reply.json(), { code });
+    }
+
+    const detail1 = caseEntryDetailSchema.parse(
+      await (
+        await request(`/api/cases/same-ms-case/entries/${appended1.entryId}`)
+      ).json(),
+    );
+    const detail2 = caseEntryDetailSchema.parse(
+      await (
+        await request(`/api/cases/same-ms-case/entries/${appended2.entryId}`)
+      ).json(),
+    );
+    assert.equal(detail1.text, "Not DNS");
+    assert.equal(detail2.text, "Packet drop on WAN");
+
+    assert.equal(
+      (await request("/api/cases/same-ms-case/entries/entry-0")).status,
+      400,
+    );
+    assert.equal(
+      (
+        await request(
+          `/api/cases/same-ms-case/entries/${appended1.entryId}?at=0`,
+        )
+      ).status,
+      400,
+    );
+    assert.equal(
+      (await request("/api/cases/missing-case/entries/entry-1")).status,
+      404,
+    );
+    assert.equal(
+      (await request("/api/cases/same-ms-case/entries/entry-9999")).status,
+      404,
+    );
+
+    // Re-read guardrail too inside the zero-evaluation assertion window.
+    assert.deepEqual(
+      guardrailSchema.parse(
+        await (
+          await request(`/api/nodes/${provisionalId}/guardrail?at=${sameMsAt}`)
+        ).json(),
+      ),
+      guardrailV2,
+    );
+
+    assert.equal(
+      logs.filter((event) => event.event === "check_evaluation").length,
+      evalsBeforeReads,
+      "Expected zero check evaluations when reading cases, entries, and guardrails",
+    );
+
+    // Writing a guardrail through the merged alias updates the canonical node's guardrail.
+    const guardrailV3 = {
+      pointer: ["Updated via merged alias"],
+      taboo: [],
+    };
+    assert.equal(
+      (
+        await request(
+          `/api/nodes/${provisionalId}/guardrail`,
+          "PUT",
+          guardrailV3,
+        )
+      ).status,
+      200,
+    );
+    assert.deepEqual(
+      guardrailSchema.parse(
+        await (
+          await request(`/api/nodes/${canonicalLaptop.nodeId}/guardrail`)
+        ).json(),
+      ),
+      guardrailV3,
+    );
+  });
 });

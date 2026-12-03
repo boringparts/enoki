@@ -12,7 +12,7 @@ import SurfaceStatus from "./SurfaceStatus.vue";
 import { useScreenQuery } from "./use-surface.ts";
 
 const route = useRoute();
-const { replayLink } = useObservationTime();
+const { at, replayLink } = useObservationTime();
 const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
   () => ({
     node: typeof route.query.node === "string" ? route.query.node : undefined,
@@ -57,6 +57,7 @@ const entryLabels = {
     @retry="reload"
   >
     <div v-if="data" class="max-w-4xl space-y-6">
+      <p v-if="data.cases.length === 0" class="text-sm text-muted">暂无案卷</p>
       <section
         v-for="group in groups"
         v-show="group.cases.length"
@@ -88,7 +89,14 @@ const entryLabels = {
                 {{ displayObservationTime(file.archivedAt ?? file.updatedAt) }}
               </time>
             </div>
-            <p class="text-sm wrap-anywhere">{{ file.verdict }}</p>
+            <div class="flex flex-wrap items-baseline gap-2">
+              <p class="text-sm wrap-anywhere">{{ file.verdict }}</p>
+              <span
+                v-if="at !== undefined && file.verdictScope === 'current'"
+                class="rounded-full border border-line bg-paper px-2 py-0.5 text-xs font-medium text-muted"
+                >当前保存结论</span
+              >
+            </div>
             <ul
               v-if="file.nodeIds.length"
               aria-label="关联节点"
@@ -126,8 +134,8 @@ const entryLabels = {
               <summary class="cursor-pointer">排障过程</summary>
               <ol class="mt-2 space-y-2 border-l border-line pl-3">
                 <li
-                  v-for="(entry, index) in file.entries"
-                  :key="index"
+                  v-for="entry in file.entries"
+                  :key="entry.entryId"
                   class="wrap-anywhere"
                 >
                   <span>{{ entryLabels[entry.kind] }} · </span>

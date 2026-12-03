@@ -845,6 +845,11 @@ export function createObservationStore(
     WHERE i.node_id = ? AND s.observed_at <= ?
     LIMIT 1
   `);
+  const hasAttributeConfirmationAt = sqlite.prepare(`
+    SELECT 1 FROM attribute_confirmations
+    WHERE node_id = ? AND observed_at <= ?
+    LIMIT 1
+  `);
   const claimSelect = `
     SELECT
       t.observer_id AS observerId,
@@ -1447,6 +1452,15 @@ export function createObservationStore(
     hasObservedNode(this: void, nodeId: string): boolean {
       return (
         /^n[0-9]{8,}$/u.test(nodeId) && findAlias(nodeId.slice(1)) !== undefined
+      );
+    },
+    hasObservedNodeAt(this: void, nodeId: string, at: number): boolean {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return false;
+      return (
+        (lastSeen.get(id, at, id, at) as { observedAt: number | null })
+          .observedAt !== null ||
+        hasAttributeConfirmationAt.get(id, at) !== undefined
       );
     },
     hasSelfObservationAt(this: void, nodeId: string, at: number): boolean {

@@ -6,11 +6,12 @@ import {
   type OutputExecutionFactory,
 } from "@boringparts/cli-contract";
 import {
+  caseEntryAppendResponseSchema,
   caseEntryInputSchema,
   caseFileSchema,
   caseIdSchema,
   caseExemptionSchema,
-  caseSurfaceSchema,
+  caseIndexListSchema,
   caseVerdictSchema,
   createCaseSchema,
   guardrailSchema,
@@ -120,7 +121,9 @@ function caseLines(file: CaseFile): string[] {
     `${file.caseId}\t${file.archivedAt === undefined ? "Open" : "Archived"}\t${file.title}`,
     file.verdict,
     ...(file.nodeIds.length === 0 ? [] : [`Nodes: ${file.nodeIds.join(", ")}`]),
-    ...file.entries.map(({ kind, text }) => `  ${kind}: ${text}`),
+    ...file.entries.map(
+      ({ entryId, kind, text }) => `  ${entryId}\t${kind}: ${text}`,
+    ),
     ...(file.resolution === undefined
       ? []
       : "checkIds" in file.resolution
@@ -129,7 +132,7 @@ function caseLines(file: CaseFile): string[] {
   ];
 }
 
-const listResultSchema = caseSurfaceSchema.pick({ cases: true });
+const listResultSchema = caseIndexListSchema;
 const resultGuardrail = "Node guardrail";
 const resultCase = "Troubleshooting case";
 
@@ -359,7 +362,7 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
         outputs(
           mode,
           resultCase,
-          caseFileSchema,
+          caseEntryAppendResponseSchema,
           ({ caseId, ...body }) => ({
             path: `${casePath(caseId)}/entries`,
             method: "POST",

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 
-import { nodeSurfaceSchema, workspacePullSchema } from "@enoki/core";
+import {
+  caseEntryAppendResponseSchema,
+  caseEntryDetailSchema,
+  caseFileSchema,
+  caseIndexListSchema,
+  nodeSurfaceSchema,
+  workspacePullSchema,
+} from "@enoki/core";
 import { loadNetworkScenario } from "@enoki/test-scenarios";
 
 import type { CliJourney } from "../journey.ts";
@@ -52,6 +60,21 @@ const journey: CliJourney = {
     assert.equal(show.exitCode, 0, show.stderr);
     assert.partialDeepStrictEqual(JSON.parse(show.stdout), { data: guardrail });
 
+    // Empty index must succeed in both structured and text modes.
+    const emptyText = await command(["case", "list"]);
+    assert.equal(emptyText.exitCode, 0, emptyText.stderr);
+    assert.match(emptyText.stdout, /No entries/u);
+    const emptyStructured = await command([
+      "case",
+      "list",
+      "--output=structured",
+    ]);
+    assert.equal(emptyStructured.exitCode, 0, emptyStructured.stderr);
+    assert.deepEqual(
+      caseIndexListSchema.parse(JSON.parse(emptyStructured.stdout).data),
+      { cases: [], nodes: [] },
+    );
+
     assert.equal(
       (
         await command([
@@ -68,18 +91,20 @@ const journey: CliJourney = {
       ).exitCode,
       0,
     );
-    assert.equal(
-      (
-        await command([
-          "case",
-          "append",
-          "nat-loss",
-          "finding",
-          "The host route flaps",
-        ])
-      ).exitCode,
-      0,
+    const appended = await command([
+      "case",
+      "append",
+      "nat-loss",
+      "finding",
+      "The host route flaps",
+      "--output=structured",
+    ]);
+    assert.equal(appended.exitCode, 0, appended.stderr);
+    const appendData = caseEntryAppendResponseSchema.parse(
+      JSON.parse(appended.stdout).data,
     );
+    assert.match(appendData.entryId, /^entry-[1-9]\d*$/u);
+    assert.equal(appendData.entries[0]?.entryId, appendData.entryId);
     assert.equal(
       (
         await command([
@@ -126,17 +151,109 @@ const journey: CliJourney = {
       "--output=structured",
     ]);
     assert.equal(history.exitCode, 0, history.stderr);
-    assert.partialDeepStrictEqual(JSON.parse(history.stdout), {
-      data: {
-        verdict: "Intermittent upstream route",
-        entries: [{ kind: "finding", text: "The host route flaps" }],
-      },
+    const shownCase = caseFileSchema.parse(JSON.parse(history.stdout).data);
+    assert.partialDeepStrictEqual(shownCase, {
+      verdict: "Intermittent upstream route",
+      verdictScope: "current",
+      entries: [
+        {
+          entryId: appendData.entryId,
+          kind: "finding",
+          text: "The host route flaps",
+        },
+      ],
     });
+
+    // Cross-check CLI compact list, CLI show (text + structured), and HTTP single-entry/single-case endpoints.
+    const showText = await command(["case", "show", "nat-loss"]);
+    assert.equal(showText.exitCode, 0, showText.stderr);
+    assert.match(showText.stdout, new RegExp(appendData.entryId));
+    assert.match(showText.stdout, /The host route flaps/u);
+
+    const listedText = await command(["case", "list"]);
+    assert.equal(listedText.exitCode, 0, listedText.stderr);
+    assert.match(listedText.stdout, /nat-loss/u);
+    assert.match(listedText.stdout, /old-incident/u);
+
+    const listed = await command(["case", "list", "--output=structured"]);
+    assert.equal(listed.exitCode, 0, listed.stderr);
+    const listedIndex = caseIndexListSchema.parse(
+      JSON.parse(listed.stdout).data,
+    );
+    assert.deepEqual(
+      listedIndex.cases.map((c) => c.caseId),
+      ["nat-loss", "old-incident"],
+    );
 
     const headers = {
       Authorization: `Bearer ${world.adminToken}`,
       "Content-Type": "application/json",
     };
+    const httpEntry = caseEntryDetailSchema.parse(
+      await (
+        await fetch(
+          new URL(
+            `/api/cases/nat-loss/entries/${appendData.entryId}`,
+            world.url,
+          ),
+          { headers },
+        )
+      ).json(),
+    );
+    assert.deepEqual(httpEntry, {
+      caseId: "nat-loss",
+      ...shownCase.entries[0],
+    });
+    const missingCase = await command(["case", "show", "missing-case"]);
+    assert.equal(missingCase.exitCode, 1);
+
+    // Verify the CLI rejects truncated payloads missing required fields.
+    const truncatedServer = createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.url === "/api/cases") {
+        res.end(JSON.stringify({ cases: [] }));
+        return;
+      }
+      res.end(
+        JSON.stringify({
+          caseId: "nat-loss",
+          title: "Routing incident",
+          verdict: "Intermittent upstream route",
+          verdictScope: "current",
+          nodeIds: [],
+          createdAt: 0,
+          updatedAt: 0,
+        }),
+      );
+    });
+    await new Promise<void>((resolve) =>
+      truncatedServer.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const address = truncatedServer.address();
+      assert.ok(address && typeof address === "object");
+      const mockUrl = `http://127.0.0.1:${address.port}`;
+      const truncatedList = await command(["case", "list"], {
+        ENOKI_URL: mockUrl,
+      });
+      assert.equal(truncatedList.exitCode, 1);
+      assert.match(
+        `${truncatedList.stdout}${truncatedList.stderr}`,
+        /unexpected response/u,
+      );
+      const truncatedShow = await command(["case", "show", "nat-loss"], {
+        ENOKI_URL: mockUrl,
+      });
+      assert.equal(truncatedShow.exitCode, 1);
+      assert.match(
+        `${truncatedShow.stdout}${truncatedShow.stderr}`,
+        /unexpected response/u,
+      );
+    } finally {
+      await new Promise<void>((resolve) =>
+        truncatedServer.close(() => resolve()),
+      );
+    }
     const { state, files } = workspacePullSchema.parse(
       await (
         await fetch(new URL("/api/workspace/pull", world.url), { headers })
