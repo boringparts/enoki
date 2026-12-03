@@ -71,14 +71,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ) STRICT;
       COMMIT;
     `);
-    const knowledge = createKnowledgeStore(sqlite);
-    const rules = createRuleStore(sqlite);
-    const checks = createCheckStore(sqlite);
-    const observationsStore = createObservationStore(
-      sqlite,
-      knowledge.mergeNodeKnowledge,
-      checks.invalidateAttributeChecks,
-    );
     const observationColumns = new Set(
       (
         sqlite
@@ -86,11 +78,11 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           .all() as { name: string }[]
       ).map(({ name }) => name),
     );
-    if (
+    const missingObservationMeta =
       !observationColumns.has("collector_id") ||
       !observationColumns.has("collector_version") ||
-      !observationColumns.has("lease_ms")
-    ) {
+      !observationColumns.has("lease_ms");
+    if (missingObservationMeta) {
       sqlite.exec("BEGIN IMMEDIATE");
       try {
         if (!observationColumns.has("collector_id"))
@@ -101,23 +93,38 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           );
         if (!observationColumns.has("lease_ms"))
           sqlite.exec("ALTER TABLE observations ADD COLUMN lease_ms INTEGER");
-        if (!observationColumns.has("payload")) {
-          sqlite.exec(`
-            UPDATE observations AS o
-            SET
-              collector_id = coalesce(
-                collector_id,
-                (SELECT c.collector_id FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
-                (SELECT t.collector_id FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
-              ),
-              collector_version = coalesce(
-                collector_version,
-                (SELECT c.collector_version FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
-                (SELECT t.collector_version FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
-              )
-            WHERE collector_id IS NULL OR collector_version IS NULL
-          `);
-        }
+        sqlite.exec("COMMIT");
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    }
+    const knowledge = createKnowledgeStore(sqlite);
+    const rules = createRuleStore(sqlite);
+    const checks = createCheckStore(sqlite);
+    const observationsStore = createObservationStore(
+      sqlite,
+      knowledge.mergeNodeKnowledge,
+      checks.invalidateAttributeChecks,
+    );
+    if (missingObservationMeta && !observationColumns.has("payload")) {
+      sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        sqlite.exec(`
+          UPDATE observations AS o
+          SET
+            collector_id = coalesce(
+              collector_id,
+              (SELECT c.collector_id FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
+              (SELECT t.collector_id FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
+            ),
+            collector_version = coalesce(
+              collector_version,
+              (SELECT c.collector_version FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
+              (SELECT t.collector_version FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
+            )
+          WHERE collector_id IS NULL OR collector_version IS NULL
+        `);
         sqlite.exec("COMMIT");
       } catch (error) {
         sqlite.exec("ROLLBACK");
@@ -316,6 +323,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       /** Derives check effects from the complete accepted upload before committing it. */
       appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
+      readTopologyClaims: observationsStore.readTopologyClaims,
+      readNodeIdentityMetadata: observationsStore.readNodeIdentityMetadata,
+      readLanPortObservationCandidates:
+        observationsStore.readLanPortObservationCandidates,
       readTimeline: (from: number, at: number, limit: number) =>
         [
           ...observationsStore.readTimeline(from, at, limit),

@@ -1,8 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
+import { nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
+import { lockSession } from "../src/api.ts";
+import { displayObservationTime } from "../src/observation-time.ts";
 import TopologyCanvas from "../src/TopologyCanvas.vue";
 import TopologyView from "../src/TopologyView.vue";
 
@@ -303,7 +306,10 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
   onTestFinished(() => transport.mockRestore());
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: "/topology", component: TopologyView }],
+    routes: [
+      { path: "/topology", component: TopologyView },
+      { path: "/nodes/:nodeId", component: { render: () => null } },
+    ],
   });
   await router.push("/topology?at=0");
   await render(TopologyView, { global: { plugins: [router] } });
@@ -334,4 +340,507 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
   pending[1]!.resolve(Response.json(first));
   await new Promise(requestAnimationFrame);
   await expect.element(firstDrawer).not.toBeInTheDocument();
+});
+
+function installControllableWorkers() {
+  const OriginalWorker = window.Worker;
+  const controls: {
+    release: () => void;
+    fail: (message?: string) => void;
+  }[] = [];
+  let holdMessages = false;
+  let failNext = false;
+
+  class ControlledWorker {
+    #inner: Worker | undefined;
+    #buffered: MessageEvent[] = [];
+    #released = false;
+    onerror: ((this: AbstractWorker, ev: ErrorEvent) => unknown) | null = null;
+    onmessage: ((this: Worker, ev: MessageEvent) => unknown) | null = null;
+    onmessageerror: ((this: Worker, ev: MessageEvent) => unknown) | null = null;
+
+    constructor(url: string | URL, options?: WorkerOptions) {
+      const control = {
+        release: () => {
+          this.#released = true;
+          for (const event of this.#buffered.splice(0)) {
+            this.onmessage?.call(this as unknown as Worker, event);
+          }
+        },
+        fail: (message = "Worker interrupted") => {
+          this.onerror?.call(
+            this as unknown as Worker,
+            new ErrorEvent("error", { message }),
+          );
+        },
+      };
+      controls.push(control);
+
+      if (failNext) {
+        failNext = false;
+        queueMicrotask(() => control.fail());
+        return;
+      }
+
+      const inner = new OriginalWorker(url, options);
+      this.#inner = inner;
+      inner.onmessage = (event) => {
+        if (holdMessages && !this.#released) {
+          this.#buffered.push(event);
+        } else {
+          this.onmessage?.call(this as unknown as Worker, event);
+        }
+      };
+      inner.onerror = (event) => {
+        this.onerror?.call(this as unknown as Worker, event);
+      };
+      inner.onmessageerror = (event) => {
+        this.onmessageerror?.call(this as unknown as Worker, event);
+      };
+    }
+
+    postMessage(message: unknown, transfer?: Transferable[]) {
+      this.#inner?.postMessage(message, transfer ?? []);
+    }
+
+    terminate() {
+      this.#inner?.terminate();
+    }
+
+    addEventListener() {}
+    removeEventListener() {}
+    dispatchEvent() {
+      return false;
+    }
+  }
+
+  const spy = vi
+    .spyOn(window, "Worker")
+    .mockImplementation(
+      class extends ControlledWorker {} as unknown as typeof Worker,
+    );
+
+  return {
+    controls,
+    hold(next = true) {
+      holdMessages = next;
+    },
+    failNextCreation() {
+      failNext = true;
+    },
+    restore() {
+      spy.mockRestore();
+    },
+  };
+}
+
+it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while refreshing and retains state on failure", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1100, 820);
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval"],
+    shouldAdvanceTime: false,
+  });
+  const t0 = Date.UTC(2025, 0, 1, 10, 0, 0);
+  vi.setSystemTime(t0);
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const workers = installControllableWorkers();
+
+  const topology = networkSurface();
+  const west0 = topology.nodes.find(({ nodeId }) => nodeId === "west-0")!;
+  const longAttributes = Object.fromEntries(
+    Array.from({ length: 20 }, (_, index) => [
+      `sys.item_${index}`,
+      `value-${index}`,
+    ]),
+  );
+  const makeNode = (role: string) => ({
+    ...west0,
+    role,
+    attributes: longAttributes,
+    attributeRevisions: {
+      "sys.item_0": {
+        value: "value-0",
+        firstMs: t0 - 60_000,
+        lastConfirmedMs: t0,
+        claimAuthority: "self" as const,
+        provenance: {
+          observerId: "west-0",
+          collectorId: "builtin:system",
+          collectorVersion: "1.0.0",
+          observedAt: t0,
+        },
+      },
+    },
+    attributeHistory: {
+      "sys.item_0": [
+        {
+          value: "value-0",
+          firstMs: t0 - 60_000,
+          lastConfirmedMs: t0,
+          claimAuthority: "self" as const,
+          provenance: {
+            observerId: "west-0",
+            collectorId: "builtin:system",
+            collectorVersion: "1.0.0",
+            observedAt: t0,
+          },
+        },
+      ],
+    },
+  });
+
+  let nodeRefreshDeferred:
+    | ReturnType<typeof Promise.withResolvers<Response>>
+    | undefined;
+  let failNextRefresh = false;
+  let roundLabel = "Initial Site Gateway";
+  const requests: { path: string; at: string | null }[] = [];
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/topology") {
+        requests.push({ path: url.pathname, at: url.searchParams.get("at") });
+        return Promise.resolve(
+          Response.json({
+            ...topology,
+            at: Number(url.searchParams.get("at") ?? t0),
+            nodes: topology.nodes.map((node) =>
+              node.nodeId === "west-0" ? { ...node, role: roundLabel } : node,
+            ),
+          }),
+        );
+      }
+      if (url.pathname === "/api/nodes/west-0") {
+        requests.push({ path: url.pathname, at: url.searchParams.get("at") });
+        if (failNextRefresh) {
+          return Promise.resolve(new Response(null, { status: 500 }));
+        }
+        if (nodeRefreshDeferred !== undefined) {
+          return nodeRefreshDeferred.promise;
+        }
+        return Promise.resolve(Response.json(makeNode(roundLabel)));
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    workers.restore();
+    transport.mockRestore();
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/topology", component: TopologyView },
+      { path: "/nodes/:nodeId", component: { render: () => null } },
+    ],
+  });
+  await router.push("/topology");
+  await render(TopologyView, { global: { plugins: [router] } });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const toggle = page.getByRole("checkbox", { name: "显示检查" });
+  const tile = canvas.getByRole("link", { name: "west-0", exact: true });
+  await expect.element(tile).toBeVisible();
+  await toggle.click();
+  await expect.element(toggle).toBeChecked();
+
+  // Zoom and pan away from default fitted camera.
+  const rect = canvas.element().getBoundingClientRect();
+  const initialBox = tile.element().getBoundingClientRect();
+  canvas.element().dispatchEvent(
+    new WheelEvent("wheel", {
+      deltaY: -240,
+      clientX: rect.left + 80,
+      clientY: rect.top + 80,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await nextTick();
+  const zoomedBox = tile.element().getBoundingClientRect();
+  expect(zoomedBox.width).toBeGreaterThan(initialBox.width + 5);
+
+  // Open west-0 drawer, switch to knowledge tab, expand history and scroll drawer.
+  await tile.click();
+  const drawer = page.getByRole("dialog", { name: "west-0" });
+  await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
+  await drawer.getByRole("tab", { name: "护栏与属性" }).click();
+  await drawer.getByText("历史修订", { exact: true }).click();
+  await expect
+    .element(drawer.getByText(/builtin:system/u).last())
+    .toBeVisible();
+  const scrollContainer = drawer
+    .element()
+    .querySelector<HTMLElement>(".overflow-y-auto")!;
+  scrollContainer.scrollTop = 160;
+  const savedScrollTop = scrollContainer.scrollTop;
+
+  // Trigger 30s foreground refresh with slow drawer + held layout Worker.
+  roundLabel = "Refreshed Site Gateway";
+  nodeRefreshDeferred = Promise.withResolvers<Response>();
+  workers.hold(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  const t2 = Number(requests.at(-1)!.at);
+  expect(t2).toBeGreaterThanOrEqual(t0 + 30_000);
+  // Both topology and open drawer used the exact same `at`.
+  expect(requests.slice(-2)).toEqual([
+    { path: "/api/topology", at: String(t2) },
+    { path: "/api/nodes/west-0", at: String(t2) },
+  ]);
+
+  // While drawer response is still pending, neither topology nor drawer commits prematurely.
+  await Promise.resolve();
+  await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
+
+  // Resolve drawer: commits atomically while Worker is held without clearing existing canvas!
+  const round2CommittedAt = Date.now();
+  nodeRefreshDeferred.resolve(Response.json(makeNode(roundLabel)));
+  nodeRefreshDeferred = undefined;
+  await expect
+    .element(drawer.getByText("Refreshed Site Gateway"))
+    .toBeVisible();
+  await expect.element(tile).toBeVisible();
+  expect(page.getByText("正在绘制拓扑…").query()).toBeNull();
+
+  // Release second layout Worker: camera, check toggle, selection, tab, details and scrollTop stay preserved.
+  workers.controls.at(-1)!.release();
+  await Promise.resolve();
+  await nextTick();
+  const afterBox = tile.element().getBoundingClientRect();
+  expect(afterBox.width).toBeCloseTo(zoomedBox.width, 1);
+  expect(afterBox.x).toBeCloseTo(zoomedBox.x, 1);
+  expect(afterBox.y).toBeCloseTo(zoomedBox.y, 1);
+  await expect.element(toggle).toBeChecked();
+  await expect.element(tile).toHaveAttribute("aria-expanded", "true");
+  expect(scrollContainer.scrollTop).toBe(savedScrollTop);
+  await expect
+    .element(drawer.getByText(/builtin:system/u).last())
+    .toBeVisible();
+
+  // Refresh fails on visibility return: retains round 2 state, shows UTC timestamp and recovers on retry.
+  failNextRefresh = true;
+  vi.setSystemTime(t0 + 60_000);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await expect
+    .element(
+      page
+        .getByRole("status")
+        .getByText(displayObservationTime(round2CommittedAt)),
+    )
+    .toBeVisible();
+  await expect
+    .element(drawer.getByText("Refreshed Site Gateway"))
+    .toBeVisible();
+
+  failNextRefresh = false;
+  roundLabel = "Recovered Site Gateway";
+  workers.hold(false);
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect
+    .element(drawer.getByText("Recovered Site Gateway"))
+    .toBeVisible();
+  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+});
+
+it("centers layout progress and error retry in the exposed canvas area and updates when drawer toggles during layout", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1100, 820);
+  const workers = installControllableWorkers();
+  workers.hold(true);
+  const topology = networkSurface();
+  const west0 = topology.nodes.find(({ nodeId }) => nodeId === "west-0")!;
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/topology") {
+        return Promise.resolve(
+          Response.json({
+            ...topology,
+            at: Number(url.searchParams.get("at") ?? 1000),
+          }),
+        );
+      }
+      if (url.pathname === "/api/nodes/west-0") {
+        if (url.searchParams.get("at") === "2000") {
+          return Promise.resolve(new Response(null, { status: 404 }));
+        }
+        return Promise.resolve(Response.json(west0));
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    workers.restore();
+    transport.mockRestore();
+    lockSession();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/topology", component: TopologyView },
+      { path: "/nodes/:nodeId", component: { render: () => null } },
+    ],
+  });
+  await router.push("/topology?at=1000");
+  await render(TopologyView, { global: { plugins: [router] } });
+
+  const status = page.getByRole("status").getByText("正在绘制拓扑…");
+  await expect.element(status).toBeVisible();
+  await expect.poll(() => workers.controls.length).toBe(1);
+  const canvasEl = document.querySelector<HTMLElement>(
+    "[data-topology-canvas]",
+  )!;
+  const initialCanvasRect = canvasEl.getBoundingClientRect();
+  const initialStatusRect = status.element().getBoundingClientRect();
+  expect(initialStatusRect.left + initialStatusRect.width / 2).toBeCloseTo(
+    initialCanvasRect.left + initialCanvasRect.width / 2,
+    0,
+  );
+  expect(initialStatusRect.top + initialStatusRect.height / 2).toBeCloseTo(
+    initialCanvasRect.top + initialCanvasRect.height / 2,
+    0,
+  );
+
+  // Release initial layout, open west-0 drawer, then change historical time while layout is pending.
+  workers.controls.at(-1)!.release();
+  await page.getByRole("link", { name: "west-0", exact: true }).click();
+  const drawer = page.getByRole("dialog", { name: "west-0" });
+  await expect
+    .element(drawer.getByRole("heading", { name: "west-0" }))
+    .toBeVisible();
+
+  await router.push("/topology?at=2000");
+  await expect.element(status).toBeVisible();
+  await expect.poll(() => workers.controls.length).toBe(2);
+  // Open drawer at at=2000 gets 404 without hiding the topology canvas; status centers in exposed left canvas.
+  await expect
+    .element(drawer.getByRole("button", { name: "重试" }))
+    .toBeVisible();
+  const exposedCanvasRect = document
+    .querySelector<HTMLElement>("[data-topology-canvas]")!
+    .getBoundingClientRect();
+  const drawerEl = drawer.element() as HTMLElement;
+  await expect
+    .poll(() =>
+      Math.abs(drawerEl.getBoundingClientRect().left - drawerEl.offsetLeft),
+    )
+    .toBeLessThan(1);
+  const drawerOpenStatusRect = status.element().getBoundingClientRect();
+  const expectedExposedCenterX =
+    exposedCanvasRect.left + (drawerEl.offsetLeft - exposedCanvasRect.left) / 2;
+  expect(
+    drawerOpenStatusRect.left + drawerOpenStatusRect.width / 2,
+  ).toBeCloseTo(expectedExposedCenterX, 0);
+  expect(
+    drawerOpenStatusRect.top + drawerOpenStatusRect.height / 2,
+  ).toBeCloseTo(exposedCanvasRect.top + exposedCanvasRect.height / 2, 0);
+
+  // Close the drawer mid-layout -> progress re-centers across the full canvas.
+  await drawer.getByRole("button", { name: "关闭" }).click();
+  await expect.element(drawer).not.toBeInTheDocument();
+  const recenteredRect = status.element().getBoundingClientRect();
+  expect(recenteredRect.left + recenteredRect.width / 2).toBeCloseTo(
+    exposedCanvasRect.left + exposedCanvasRect.width / 2,
+    0,
+  );
+  workers.controls.at(-1)!.release();
+  await expect.element(status).not.toBeInTheDocument();
+});
+
+it("centers layout error retry in the upper exposed canvas on narrow viewports with bottom drawer open", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(390, 820);
+  const workers = installControllableWorkers();
+  const topology = networkSurface();
+  const west0 = topology.nodes.find(({ nodeId }) => nodeId === "west-0")!;
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/topology") {
+        return Promise.resolve(
+          Response.json({
+            ...topology,
+            at: Number(url.searchParams.get("at") ?? 1000),
+          }),
+        );
+      }
+      if (url.pathname === "/api/nodes/west-0") {
+        return Promise.resolve(Response.json(west0));
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    workers.restore();
+    transport.mockRestore();
+    lockSession();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/topology", component: TopologyView },
+      { path: "/nodes/:nodeId", component: { render: () => null } },
+    ],
+  });
+  await router.push("/topology?at=1000");
+  await render(TopologyView, { global: { plugins: [router] } });
+
+  const tile = page.getByRole("link", { name: "west-0", exact: true });
+  await expect.element(tile).toBeVisible();
+  await tile.click();
+  const drawer = page.getByRole("dialog", { name: "west-0" });
+  await expect
+    .element(drawer.getByRole("heading", { name: "west-0" }))
+    .toBeVisible();
+
+  // Switch historical moment while bottom drawer is open and fail initial worker load.
+  workers.failNextCreation();
+  await router.push("/topology?at=2000");
+  const alert = page.getByRole("alert");
+  await expect.element(alert).toBeVisible();
+  const canvasEl = document.querySelector<HTMLElement>(
+    "[data-topology-canvas]",
+  )!;
+  const drawerEl = drawer.element() as HTMLElement;
+  const canvasRect = canvasEl.getBoundingClientRect();
+  const alertRect = alert.element().getBoundingClientRect();
+  expect(alertRect.left + alertRect.width / 2).toBeCloseTo(
+    canvasRect.left + canvasRect.width / 2,
+    0,
+  );
+  expect(alertRect.top + alertRect.height / 2).toBeCloseTo(
+    canvasRect.top + drawerEl.offsetTop / 2,
+    0,
+  );
+
+  await alert.getByRole("button", { name: "重试" }).click();
+  await expect.element(alert).not.toBeInTheDocument();
+  await expect.element(tile).toBeVisible();
 });

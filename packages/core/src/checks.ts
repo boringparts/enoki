@@ -1,6 +1,8 @@
 import { z } from "zod";
 
+import { decodeUtf8Base64Url, encodeUtf8Base64Url } from "./base64url.ts";
 import { lensPreviewSchema } from "./lenses.ts";
+import { observedAtSchema } from "./observation-envelope.ts";
 
 export const checkStateSchema = z.enum(["up", "degraded", "down", "unknown"]);
 export type CheckState = z.infer<typeof checkStateSchema>;
@@ -251,6 +253,129 @@ export const checkResultResponseSchema = z.discriminatedUnion("status", [
   checkResultInsufficientSchema,
 ]);
 export type CheckResultResponse = z.infer<typeof checkResultResponseSchema>;
+
+export const recordedCheckEvaluationOutcomeSchema = z.discriminatedUnion(
+  "status",
+  [
+    z.object({
+      status: z.literal("evaluated"),
+      verdict: checkVerdictSchema,
+    }),
+    z.object({
+      status: z.literal("failed"),
+      errorCode: z.literal("check_evaluation_failed"),
+      error: z.string(),
+      lastConfirmed: lastConfirmedVerdictSchema
+        .omit({ revisionId: true })
+        .optional(),
+    }),
+  ],
+);
+export type RecordedCheckEvaluationOutcome = z.infer<
+  typeof recordedCheckEvaluationOutcomeSchema
+>;
+
+export const recordedCheckEvaluationSchema = z.object({
+  evaluationId: z.string(),
+  checkId: z.string(),
+  observedAt: z.number(),
+  revisionId: z.number(),
+  outcome: recordedCheckEvaluationOutcomeSchema,
+});
+export type RecordedCheckEvaluation = z.infer<
+  typeof recordedCheckEvaluationSchema
+>;
+
+export const checkEvaluationGapSchema = z.object({
+  from: z.number(),
+  to: z.number(),
+  reason: z.enum(["retention", "hourly_only"]),
+});
+export type CheckEvaluationGap = z.infer<typeof checkEvaluationGapSchema>;
+
+/** Ordered descending by `(observedAt DESC, trigger DESC)`. */
+export const checkEvaluationsResponseSchema = z.object({
+  at: z.number(),
+  from: z.number(),
+  checkId: z.string(),
+  status: z.enum(["available", "partial", "insufficient"]),
+  evaluations: z.array(recordedCheckEvaluationSchema),
+  gaps: z.array(checkEvaluationGapSchema),
+  nextCursor: z.string().optional(),
+});
+export type CheckEvaluationsResponse = z.infer<
+  typeof checkEvaluationsResponseSchema
+>;
+
+export type DecodedCheckEvaluationKey = {
+  observedAt: number;
+  trigger: string;
+};
+
+function encodeCheckToken(
+  prefix: string,
+  observedAt: number,
+  trigger: string,
+): string {
+  return `${prefix}${encodeUtf8Base64Url(JSON.stringify([observedAt, trigger]))}`;
+}
+
+function decodeCheckToken(
+  prefix: string,
+  token: string,
+): DecodedCheckEvaluationKey | undefined {
+  if (!token.startsWith(prefix)) return undefined;
+  const json = decodeUtf8Base64Url(token.slice(prefix.length));
+  if (json === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2) return undefined;
+  const [observedAt, trigger] = parsed as unknown[];
+  if (
+    typeof observedAt !== "number" ||
+    !observedAtSchema.safeParse(observedAt).success ||
+    typeof trigger !== "string" ||
+    trigger.length === 0
+  ) {
+    return undefined;
+  }
+  if (encodeCheckToken(prefix, observedAt, trigger) !== token) return undefined;
+  return { observedAt, trigger };
+}
+
+/** Encodes a stable URL-safe identifier for one recorded check evaluation attempt. */
+export function encodeCheckEvaluationId(
+  observedAt: number,
+  trigger: string,
+): string {
+  return encodeCheckToken("ce_", observedAt, trigger);
+}
+
+/** Decodes and validates a recorded check evaluation ID, returning undefined on malformed tokens. */
+export function decodeCheckEvaluationId(
+  evaluationId: string,
+): DecodedCheckEvaluationKey | undefined {
+  return decodeCheckToken("ce_", evaluationId);
+}
+
+/** Encodes a pagination cursor positioned at `(observedAt, trigger)` for descending evaluation pages. */
+export function encodeCheckEvaluationCursor(
+  observedAt: number,
+  trigger: string,
+): string {
+  return encodeCheckToken("cec_", observedAt, trigger);
+}
+
+/** Decodes and validates a check evaluation pagination cursor, returning undefined on malformed tokens. */
+export function decodeCheckEvaluationCursor(
+  cursor: string,
+): DecodedCheckEvaluationKey | undefined {
+  return decodeCheckToken("cec_", cursor);
+}
 
 export const ruleDiagnosticSchema = z.object({
   path: rulePathSchema.optional(),

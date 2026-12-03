@@ -1,8 +1,12 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
-import { h } from "vue";
+import { h, nextTick } from "vue";
+import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
+import { lockSession } from "../src/api.ts";
 import NodeView from "../src/NodeView.vue";
+import { displayObservationTime } from "../src/observation-time.ts";
 import { networkSurface } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
@@ -78,3 +82,235 @@ it.each(["alwaysOn", "retired"] as const)(
     }
   },
 );
+
+it("uses full available width, cancels stale node switches and preserves tab, details and scroll across refreshes", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1280, 720);
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval"],
+    shouldAdvanceTime: false,
+  });
+  const t0 = Date.UTC(2025, 0, 1, 9, 0, 0);
+  vi.setSystemTime(t0);
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+
+  const base = networkSurface().nodes[0]!;
+  const nodeA = {
+    ...base,
+    nodeId: "node-a",
+    href: "/nodes/node-a",
+    title: "Node Alpha",
+    attributes: Object.fromEntries(
+      Array.from({ length: 18 }, (_, index) => [
+        `sys.attr_${index}`,
+        `val-${index}`,
+      ]),
+    ),
+    attributeRevisions: {
+      "sys.attr_0": {
+        value: "val-0",
+        firstMs: t0 - 60_000,
+        lastConfirmedMs: t0,
+        claimAuthority: "self" as const,
+        provenance: {
+          observerId: "alpha",
+          collectorId: "builtin:system",
+          collectorVersion: "1.0.0",
+          observedAt: t0,
+        },
+      },
+    },
+    attributeHistory: {
+      "sys.attr_0": [
+        {
+          value: "val-0",
+          firstMs: t0 - 60_000,
+          lastConfirmedMs: t0,
+          claimAuthority: "self" as const,
+          provenance: {
+            observerId: "alpha",
+            collectorId: "builtin:system",
+            collectorVersion: "1.0.0",
+            observedAt: t0,
+          },
+        },
+      ],
+    },
+  };
+  const nodeB = {
+    ...base,
+    nodeId: "node-b",
+    href: "/nodes/node-b",
+    title: "Node Beta",
+  };
+
+  let pendingA: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
+  let pendingASignal: AbortSignal | null | undefined;
+  let failARefresh = false;
+  let bAttempts = 0;
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/nodes/node-a") {
+        if (pendingA !== undefined) {
+          pendingASignal = init?.signal;
+          return pendingA.promise;
+        }
+        if (failARefresh) {
+          return Promise.resolve(new Response(null, { status: 500 }));
+        }
+        return Promise.resolve(
+          Response.json({
+            ...nodeA,
+            role:
+              url.searchParams.get("at") === String(t0)
+                ? "Initial role"
+                : "Updated role",
+          }),
+        );
+      }
+      if (url.pathname === "/api/nodes/node-b") {
+        bAttempts += 1;
+        if (bAttempts === 1) {
+          return Promise.resolve(new Response(null, { status: 500 }));
+        }
+        return Promise.resolve(Response.json(nodeB));
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/nodes", component: { render: () => null } },
+      {
+        path: "/nodes/:nodeId",
+        component: NodeView,
+        props: true,
+      },
+    ],
+  });
+  await router.push("/nodes/node-a");
+  await render(
+    {
+      render: () =>
+        h("main", { class: "mx-auto w-full max-w-7xl px-8 py-6" }, [
+          h(RouterView),
+        ]),
+    },
+    { global: { plugins: [router] } },
+  );
+
+  // Full width check: NodeOverview fills the main container beyond max-w-5xl (1024px).
+  const headingA = page.getByRole("heading", { name: "Node Alpha" });
+  await expect.element(headingA).toBeVisible();
+  const mainEl = document.querySelector("main")!;
+  const articleEl = document.querySelector("article")!;
+  expect(articleEl.getBoundingClientRect().width).toBeCloseTo(
+    mainEl.clientWidth - 64,
+    0,
+  );
+  expect(articleEl.getBoundingClientRect().width).toBeGreaterThan(1024);
+
+  // Switch to knowledge tab, expand history details and scroll down.
+  await page.getByRole("tab", { name: "护栏与属性" }).click();
+  await page.getByText("历史修订", { exact: true }).click();
+  await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
+  window.scrollTo(0, 240);
+  const savedScrollY = window.scrollY;
+  expect(savedScrollY).toBeGreaterThan(0);
+
+  // Successful 30s foreground refresh updates content and preserves tab, details and exact scrollY.
+  await vi.advanceTimersByTimeAsync(30_000);
+  const round2CommittedAt = Date.now();
+  await expect.element(page.getByText("Updated role")).toBeVisible();
+  expect(
+    page
+      .getByRole("tab", { name: "护栏与属性" })
+      .element()
+      .getAttribute("data-state"),
+  ).toBe("active");
+  await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
+  expect(window.scrollY).toBe(savedScrollY);
+
+  // Refresh fails: keeps Node Alpha, active knowledge tab, expanded details, scroll position, and shows UTC time.
+  failARefresh = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect
+    .element(
+      page
+        .getByRole("status")
+        .getByText(displayObservationTime(round2CommittedAt)),
+    )
+    .toBeVisible();
+  expect(
+    page
+      .getByRole("tab", { name: "护栏与属性" })
+      .element()
+      .getAttribute("data-state"),
+  ).toBe("active");
+  await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
+  expect(window.scrollY).toBeGreaterThanOrEqual(savedScrollY);
+
+  // Visibility-triggered recovery preserves exact scrollY without scrolling to the top retry button.
+  failARefresh = false;
+  vi.setSystemTime(t0 + 45_000);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  expect(
+    page
+      .getByRole("tab", { name: "护栏与属性" })
+      .element()
+      .getAttribute("data-state"),
+  ).toBe("active");
+  await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
+  expect(window.scrollY).toBe(savedScrollY);
+
+  // Also verify manual retry button recovers when refresh fails again.
+  failARefresh = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect
+    .element(page.getByRole("status").getByRole("button", { name: "重试" }))
+    .toBeVisible();
+  failARefresh = false;
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+
+  // Slow pending request on A followed by switching to B: shows skeleton, aborts A, retries B, ignores late A.
+  pendingA = Promise.withResolvers<Response>();
+  vi.setSystemTime(t0 + 60_000);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await nextTick();
+
+  await router.push("/nodes/node-b");
+  await expect.element(page.getByText("暂时无法加载，请重试。")).toBeVisible();
+  expect(pendingASignal?.aborted).toBe(true);
+  pendingA.resolve(Response.json(nodeA));
+  await Promise.resolve();
+  // Late A must not replace B's retry UI.
+  await expect.element(page.getByText("暂时无法加载，请重试。")).toBeVisible();
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect
+    .element(page.getByRole("heading", { name: "Node Beta" }))
+    .toBeVisible();
+});

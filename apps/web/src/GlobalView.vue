@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { readGlobal } from "./api.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
 const {
   data: fleet,
+  loading,
   failed,
+  lastSuccessAt,
   reload,
-} = useSurfaceData(
+} = useScreenQuery(
   () => true,
   (_, at, signal) => readGlobal(at, signal),
 );
@@ -17,7 +19,8 @@ const {
 <template>
   <SurfaceStatus
     :failed="failed"
-    :loading="fleet === undefined"
+    :loading="loading || fleet === undefined"
+    :last-success-at="lastSuccessAt"
     @retry="reload"
   >
     <div v-if="fleet" class="space-y-5">

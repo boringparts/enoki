@@ -1,18 +1,18 @@
 import {
   projectCheckTopology,
   projectRetiredNode,
+  rulePathSchema,
   type CheckResultResponse,
   type CheckSurface,
+  type CheckTopologyLinkItem,
   type CheckVerdict,
   type ObservationEnvelope,
   type TopologySurface,
   type TransitionEvent,
 } from "@enoki/core";
 import {
-  checkHourRetentionMs,
   checkRawRetentionMs,
   type CenterDatabase,
-  type CheckEvaluation,
   type NeighborCorrection,
   type CheckRuntime,
   type CheckSignal,
@@ -27,7 +27,9 @@ import {
   createQueryContext,
   evaluateCheck,
   observationFrame,
+  type CheckEvaluationOutcome,
   type ObservationFrame,
+  type QueryContext,
 } from "./rule-data.ts";
 
 const sweepInterval = 30_000;
@@ -68,79 +70,130 @@ export function createCheckService(
     return runner;
   }
 
+  type RunResult =
+    | {
+        status: "evaluated";
+        verdict: CheckVerdict;
+        signals: CheckSignal[];
+      }
+    | {
+        status: "failed";
+        error: string;
+        signals: CheckSignal[];
+      };
+
   function run(
     rule: RuleRevision,
     frame: ObservationFrame,
     now: number,
-    exactHistory = false,
-  ) {
+  ): RunResult {
     const dependencies = new Map<string, CheckSignal>();
-    let verdict: CheckVerdict;
-    let complete = true;
     try {
-      verdict = evaluateCheck(database, frame, rule, now, reportEvaluation, {
-        onRead(read) {
-          for (const signal of readSignals(read))
-            dependencies.set(signalKey(signal), signal);
+      const verdict = evaluateCheck(
+        database,
+        frame,
+        rule,
+        now,
+        reportEvaluation,
+        {
+          onRead(read) {
+            for (const signal of readSignals(read))
+              dependencies.set(signalKey(signal), signal);
+          },
+          getRunner: () => runnerFor(rule),
         },
-        ...(exactHistory
-          ? {
-              onIncompleteHistory: () => {
-                complete = false;
-              },
-            }
-          : {}),
-        getRunner: () => runnerFor(rule),
-      });
-    } catch {
-      complete = false;
-      verdict = {
-        state: "unknown",
-        detail: "The check could not be evaluated.",
+      );
+      return {
+        status: "evaluated",
+        verdict,
+        signals: [...dependencies.values()],
+      };
+    } catch (error) {
+      return {
+        status: "failed",
+        error:
+          error instanceof Error
+            ? error.message
+            : "The check could not be evaluated.",
+        signals: [...dependencies.values()],
       };
     }
-    return { verdict, signals: [...dependencies.values()], complete };
+  }
+
+  function lastConfirmedFor(
+    previous: CheckRuntime | undefined,
+    at: number,
+  ): { verdict: CheckVerdict; confirmedAt: number } | undefined {
+    const stable = previous?.stable;
+    if (stable === undefined) return undefined;
+    const confirmedAt = stable.confirmedAt ?? previous?.lastObservationAt;
+    if (confirmedAt === undefined || confirmedAt > at) return undefined;
+    return { verdict: stable.verdict, confirmedAt };
   }
 
   function advance(
     rule: RuleRevision,
     frame: ObservationFrame,
     now: number,
-    { verdict, signals }: Pick<CheckEvaluation, "verdict" | "signals">,
+    result: RunResult,
     observedAt?: number,
     replay = false,
   ): void {
     const { path, revisionId, binding } = rule;
     const previous = database.readCheckRuntime(path);
-    const stable = { revisionId, verdict };
-    const state: CheckRuntime =
-      previous === undefined
-        ? {
-            stable,
-            latest: verdict,
-            pendingCount: 0,
-            lastObservationAt: observedAt ?? now,
-            incidentOpen: false,
-          }
-        : { ...previous, latest: verdict };
-    delete state.needsRefresh;
     const { nodeId: targetId } = checkTarget(rule, frame, database);
+    const lastObservationAt =
+      observedAt === undefined
+        ? (previous?.lastObservationAt ??
+          (previous === undefined ? now : undefined))
+        : Math.max(previous?.lastObservationAt ?? observedAt, observedAt);
+
+    if (result.status === "failed") {
+      // Interrupt pending debounce without overwriting the last confirmed verdict or open incident.
+      const state: CheckRuntime = {
+        ...(previous ?? { incidentOpen: false }),
+        latest: { state: "failed", detail: result.error },
+        pendingCount: 0,
+        ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
+        ...(targetId === undefined ? {} : { targetId }),
+      };
+      delete state.needsRefresh;
+      if (targetId === undefined) delete state.targetId;
+      database.writeCheckRuntime(
+        path,
+        state,
+        result.signals.length > 0 ? result.signals : undefined,
+      );
+      return;
+    }
+
+    const { verdict, signals } = result;
+    const stable = { revisionId, verdict, confirmedAt: now };
+    if (previous === undefined || previous.stable === undefined) {
+      const state: CheckRuntime = {
+        stable,
+        latest: verdict,
+        pendingCount: 0,
+        ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
+        ...(targetId === undefined ? {} : { targetId }),
+        incidentOpen: previous?.incidentOpen ?? false,
+      };
+      database.writeCheckRuntime(path, state, signals);
+      return;
+    }
+
+    const state: CheckRuntime = { ...previous, latest: verdict };
+    delete state.needsRefresh;
     if (targetId === undefined) delete state.targetId;
     else state.targetId = targetId;
     const late =
       observedAt !== undefined &&
-      previous?.lastObservationAt !== undefined &&
+      previous.lastObservationAt !== undefined &&
       observedAt < previous.lastObservationAt;
-    if (observedAt !== undefined)
-      state.lastObservationAt = Math.max(
-        previous?.lastObservationAt ?? observedAt,
-        observedAt,
-      );
+    if (lastObservationAt !== undefined)
+      state.lastObservationAt = lastObservationAt;
 
-    if (
-      previous !== undefined &&
-      ((!late && !replay) || verdict.state !== previous.latest.state)
-    ) {
+    if ((!late && !replay) || verdict.state !== previous.latest.state) {
       if (previous.stable.verdict.state === verdict.state) {
         state.stable = stable;
         state.pendingCount = 0;
@@ -156,10 +209,15 @@ export function createCheckService(
           if (prior.revisionId !== revisionId) {
             const old = database.readRuleRevision(prior.revisionId);
             if (old !== undefined) {
-              const oldState = run(old, frame, now).verdict.state;
-              if (oldState !== verdict.state)
+              const oldResult = run(old, frame, now);
+              if (oldResult.status === "failed") {
+                transitionCause = "both";
+              } else if (oldResult.verdict.state !== verdict.state) {
                 transitionCause =
-                  oldState === prior.verdict.state ? "standardChange" : "both";
+                  oldResult.verdict.state === prior.verdict.state
+                    ? "standardChange"
+                    : "both";
+              }
             }
           }
           const nodeId = targetId ?? database.resolveNodeId(binding.sourceId);
@@ -199,15 +257,33 @@ export function createCheckService(
     rule: RuleRevision,
     trigger: string,
     observedAt: number,
-    { verdict, signals }: ReturnType<typeof run>,
+    result: RunResult,
+    previous = database.readCheckRuntime(rule.path),
   ): void {
+    if (result.status === "failed") {
+      const lastConfirmed = lastConfirmedFor(previous, observedAt);
+      database.recordCheckEvaluation({
+        path: rule.path,
+        trigger,
+        observedAt,
+        revisionId: rule.revisionId,
+        outcome: {
+          status: "failed",
+          errorCode: "check_evaluation_failed",
+          error: result.error,
+          ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
+        },
+        signals: result.signals,
+      });
+      return;
+    }
     database.recordCheckEvaluation({
       path: rule.path,
       trigger,
       observedAt,
       revisionId: rule.revisionId,
-      verdict,
-      signals,
+      outcome: { status: "evaluated", verdict: result.verdict },
+      signals: result.signals,
     });
   }
 
@@ -272,11 +348,13 @@ export function createCheckService(
       const previous = database.readCheckRuntime(rule.path);
       const current = frame(now);
       const result = run(rule, current, now);
+      const resultState =
+        result.status === "failed" ? "failed" : result.verdict.state;
       if (
         at === now ||
-        (!recordedHistory && previous?.latest.state !== result.verdict.state)
+        (!recordedHistory && previous?.latest.state !== resultState)
       )
-        record(rule, trigger, now, result);
+        record(rule, trigger, now, result, previous);
       advance(rule, current, now, result, at, replaying);
     }
 
@@ -308,56 +386,19 @@ export function createCheckService(
           ),
         );
 
-      if (at < now) {
-        // Repair existing raw heartbeats against the complete upload at their observation times.
-        for (const heartbeat of database.readCheckEvaluationsSince(
-          Math.max(at, now - checkRawRetentionMs),
-        )) {
-          if (!matches(heartbeat.signals)) continue;
-          const rule = database.readRuleRevision(heartbeat.revisionId);
-          if (rule === undefined || skipHistorical(rule, heartbeat.observedAt))
-            continue;
-          record(
-            rule,
-            heartbeat.trigger,
-            heartbeat.observedAt,
-            run(rule, frame(heartbeat.observedAt), now),
-          );
-        }
-      }
-
       const trigger = JSON.stringify([
         "envelope",
         envelope.observerId,
         envelope.envelopeId,
       ]);
       const historical = new Set<string>();
-      const hourly = at < now - checkRawRetentionMs;
-      // Hourly counts have no trigger IDs. Only a first-seen envelope can add a heartbeat there.
-      if (
-        at !== now &&
-        at >= now - checkHourRetentionMs &&
-        (!hourly || "output" in envelope)
-      ) {
+      if (at < now && at >= now - checkRawRetentionMs) {
         for (const rule of database.readRules(at)) {
           if (skipHistorical(rule, at)) continue;
-          const result = run(rule, frame(at), now, hourly);
-          if (!matches(result.signals) || (hourly && !result.complete))
-            continue;
-          if (hourly) {
-            if (
-              database.recordBackfilledCheckHour(
-                rule.path,
-                at,
-                now,
-                result.verdict.state,
-              )
-            )
-              historical.add(rule.path);
-          } else {
-            record(rule, trigger, at, result);
-            historical.add(rule.path);
-          }
+          const result = run(rule, frame(at), now);
+          if (!matches(result.signals)) continue;
+          record(rule, trigger, at, result);
+          historical.add(rule.path);
         }
       }
       if (at > now) continue;
@@ -435,7 +476,7 @@ export function createCheckService(
       if (includeUptime)
         uptime.push({
           ...summary.check,
-          ...database.readCheckUptime(rule.path, at),
+          ...database.readCheckUptime(rule.path, at, now),
         });
     }
     return projectCheckTopology(
@@ -550,13 +591,13 @@ export function createCheckService(
       };
     }
     const runtime = database.readCheckRuntime(path);
-    const confirmedAt =
-      runtime?.stable.confirmedAt ?? runtime?.lastObservationAt;
+    const stable = runtime?.stable;
+    const confirmedAt = stable?.confirmedAt ?? runtime?.lastObservationAt;
     const lastConfirmed =
-      runtime !== undefined && confirmedAt !== undefined && confirmedAt <= at
+      stable !== undefined && confirmedAt !== undefined && confirmedAt <= at
         ? {
-            verdict: runtime.stable.verdict,
-            revisionId: runtime.stable.revisionId,
+            verdict: stable.verdict,
+            revisionId: stable.revisionId,
             confirmedAt,
           }
         : undefined;
@@ -567,6 +608,100 @@ export function createCheckService(
       error: outcome.error,
       ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
     };
+  }
+
+  function formatCheckLink(
+    id: string,
+    name: string,
+    outcome: CheckEvaluationOutcome,
+  ): CheckTopologyLinkItem | undefined {
+    if (
+      outcome.status === "inactive" ||
+      outcome.targetId === undefined ||
+      outcome.targetId === outcome.sourceId
+    )
+      return undefined;
+    const base = {
+      kind: "check" as const,
+      linkId: `check:${id}`,
+      checkId: id,
+      name,
+      sourceId: outcome.sourceId,
+      targetId: outcome.targetId,
+    };
+    if (outcome.status === "evaluated") {
+      return { ...base, status: "evaluated", verdict: outcome.verdict };
+    }
+    if (outcome.status === "insufficient") {
+      return {
+        ...base,
+        status: "insufficient",
+        coverage: { retainedFrom: outcome.retainedFrom },
+      };
+    }
+    return {
+      ...base,
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: outcome.error,
+    };
+  }
+
+  function evaluateCrossCheckRule(
+    query: QueryContext,
+    rule: RuleRevision,
+  ): CheckTopologyLinkItem | undefined {
+    const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+    const { nodeId: targetId } = query.targetOf(rule);
+    if (targetId === undefined || targetId === sourceId) return undefined;
+    if (
+      query.retiredAt(sourceId) !== undefined ||
+      query.retiredAt(targetId) !== undefined
+    )
+      return undefined;
+    const outcome = query.evaluateCheckRule(rule, reportEvaluation, {
+      getRunner: () => runnerFor(rule),
+    });
+    return formatCheckLink(
+      checkId(rule.path),
+      rule.binding.header.name,
+      outcome,
+    );
+  }
+
+  function readCheckLinks(
+    at: number,
+    now: number,
+    filterNodeId?: string,
+    query: QueryContext = createQueryContext(database, at, now),
+  ): CheckTopologyLinkItem[] {
+    const links: CheckTopologyLinkItem[] = [];
+    for (const rule of database.readRules(at)) {
+      const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+      const { nodeId: targetId } = query.targetOf(rule);
+      if (targetId === undefined || targetId === sourceId) continue;
+      if (
+        filterNodeId !== undefined &&
+        sourceId !== filterNodeId &&
+        targetId !== filterNodeId
+      )
+        continue;
+      const link = evaluateCrossCheckRule(query, rule);
+      if (link !== undefined) links.push(link);
+    }
+    return links;
+  }
+
+  function readCheckLink(
+    id: string,
+    at: number,
+    now: number,
+  ): CheckTopologyLinkItem | undefined {
+    const path = `checks/${id}.ts`;
+    if (!rulePathSchema.safeParse(path).success) return undefined;
+    const rule = database.readRuleAt(path, at);
+    if (rule === undefined) return undefined;
+    return evaluateCrossCheckRule(createQueryContext(database, at, now), rule);
   }
 
   return {
@@ -613,6 +748,8 @@ export function createCheckService(
     read,
     readForNode,
     readCheck,
+    readCheckLinks,
+    readCheckLink,
   };
 }
 

@@ -437,6 +437,7 @@ export function collectObservationGraph(
     for (const id of conflict.nodeIds) node(id).conflicts.push(conflict);
   }
   const anchorOwners = new Map<string, Set<string>>();
+  const selfAnchors = new Map<string, string>();
   const ports: LanPort[] = [];
   const hostsByMac = new Map<string, Set<string>>();
   const macOwners = new Map<string, Set<string>>();
@@ -449,6 +450,7 @@ export function collectObservationGraph(
   for (const { draft, topology, observedAt } of active) {
     draft.active = true;
     for (const anchor of topology.anchors ?? []) {
+      if (!selfAnchors.has(draft.id)) selfAnchors.set(draft.id, anchor);
       const owners = anchorOwners.get(anchor) ?? new Set<string>();
       owners.add(draft.id);
       anchorOwners.set(anchor, owners);
@@ -776,5 +778,12 @@ export function collectObservationGraph(
       }),
     };
   }
-  return { graph, scopeAliases, project, nodeIdForNeighbor };
+  return {
+    graph,
+    scopeAliases,
+    project,
+    nodeIdForNeighbor,
+    anchorOwners,
+    selfAnchors,
+  };
 }
