@@ -11,7 +11,7 @@ import {
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 
-import { checkTarget, observationFrame } from "./rule-data.ts";
+import { checkIsRetired, checkTarget, observationFrame } from "./rule-data.ts";
 
 type CaseChange =
   | CaseEntryInput
@@ -48,7 +48,11 @@ export function resolveKnownKnowledgeNode(
     const frame = observationFrame(database, at);
     return database
       .readRulesReferencingNode(id, at)
-      .some((rule) => checkTarget(rule, frame, database).nodeId === id)
+      .some(
+        (rule) =>
+          !checkIsRetired(rule, frame, database) &&
+          checkTarget(rule, frame, database).nodeId === id,
+      )
       ? id
       : undefined;
   }
