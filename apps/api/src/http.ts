@@ -86,3 +86,19 @@ export function scalarQuery<Field extends string>(
     return query;
   });
 }
+
+/** Parses a comma-separated `include` parameter against an allowlist without empty or duplicate entries. */
+export function parseInclude<T extends string>(
+  raw: string | undefined,
+  allowed: readonly T[],
+): Set<T> | undefined {
+  const selected = new Set<T>();
+  if (raw === undefined) return selected;
+  const parts = raw.split(",");
+  for (const part of parts) {
+    const match = allowed.find((entry) => entry === part);
+    if (match === undefined || selected.has(match)) return undefined;
+    selected.add(match);
+  }
+  return selected;
+}

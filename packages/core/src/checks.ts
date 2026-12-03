@@ -41,6 +41,43 @@ export const checkCountsSchema = z.object({
 });
 export type CheckCounts = z.infer<typeof checkCountsSchema>;
 
+export const checkUptimeGapSchema = z.object({
+  from: z.number(),
+  to: z.number(),
+});
+export type CheckUptimeGap = z.infer<typeof checkUptimeGapSchema>;
+
+export const checkUptimeStatusSchema = z.enum([
+  "available",
+  "partial",
+  "insufficient",
+]);
+export type CheckUptimeStatus = z.infer<typeof checkUptimeStatusSchema>;
+
+export const checkDailyCountSchema = z.object({
+  from: z.number(),
+  counts: checkCountsSchema,
+});
+export type CheckDailyCount = z.infer<typeof checkDailyCountSchema>;
+
+/** 90-UTC-day uptime window statistics; denominator includes only up, degraded, and down. */
+export const checkUptimeSummarySchema = z.object({
+  from: z.number(),
+  to: z.number(),
+  status: checkUptimeStatusSchema,
+  availability: z.number().nullable(),
+  counts: checkCountsSchema,
+  days: z.array(checkDailyCountSchema),
+  gaps: z.array(checkUptimeGapSchema),
+});
+export type CheckUptimeSummary = z.infer<typeof checkUptimeSummarySchema>;
+
+export const checkUptimeDetailSchema = checkUptimeSummarySchema.extend({
+  at: z.number(),
+  checkId: z.string(),
+});
+export type CheckUptimeDetail = z.infer<typeof checkUptimeDetailSchema>;
+
 export const checkSurfaceSchema = z.object({
   checkId: z.string(),
   revisionId: z.number(),
@@ -51,11 +88,27 @@ export const checkSurfaceSchema = z.object({
 });
 export type CheckSurface = z.infer<typeof checkSurfaceSchema>;
 
-export const checkUptimeSchema = checkSurfaceSchema.extend({
-  counts: checkCountsSchema,
-  days: z.array(z.object({ from: z.number(), counts: checkCountsSchema })),
-});
-export type CheckUptime = z.infer<typeof checkUptimeSchema>;
+/** Returns known verdict count (`up + degraded + down`), excluding unknown and failed attempts. */
+export function knownCheckCount(counts: CheckCounts): number {
+  return counts.up + counts.degraded + counts.down;
+}
+
+/** Computes availability over known verdicts, or `null` when no known verdicts exist. */
+export function calculateCheckAvailability(counts: CheckCounts): number | null {
+  const known = knownCheckCount(counts);
+  return known === 0 ? null : counts.up / known;
+}
+
+/** Classifies 90-day uptime pill thresholds using exact integer cross-multiplication. */
+export function checkAvailabilityTier(
+  counts: CheckCounts,
+): "unknown" | "healthy" | "warning" | "critical" {
+  const known = knownCheckCount(counts);
+  if (known === 0) return "unknown";
+  if (counts.up * 100 >= known * 99) return "healthy";
+  if (counts.up * 100 >= known * 95) return "warning";
+  return "critical";
+}
 
 export const checkLinkSchema = z.object({
   linkId: z.string(),
@@ -212,8 +265,7 @@ export const lastConfirmedVerdictSchema = z.object({
 });
 export type LastConfirmedVerdict = z.infer<typeof lastConfirmedVerdictSchema>;
 
-const checkResultIdentity = {
-  at: z.number(),
+const checkResultItemIdentity = {
   checkId: z.string(),
   revisionId: z.number(),
   name: z.string(),
@@ -222,18 +274,36 @@ const checkResultIdentity = {
   ownerNodeId: z.string(),
 };
 
-export const checkResultEvaluatedSchema = z.object({
-  ...checkResultIdentity,
+const checkResultItemEvaluatedSchema = z.object({
+  ...checkResultItemIdentity,
   status: z.literal("evaluated"),
   verdict: checkVerdictSchema,
 });
 
-export const checkResultFailedSchema = z.object({
-  ...checkResultIdentity,
+const checkResultItemFailedSchema = z.object({
+  ...checkResultItemIdentity,
   status: z.literal("failed"),
   errorCode: z.literal("check_evaluation_failed"),
   error: z.string(),
   lastConfirmed: lastConfirmedVerdictSchema.optional(),
+});
+
+const checkResultItemInsufficientSchema = z.object({
+  ...checkResultItemIdentity,
+  status: z.literal("insufficient"),
+  coverage: z.object({
+    retainedFrom: z.number(),
+  }),
+});
+
+export const checkResultEvaluatedSchema = checkResultItemEvaluatedSchema.extend(
+  {
+    at: z.number(),
+  },
+);
+
+export const checkResultFailedSchema = checkResultItemFailedSchema.extend({
+  at: z.number(),
 });
 
 export const checkResultInactiveSchema = z.object({
@@ -245,13 +315,10 @@ export const checkResultInactiveSchema = z.object({
   retiredAt: z.number().optional(),
 });
 
-export const checkResultInsufficientSchema = z.object({
-  ...checkResultIdentity,
-  status: z.literal("insufficient"),
-  coverage: z.object({
-    retainedFrom: z.number(),
-  }),
-});
+export const checkResultInsufficientSchema =
+  checkResultItemInsufficientSchema.extend({
+    at: z.number(),
+  });
 
 export const checkResultResponseSchema = z.discriminatedUnion("status", [
   checkResultEvaluatedSchema,
@@ -312,6 +379,45 @@ export const checkEvaluationsResponseSchema = z.object({
 });
 export type CheckEvaluationsResponse = z.infer<
   typeof checkEvaluationsResponseSchema
+>;
+
+/** Ordered ascending by `(observedAt ASC, trigger ASC)` with at most 60 recent evaluations. */
+export const recentCheckEvaluationsSchema = z.object({
+  evaluations: z.array(recordedCheckEvaluationSchema),
+  hasLegacyGap: z.boolean(),
+});
+export type RecentCheckEvaluations = z.infer<
+  typeof recentCheckEvaluationsSchema
+>;
+
+export const checkUptimeSchema = checkSurfaceSchema.extend({
+  counts: checkCountsSchema,
+  days: z.array(checkDailyCountSchema),
+  recent: recentCheckEvaluationsSchema.optional(),
+  uptime: checkUptimeSummarySchema.optional(),
+});
+export type CheckUptime = z.infer<typeof checkUptimeSchema>;
+
+const collectionExtras = {
+  recent: recentCheckEvaluationsSchema.optional(),
+  uptime: checkUptimeSummarySchema.optional(),
+};
+
+export const checkResultCollectionItemSchema = z.discriminatedUnion("status", [
+  checkResultItemEvaluatedSchema.extend(collectionExtras),
+  checkResultItemFailedSchema.extend(collectionExtras),
+  checkResultItemInsufficientSchema.extend(collectionExtras),
+]);
+export type CheckResultCollectionItem = z.infer<
+  typeof checkResultCollectionItemSchema
+>;
+
+export const checkResultsCollectionSchema = z.object({
+  at: z.number(),
+  items: z.array(checkResultCollectionItemSchema),
+});
+export type CheckResultsCollection = z.infer<
+  typeof checkResultsCollectionSchema
 >;
 
 export type DecodedCheckEvaluationKey = {

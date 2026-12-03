@@ -152,9 +152,7 @@ export default {
   await expect(
     drawer.getByRole("progressbar", { name: "One-minute load" }),
   ).toBeVisible();
-  await expect(
-    drawer.getByRole("region", { name: "90 天可用率" }),
-  ).toBeVisible();
+  await expect(drawer.getByRole("region", { name: "检查" })).toBeVisible();
   await expect(
     drawer.getByRole("figure", { name: "Load averages" }).locator("canvas"),
   ).toBeVisible();
@@ -228,10 +226,6 @@ export default {
       .locator("canvas"),
   ).toBeVisible();
   const order = await page.locator("main").innerText();
-  expect(order.indexOf("Fleet size")).toBeLessThan(
-    order.indexOf("90 天可用率"),
-  );
-  expect(order.indexOf("90 天可用率")).toBeLessThan(
-    order.indexOf("Fleet load"),
-  );
+  expect(order.indexOf("Fleet size")).toBeLessThan(order.indexOf("nas check"));
+  expect(order.indexOf("nas check")).toBeLessThan(order.indexOf("Fleet load"));
 });

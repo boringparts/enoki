@@ -173,10 +173,17 @@ export function surfaceRouter(
           query,
         );
         const metrics = database.listMetricDescriptors(node.nodeId, at);
-        const uptime = node.checks.map((check) => ({
-          ...check,
-          ...database.readCheckUptime(`checks/${check.checkId}.ts`, at, now),
-        }));
+        const uptime = node.checks.map((check) => {
+          const path = `checks/${check.checkId}.ts`;
+          const uptimeSummary = database.readCheckUptime(path, at, now);
+          return {
+            ...check,
+            counts: uptimeSummary.counts,
+            days: uptimeSummary.days,
+            recent: database.readRecentCheckEvaluations(path, at, now, 60),
+            uptime: uptimeSummary,
+          };
+        });
         const blame =
           node.lifecycle === "retired"
             ? {}

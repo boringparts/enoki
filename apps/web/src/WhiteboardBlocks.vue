@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import {
   observedAtSchema,
-  type CheckUptime as Uptime,
   type FallbackMetricGroup,
   type LensCardOutcome,
   type SeriesSurface,
@@ -11,6 +10,7 @@ import { computed, inject, onUnmounted, ref, watch } from "vue";
 import { routeLocationKey } from "vue-router";
 
 import { readLensResult } from "./api.ts";
+import type { CheckRowItem } from "./check-row.ts";
 import CheckUptime from "./CheckUptime.vue";
 import CompactBlocks from "./CompactBlocks.vue";
 import LensInspector from "./LensInspector.vue";
@@ -19,10 +19,13 @@ import SeriesChart from "./SeriesChart.vue";
 const props = defineProps<{
   blocks: ViewBlock[];
   outcomes?: LensCardOutcome[] | undefined;
-  uptime?: Uptime[] | undefined;
+  checks?: CheckRowItem[] | undefined;
+  uptime?: CheckRowItem[] | undefined;
   series?: SeriesSurface[] | undefined;
   fallbackMetrics?: FallbackMetricGroup[] | undefined;
 }>();
+
+const checkRows = computed(() => props.checks ?? props.uptime);
 
 const route = inject(routeLocationKey, undefined);
 const replayAt = computed(() => {
@@ -139,8 +142,7 @@ const tableOutcomes = computed(() =>
     inspectable
     @retry="retryOutcome"
   />
-  <slot name="checks" />
-  <CheckUptime v-if="uptime?.length" :checks="uptime" />
+  <CheckUptime v-if="checkRows?.length" :checks="checkRows" />
   <SeriesChart
     v-for="outcome in seriesOutcomes"
     :key="outcome.blockId"

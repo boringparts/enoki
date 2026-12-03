@@ -7,8 +7,10 @@ import { it } from "node:test";
 
 import {
   checkEvaluationsResponseSchema,
+  checkUptimeSummarySchema,
   decodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
+  recentCheckEvaluationsSchema,
   recordedCheckEvaluationSchema,
 } from "@enoki/core";
 import { checkRawRetentionMs, openDatabase } from "@enoki/db";
@@ -142,7 +144,12 @@ void it("retains raw evaluations for 365 days without writing check_hours and ex
     verdict: { state: "up", detail: "up" },
   });
 
-  const uptime = db.readCheckUptime(path, at);
+  const uptime = checkUptimeSummarySchema.parse(db.readCheckUptime(path, at));
+  assert.equal(uptime.from, first);
+  assert.equal(uptime.to, at);
+  assert.equal(uptime.status, "available");
+  assert.equal(uptime.availability, 3 / 5);
+  assert.deepEqual(uptime.gaps, []);
   assert.deepEqual(uptime.counts, { up: 3, degraded: 1, down: 1, unknown: 1 });
   assert.equal(uptime.days.length, 90);
   assert.deepEqual(uptime.days[0], {
@@ -161,6 +168,27 @@ void it("retains raw evaluations for 365 days without writing check_hours and ex
     from: last,
     counts: { up: 1, degraded: 0, down: 1, unknown: 0 },
   });
+
+  // Recent evaluations return ascending order (oldest -> newest) including failures.
+  const recent = recentCheckEvaluationsSchema.parse(
+    db.readRecentCheckEvaluations(path, at, at, 60),
+  );
+  assert.equal(recent.hasLegacyGap, false);
+  assert.deepEqual(
+    recent.evaluations.map((e) => e.observedAt),
+    [
+      first - 1,
+      first,
+      first + 1,
+      first + day - 1,
+      first + day,
+      first + 2 * day,
+      last,
+      last + 1,
+      at,
+    ],
+  );
+  assert.equal(recent.evaluations.at(-2)?.outcome.status, "failed");
 
   // 365-day boundary expires raw rows without migrating them into check_hours.
   const exactExpiry = first - 1 + checkRawRetentionMs;
@@ -506,4 +534,159 @@ void it("paginates check evaluations stably across same-millisecond triggers, re
   assert.deepEqual(fullyExpired.gaps, [
     { from: sameMs, to: failTime, reason: "retention" },
   ]);
+});
+
+void it("computes uptime availability boundaries, retention gaps, and recent ascending order with legacy gaps", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-uptime-summary-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const dbPath = join(dir, "center.db");
+  const start = Date.UTC(2025, 0, 1);
+
+  const old = new DatabaseSync(dbPath);
+  old.exec(`
+    PRAGMA user_version = 1;
+    CREATE TABLE rule_revisions (
+      revision_id INTEGER PRIMARY KEY,
+      path TEXT NOT NULL,
+      source TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      javascript TEXT NOT NULL,
+      binding TEXT NOT NULL,
+      activated_at INTEGER NOT NULL,
+      ended_at INTEGER
+    ) STRICT;
+    CREATE TABLE check_evaluations (
+      path TEXT NOT NULL,
+      trigger TEXT NOT NULL,
+      observed_at INTEGER NOT NULL,
+      revision_id INTEGER NOT NULL REFERENCES rule_revisions(revision_id),
+      state TEXT NOT NULL,
+      detail TEXT NOT NULL,
+      signals TEXT NOT NULL,
+      PRIMARY KEY (path, trigger)
+    ) STRICT;
+    CREATE TABLE check_hours (
+      path TEXT NOT NULL,
+      hour_at INTEGER NOT NULL,
+      state TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      PRIMARY KEY (path, hour_at, state)
+    ) STRICT;
+    INSERT INTO rule_revisions VALUES (1, 'checks/unknown-only.ts', 'src', 'h1', 'js', '{"kind":"check","header":{"name":"Unknown only","source":"router","ttlSeconds":30},"sourceId":"n00000001","refs":{}}', ${start}, NULL);
+    INSERT INTO rule_revisions VALUES (2, 'checks/legacy.ts', 'src', 'h2', 'js', '{"kind":"check","header":{"name":"Legacy","source":"router","ttlSeconds":30},"sourceId":"n00000001","refs":{}}', ${start}, NULL);
+    INSERT INTO rule_revisions VALUES (3, 'checks/busy.ts', 'src', 'h3', 'js', '{"kind":"check","header":{"name":"Busy","source":"router","ttlSeconds":30},"sourceId":"n00000001","refs":{}}', ${start}, NULL);
+    INSERT INTO check_hours VALUES ('checks/legacy.ts', ${start + hour}, 'up', 3);
+    INSERT INTO check_hours VALUES ('checks/legacy.ts', ${start + hour}, 'down', 1);
+    INSERT INTO check_hours VALUES ('checks/legacy.ts', ${start + 2 * hour}, 'up', 2);
+  `);
+  old.close();
+
+  const db = openDatabase(dbPath);
+  t.after(() => db.close());
+
+  // Unknown-only check + failed attempts yield null availability.
+  db.recordCheckEvaluation({
+    path: "checks/unknown-only.ts",
+    trigger: "sweep:1",
+    observedAt: start + 1000,
+    revisionId: 1,
+    outcome: {
+      status: "evaluated",
+      verdict: { state: "unknown", detail: "missing" },
+    },
+    signals: [],
+  });
+  db.recordCheckEvaluation({
+    path: "checks/unknown-only.ts",
+    trigger: "sweep:2",
+    observedAt: start + 2000,
+    revisionId: 1,
+    outcome: {
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: "boom",
+    },
+    signals: [],
+  });
+  const unknownUptime = checkUptimeSummarySchema.parse(
+    db.readCheckUptime("checks/unknown-only.ts", start + 3000, start + 3000),
+  );
+  assert.equal(unknownUptime.availability, null);
+  assert.deepEqual(unknownUptime.counts, {
+    up: 0,
+    degraded: 0,
+    down: 0,
+    unknown: 1,
+  });
+  assert.equal(unknownUptime.status, "available");
+  assert.deepEqual(unknownUptime.gaps, []);
+
+  // Legacy check queried at mid-hour reports completed hours in counts and partial-hour gap.
+  const midHour = start + 2.5 * hour;
+  const legacyMid = checkUptimeSummarySchema.parse(
+    db.readCheckUptime("checks/legacy.ts", midHour, midHour),
+  );
+  assert.deepEqual(legacyMid.counts, {
+    up: 3,
+    degraded: 0,
+    down: 1,
+    unknown: 0,
+  });
+  assert.equal(legacyMid.availability, 0.75);
+  assert.equal(legacyMid.status, "partial");
+  assert.deepEqual(legacyMid.gaps, [{ from: start + 2 * hour, to: midHour }]);
+  const legacyRecent = recentCheckEvaluationsSchema.parse(
+    db.readRecentCheckEvaluations("checks/legacy.ts", midHour, midHour, 60),
+  );
+  assert.equal(legacyRecent.hasLegacyGap, true);
+  assert.deepEqual(legacyRecent.evaluations, []);
+
+  // More than 60 evaluations truncate to the latest 60 in ascending order.
+  for (let index = 0; index < 65; index++) {
+    db.recordCheckEvaluation({
+      path: "checks/busy.ts",
+      trigger: `sweep:${index}`,
+      observedAt: start + index * 1000,
+      revisionId: 3,
+      outcome: {
+        status: "evaluated",
+        verdict: { state: "up", detail: `run-${index}` },
+      },
+      signals: [],
+    });
+  }
+  const busyAt = start + 64 * 1000;
+  const busyRecent = recentCheckEvaluationsSchema.parse(
+    db.readRecentCheckEvaluations("checks/busy.ts", busyAt, busyAt, 60),
+  );
+  assert.equal(busyRecent.hasLegacyGap, false);
+  assert.equal(busyRecent.evaluations.length, 60);
+  assert.equal(busyRecent.evaluations[0]?.observedAt, start + 5 * 1000);
+  assert.equal(busyRecent.evaluations[59]?.observedAt, busyAt);
+
+  // Retention boundary across the 90-day uptime window: partial then insufficient.
+  const windowFrom = (Math.floor(busyAt / day) - 89) * day;
+  const partialNow = windowFrom + 10 * day + checkRawRetentionMs;
+  const partialUptime = checkUptimeSummarySchema.parse(
+    db.readCheckUptime("checks/busy.ts", busyAt, partialNow),
+  );
+  assert.equal(partialUptime.status, "partial");
+  assert.deepEqual(partialUptime.gaps, [
+    { from: windowFrom, to: partialNow - checkRawRetentionMs },
+  ]);
+  assert.equal(partialUptime.counts.up, 65);
+
+  const expiredNow = busyAt + checkRawRetentionMs + 1;
+  const expiredUptime = checkUptimeSummarySchema.parse(
+    db.readCheckUptime("checks/busy.ts", busyAt, expiredNow),
+  );
+  assert.equal(expiredUptime.status, "insufficient");
+  assert.deepEqual(expiredUptime.gaps, [{ from: windowFrom, to: busyAt }]);
+  assert.equal(expiredUptime.availability, null);
+  assert.deepEqual(expiredUptime.counts, {
+    up: 0,
+    degraded: 0,
+    down: 0,
+    unknown: 0,
+  });
 });

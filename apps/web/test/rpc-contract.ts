@@ -14,7 +14,9 @@ import type {
   CheckDefinitionResponse,
   CheckEvaluationsResponse,
   CheckResultResponse,
+  CheckResultsCollection,
   CheckRevisionResponse,
+  CheckUptimeDetail,
   EdgeTokenListResponse,
   EdgeTokenSummary,
   FallbackSeriesResponse,
@@ -510,6 +512,29 @@ export async function readSingleChecks(
     // @ts-expect-error Single evaluation reads accept no query parameters.
     query: { at: "0" },
   });
+
+  const uptime = await client.api.checks[":checkId"].uptime.$get({
+    param: { checkId: "load" },
+    query: { at: "0" },
+  });
+  expectTypeOf(uptime.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (uptime.status === 200) (await uptime.json()) satisfies CheckUptimeDetail;
+  await client.api.checks[":checkId"].uptime.$get({
+    param: { checkId: "load" },
+    // @ts-expect-error Check uptime accepts only at.
+    query: { node: "n1" },
+  });
+
+  const results = await client.api["check-results"].$get({
+    query: { at: "0", node: "n1", include: "recent,uptime" },
+  });
+  expectTypeOf(results.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (results.status === 200)
+    (await results.json()) satisfies CheckResultsCollection;
+  // @ts-expect-error Check results collection only accepts at, node, and include.
+  await client.api["check-results"].$get({ query: { typo: "1" } });
 }
 
 export async function readOpsAndCredentials(

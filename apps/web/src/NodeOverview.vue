@@ -3,11 +3,17 @@ import type { NodeSurface } from "@enoki/core";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed } from "vue";
 
-import CheckList from "./CheckList.vue";
 import NodeKnowledge from "./NodeKnowledge.vue";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
 const { node } = defineProps<{ node: NodeSurface }>();
+const checks = computed(() =>
+  node.uptime?.length
+    ? node.uptime
+    : node.checks.length
+      ? node.checks
+      : undefined,
+);
 const showKnowledge = computed(() =>
   Boolean(
     node.guardrail?.pointer.length ||
@@ -181,12 +187,10 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         <WhiteboardBlocks
           :blocks="node.blocks"
           :outcomes="node.lensOutcomes"
-          :uptime="node.uptime"
+          :checks="checks"
           :series="node.series"
           :fallback-metrics="node.fallbackMetrics"
-        >
-          <template #checks><CheckList :checks="node.checks" /></template>
-        </WhiteboardBlocks>
+        />
       </TabsContent>
       <TabsContent v-if="showKnowledge" value="knowledge">
         <NodeKnowledge :node="node" />

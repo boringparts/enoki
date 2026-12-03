@@ -24,3 +24,14 @@
 @utility icon-button {
   @apply inline-grid size-10 shrink-0 place-items-center rounded-lg border border-line text-ink outline-none hover:border-ink/40 hover:bg-paper focus-visible:ring-2 focus-visible:ring-ink/70;
 }
+
+@utility check-dot-failed {
+  background-color: #7e22ce;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #7e22ce,
+    #7e22ce 2px,
+    #d8b4fe 2px,
+    #d8b4fe 4px
+  );
+}

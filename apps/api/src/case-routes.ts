@@ -13,6 +13,7 @@ import {
   emptyQuery,
   failure,
   observedTime,
+  parseInclude,
   scalarQuery,
   type Env,
 } from "./http.ts";
@@ -21,24 +22,6 @@ import {
   resolveKnownKnowledgeNode,
 } from "./knowledge.ts";
 import type { Observability } from "./observability.ts";
-
-function parseCaseInclude(
-  raw: string | undefined,
-): { ok: true; entries: boolean; resolution: boolean } | { ok: false } {
-  if (raw === undefined) return { ok: true, entries: false, resolution: false };
-  const parts = raw.split(",");
-  if (
-    parts.some((part) => part !== "entries" && part !== "resolution") ||
-    new Set(parts).size !== parts.length
-  ) {
-    return { ok: false };
-  }
-  return {
-    ok: true,
-    entries: parts.includes("entries"),
-    resolution: parts.includes("resolution"),
-  };
-}
 
 /** Read-only endpoints for case indexes, individual cases/entries, and current node guardrails. */
 export function caseRouter(
@@ -58,8 +41,11 @@ export function caseRouter(
       const at = time === undefined ? clock.now() : observedTime(time);
       if (at === undefined)
         return failure(context, 400, "invalid_observation_time");
-      const include = parseCaseInclude(rawInclude);
-      if (!include.ok) return failure(context, 400, "invalid_query");
+      const include = parseInclude(rawInclude, [
+        "entries",
+        "resolution",
+      ] as const);
+      if (include === undefined) return failure(context, 400, "invalid_query");
 
       return database.withReadSnapshot(() => {
         const nodeId =
@@ -69,8 +55,8 @@ export function caseRouter(
           resolution?: CaseResolution;
         })[] = database.readCasesAt(at, {
           ...(nodeId === undefined ? {} : { nodeId }),
-          includeEntries: include.entries,
-          includeResolution: include.resolution,
+          includeEntries: include.has("entries"),
+          includeResolution: include.has("resolution"),
         });
         const titles = new Map<string, string>();
         for (const id of new Set(cases.flatMap((file) => file.nodeIds))) {

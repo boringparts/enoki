@@ -13,9 +13,13 @@ import {
   checkEvaluationsResponseSchema,
   checkHistorySchema,
   checkResultResponseSchema,
+  checkResultsCollectionSchema,
   checkRevisionResponseSchema,
+  checkUptimeDetailSchema,
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
+  globalSurfaceSchema,
+  nodeSurfaceSchema,
   recordedCheckEvaluationSchema,
 } from "@enoki/core";
 import { checkRawRetentionMs, rawRetentionMs } from "@enoki/db";
@@ -972,6 +976,23 @@ void it(
       assert.equal(briefCall.evaluations, catalog.checks.length);
       assert.equal(globalCall.evaluations, catalog.checks.length);
 
+      const nodeResultsCall = await measure(
+        `/api/check-results?at=${at}&node=${encodeURIComponent(singleLocal.ownerNodeId)}&include=recent,uptime`,
+      );
+      const nodeResults = checkResultsCollectionSchema.parse(
+        nodeResultsCall.body,
+      );
+      assert.ok(nodeResultsCall.evaluations < catalog.checks.length);
+      assert.ok(
+        nodeResults.items.some(
+          (item) =>
+            item.checkId === localEntry.checkId &&
+            item.status === "evaluated" &&
+            item.uptime?.availability !== undefined &&
+            item.recent !== undefined,
+        ),
+      );
+
       t.diagnostic(
         [
           `catalog: ${catalogCall.evaluations} evals, ${catalogCall.bytes} B, ${catalogCall.elapsedMs} ms`,
@@ -1068,6 +1089,19 @@ export default {
     assert.equal(result.status, "insufficient");
     if (result.status === "insufficient") {
       assert.equal(result.coverage.retainedFrom, now - rawRetentionMs);
+    }
+    const collectionInsufficient = checkResultsCollectionSchema.parse(
+      await (
+        await request(`/api/check-results?at=${start + 1.5 * hour}`)
+      ).json(),
+    );
+    assert.equal(collectionInsufficient.items.length, 1);
+    assert.equal(collectionInsufficient.items[0]?.status, "insufficient");
+    if (collectionInsufficient.items[0]?.status === "insufficient") {
+      assert.equal(
+        collectionInsufficient.items[0].coverage.retainedFrom,
+        now - rawRetentionMs,
+      );
     }
   } finally {
     await center.close();
@@ -1551,7 +1585,294 @@ void it("replays legacy check_hours stats, preserves legacy unknown records, and
       ).json(),
     );
     assert.deepEqual(singleLegacyUnknown, legacyUnknown);
+
+    // Single-check uptime, check-results collection, and global agree on legacy counts and legacy gap.
+    const legacyUptime = checkUptimeDetailSchema.parse(
+      await (await request("/api/checks/legacy/uptime")).json(),
+    );
+    assert.deepEqual(legacyUptime.counts, currentLegacyUptime.counts);
+    assert.equal(legacyUptime.availability, 5 / 6);
+    assert.equal(legacyUptime.status, "available");
+    assert.deepEqual(legacyUptime.gaps, []);
+
+    const legacyCollection = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results?include=recent,uptime")).json(),
+    );
+    const legacyItem = legacyCollection.items.find(
+      (item) => item.checkId === "legacy",
+    );
+    assert.ok(legacyItem?.recent && legacyItem.uptime);
+    assert.equal(legacyItem.recent.hasLegacyGap, true);
+    assert.equal(legacyItem.recent.evaluations.length, 2);
+    assert.equal(legacyItem.recent.evaluations[0]?.observedAt, start + 8 * day);
+    assert.equal(legacyItem.recent.evaluations[1]?.observedAt, now);
+    assert.deepEqual(legacyItem.uptime, {
+      from: legacyUptime.from,
+      to: legacyUptime.to,
+      status: legacyUptime.status,
+      availability: legacyUptime.availability,
+      counts: legacyUptime.counts,
+      days: legacyUptime.days,
+      gaps: legacyUptime.gaps,
+    });
+    assert.deepEqual(currentLegacyUptime.recent, legacyItem.recent);
+    assert.deepEqual(currentLegacyUptime.uptime, legacyItem.uptime);
   } finally {
     await center.close();
   }
+});
+
+void it("validates check uptime and check-results query parameters after authentication", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    for (const [path, status, code] of [
+      ["/api/checks/absent/uptime?typo=1", 400, "invalid_query"],
+      ["/api/checks/absent/uptime?at=0&at=1", 400, "invalid_query"],
+      ["/api/checks/absent/uptime?at=bad", 400, "invalid_observation_time"],
+      ["/api/checks/absent/uptime", 404, "check_not_found"],
+      ["/api/checks/bad%2Fcheck/uptime", 404, "check_not_found"],
+      ["/api/check-results?typo=1", 400, "invalid_query"],
+      ["/api/check-results?at=0&at=1", 400, "invalid_query"],
+      ["/api/check-results?node=a&node=b", 400, "invalid_query"],
+      [
+        "/api/check-results?include=recent&include=uptime",
+        400,
+        "invalid_query",
+      ],
+      ["/api/check-results?at=bad", 400, "invalid_observation_time"],
+      ["/api/check-results?include=", 400, "invalid_query"],
+      ["/api/check-results?include=recent,", 400, "invalid_query"],
+      ["/api/check-results?include=recent,recent", 400, "invalid_query"],
+      ["/api/check-results?include=unknown", 400, "invalid_query"],
+    ] as const) {
+      const anonymous = await fetch(new URL(path, world.url));
+      assert.equal(anonymous.status, 401, path);
+      assert.deepEqual(await anonymous.json(), { code: "unauthorized" });
+
+      const response = await request(path);
+      assert.equal(response.status, status, path);
+      assert.deepEqual(await response.json(), { code });
+    }
+  });
+});
+
+void it("matches single-check uptime and result with check-results, global, and node detail across onboarding, unknown-only, failure, and >60 runs", async () => {
+  const logs: CenterLogEvent[] = [];
+  const samples = readScenarioSamples("bypass-gateway", {
+    observerId: "split",
+    collectorId: "builtin:system",
+  }).sort((a, b) => a.observedAt - b.observedAt);
+  assert.ok(samples.length >= 2);
+  const first = samples[0]!;
+  const world = await createTestWorld({
+    now: first.observedAt,
+    log: (event) => logs.push(event),
+  });
+  await world.run(async () => {
+    const client = createScenarioClient(world);
+    const { edgeToken } = await client.issueEdgeToken(first.observerId);
+    await client.ingest(edgeToken, first);
+
+    const request = centerRequest(world);
+    const pull1 = await (await request("/api/workspace/pull")).json();
+    const failThresholdAt = first.observedAt + 2_000_000;
+    const push1 = await request("/api/workspace/push", "POST", {
+      state: pull1.state,
+      files: {
+        ...pull1.files,
+        "checks/onboarded.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Onboarded check",
+  source: "Bypass client",
+  ttlSeconds: 3600,
+  evaluate(ctx) {
+    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up("fresh-pass") : ctx.down("neg");
+  },
+} satisfies CheckDefinition;`,
+        "checks/unknown-only.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Unknown only check",
+  source: "Bypass client",
+  ttlSeconds: 3600,
+  evaluate(ctx) {
+    return ctx.unknown("awaiting input");
+  },
+} satisfies CheckDefinition;`,
+        "checks/fails-later.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Fails after passing",
+  source: "Bypass client",
+  ttlSeconds: 3600,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) >= ${failThresholdAt}) {
+      throw new Error("boom-after-up");
+    }
+    return ctx.up("steady-up");
+  },
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push1.status, 200, await push1.clone().text());
+
+    // Immediately after onboarding: 1 recorded evaluation, unknown-only has null availability.
+    const onboardedUptime = checkUptimeDetailSchema.parse(
+      await (await request("/api/checks/onboarded/uptime")).json(),
+    );
+    assert.equal(onboardedUptime.availability, 1);
+    assert.deepEqual(onboardedUptime.counts, {
+      up: 1,
+      degraded: 0,
+      down: 0,
+      unknown: 0,
+    });
+    const unknownUptime = checkUptimeDetailSchema.parse(
+      await (await request("/api/checks/unknown-only/uptime")).json(),
+    );
+    assert.equal(unknownUptime.availability, null);
+    assert.deepEqual(unknownUptime.counts, {
+      up: 0,
+      degraded: 0,
+      down: 0,
+      unknown: 1,
+    });
+
+    // Ingest scenario samples and advance periodic 30s sweeps to record > 60 evaluations before failThresholdAt.
+    for (const sample of samples.slice(1)) {
+      const step = Math.max(0, sample.observedAt - world.clock.now());
+      if (step > 0) world.clock.advance(step);
+      await client.ingest(edgeToken, sample);
+    }
+    while (world.clock.now() + 30_000 < failThresholdAt) {
+      world.clock.advance(30_000);
+    }
+    world.clock.advance(Math.max(30_000, failThresholdAt - world.clock.now()));
+    const at = world.clock.now();
+    const evalsBeforeReads = logs.filter(
+      (event) => event.event === "check_evaluation",
+    ).length;
+
+    const allResults = checkResultsCollectionSchema.parse(
+      await (
+        await request(`/api/check-results?at=${at}&include=recent,uptime`)
+      ).json(),
+    );
+    assert.equal(allResults.at, at);
+    assert.equal(allResults.items.length, 3);
+    const evalsAfterAll = logs.filter(
+      (event) => event.event === "check_evaluation",
+    ).length;
+    assert.equal(evalsAfterAll - evalsBeforeReads, 3);
+
+    const ownerNodeId = allResults.items[0]!.ownerNodeId;
+    const nodeFiltered = checkResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/check-results?at=${at}&node=${encodeURIComponent(ownerNodeId)}&include=recent,uptime`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(nodeFiltered, allResults);
+
+    const aliasFiltered = checkResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/check-results?at=${at}&node=${encodeURIComponent("Bypass client")}&include=recent,uptime`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(aliasFiltered, allResults);
+
+    const emptyNode = checkResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/check-results?at=${at}&node=absent&include=recent,uptime`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(emptyNode, { at, items: [] });
+
+    const bareResults = checkResultsCollectionSchema.parse(
+      await (await request(`/api/check-results?at=${at}`)).json(),
+    );
+    for (const item of bareResults.items) {
+      assert.equal(item.recent, undefined);
+      assert.equal(item.uptime, undefined);
+    }
+
+    const globalSurface = globalSurfaceSchema.parse(
+      await (await request(`/api/global?at=${at}`)).json(),
+    );
+    const nodeSurface = nodeSurfaceSchema.parse(
+      await (await request(`/api/nodes/${ownerNodeId}?at=${at}`)).json(),
+    );
+
+    for (const item of allResults.items) {
+      const singleResult = checkResultResponseSchema.parse(
+        await (
+          await request(`/api/checks/${item.checkId}/result?at=${at}`)
+        ).json(),
+      );
+      assert.notEqual(singleResult.status, "inactive");
+      const { at: _singleAt, ...expectedCore } = singleResult;
+      const { recent, uptime, ...actualCore } = item;
+      assert.deepEqual(actualCore, expectedCore);
+
+      const singleUptime = checkUptimeDetailSchema.parse(
+        await (
+          await request(`/api/checks/${item.checkId}/uptime?at=${at}`)
+        ).json(),
+      );
+      assert.deepEqual(uptime, {
+        from: singleUptime.from,
+        to: singleUptime.to,
+        status: singleUptime.status,
+        availability: singleUptime.availability,
+        counts: singleUptime.counts,
+        days: singleUptime.days,
+        gaps: singleUptime.gaps,
+      });
+
+      const globalRow = globalSurface.uptime?.find(
+        (entry) => entry.checkId === item.checkId,
+      );
+      const nodeRow = nodeSurface.uptime?.find(
+        (entry) => entry.checkId === item.checkId,
+      );
+      assert.deepEqual(globalRow?.recent, recent);
+      assert.deepEqual(globalRow?.uptime, uptime);
+      assert.deepEqual(nodeRow?.recent, recent);
+      assert.deepEqual(nodeRow?.uptime, uptime);
+    }
+
+    // Verify >60 truncation & ascending order on onboarded, and 100% + failed tail on fails-later.
+    const onboardedItem = allResults.items.find(
+      (item) => item.checkId === "onboarded",
+    );
+    assert.ok(onboardedItem?.recent && onboardedItem.uptime);
+    assert.equal(onboardedItem.recent.evaluations.length, 60);
+    assert.ok(onboardedItem.uptime.counts.up > 60);
+    for (let i = 1; i < onboardedItem.recent.evaluations.length; i++) {
+      assert.ok(
+        onboardedItem.recent.evaluations[i - 1]!.observedAt <=
+          onboardedItem.recent.evaluations[i]!.observedAt,
+      );
+    }
+
+    const failedItem = allResults.items.find(
+      (item) => item.checkId === "fails-later",
+    );
+    assert.ok(failedItem?.recent && failedItem.uptime);
+    assert.equal(failedItem.status, "failed");
+    assert.equal(failedItem.uptime.availability, 1);
+    assert.equal(failedItem.uptime.counts.down, 0);
+    assert.equal(failedItem.uptime.counts.degraded, 0);
+    const lastOutcome = failedItem.recent.evaluations.at(-1)?.outcome;
+    assert.equal(lastOutcome?.status, "failed");
+    if (lastOutcome?.status === "failed") {
+      assert.equal(lastOutcome.error, "boom-after-up");
+      assert.equal(lastOutcome.lastConfirmed?.verdict.state, "up");
+    }
+  });
 });

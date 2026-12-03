@@ -16,7 +16,11 @@ import { displayObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import { useScreenQuery } from "./use-surface.ts";
 
-const { checkId, name } = defineProps<{ checkId: string; name: string }>();
+const { checkId, name, revisionId } = defineProps<{
+  checkId: string;
+  name: string;
+  revisionId?: number | undefined;
+}>();
 const open = ref(false);
 const mode = ref<"source" | "diff">("source");
 const selected = ref<number>();
@@ -35,10 +39,12 @@ watch(data, (history) => {
     selected.value = undefined;
     return;
   }
-  if (
-    !history.revisions.some(({ revisionId }) => revisionId === selected.value)
-  ) {
-    selected.value = history.revisions[0]!.revisionId;
+  if (!history.revisions.some(({ revisionId: id }) => id === selected.value)) {
+    selected.value =
+      revisionId !== undefined &&
+      history.revisions.some(({ revisionId: id }) => id === revisionId)
+        ? revisionId
+        : history.revisions[0]!.revisionId;
     mode.value = "source";
   }
 });

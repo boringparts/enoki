@@ -27,7 +27,7 @@ const {
       <WhiteboardBlocks
         :blocks="fleet.blocks"
         :outcomes="fleet.lensOutcomes"
-        :uptime="fleet.uptime"
+        :checks="fleet.uptime"
         :series="fleet.series"
         :fallback-metrics="fleet.fallbackMetrics"
       />

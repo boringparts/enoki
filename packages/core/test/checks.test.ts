@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import {
+  calculateCheckAvailability,
+  checkAvailabilityTier,
   checkEvaluationGapSchema,
   checkEvaluationsResponseSchema,
+  checkResultsCollectionSchema,
+  checkUptimeDetailSchema,
   decodeCheckEvaluationCursor,
   decodeCheckEvaluationId,
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
+  knownCheckCount,
   recordedCheckEvaluationSchema,
 } from "@enoki/core";
 
@@ -107,4 +112,84 @@ void it("validates recorded check evaluation and paginated response schemas", ()
     }).success,
     false,
   );
+});
+
+void it("classifies availability thresholds with exact integer cross-multiplication and validates uptime/collection schemas", () => {
+  assert.equal(
+    knownCheckCount({ up: 0, degraded: 0, down: 0, unknown: 12 }),
+    0,
+  );
+  assert.equal(
+    calculateCheckAvailability({ up: 0, degraded: 0, down: 0, unknown: 12 }),
+    null,
+  );
+  assert.equal(
+    checkAvailabilityTier({ up: 0, degraded: 0, down: 0, unknown: 12 }),
+    "unknown",
+  );
+  assert.equal(
+    checkAvailabilityTier({ up: 99, degraded: 1, down: 0, unknown: 50 }),
+    "healthy",
+  );
+  assert.equal(
+    checkAvailabilityTier({ up: 297, degraded: 0, down: 3, unknown: 0 }),
+    "healthy",
+  );
+  assert.equal(
+    checkAvailabilityTier({ up: 9899, degraded: 101, down: 0, unknown: 0 }),
+    "warning",
+  );
+  assert.equal(
+    checkAvailabilityTier({ up: 95, degraded: 0, down: 5, unknown: 0 }),
+    "warning",
+  );
+  assert.equal(
+    checkAvailabilityTier({ up: 19, degraded: 1, down: 0, unknown: 0 }),
+    "warning",
+  );
+  assert.equal(
+    checkAvailabilityTier({ up: 9499, degraded: 0, down: 501, unknown: 0 }),
+    "critical",
+  );
+
+  const day = { from: 0, counts: { up: 1, degraded: 0, down: 0, unknown: 0 } };
+  const detail = checkUptimeDetailSchema.parse({
+    at: 1000,
+    from: 0,
+    to: 1000,
+    checkId: "load",
+    status: "available",
+    availability: 1,
+    counts: { up: 1, degraded: 0, down: 0, unknown: 0 },
+    days: [day],
+    gaps: [],
+  });
+  assert.equal(detail.availability, 1);
+
+  const collection = checkResultsCollectionSchema.parse({
+    at: 1000,
+    items: [
+      {
+        checkId: "load",
+        revisionId: 1,
+        name: "Load",
+        sourceId: "n00000001",
+        ownerNodeId: "n00000001",
+        status: "failed",
+        errorCode: "check_evaluation_failed",
+        error: "boom",
+        recent: { evaluations: [], hasLegacyGap: true },
+        uptime: {
+          from: 0,
+          to: 1000,
+          status: "available",
+          availability: null,
+          counts: { up: 0, degraded: 0, down: 0, unknown: 0 },
+          days: [day],
+          gaps: [],
+        },
+      },
+    ],
+  });
+  assert.equal(collection.items[0]?.status, "failed");
 });
