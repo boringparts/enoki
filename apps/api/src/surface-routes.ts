@@ -25,7 +25,7 @@ function readTopologyAt(
   const at = time === undefined ? now : observedTime(time);
   if (at === undefined)
     return failure(context, 400, "invalid_observation_time");
-  return checks.read(at, now, time !== undefined, includeUptime);
+  return checks.read(at, now, includeUptime);
 }
 
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */

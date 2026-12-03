@@ -382,10 +382,10 @@ export function createCheckService(
     for (const live of pendingReplay.values()) updateLive(live, true);
   }
 
+  /** Projects verdicts at the requested time without recording heartbeats or advancing debounce. */
   function read(
     at: number,
     now: number,
-    historical: boolean,
     includeUptime = false,
   ): TopologySurface {
     const frame = observationFrame(database, at);
@@ -394,7 +394,7 @@ export function createCheckService(
       targetAddress?: { address: string; scopeKey: string };
     }[] = [];
     const uptime: NonNullable<TopologySurface["uptime"]> = [];
-    for (const rule of database.readRules(historical ? at : undefined)) {
+    for (const rule of database.readRules(at)) {
       const { path, revisionId, binding } = rule;
       const sourceId = database.resolveNodeId(binding.sourceId);
       const { nodeId: targetId, targetAddress } = checkTarget(
@@ -407,9 +407,7 @@ export function createCheckService(
         (targetId !== undefined && frame.retired.has(targetId))
       )
         continue;
-      const verdict =
-        (historical ? undefined : database.readCheckRuntime(path)?.latest) ??
-        run(rule, frame, now).verdict;
+      const { verdict } = run(rule, frame, now);
       const id = checkId(path);
       const name = binding.header.name;
       const summary: CheckSurface = {

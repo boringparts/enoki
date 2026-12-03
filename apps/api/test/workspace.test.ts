@@ -373,11 +373,16 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     world.clock.advance(30_000);
-    assert.equal(
-      (await (await request("/api/global")).json()).uptime[0].verdict.state,
-      "up",
-    );
-    const expiredAt = world.clock.advance(30_000);
+    const fresh = (await (await request("/api/global")).json()).uptime[0];
+    assert.equal(fresh.verdict.state, "up");
+    const betweenSweeps = world.clock.advance(1);
+    for (const query of ["", `?at=${betweenSweeps}`]) {
+      const view = await (await request(`/api/global${query}`)).json();
+      assert.equal(view.at, betweenSweeps);
+      assert.equal(view.uptime[0].verdict.state, "unknown");
+      assert.deepEqual(view.uptime[0].counts, fresh.counts);
+    }
+    const expiredAt = world.clock.advance(29_999);
     const timeline = await (await request("/api/timeline")).json();
     assert.partialDeepStrictEqual(
       timeline.events.filter(

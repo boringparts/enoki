@@ -45,11 +45,6 @@ const {
                 <h2 class="min-w-0 font-semibold wrap-break-word">
                   {{ node.title }}
                 </h2>
-                <span
-                  v-if="node.checks.length"
-                  class="ml-auto shrink-0 text-xs text-muted tabular-nums"
-                  >{{ node.checks.length }} 项检查</span
-                >
               </div>
               <p v-if="node.role" class="mt-1 text-sm text-muted">
                 {{ node.role }}

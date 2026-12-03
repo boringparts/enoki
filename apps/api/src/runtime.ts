@@ -164,9 +164,7 @@ export function createApp(
         now,
         telemetry.checkEvaluationFinished,
         (path, revision) => checks?.activate(path, revision, now),
-        checks === undefined
-          ? undefined
-          : (at) => checks.read(at, now, at !== now),
+        checks === undefined ? undefined : (at) => checks.read(at, now),
       );
       if ("status" in result) {
         const { status, code, diagnostics } = result;

@@ -25,7 +25,7 @@ export function knowledgeRouter(
     const id = store.resolveNodeId(requestedId);
     return store.hasObservedNode(id) ||
       store.readRetirement(id, at) !== undefined ||
-      checks?.read(at, at, false).nodes.some(({ nodeId }) => nodeId === id)
+      checks?.read(at, at).nodes.some(({ nodeId }) => nodeId === id)
       ? id
       : undefined;
   }
@@ -62,7 +62,7 @@ export function knowledgeRouter(
         context.req.param("nodeId"),
         input.data.rebindTo,
         now,
-        (at) => checks.read(at, now, at !== now),
+        (at) => checks.read(at, now),
       );
       return "code" in result
         ? failure(context, result.status, result.code)
@@ -152,11 +152,7 @@ export function knowledgeRouter(
       const at = atFor(context, now);
       if (at === undefined)
         return failure(context, 400, "invalid_observation_time");
-      const topology = checks.read(
-        at,
-        now,
-        context.req.query("at") !== undefined,
-      );
+      const topology = checks.read(at, now);
       const includeHost = context.req.query("includeHost") === "true";
       return context.json(
         createBrief(topology, database.readCaseIndex(), includeHost),

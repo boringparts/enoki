@@ -97,7 +97,7 @@ export function mountWebRoutes(
         projectCaseSurface(
           all,
           nodeId,
-          checks?.read(at, clock.now(), time !== undefined).nodes ?? [],
+          checks?.read(at, clock.now()).nodes ?? [],
           titles,
           database.readGuardrails(),
         ),
