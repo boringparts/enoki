@@ -206,6 +206,9 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   const getRetirement = sqlite.prepare(
     `SELECT ${retirementColumns} FROM retirements WHERE node_id = ? AND retired_at <= ?`,
   );
+  const retirementByTitle = sqlite.prepare(
+    "SELECT node_id AS nodeId FROM retirements WHERE title = ? AND retired_at <= ?",
+  );
   const retirementIds = sqlite.prepare(
     `SELECT node_id AS nodeId FROM retirements WHERE retired_at <= ?
        AND (? IS NULL OR (retired_at, rowid) < (SELECT retired_at, rowid FROM retirements WHERE node_id = ?))`,
@@ -370,6 +373,10 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     readRetirement(nodeId: string, at: number): RetirementRecord | undefined {
       const row = getRetirement.get(nodeId, at) as RetirementRow | undefined;
       return row === undefined ? undefined : retirement(row);
+    },
+    readRetiredNodeIdByTitle(title: string, at: number): string | undefined {
+      const rows = retirementByTitle.all(title, at) as { nodeId: string }[];
+      return rows.length === 1 ? rows[0]!.nodeId : undefined;
     },
     readRetirementTimeline(from: number, at: number, limit: number) {
       return (retirementTimeline.all(from, at, limit) as RetirementRow[]).map(

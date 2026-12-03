@@ -17,6 +17,7 @@ import { metricRouter } from "./metric-routes.ts";
 import type { Observability } from "./observability.ts";
 import { surfaceRouter } from "./surface-routes.ts";
 import { timelineRouter } from "./timeline-routes.ts";
+import { topologyRouter } from "./topology-routes.ts";
 
 /** Mount the Web reads before other endpoints so their RPC contract includes only these routes. */
 export function mountWebRoutes(
@@ -31,6 +32,7 @@ export function mountWebRoutes(
     .route("/", lensRouter(database, checks, telemetry))
     .route("/", metricRouter(database, telemetry))
     .route("/", checkRouter(database, checks, telemetry))
+    .route("/", topologyRouter(database, checks, telemetry))
     .route("/", attributeRouter(database, telemetry))
     .route("/", timelineRouter(database, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))

@@ -87,6 +87,11 @@ export function createRuleStore(sqlite: DatabaseSync) {
       AND json_type(binding, '$.targetAddress') = 'object'
     ORDER BY activated_at DESC, revision_id DESC LIMIT 1
   `);
+  const byTargetScopeKey = sqlite.prepare(`
+    SELECT DISTINCT activated_at AS activatedAt FROM rule_revisions
+    WHERE activated_at <= ? AND json_extract(binding, '$.targetAddress.scopeKey') = ?
+    ORDER BY activated_at DESC LIMIT 4
+  `);
   const end = sqlite.prepare(
     "UPDATE rule_revisions SET ended_at = ? WHERE path = ? AND ended_at IS NULL",
   );
@@ -133,6 +138,11 @@ export function createRuleStore(sqlite: DatabaseSync) {
       return row === undefined
         ? undefined
         : { ...row, binding: JSON.parse(row.binding) as CheckBinding };
+    },
+    readAddressTargetTimes(scopeKey: string, at: number): number[] {
+      return (
+        byTargetScopeKey.all(at, scopeKey) as { activatedAt: number }[]
+      ).map(({ activatedAt }) => activatedAt);
     },
     /** Closes the previous revision even on deletion, keeping its historical source available. */
     activateRule(
