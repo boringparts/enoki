@@ -15,6 +15,7 @@ import {
   nodeDirectoryListSchema,
   timelineEventDetailResponseSchema,
   timelineSurfaceSchema,
+  type ObservationEnvelope,
 } from "@enoki/core";
 import { openDatabase } from "@enoki/db";
 import { readScenarioSamples } from "@enoki/test-scenarios";
@@ -784,5 +785,422 @@ void it("returns 404 node_not_found on /attributes* for expired or reporter-reti
     `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions`,
   ]) {
     assert.equal((await api(path)).status, 200, path);
+  }
+});
+
+void it("aligns /attributes* node visibility with resolveNeighborId for multi-anchor ownership, primary-only fallback, conflicts, and handover", async (t) => {
+  async function createHarness(tag: string) {
+    const dir = await mkdtemp(join(tmpdir(), `enoki-attr-anchors-${tag}-`));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+
+    let now = 1000;
+    const db = openDatabase(join(dir, "center.db"), () => now);
+    t.after(() => db.close());
+
+    let readObservationsCalls = 0;
+    const spiedDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "readObservations") {
+          return (at: number) => {
+            readObservationsCalls++;
+            return target.readObservations(at);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const telemetry = createObservability({ now: () => now }, () => {});
+    const checkService = createCheckService(
+      spiedDb,
+      telemetry.checkEvaluationFinished,
+    );
+    const adminToken = `attr-anchors-${tag}`;
+    const app = createApp(
+      spiedDb,
+      tokenHash(adminToken),
+      telemetry,
+      undefined,
+      checkService,
+    );
+    const api = async (path: string, method = "GET", body?: unknown) =>
+      app.request(
+        new Request(`http://center.test${path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            ...(body === undefined
+              ? {}
+              : { "Content-Type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+    const tokens = new Map<string, string>();
+    const issueAndIngest = async (
+      observerId: string,
+      envelopes: ObservationEnvelope[],
+    ) => {
+      let edgeToken = tokens.get(observerId);
+      if (edgeToken === undefined) {
+        const tokenRes = await api("/api/edge-tokens", "POST", { observerId });
+        assert.equal(tokenRes.status, 201);
+        ({ edgeToken } = (await tokenRes.json()) as { edgeToken: string });
+        tokens.set(observerId, edgeToken);
+      }
+      for (const envelope of envelopes) {
+        const res = await app.request(
+          new Request("http://center.test/api/ingest", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${edgeToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(envelope),
+          }),
+        );
+        assert.equal(res.status, 202);
+      }
+    };
+    const assertAttributesNotFound = async (
+      nodeId: string,
+      at: number,
+      key: string,
+      obsRef: string,
+      revRef: string,
+    ) => {
+      for (const path of [
+        `/api/nodes/${nodeId}/attributes?at=${at}`,
+        `/api/nodes/${nodeId}/attributes/${key}?at=${at}`,
+        `/api/nodes/${nodeId}/attributes/${key}/observations?at=${at}`,
+        `/api/nodes/${nodeId}/attributes/${key}/revisions?at=${at}`,
+        `/api/nodes/${nodeId}/attributes/${key}/observations/${obsRef}`,
+        `/api/nodes/${nodeId}/attributes/${key}/revisions/${revRef}?at=${at}`,
+      ]) {
+        const res = await api(path);
+        assert.equal(res.status, 404, path);
+        assert.deepEqual(await res.json(), { code: "node_not_found" }, path);
+      }
+    };
+    return {
+      spiedDb,
+      api,
+      issueAndIngest,
+      assertAttributesNotFound,
+      setNow: (value: number) => {
+        now = value;
+      },
+      resetReadCalls: () => {
+        readObservationsCalls = 0;
+      },
+      readCalls: () => readObservationsCalls,
+    };
+  }
+
+  // Counterexample 1: Multi-anchor neighbor claimed by live managed node.
+  {
+    const h = await createHarness("ce1");
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-1",
+        observedAt: 1000,
+        leaseMs: 500,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              {
+                anchors: ["mac:02:00:00:00:00:aa"],
+                attributes: { "overlay.dns_name": "old.home.enoki.test" },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const oldPeerId = "n00000002";
+    const oldVal = nodeAttributeValueResponseSchema.parse(
+      await (
+        await h.api(
+          `/api/nodes/${oldPeerId}/attributes/overlay.dns_name?at=1200`,
+        )
+      ).json(),
+    );
+    assert.equal(oldVal.status, "available");
+    const oldObs = attributeObservationsResponseSchema.parse(
+      await (
+        await h.api(
+          `/api/nodes/${oldPeerId}/attributes/overlay.dns_name/observations?at=1200`,
+        )
+      ).json(),
+    );
+    const oldObsRef = oldObs.observations[0]!.observationRef;
+
+    await h.issueAndIngest("laptop", [
+      {
+        observerId: "laptop",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "l-1",
+        observedAt: 1600,
+        leaseMs: 60_000,
+        output: {
+          topology: { anchors: ["tailscale:laptop"] },
+          attributes: { "sys.name": "laptop" },
+        },
+      },
+    ]);
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-2",
+        observedAt: 2000,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              {
+                anchors: ["mac:02:00:00:00:00:aa", "tailscale:laptop"],
+                attributes: { "overlay.tailnet.online": true },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const laptopId = h.spiedDb.nodeIdForObserver("laptop")!;
+    h.setNow(2500);
+    await h.assertAttributesNotFound(
+      oldPeerId,
+      2500,
+      "overlay.dns_name",
+      oldObsRef,
+      oldVal.revisionRef,
+    );
+
+    h.resetReadCalls();
+    assert.equal(
+      (await h.api(`/api/nodes/${laptopId}/attributes?at=2500`)).status,
+      200,
+    );
+    const laptopOnlineAttr = nodeAttributeValueResponseSchema.parse(
+      await (
+        await h.api(
+          `/api/nodes/${laptopId}/attributes/overlay.tailnet.online?at=2500`,
+        )
+      ).json(),
+    );
+    assert.equal(laptopOnlineAttr.status, "available");
+    assert.equal(laptopOnlineAttr.value, true);
+    assert.equal(h.readCalls(), 0);
+  }
+
+  // Counterexample 2: Pure unmanaged multi-anchor neighbor falls back only to anchors[0].
+  {
+    const h = await createHarness("ce2");
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-1",
+        observedAt: 1000,
+        leaseMs: 500,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              {
+                anchors: ["mac:02:00:00:00:00:01"],
+                attributes: { "overlay.dns_name": "p1.home.enoki.test" },
+              },
+              {
+                anchors: ["tailscale:peer2"],
+                attributes: { "overlay.dns_name": "p2.home.enoki.test" },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const p2Val = nodeAttributeValueResponseSchema.parse(
+      await (
+        await h.api("/api/nodes/n00000003/attributes/overlay.dns_name?at=1200")
+      ).json(),
+    );
+    assert.equal(p2Val.status, "available");
+    const p2Obs = attributeObservationsResponseSchema.parse(
+      await (
+        await h.api(
+          "/api/nodes/n00000003/attributes/overlay.dns_name/observations?at=1200",
+        )
+      ).json(),
+    );
+    const p2ObsRef = p2Obs.observations[0]!.observationRef;
+
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "r-2",
+        observedAt: 2000,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              {
+                anchors: ["mac:02:00:00:00:00:01", "tailscale:peer2"],
+                attributes: { "overlay.tailnet.online": true },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    h.setNow(2500);
+    await h.assertAttributesNotFound(
+      "n00000003",
+      2500,
+      "overlay.dns_name",
+      p2ObsRef,
+      p2Val.revisionRef,
+    );
+
+    h.resetReadCalls();
+    assert.equal(
+      (await h.api("/api/nodes/n00000002/attributes?at=2500")).status,
+      200,
+    );
+    const p1Online = nodeAttributeValueResponseSchema.parse(
+      await (
+        await h.api(
+          "/api/nodes/n00000002/attributes/overlay.tailnet.online?at=2500",
+        )
+      ).json(),
+    );
+    assert.equal(p1Online.status, "available");
+    assert.equal(p1Online.value, true);
+    assert.equal(h.readCalls(), 0);
+  }
+
+  // Counterexample 3: Shared anchor conflict discards peer attributes; expiry hands over ownership.
+  {
+    const h = await createHarness("ce3");
+    await h.issueAndIngest("nas", [
+      {
+        observerId: "nas",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "nas-1",
+        observedAt: 1000,
+        leaseMs: 400,
+        output: {
+          topology: { anchors: ["tailscale:shared"] },
+          attributes: { "sys.name": "nas" },
+        },
+      },
+    ]);
+    await h.issueAndIngest("laptop", [
+      {
+        observerId: "laptop",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "laptop-1",
+        observedAt: 1200,
+        leaseMs: 60_000,
+        output: {
+          topology: { anchors: ["tailscale:shared", "tailscale:laptop"] },
+          attributes: { "sys.name": "laptop" },
+        },
+      },
+    ]);
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "router-1",
+        observedAt: 1300,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              {
+                anchors: ["tailscale:shared"],
+                attributes: { "overlay.dns_name": "conflict.home.enoki.test" },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+    const nasId = h.spiedDb.nodeIdForObserver("nas")!;
+    const laptopId = h.spiedDb.nodeIdForObserver("laptop")!;
+
+    h.setNow(1350);
+    h.resetReadCalls();
+    assert.equal(
+      (await h.api(`/api/nodes/${nasId}/attributes/overlay.dns_name?at=1350`))
+        .status,
+      404,
+    );
+    assert.equal(
+      (
+        await h.api(
+          `/api/nodes/${laptopId}/attributes/overlay.dns_name?at=1350`,
+        )
+      ).status,
+      404,
+    );
+    assert.equal(h.readCalls(), 0);
+
+    await h.issueAndIngest("router", [
+      {
+        observerId: "router",
+        collectorId: "builtin:tailscale",
+        collectorVersion: "0.3.1",
+        envelopeId: "router-2",
+        observedAt: 2000,
+        leaseMs: 60_000,
+        output: {
+          topology: {
+            anchors: ["tailscale:router"],
+            neighbors: [
+              {
+                anchors: ["tailscale:shared"],
+                attributes: { "overlay.dns_name": "handed.home.enoki.test" },
+              },
+            ],
+          },
+        },
+      },
+    ]);
+
+    h.setNow(2500);
+    h.resetReadCalls();
+    assert.equal(
+      (await h.api(`/api/nodes/${nasId}/attributes/overlay.dns_name?at=2500`))
+        .status,
+      404,
+    );
+    const handedAttr = nodeAttributeValueResponseSchema.parse(
+      await (
+        await h.api(
+          `/api/nodes/${laptopId}/attributes/overlay.dns_name?at=2500`,
+        )
+      ).json(),
+    );
+    assert.equal(handedAttr.status, "available");
+    assert.equal(handedAttr.value, "handed.home.enoki.test");
+    assert.equal(h.readCalls(), 0);
   }
 });

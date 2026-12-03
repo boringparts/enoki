@@ -150,7 +150,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     }
     roundFailed.value = false;
     for (const slot of slots) {
-      if (slot.role === "primary" || slot.data.value !== undefined) {
+      if (slot.data.value !== undefined) {
         slot.failed.value = false;
       }
     }
