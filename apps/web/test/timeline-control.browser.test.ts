@@ -185,6 +185,7 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
 
   // Retry succeeds and absorbs new event while keeping snapshot expanded.
   phase = "backfill";
+  vi.useRealTimers();
   vi.setSystemTime(firstAt + 40_000);
   await dialog.getByRole("button", { name: "重试" }).click();
   await expect.element(dialog.getByText(/迟到补传事件/u)).toBeVisible();
