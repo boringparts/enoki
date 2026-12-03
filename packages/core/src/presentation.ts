@@ -1,5 +1,5 @@
 import type { CheckSurface, CheckUptime } from "./checks.ts";
-import type { CaseFile, CaseIndex, Guardrail } from "./knowledge.ts";
+import type { CaseIndex, CaseNodeSummary, Guardrail } from "./knowledge.ts";
 import type { ViewBlock } from "./lenses.ts";
 import { counterWindowStart, type MetricDescriptor } from "./metrics.ts";
 import type { projectCharts } from "./series-surface.ts";
@@ -13,28 +13,17 @@ import {
 } from "./surfaces.ts";
 import { unobservedAddressNode } from "./topology.ts";
 
-export function projectCaseSurface(
-  all: CaseFile[],
-  nodeId: string | undefined,
-  nodes: readonly NodeSurface[],
-  archivedTitles: ReadonlyMap<string, string>,
-  guardrails: ReadonlyMap<string, Guardrail>,
-) {
-  const cases =
-    nodeId === undefined
-      ? all
-      : all.filter((file) => file.nodeIds.includes(nodeId));
-  const titles = new Map(nodes.map(({ nodeId, title }) => [nodeId, title]));
+/** Pairs filtered case items with lightweight node link summaries for the referenced nodes. */
+export function projectCaseSurface<T extends CaseIndex>(
+  cases: readonly T[],
+  titles: ReadonlyMap<string, string>,
+): { cases: T[]; nodes: CaseNodeSummary[] } {
   const ids = new Set(cases.flatMap((file) => file.nodeIds));
   return {
-    cases,
+    cases: [...cases],
     nodes: [...ids].sort().map((id) => ({
       nodeId: id,
-      title:
-        titles.get(id) ??
-        archivedTitles.get(id) ??
-        guardrails.get(id)?.name ??
-        id,
+      title: titles.get(id) ?? id,
       href: `/nodes/${encodeURIComponent(id)}`,
     })),
   };

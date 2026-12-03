@@ -35,7 +35,12 @@ export const centerErrorMessages = {
     "Specify a final verdict and either guarding checks or an exemption.",
   case_exists: "A case with this ID already exists.",
   case_not_found: "No case matches the requested ID.",
+  case_entry_not_found: "No case entry matches the requested ID.",
   case_archived: "The case is already archived.",
+  invalid_query: "The center rejected the query parameters.",
+  invalid_cursor: "The center rejected the pagination cursor.",
+  invalid_case_window: "The center rejected the case entry window.",
+  invalid_entry_id: "The center rejected the case entry ID.",
   final_verdict_required:
     "Supply a final verdict that updates the current verdict.",
   guarding_check_not_found:

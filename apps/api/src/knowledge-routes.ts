@@ -12,7 +12,11 @@ import { Hono } from "hono";
 
 import type { CheckService } from "./check-service.ts";
 import { atFor, failure, readJson, type Env } from "./http.ts";
-import { changeCase, retireNode } from "./knowledge.ts";
+import {
+  changeCase,
+  resolveKnownKnowledgeNode,
+  retireNode,
+} from "./knowledge.ts";
 import type { Clock } from "./observability.ts";
 
 export function knowledgeRouter(
@@ -20,33 +24,18 @@ export function knowledgeRouter(
   checks: CheckService | undefined,
   clock: Clock,
 ) {
-  function knownNodeId(requestedId: string, at: number): string | undefined {
-    const store = database!;
-    const id = store.resolveNodeId(requestedId);
-    return store.hasObservedNode(id) ||
-      store.readRetirement(id, at) !== undefined ||
-      checks?.read(at, at).nodes.some(({ nodeId }) => nodeId === id)
-      ? id
-      : undefined;
-  }
-
   return new Hono<Env>()
-    .get("/nodes/:nodeId/guardrail", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const nodeId = knownNodeId(context.req.param("nodeId"), clock.now());
-      if (nodeId === undefined) return failure(context, 404, "node_not_found");
-      return context.json(
-        database.readGuardrail(nodeId) ?? { pointer: [], taboo: [] },
-      );
-    })
     .put("/nodes/:nodeId/guardrail", async (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
       const input = guardrailSchema.safeParse(await readJson(context.req.raw));
       if (!input.success) return failure(context, 400, "invalid_guardrail");
       const now = clock.now();
-      const nodeId = knownNodeId(context.req.param("nodeId"), now);
+      const nodeId = resolveKnownKnowledgeNode(
+        database,
+        context.req.param("nodeId"),
+        now,
+      );
       if (nodeId === undefined) return failure(context, 404, "node_not_found");
       database.writeGuardrail(nodeId, input.data, now);
       return context.json(input.data);
@@ -77,7 +66,7 @@ export function knowledgeRouter(
       return database.transact(() => {
         const nodeIds: string[] = [];
         for (const requestedId of input.data.nodeIds) {
-          const nodeId = knownNodeId(requestedId, now);
+          const nodeId = resolveKnownKnowledgeNode(database, requestedId, now);
           if (nodeId === undefined)
             return failure(context, 404, "node_not_found");
           nodeIds.push(nodeId);
@@ -86,14 +75,6 @@ export function knowledgeRouter(
           ? context.json(database.readCase(input.data.caseId)!, 201)
           : failure(context, 409, "case_exists");
       });
-    })
-    .get("/cases/:caseId", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const file = database.readCase(context.req.param("caseId"));
-      return file === undefined
-        ? failure(context, 404, "case_not_found")
-        : context.json(file);
     })
     .patch("/cases/:caseId", async (context) => {
       if (database === undefined)

@@ -1,16 +1,106 @@
 import {
+  addressOfGatewayNode,
   guardrailSchema,
+  type AttributeValue,
+  type CaseEntryAppendResponse,
   type CaseEntryInput,
+  type CaseFile,
   type CaseResolution,
   type Retirement,
   type TopologySurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 
+import { checkTarget, observationFrame } from "./rule-data.ts";
+
 type CaseChange =
   | CaseEntryInput
   | { verdict: string }
   | (CaseResolution & { verdict: string });
+
+function nonEmptyString(value: AttributeValue | undefined): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function dnsShortName(value: AttributeValue | undefined): string | undefined {
+  const name = nonEmptyString(value)?.split(".")[0];
+  return name === undefined || name === "" ? undefined : name;
+}
+
+/** Resolves a node identifier or merged alias via lightweight DB checks without running check sandboxes. */
+export function resolveKnownKnowledgeNode(
+  database: CenterDatabase,
+  requestedId: string,
+  at: number,
+): string | undefined {
+  const id = database.resolveNodeId(requestedId);
+  if (
+    database.readRetirement(id, at) !== undefined ||
+    database.hasObservedNodeAt(id, at) ||
+    database.hasGuardrailAt(id, at) ||
+    database.hasCaseReferenceToNode(id, at)
+  ) {
+    return id;
+  }
+  if (database.hasRuleReferenceToNode(id, at)) {
+    // Address targets are shadowed once a self-attested node owns that scoped address.
+    if (!id.startsWith("address-")) return id;
+    const frame = observationFrame(database, at);
+    return database
+      .readRulesReferencingNode(id, at)
+      .some((rule) => checkTarget(rule, frame, database).nodeId === id)
+      ? id
+      : undefined;
+  }
+  const gateway = addressOfGatewayNode(id);
+  if (gateway !== undefined) {
+    for (const _time of database.sharedGatewayObservationTimes(
+      gateway.address,
+      at,
+    )) {
+      return observationFrame(database, at).nodes.has(id) ? id : undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Resolves one referenced node's display title at `at` without building the observation graph or running checks. */
+export function resolveCaseNodeTitle(
+  database: CenterDatabase,
+  nodeId: string,
+  at: number,
+): string {
+  const retirement = database.readRetirement(nodeId, at);
+  if (retirement !== undefined) return retirement.title;
+  const guardrail = database.readGuardrail(nodeId);
+  const selfClaim = database.hasSelfObservationAt(nodeId, at);
+  if (selfClaim) {
+    return (
+      nonEmptyString(
+        database.readNodeAttributeAt(nodeId, "sys.name", at, "self")?.value,
+      ) ??
+      nonEmptyString(
+        database.readNodeAttributeAt(nodeId, "sys.hostname", at, "self")?.value,
+      ) ??
+      dnsShortName(
+        database.readNodeAttributeAt(nodeId, "overlay.dns_name", at)?.value,
+      ) ??
+      guardrail?.name ??
+      nodeId
+    );
+  }
+  return (
+    guardrail?.name ??
+    dnsShortName(
+      database.readNodeAttributeAt(nodeId, "overlay.dns_name", at)?.value,
+    ) ??
+    addressOfGatewayNode(nodeId)?.address ??
+    (nodeId.startsWith("address-")
+      ? database.readAddressTarget(nodeId, at)?.binding.targetAddress?.address
+      : undefined) ??
+    nodeId
+  );
+}
 
 /** Serializes the open-state check with its mutation and any check reference validation. */
 export function changeCase(
@@ -18,14 +108,18 @@ export function changeCase(
   caseId: string,
   at: number,
   input: CaseChange,
-) {
+):
+  | CaseFile
+  | CaseEntryAppendResponse
+  | { status: 404 | 409 | 422; code: string } {
   return database.transact(() => {
     const file = database.readCase(caseId);
     if (file === undefined)
       return { status: 404, code: "case_not_found" } as const;
     if (file.archivedAt !== undefined)
       return { status: 409, code: "case_archived" } as const;
-    if ("kind" in input) database.appendCaseEntry(caseId, input, at);
+    let entryId: string | undefined;
+    if ("kind" in input) entryId = database.appendCaseEntry(caseId, input, at);
     else if ("checkIds" in input || "exemption" in input) {
       if (file.verdict === input.verdict)
         return { status: 422, code: "final_verdict_required" } as const;
@@ -45,7 +139,8 @@ export function changeCase(
       }
       database.archiveCase(caseId, input.verdict, resolution, at);
     } else database.writeCaseVerdict(caseId, input.verdict, at);
-    return database.readCase(caseId)!;
+    const updated = database.readCase(caseId)!;
+    return entryId === undefined ? updated : { ...updated, entryId };
   });
 }
 

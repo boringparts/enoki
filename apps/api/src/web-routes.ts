@@ -1,7 +1,7 @@
-import { projectCaseSurface } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
+import { caseRouter } from "./case-routes.ts";
 import { checkRouter } from "./check-routes.ts";
 import type { CheckService } from "./check-service.ts";
 import {
@@ -29,6 +29,7 @@ export function mountWebRoutes(
     .route("/", lensRouter(database, checks, telemetry))
     .route("/", metricRouter(database, telemetry))
     .route("/", checkRouter(database, checks, telemetry))
+    .route("/", caseRouter(database, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
     .get("/timeline", scalarQuery("at", "from", "limit"), (context) => {
       if (database === undefined)
@@ -59,32 +60,6 @@ export function mountWebRoutes(
           at,
           events: database.readTimeline(from, at, limit),
         },
-        200,
-      );
-    })
-    .get("/cases", scalarQuery("at", "node"), (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const { at: time, node } = context.req.valid("query");
-      const at = time === undefined ? clock.now() : observedTime(time);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      const all = database.readCases();
-      const nodeId =
-        node === undefined ? undefined : database.resolveNodeId(node);
-      const titles = new Map<string, string>();
-      for (const id of new Set(all.flatMap((file) => file.nodeIds))) {
-        const retirement = database.readRetirement(id, at);
-        if (retirement !== undefined) titles.set(id, retirement.title);
-      }
-      return context.json(
-        projectCaseSurface(
-          all,
-          nodeId,
-          checks?.read(at, clock.now()).nodes ?? [],
-          titles,
-          database.readGuardrails(),
-        ),
         200,
       );
     });

@@ -87,6 +87,18 @@ export function createRuleStore(sqlite: DatabaseSync) {
       AND json_type(binding, '$.targetAddress') = 'object'
     ORDER BY activated_at DESC, revision_id DESC LIMIT 1
   `);
+  const hasNodeReference = sqlite.prepare(`
+    SELECT 1 FROM rule_revisions
+    WHERE activated_at <= ? AND (ended_at IS NULL OR ended_at > ?)
+      AND (json_extract(binding, '$.sourceId') = ? OR json_extract(binding, '$.targetId') = ?)
+    LIMIT 1
+  `);
+  const rulesReferencingNode = sqlite.prepare(`
+    SELECT ${revisionColumns} FROM rule_revisions
+    WHERE activated_at <= ? AND (ended_at IS NULL OR ended_at > ?)
+      AND (json_extract(binding, '$.sourceId') = ? OR json_extract(binding, '$.targetId') = ?)
+    ORDER BY path
+  `);
   const end = sqlite.prepare(
     "UPDATE rule_revisions SET ended_at = ? WHERE path = ? AND ended_at IS NULL",
   );
@@ -133,6 +145,15 @@ export function createRuleStore(sqlite: DatabaseSync) {
       return row === undefined
         ? undefined
         : { ...row, binding: JSON.parse(row.binding) as CheckBinding };
+    },
+    /** Checks whether any check active at `at` references `nodeId` as source or target. */
+    hasRuleReferenceToNode(nodeId: string, at: number): boolean {
+      return hasNodeReference.get(at, at, nodeId, nodeId) !== undefined;
+    },
+    readRulesReferencingNode(nodeId: string, at: number): RuleRevision[] {
+      return (
+        rulesReferencingNode.all(at, at, nodeId, nodeId) as RuleRow[]
+      ).map(revision);
     },
     /** Closes the previous revision even on deletion, keeping its historical source available. */
     activateRule(
