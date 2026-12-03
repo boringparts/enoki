@@ -21,7 +21,6 @@ import type {
   EdgeTokenListResponse,
   EdgeTokenSummary,
   FallbackSeriesResponse,
-  GlobalSurface,
   Guardrail,
   LensCatalogResponse,
   LensDefinitionResponse,
@@ -60,6 +59,8 @@ import type {
 } from "@enoki/core";
 import type { hc } from "hono/client";
 import { expectTypeOf } from "vitest";
+
+import type { RpcWireContract } from "../src/api.ts";
 
 // Checked by vue-tsc against the API package's built declarations.
 export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
@@ -134,13 +135,6 @@ export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
 export async function readFleetSurfaces(
   client: ReturnType<typeof hc<WebAppType>>,
 ) {
-  const global = await client.api.global.$get({ query: { at: "0" } });
-  expectTypeOf(global.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
-  if (global.status === 200) {
-    const surface = (await global.json()) satisfies GlobalSurface;
-    surface.blocks satisfies GlobalSurface["blocks"];
-  }
-
   const fleet = await client.api.nodes.$get({ query: {} });
   expectTypeOf(fleet.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (fleet.status === 200) {
@@ -189,7 +183,8 @@ export async function readTopologyAndNode(
   expectTypeOf(detail.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
-  if (detail.status === 200) (await detail.json()) satisfies NodeSurface;
+  if (detail.status === 200)
+    (await detail.json()) satisfies RpcWireContract<NodeSurface>;
   if (detail.status === 404) (await detail.json()).code satisfies string;
   await client.api.nodes[":nodeId"].$get({
     // @ts-expect-error The node path parameter is named nodeId.
@@ -247,8 +242,8 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   });
   expectTypeOf(timeline.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (timeline.status === 200)
-    (await timeline.json()) satisfies ReturnType<
-      typeof timelineSurfaceSchema.parse
+    (await timeline.json()) satisfies RpcWireContract<
+      ReturnType<typeof timelineSurfaceSchema.parse>
     >;
   // @ts-expect-error Timeline windows start at from.
   await client.api.timeline.$get({ query: { since: "0" } });
@@ -261,7 +256,7 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (timelineEvent.status === 200)
-    (await timelineEvent.json()) satisfies TimelineEventDetailResponse;
+    (await timelineEvent.json()) satisfies RpcWireContract<TimelineEventDetailResponse>;
   await client.api.timeline[":eventRef"].$get({
     param: { eventRef: "transition-1" },
     // @ts-expect-error Timeline event detail accepts only at.
@@ -731,6 +726,8 @@ export async function readTopologyEvidence(
 }
 
 export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
+  // @ts-expect-error The page-specific /api/global route was removed in favor of check-results and lens-results.
+  void client.api.global;
   // @ts-expect-error Workspace pushes are restricted to workspace clients.
   void client.api.workspace.push.$post;
   // @ts-expect-error Ingestion belongs to the edge agent.

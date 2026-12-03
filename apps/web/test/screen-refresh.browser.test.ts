@@ -9,7 +9,6 @@ import CaseView from "../src/CaseView.vue";
 import GlobalView from "../src/GlobalView.vue";
 import { displayObservationTime } from "../src/observation-time.ts";
 import { useScreenGroup } from "../src/use-surface.ts";
-import { networkSurface } from "./network-surface.ts";
 
 function setVisibility(state: DocumentVisibilityState) {
   return vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
@@ -190,7 +189,6 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
   const start = Date.UTC(2025, 0, 1, 8, 0, 0);
   vi.setSystemTime(start);
   const visibility = setVisibility("visible");
-  const base = networkSurface();
   let mode: "initial" | "fail" | "recovered" = "initial";
   const originalFetch = window.fetch.bind(window);
   const transport = vi
@@ -200,23 +198,43 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
         input instanceof Request ? input.url : input,
         location.href,
       );
-      if (url.pathname !== "/api/global") return originalFetch(input, init);
+      if (url.pathname === "/api/check-results") {
+        const at = Number(url.searchParams.get("at"));
+        return Promise.resolve(Response.json({ at, items: [] }));
+      }
+      if (url.pathname !== "/api/lens-results")
+        return originalFetch(input, init);
       const at = Number(url.searchParams.get("at"));
       if (mode === "fail")
         return Promise.resolve(new Response(null, { status: 500 }));
+      const block = {
+        kind: "stat" as const,
+        lensId: "summary",
+        blockId: '["lenses/summary.ts",null,"summary"]',
+        title: "在线节点",
+        value: mode === "initial" ? "24" : "25",
+        stale: false,
+      };
       return Promise.resolve(
         Response.json({
           at,
-          nodes: base.nodes,
-          blocks: [
+          scope: "global",
+          versionScope: "current",
+          items: [
             {
+              status: "available",
+              lensId: "summary",
+              blockId: block.blockId,
+              scope: "global",
               kind: "stat",
-              blockId: "summary",
-              title: "在线节点",
-              value: mode === "initial" ? "24" : "25",
-              stale: false,
+              title: block.title,
+              block,
+              inputs: [],
+              presentedMetrics: [],
             },
           ],
+          series: [],
+          fallbackMetrics: [],
         }),
       );
     });

@@ -1,9 +1,11 @@
 import {
   encodeCheckEvaluationId,
   type CheckCounts,
+  type CheckResultCollectionItem,
+  type CheckResultsCollection,
   type CheckUptime,
   type CheckUptimeSummary,
-  type GlobalSurface,
+  type LensResultsCollection,
   type NodeSurface,
   type RecordedCheckEvaluation,
 } from "@enoki/core";
@@ -194,31 +196,33 @@ it("renders exact pill threshold colors without rounding up, removes persistent 
     ),
   ];
 
-  const base = networkSurface().nodes[0]!;
-  const node: NodeSurface = {
-    ...base,
-    nodeId: "n00000001",
-    href: "/nodes/n00000001",
-    title: "Gateway",
-    checks: rows.map(({ checkId, revisionId, name, sourceId, verdict }) => ({
+  const checkItems: CheckResultCollectionItem[] = rows.map(
+    ({ checkId, revisionId, name, sourceId, verdict, recent, uptime }) => ({
       checkId,
       revisionId,
       name,
       sourceId,
+      ownerNodeId: sourceId,
+      status: "evaluated",
       verdict,
-    })),
-    uptime: rows,
-    blocks: [],
-  };
-  const globalSurface: GlobalSurface = {
-    at,
-    nodes: [node],
-    blocks: [],
-    uptime: rows,
-  };
+      recent,
+      uptime,
+    }),
+  );
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/global?at=${at}`]: globalSurface,
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: checkItems,
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}&include=series%2Cfallback`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [],
+      series: [],
+      fallbackMetrics: [],
+    } satisfies LensResultsCollection,
   });
 
   await expect

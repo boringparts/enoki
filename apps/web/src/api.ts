@@ -5,7 +5,6 @@ import {
   checkResultsCollectionSchema,
   checkUptimeDetailSchema,
   fallbackSeriesResponseSchema,
-  globalSurfaceSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
@@ -18,7 +17,6 @@ import {
   type CheckResultsCollection,
   type CheckUptimeDetail,
   type FallbackSeriesResponse,
-  type GlobalSurface,
   type LensBlockKind,
   type LensDefinitionResponse,
   type LensResultResponse,
@@ -33,6 +31,7 @@ import {
   type TopologyWithStatusAndCheckLinks,
 } from "@enoki/core";
 import { hc } from "hono/client";
+import type { JSONValue } from "hono/utils/types";
 import { readonly, ref } from "vue";
 
 const storageKey = "enoki.adminToken";
@@ -103,11 +102,21 @@ async function authenticatedFetch(
 
 const api = hc<WebAppType>(location.origin, { fetch: authenticatedFetch }).api;
 
-// HTTP responses must contain the collections the center projected, including empty ones.
-const globalResponseSchema = globalSurfaceSchema.extend({
-  nodes: nodeSurfaceSchema.array(),
-  blocks: globalSurfaceSchema.shape.blocks.removeDefault(),
-});
+/**
+ * Aligns recursive `z.json()` records (`frozenSnapshot`) with Hono's `JSONParsed`
+ * wire representation while preserving every other schema constraint verbatim.
+ */
+export type RpcWireContract<T> = T extends readonly (infer Item)[]
+  ? RpcWireContract<Item>[]
+  : T extends { frozenSnapshot: Record<string, unknown> }
+    ? {
+        [K in keyof T]: K extends "frozenSnapshot"
+          ? Record<string, JSONValue>
+          : T[K];
+      }
+    : T extends object
+      ? { [K in keyof T]: RpcWireContract<T[K]> }
+      : T;
 
 export async function readTopology(
   at: number | undefined,
@@ -127,19 +136,6 @@ export async function readTopology(
     | TopologyWithCheckLinks
     | TopologyWithStatusAndCheckLinks;
   return topologyWithStatusAndCheckLinksSchema.parse(value);
-}
-
-export async function readGlobal(at: number | undefined, signal: AbortSignal) {
-  const response = await api.global.$get(
-    { query: { at: at?.toString() } },
-    { init: { signal } },
-  );
-  if (response.status !== 200) {
-    await response.body?.cancel();
-    throw new Error("Global surface request failed");
-  }
-  const value = (await response.json()) satisfies GlobalSurface;
-  return globalResponseSchema.parse(value);
 }
 
 export async function readFleet(at: number | undefined, signal: AbortSignal) {
@@ -173,7 +169,7 @@ export async function readNode(
     await response.body?.cancel();
     throw new Error("Node detail request failed");
   }
-  const value = (await response.json()) satisfies NodeSurface;
+  const value = (await response.json()) satisfies RpcWireContract<NodeSurface>;
   return nodeSurfaceSchema.parse(value);
 }
 
@@ -279,7 +275,20 @@ export async function readCheckResults(
     throw new Error("Check results request failed");
   }
   const value = (await response.json()) satisfies CheckResultsCollection;
-  return checkResultsCollectionSchema.parse(value);
+  const parsed = checkResultsCollectionSchema.parse(value);
+  if (
+    include?.includes("recent") &&
+    parsed.items.some((item) => item.recent === undefined)
+  ) {
+    throw new Error("Check results response missing requested recent field");
+  }
+  if (
+    include?.includes("uptime") &&
+    parsed.items.some((item) => item.uptime === undefined)
+  ) {
+    throw new Error("Check results response missing requested uptime field");
+  }
+  return parsed;
 }
 
 export async function readLensDefinition(lensId: string, signal: AbortSignal) {
@@ -368,7 +377,17 @@ export async function readLensResults(
     throw new Error("Lens results request failed");
   }
   const value = (await response.json()) satisfies LensResultsCollection;
-  return lensResultsCollectionSchema.parse(value);
+  const parsed = lensResultsCollectionSchema.parse(value);
+  if (parsed.scope !== scope) {
+    throw new Error("Lens results response scope mismatch");
+  }
+  if (include?.includes("series") && parsed.series === undefined) {
+    throw new Error("Lens results response missing requested series field");
+  }
+  if (include?.includes("fallback") && parsed.fallbackMetrics === undefined) {
+    throw new Error("Lens results response missing requested fallback field");
+  }
+  return parsed;
 }
 
 export async function readFallbackSeries(
@@ -413,8 +432,8 @@ export async function readTimeline(
     await response.body?.cancel();
     throw new Error("Timeline request failed");
   }
-  const value = (await response.json()) satisfies ReturnType<
-    typeof timelineSurfaceSchema.parse
+  const value = (await response.json()) satisfies RpcWireContract<
+    ReturnType<typeof timelineSurfaceSchema.parse>
   >;
   return timelineSurfaceSchema.parse(value);
 }

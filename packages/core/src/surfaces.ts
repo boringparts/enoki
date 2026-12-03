@@ -166,15 +166,6 @@ export const fleetSurfaceSchema = z.object({
 });
 export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
 
-export const globalSurfaceSchema = fleetSurfaceSchema.extend({
-  openCaseCount: z.number().int().positive().optional(),
-  blocks: z.array(viewBlockSchema).default([]),
-  lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
-  series: z.array(seriesSurfaceSchema).optional(),
-  fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
-});
-export type GlobalSurface = z.infer<typeof globalSurfaceSchema>;
-
 export const topologySurfaceSchema = fleetSurfaceSchema.extend({
   links: z.array(topologyLinkSchema),
   checkLinks: z.array(checkLinkSchema),

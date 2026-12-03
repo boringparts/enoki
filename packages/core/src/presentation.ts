@@ -192,21 +192,6 @@ export function projectTopologyGraphWithIncludes(
 export function projectFleetSurface(topology: TopologySurface) {
   return { at: topology.at, nodes: topology.nodes, uptime: topology.uptime };
 }
-export function projectGlobalSurface(
-  topology: TopologySurface,
-  cases: readonly CaseIndex[],
-  blocks: ViewBlock[],
-  charts: ReturnType<typeof projectCharts>,
-  lensOutcomes?: LensCardOutcome[],
-) {
-  return {
-    ...projectFleetSurface(topology),
-    ...openCaseCount(cases),
-    blocks,
-    ...(lensOutcomes === undefined ? {} : { lensOutcomes }),
-    ...charts,
-  };
-}
 export function projectNodeDetail(
   node: NodeSurface,
   at: number,

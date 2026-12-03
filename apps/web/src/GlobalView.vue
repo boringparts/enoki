@@ -1,35 +1,53 @@
 <script setup lang="ts">
-import { readGlobal } from "./api.ts";
+import { computed } from "vue";
+
+import { readCheckResults, readLensResults } from "./api.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useScreenQuery } from "./use-surface.ts";
+import { useScreenGroup } from "./use-surface.ts";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
-const {
-  data: fleet,
-  loading,
-  failed,
-  lastSuccessAt,
-  reload,
-} = useScreenQuery(
+const screen = useScreenGroup();
+const checks = screen.query(
   () => true,
-  (_, at, signal) => readGlobal(at, signal),
+  (_, at, signal) =>
+    readCheckResults({ include: ["recent", "uptime"] }, at, signal),
+);
+const lenses = screen.query(
+  () => true,
+  (_, at, signal) =>
+    readLensResults(
+      { scope: "global", at, include: ["series", "fallback"] },
+      signal,
+    ),
+);
+
+const ready = computed(
+  () => checks.data.value !== undefined && lenses.data.value !== undefined,
+);
+const loading = computed(
+  () => !ready.value && (checks.loading.value || lenses.loading.value),
+);
+const failed = computed(() =>
+  ready.value
+    ? screen.failed.value
+    : checks.failed.value || lenses.failed.value,
 );
 </script>
 
 <template>
   <SurfaceStatus
     :failed="failed"
-    :loading="loading || fleet === undefined"
-    :last-success-at="lastSuccessAt"
-    @retry="reload"
+    :loading="loading || !ready"
+    :last-success-at="screen.lastSuccessAt.value"
+    @retry="screen.reload"
   >
-    <div v-if="fleet" class="space-y-5">
+    <div v-if="checks.data.value && lenses.data.value" class="space-y-5">
       <WhiteboardBlocks
-        :blocks="fleet.blocks"
-        :outcomes="fleet.lensOutcomes"
-        :checks="fleet.uptime"
-        :series="fleet.series"
-        :fallback-metrics="fleet.fallbackMetrics"
+        :blocks="[]"
+        :outcomes="lenses.data.value.items"
+        :checks="checks.data.value.items"
+        :series="lenses.data.value.series"
+        :fallback-metrics="lenses.data.value.fallbackMetrics"
       />
     </div>
   </SurfaceStatus>

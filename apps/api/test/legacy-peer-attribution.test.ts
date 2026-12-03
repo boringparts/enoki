@@ -6,7 +6,11 @@ import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
 import { startCenter } from "@enoki/api";
-import type { NodeSurface, TopologyWithStatusAndCheckLinks } from "@enoki/core";
+import {
+  checkResultsCollectionSchema,
+  type NodeSurface,
+  type TopologyWithStatusAndCheckLinks,
+} from "@enoki/core";
 
 import { centerRequest } from "./center.ts";
 
@@ -71,9 +75,13 @@ void it("restores peer attribution and live checks on the first read of a legacy
         await request(`/api/nodes/${earlierSecond.nodeId}?at=${at - 3}`)
       ).json()) as NodeSurface;
       assert.equal(earlierSecondDetail.attributes["test.peer_mark"], "pending");
-      const { uptime } = await (await request("/api/global")).json();
-      assert.equal(uptime[0].verdict.state, "up");
-      assert.deepEqual(uptime[0].counts, {
+      const collection = checkResultsCollectionSchema.parse(
+        await (await request("/api/check-results?include=uptime")).json(),
+      );
+      const item = collection.items[0];
+      assert.ok(item?.status === "evaluated");
+      assert.equal(item.verdict.state, "up");
+      assert.deepEqual(item.uptime?.counts, {
         up: 0,
         degraded: 0,
         down: 2,

@@ -6,7 +6,6 @@ import {
   caseIndexListSchema,
   caseSurfaceSchema,
   fallbackSeriesResponseSchema,
-  globalSurfaceSchema,
   lensCatalogResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
@@ -56,12 +55,17 @@ void it("follows the gateway VIP and retains its investigation through failover 
           .filter((e) => e.observedAt <= scenario.baselineAt)
           .at(-1);
         assert.ok(system);
-        const dashboard = globalSurfaceSchema.parse(
-          await (await request("/api/global")).json(),
+        const dashboard = lensResultsCollectionSchema.parse(
+          await (
+            await request(
+              "/api/lens-results?scope=global&include=series,fallback",
+            )
+          ).json(),
         );
-        const routes = dashboard.blocks.find(
-          (b) => b.title === "客户端默认网关",
+        const blocks = dashboard.items.flatMap((item) =>
+          item.status === "available" ? [item.block] : [],
         );
+        const routes = blocks.find((b) => b.title === "客户端默认网关");
         assert.ok(routes?.kind === "table");
         assert.deepEqual(
           Object.fromEntries(
@@ -70,7 +74,7 @@ void it("follows the gateway VIP and retains its investigation through failover 
           { "Primary client": "192.168.2.1", "Bypass client": "192.168.2.2" },
         );
         assert.partialDeepStrictEqual(
-          dashboard.blocks.find((b) => b.title === "主路由闪存"),
+          blocks.find((b) => b.title === "主路由闪存"),
           {
             kind: "meter",
             current: metric(system, "sys.disk_used_bytes"),
@@ -170,12 +174,14 @@ void it("checks host memory and both guests and compares their observed resource
         ),
       );
     }
-    const dashboard = globalSurfaceSchema.parse(
-      await (await request("/api/global")).json(),
+    const dashboard = lensResultsCollectionSchema.parse(
+      await (
+        await request("/api/lens-results?scope=global&include=series,fallback")
+      ).json(),
     );
-    const resources = dashboard.blocks.find(
-      (b) => b.title === "宿主与来宾资源",
-    );
+    const resources = dashboard.items
+      .flatMap((item) => (item.status === "available" ? [item.block] : []))
+      .find((b) => b.title === "宿主与来宾资源");
     assert.ok(resources?.kind === "table");
     assert.deepEqual(
       new Set(resources.rows.map((r) => r.node)),
@@ -253,20 +259,27 @@ void it("replays the proxy's region drift under both standards across a center r
       catalog.lenses.map((l) => l.lensId),
       ["proxy-regions", "proxy-traffic", "relay-certificate", "router-flash"],
     );
-    const dashboard = globalSurfaceSchema.parse(
-      await (await request(`/api/global?at=${drift}`)).json(),
+    const globalLenses = lensResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/lens-results?at=${drift}&scope=global&include=series,fallback`,
+        )
+      ).json(),
+    );
+    const globalBlocks = globalLenses.items.flatMap((item) =>
+      item.status === "available" ? [item.block] : [],
     );
     assert.ok(
-      dashboard.blocks.some(
+      globalBlocks.some(
         (b) =>
           b.kind === "stat" &&
           b.title === "中继证书剩余天数" &&
           Number(b.value) > 0,
       ),
     );
-    const flash = dashboard.blocks.find((b) => b.title === "家庭路由器闪存");
+    const flash = globalBlocks.find((b) => b.title === "家庭路由器闪存");
     assert.ok(flash?.kind === "meter" && flash.max > 0 && flash.current > 0);
-    const regions = dashboard.blocks.find((b) => b.title === "代理出口地区");
+    const regions = globalBlocks.find((b) => b.title === "代理出口地区");
     assert.ok(regions?.kind === "table");
     assert.deepEqual(regions.columns, [
       { key: "proxy", label: "代理" },
@@ -300,13 +313,6 @@ void it("replays the proxy's region drift under both standards across a center r
       ),
     );
     // Batch global lens-results returns identical proxy-traffic card, dual curves, and fallback exclusion.
-    const globalLenses = lensResultsCollectionSchema.parse(
-      await (
-        await request(
-          `/api/lens-results?at=${drift}&scope=global&include=series,fallback`,
-        )
-      ).json(),
-    );
     const batchTraffic = globalLenses.items.find(
       (item) => item.lensId === "proxy-traffic",
     );
@@ -317,7 +323,12 @@ void it("replays the proxy's region drift under both standards across a center r
       ),
       trafficResult.series,
     );
-    const proxy2 = dashboard.nodes.find((n) => n.title === "proxy-2");
+    const topologyAtDrift = topologyWithStatusAndCheckLinksSchema.parse(
+      await (
+        await request(`/api/topology?at=${drift}&include=status,checkLinks`)
+      ).json(),
+    );
+    const proxy2 = topologyAtDrift.nodes.find((n) => n.title === "proxy-2");
     assert.ok(proxy2);
     const proxy2Fallback = globalLenses.fallbackMetrics!.flatMap((g) =>
       g.series.flatMap((s) =>

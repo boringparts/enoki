@@ -1,6 +1,5 @@
 import {
   createBrief,
-  projectGlobalSurface,
   projectNodeDetail,
   projectNodeDirectory,
   projectNodeDirectoryWithStatus,
@@ -39,22 +38,6 @@ function collectSeriesSpecs(
   return blocks.filter((block): block is SeriesSpec => block.kind === "series");
 }
 
-function readTopologyAt(
-  context: Context<Env>,
-  checks: CheckService | undefined,
-  now: number,
-  time: string | undefined,
-  includeUptime = false,
-  query?: ReturnType<typeof createQueryContext>,
-) {
-  if (checks === undefined)
-    return failure(context, 503, "database_unavailable");
-  const at = time === undefined ? now : observedTime(time);
-  if (at === undefined)
-    return failure(context, 400, "invalid_observation_time");
-  return checks.read(at, now, includeUptime, query);
-}
-
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */
 export function readNodeAt(
   context: Context<Env>,
@@ -78,62 +61,7 @@ export function surfaceRouter(
   checks: CheckService | undefined,
   telemetry: Observability,
 ) {
-  function fleetAt(
-    context: Context<Env>,
-    time: string | undefined,
-    global: boolean,
-  ) {
-    if (database === undefined)
-      return failure(context, 503, "database_unavailable");
-    const now = telemetry.clock.now();
-    const at = time === undefined ? now : observedTime(time);
-    if (at === undefined)
-      return failure(context, 400, "invalid_observation_time");
-    const query = createQueryContext(database, at, now);
-    const topology = readTopologyAt(context, checks, now, time, global, query);
-    if (topology instanceof Response) return topology;
-    const lenses = projectNodeLenses(
-      database,
-      topology,
-      telemetry,
-      undefined,
-      global,
-      query.frame(),
-      query,
-    );
-    return { database, lenses, query, now };
-  }
-
   return new Hono<Env>()
-    .get("/global", scalarQuery("at"), (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      return database.withReadSnapshot(() => {
-        const fleet = fleetAt(context, context.req.valid("query").at, true);
-        if (fleet instanceof Response) return fleet;
-        const { database: db, lenses, query, now } = fleet;
-        const charts = readCharts(
-          db,
-          lenses.topology.nodes,
-          collectSeriesSpecs(lenses.globalOutcomes, lenses.globalBlocks),
-          lenses.consumed,
-          lenses.topology.at,
-          now,
-          true,
-          query,
-        );
-        return context.json(
-          projectGlobalSurface(
-            lenses.topology,
-            db.readCaseIndex(),
-            lenses.globalBlocks,
-            charts,
-            lenses.globalOutcomes,
-          ),
-          200,
-        );
-      });
-    })
     .get("/topology", scalarQuery("at", "include"), (context) => {
       if (database === undefined || checks === undefined)
         return failure(context, 503, "database_unavailable");

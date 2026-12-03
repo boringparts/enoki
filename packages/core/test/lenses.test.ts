@@ -3,7 +3,6 @@ import { it } from "node:test";
 
 import {
   fallbackSeriesResponseSchema,
-  globalSurfaceSchema,
   lensResultsCollectionSchema,
   nodeSurfaceSchema,
   projectLensSurface,
@@ -90,11 +89,11 @@ void it("validates batch lens results, fallback series, input windows, and optio
   });
   assert.equal(parsedNode.lensOutcomes?.length, 2);
 
-  const parsedGlobal = globalSurfaceSchema.parse({
+  const parsedGlobalCollection = lensResultsCollectionSchema.parse({
     at: 1000,
-    nodes: [],
-    blocks: [],
-    lensOutcomes: [
+    scope: "global",
+    versionScope: "current",
+    items: [
       {
         status: "insufficient",
         lensId: "proxy-traffic",
@@ -118,8 +117,10 @@ void it("validates batch lens results, fallback series, input windows, and optio
         presentedMetrics: [],
       },
     ],
+    series: [],
+    fallbackMetrics: [],
   });
-  assert.equal(parsedGlobal.lensOutcomes?.[0]?.status, "insufficient");
+  assert.equal(parsedGlobalCollection.items[0]?.status, "insufficient");
 });
 
 void it("keeps non-available lens outcomes on projected surfaces without marking unpresented metrics consumed", () => {

@@ -15,6 +15,7 @@ import {
   caseIndexListSchema,
   caseIndexWithIncludesSchema,
   caseSurfaceSchema,
+  checkResultsCollectionSchema,
   guardrailSchema,
 } from "@enoki/core";
 import {
@@ -347,12 +348,7 @@ export default {
     ).find((s) => s.observedAt > retiredAt);
     assert.ok(later);
     await scenario.ingest(later);
-    for (const path of [
-      "/api/topology",
-      "/api/nodes",
-      "/api/global",
-      "/api/brief",
-    ]) {
+    for (const path of ["/api/topology", "/api/nodes", "/api/brief"]) {
       const active = await (await request(path)).json();
       assert.ok(
         active.nodes.every(
@@ -360,6 +356,12 @@ export default {
         ),
       );
     }
+    const activeChecks = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results?include=recent,uptime")).json(),
+    );
+    assert.ok(
+      activeChecks.items.every((item) => item.ownerNodeId !== peer.nodeId),
+    );
     const archived = await (await request(nodePath)).json();
     assert.deepEqual(archived.checks, []);
     assert.equal(archived.guardrail, undefined);
@@ -481,10 +483,14 @@ export default {
     world.dumpLogs();
     assert.ok(evaluations.includes(originalAt));
     assert.ok(!evaluations.includes(world.clock.now()));
-    const historical = await (await request(`/api/global?at=${lastAt}`)).json();
-    assert.equal(historical.uptime.length, 2);
-    for (const check of historical.uptime)
-      assert.deepEqual(check.counts, {
+    const historical = checkResultsCollectionSchema.parse(
+      await (
+        await request(`/api/check-results?at=${lastAt}&include=uptime`)
+      ).json(),
+    );
+    assert.equal(historical.items.length, 2);
+    for (const check of historical.items)
+      assert.deepEqual(check.uptime?.counts, {
         up: 2,
         degraded: 0,
         down: 0,

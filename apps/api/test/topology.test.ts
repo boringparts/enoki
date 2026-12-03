@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
-import type {
-  GlobalSurface,
-  NodeSurface,
-  ObservationEnvelope,
-  TopologyWithStatusAndCheckLinks,
+import {
+  checkResultsCollectionSchema,
+  type NodeSurface,
+  type ObservationEnvelope,
+  type TopologyWithStatusAndCheckLinks,
 } from "@enoki/core";
 import {
   createScenarioClient,
@@ -258,10 +258,11 @@ export default {name:"Online",source:"nas",ttlSeconds:3600,evaluate(ctx){
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     world.clock.advance(network.leaseMs! - 1);
-    assert.equal(
-      (await (await request("/api/global")).json()).uptime[0].verdict.state,
-      "up",
-    );
+    const online = checkResultsCollectionSchema.parse(
+      await (await request("/api/check-results")).json(),
+    ).items[0];
+    assert.ok(online?.status === "evaluated");
+    assert.equal(online.verdict.state, "up");
     const at = world.clock.advance(30_000);
     const { events } = await (await request("/api/timeline")).json();
     assert.partialDeepStrictEqual(
@@ -498,9 +499,13 @@ export default {
         (await detail(host.nodeId, 5)).attributes[transport],
         "unknown",
       );
-      const global = await (await request("/api/global")).json();
-      assert.equal(global.uptime[0].verdict.state, "up");
-      assert.equal(global.uptime[0].counts.up, 1);
+      const checkCollection = checkResultsCollectionSchema.parse(
+        await (await request("/api/check-results?include=uptime")).json(),
+      );
+      const peerCheck = checkCollection.items[0];
+      assert.ok(peerCheck?.status === "evaluated");
+      assert.equal(peerCheck.verdict.state, "up");
+      assert.equal(peerCheck.uptime?.counts.up, 1);
       const ambiguous = await graph(3);
       for (const id of [host.nodeId, guest.nodeId]) {
         assert.equal(witnessed(ambiguous, id), false);
@@ -566,10 +571,10 @@ export default {
         observedAt: t + 5,
       });
       const oldDay = async () => {
-        const { uptime } = (await (
-          await request("/api/global")
-        ).json()) as GlobalSurface;
-        return uptime![0]!.days.find((day) => day.from === start)!.counts;
+        const { items } = checkResultsCollectionSchema.parse(
+          await (await request("/api/check-results?include=uptime")).json(),
+        );
+        return items[0]!.uptime!.days.find((day) => day.from === start)!.counts;
       };
       const expected = { up: late ? 2 : 1, degraded: 0, down: 0, unknown: 0 };
       assert.deepEqual(await oldDay(), expected);

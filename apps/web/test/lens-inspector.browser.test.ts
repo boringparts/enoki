@@ -1,6 +1,8 @@
 import type {
-  GlobalSurface,
+  CheckResultsCollection,
+  LensCardOutcome,
   LensDefinitionResponse,
+  LensResultsCollection,
   NodeSurface,
   SeriesSurface,
   ViewBlock,
@@ -237,15 +239,30 @@ it("opens current lens source from stat, meter, table, and series titles on the 
     ),
   };
 
-  const globalSurface: GlobalSurface = {
-    at: 1000,
-    nodes: [],
-    blocks,
-    series,
-    fallbackMetrics,
-  };
+  const items: LensCardOutcome[] = blocks.map((block) => ({
+    status: "available",
+    lensId: block.lensId!,
+    blockId: block.blockId,
+    scope: "global",
+    kind: block.kind,
+    title: block.title,
+    block,
+    inputs: [],
+    presentedMetrics: [],
+  }));
   await renderSurfaceView(GlobalView, "/?at=1000", {
-    "/api/global?at=1000": globalSurface,
+    "/api/check-results?at=1000&include=recent%2Cuptime": {
+      at: 1000,
+      items: [],
+    } satisfies CheckResultsCollection,
+    "/api/lens-results?scope=global&at=1000&include=series%2Cfallback": {
+      at: 1000,
+      scope: "global",
+      versionScope: "current",
+      items,
+      series,
+      fallbackMetrics,
+    } satisfies LensResultsCollection,
     ...defs,
   });
   for (const [title, sourceMarker] of [
