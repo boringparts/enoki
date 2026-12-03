@@ -20,6 +20,8 @@ import { metricDescriptorSchema } from "./metrics.ts";
 import {
   attributeValueSchema,
   disconnectionRecordSchema,
+  provenanceSchema,
+  type Provenance,
 } from "./observation-envelope.ts";
 import {
   stringAttribute,
@@ -27,13 +29,7 @@ import {
   type ObservedNode,
 } from "./topology.ts";
 
-export const provenanceSchema = z.object({
-  observerId: z.string(),
-  collectorId: z.string(),
-  collectorVersion: z.string(),
-  observedAt: z.number(),
-});
-export type Provenance = z.infer<typeof provenanceSchema>;
+export { provenanceSchema, type Provenance };
 
 export const claimAuthoritySchema = z.enum(["self", "neighbor"]);
 export const attributeRevisionSchema = z.object({

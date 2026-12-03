@@ -559,7 +559,7 @@ export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evalu
       const after = await history();
       assert.partialDeepStrictEqual(after, [
         { checkId: "attribute", counts: { ...before[0].counts, down: 1 } },
-        { checkId: "gauge", counts: before[1].counts },
+        { checkId: "gauge", counts: { ...before[1].counts, down: 1 } },
       ]);
     }
   });

@@ -3,6 +3,7 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  metricSampleResponseSchema,
   metricWindowSchema,
   globalSurfaceSchema,
   fleetSurfaceSchema,
@@ -72,15 +73,15 @@ void it(
       const meter = surface.nodes.find((n) => n.title === "proxy-2-9");
       assert.ok(meter);
       const hour = 3_600_000;
-      const cutoff = at - 7 * 24 * hour;
-      for (const [query, from, hours, expected] of [
+      const quarter = hour / 4;
+      for (const [query, from, count, expected] of [
         [
           "monthlyResetDayAttr=billing.reset_day",
           Date.UTC(2025, 0, 20),
-          564,
+          2929,
           29278,
         ],
-        ["windowSeconds=864000", at - 240 * hour, 72, 9598],
+        ["windowSeconds=864000", at - 240 * hour, 961, 9598],
       ] as const) {
         const result = await read(
           `/api${meter.href}/metrics/net.lan0.rx_bytes?${query}`,
@@ -89,26 +90,22 @@ void it(
         assert.equal(w.status, "available");
         assert.deepEqual(w.gaps, []);
         assert.deepEqual([w.from, w.to, w.delta], [from, at, expected]);
-        assert.equal(w.segments.length, 2);
-        const [old, raw] = w.segments;
-        assert.ok(old?.granularity === "hour" && raw?.granularity === "raw");
-        assert.deepEqual(
-          [old.from, old.to, old.points.length],
-          [from, cutoff, hours],
-        );
+        assert.equal(w.segments.length, 1);
+        const [raw] = w.segments;
+        assert.ok(raw?.granularity === "raw");
         assert.deepEqual(
           [raw.from, raw.to, raw.points.length],
-          [cutoff, at, 673],
+          [from, at, count],
         );
-        for (const [i, p] of old.points.entries()) {
-          assert.equal(p.from, from + i * hour);
-          assert.equal(p.delta, p.from === Date.UTC(2025, 1, 11) ? 35 : 40);
-        }
         for (const [i, p] of raw.points.entries()) {
-          assert.equal(p.observedAt, cutoff + (i * hour) / 4);
+          assert.equal(p.observedAt, from + i * quarter);
           assert.equal(
             p.delta,
-            p.observedAt === Date.UTC(2025, 1, 15) ? 3 : 10,
+            p.observedAt === Date.UTC(2025, 1, 11)
+              ? 5
+              : p.observedAt === Date.UTC(2025, 1, 15)
+                ? 3
+                : 10,
           );
         }
       }
@@ -137,14 +134,14 @@ void it(
           unknown: 0,
         });
       }
-      // Run a retention sweep with the full fleet and all checks installed.
-      // Six more days, including the second counter reset, move into SQLite's hourly tier.
+      // Run a maintenance sweep six days later with the full fleet and all checks installed.
+      // All 30 days of billing samples remain lossless raw under the 365-day retention policy.
       const sweepStarted = performance.now();
       world.clock.advance(6 * 24 * hour);
       const sweepMs = Math.round(performance.now() - sweepStarted);
       assert.ok(sweepMs < 5000, "Fleet maintenance exceeded five seconds");
       t.diagnostic(
-        `Fleet maintenance advanced the raw retention boundary by six days in ${sweepMs} ms`,
+        `Fleet maintenance advanced the retention clock by six days in ${sweepMs} ms`,
       );
       const afterSweep = metricWindowSchema.parse(
         await read(
@@ -153,16 +150,22 @@ void it(
       );
       assert.equal(afterSweep.delta, 29278);
       assert.deepEqual(afterSweep.gaps, []);
-      const [hoursAfter, rawAfter] = afterSweep.segments;
-      assert.ok(
-        hoursAfter?.granularity === "hour" && rawAfter?.granularity === "raw",
+      assert.equal(afterSweep.segments.length, 1);
+      const [rawAfter] = afterSweep.segments;
+      assert.ok(rawAfter?.granularity === "raw");
+      assert.equal(rawAfter.points.length, 2929);
+      const resetPoint = rawAfter.points.find(
+        (p) => p.observedAt === Date.UTC(2025, 1, 15),
       );
-      assert.equal(hoursAfter.points.length, 708);
-      assert.equal(rawAfter.points.length, 97);
-      assert.equal(
-        hoursAfter.points.find((p) => p.from === Date.UTC(2025, 1, 15))?.delta,
-        33,
+      assert.ok(resetPoint);
+      assert.equal(resetPoint.delta, 3);
+      const resetSample = metricSampleResponseSchema.parse(
+        await read(
+          `/api${meter.href}/metrics/net.lan0.rx_bytes/samples/${resetPoint.sampleRef}`,
+        ),
       );
+      assert.equal(resetSample.value, 3);
+      assert.equal(resetSample.delta, 3);
       const replayed = globalSurfaceSchema.parse(
         await read("/api/global?at=" + at),
       );

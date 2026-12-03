@@ -3,6 +3,10 @@ import type {
   caseSurfaceSchema,
   FleetSurface,
   GlobalSurface,
+  MetricPointResponse,
+  MetricSampleResponse,
+  MetricWindow,
+  NodeMetricsResponse,
   NodeSurface,
   TopologySurface,
   checkHistorySchema,
@@ -100,6 +104,52 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   await client.api.timeline.$get({ query: { since: "0" } });
 }
 
+export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
+  const catalog = await client.api.nodes[":nodeId"].metrics.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(catalog.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies NodeMetricsResponse;
+
+  const window = await client.api.nodes[":nodeId"].metrics[":key"].$get({
+    param: { nodeId: "n1", key: "sys.load_1m" },
+    query: { at: "0", from: "0", view: "chart" },
+  });
+  expectTypeOf(window.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (window.status === 200) (await window.json()) satisfies MetricWindow;
+
+  const point = await client.api.nodes[":nodeId"].metrics[":key"].value.$get({
+    param: { nodeId: "n1", key: "sys.load_1m" },
+    query: { at: "0" },
+  });
+  expectTypeOf(point.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (point.status === 200) (await point.json()) satisfies MetricPointResponse;
+
+  const sample = await client.api.nodes[":nodeId"].metrics[":key"].samples[
+    ":sampleRef"
+  ].$get({
+    param: { nodeId: "n1", key: "sys.load_1m", sampleRef: "ms_abc" },
+    query: {},
+  });
+  expectTypeOf(sample.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (sample.status === 200)
+    (await sample.json()) satisfies MetricSampleResponse;
+
+  await client.api.nodes[":nodeId"].metrics[":key"].samples[":sampleRef"].$get({
+    param: { nodeId: "n1", key: "sys.load_1m", sampleRef: "ms_abc" },
+    // @ts-expect-error Sample reads accept no query parameters.
+    query: { at: "0" },
+  });
+}
+
 export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   // @ts-expect-error Workspace pushes are restricted to workspace clients.
   void client.api.workspace.push.$post;
@@ -109,6 +159,4 @@ export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   void client.api["edge-tokens"].$post;
   // @ts-expect-error The anonymous health check is outside the Web contract.
   void client.api.health.$get;
-  // @ts-expect-error Node metric windows are separate HTTP resources.
-  void client.api.nodes[":nodeId"].metrics;
 }

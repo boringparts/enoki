@@ -1,7 +1,19 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
+import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
+import {
+  metricPointResponseSchema,
+  metricSampleResponseSchema,
+  metricWindowSchema,
+  metricWindowSurfaceSchema,
+  nodeMetricsResponseSchema,
+} from "@enoki/core";
 import { readScenarioSamples } from "@enoki/test-scenarios";
 
 import { archivedObserver, centerRequest, metric } from "./center.ts";
@@ -118,4 +130,399 @@ void it("uses the reset day effective at the requested time for the HTTP monthly
       assert.deepEqual(await named.json(), monthly);
     }
   });
+});
+
+void it("reads metric catalog, 365-day point values, sample references and chart surfaces without running checks", async () => {
+  const samples = readScenarioSamples("all-in-one", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  const first = samples[0]!;
+  const second = samples[1]!;
+  assert.ok(first && second && second.observedAt > first.observedAt);
+  const key = "net.lan0.rx_bytes";
+  const gaugeSamples = readScenarioSamples("all-in-one", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  const g0 = gaugeSamples[0]!;
+  const g1 = gaugeSamples[1]!;
+  assert.ok(g0 && g1);
+  const evaluations: CenterLogEvent[] = [];
+
+  await (
+    await createTestWorld({
+      now: g0.observedAt,
+      writeFailureLog(event) {
+        if (event.event === "check_evaluation") evaluations.push(event);
+      },
+    })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    await send(g0);
+    // Shift first network sample 1s after system sample so the node exists before net.lan0.rx_bytes starts.
+    const firstNetwork = { ...first, observedAt: g0.observedAt + 1000 };
+    const secondNetwork = {
+      ...second,
+      observedAt: firstNetwork.observedAt + 5000,
+    };
+    world.clock.advance(1000);
+    await send(firstNetwork);
+    const request = centerRequest(world);
+
+    // Install a check so we can assert metric reads never trigger check evaluation.
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const pushed = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/probe.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Probe", source: "nas", ttlSeconds: 60,
+  evaluate() { return { state: "up", detail: "ok" } as never; }
+} satisfies CheckDefinition;`,
+      },
+    });
+    // Actually push a valid check and verify zero evaluations happen during metric HTTP reads.
+    assert.equal(pushed.status, 422);
+    const validPush = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/probe.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Probe", source: "nas", ttlSeconds: 60,
+  evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down("missing"); }
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(validPush.status, 200, await validPush.clone().text());
+
+    const { nodes } = await (await request("/api/nodes")).json();
+    const nas = nodes.find(
+      (n: { claimAuthority: string }) => n.claimAuthority === "self",
+    );
+    assert.ok(nas);
+
+    // Clear evaluation count after setup.
+    evaluations.length = 0;
+
+    // 1. Metric catalog endpoint
+    const catalogRes = await request(`/api${nas.href}/metrics`);
+    assert.equal(catalogRes.status, 200);
+    const catalog = nodeMetricsResponseSchema.parse(await catalogRes.json());
+    assert.equal(catalog.nodeId, nas.nodeId);
+    assert.equal(catalog.billingAvailable, false);
+    assert.ok(
+      catalog.metrics.some((m) => m.key === key && m.kind === "counter"),
+    );
+
+    // 2. Point read anchored mid-day, verified 8 days later (raw lossless) and at 365d boundary.
+    const anchor = firstNetwork.observedAt;
+    const day = 86_400_000;
+    world.clock.advance(8 * day);
+    const pointRes = await request(
+      `/api${nas.href}/metrics/${key}/value?at=${anchor}`,
+    );
+    assert.equal(pointRes.status, 200);
+    const point = metricPointResponseSchema.parse(await pointRes.json());
+    assert.equal(point.status, "available");
+    assert.equal(point.sample.observedAt, anchor);
+    assert.equal(point.sample.value, metric(firstNetwork, key));
+    assert.equal(
+      point.sample.provenance.collectorVersion,
+      firstNetwork.collectorVersion,
+    );
+
+    // 3. Window with single counter sample (missing predecessor) returns insufficient while preserving raw point.
+    const singleWinRes = await request(
+      `/api${nas.href}/metrics/${key}?from=${anchor}&at=${anchor}`,
+    );
+    assert.equal(singleWinRes.status, 200);
+    const singleWin = metricWindowSchema.parse(await singleWinRes.json());
+    assert.equal(singleWin.status, "insufficient");
+    assert.equal(singleWin.segments.length, 1);
+    assert.equal(
+      singleWin.segments[0]?.granularity === "raw"
+        ? singleWin.segments[0].points[0]?.sampleRef
+        : undefined,
+      point.sample.sampleRef,
+    );
+
+    // 4. Same-millisecond samples, duplicate delivery, and out-of-order late backfill preserve order & update delta.
+    const laterAt = secondNetwork.observedAt;
+    const sameMsA = {
+      ...secondNetwork,
+      envelopeId: "same-ms-a",
+      output: {
+        metrics: [
+          { key, kind: "counter" as const, unit: "bytes" as const, value: 120 },
+        ],
+      },
+    };
+    const sameMsB = {
+      ...secondNetwork,
+      envelopeId: "same-ms-b",
+      output: {
+        metrics: [
+          { key, kind: "counter" as const, unit: "bytes" as const, value: 40 },
+        ],
+      },
+    };
+    // Deliver sameMsB first, then sameMsA (which sorts before sameMsB at the same observedAt).
+    await send(sameMsB);
+    await send(sameMsA);
+    // Duplicate delivery must be ignored.
+    await send(sameMsB);
+
+    const bPoint = metricPointResponseSchema.parse(
+      await (
+        await request(`/api${nas.href}/metrics/${key}/value?at=${laterAt}`)
+      ).json(),
+    );
+    assert.equal(bPoint.status, "available");
+    assert.equal(bPoint.sample.value, 40);
+
+    const winAfterSameMs = metricWindowSchema.parse(
+      await (
+        await request(
+          `/api${nas.href}/metrics/${key}?from=${anchor}&at=${laterAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(winAfterSameMs.status, "available");
+    const rawSeg = winAfterSameMs.segments[0]!;
+    assert.equal(rawSeg.granularity, "raw");
+    assert.deepEqual(
+      rawSeg.points.map((p) => ({ value: p.value, delta: p.delta })),
+      [
+        { value: metric(first, key), delta: undefined },
+        {
+          value: 120,
+          delta: 120 < metric(first, key) ? 120 : 120 - metric(first, key),
+        },
+        { value: 40, delta: 40 },
+      ],
+    );
+
+    // Single-sample lookup works across restart and reflects updated delta after late backfill.
+    const aRef = rawSeg.points[1]!.sampleRef;
+    const bRef = rawSeg.points[2]!.sampleRef;
+    await world.restart();
+    const bSample = metricSampleResponseSchema.parse(
+      await (
+        await request(`/api${nas.href}/metrics/${key}/samples/${bRef}`)
+      ).json(),
+    );
+    assert.equal(bSample.value, 40);
+    assert.equal(bSample.delta, 40);
+    const aSample = metricSampleResponseSchema.parse(
+      await (
+        await request(`/api${nas.href}/metrics/${key}/samples/${aRef}`)
+      ).json(),
+    );
+    assert.equal(aSample.value, 120);
+
+    // Chart view and validation checks
+    const chartRes = await request(
+      `/api${nas.href}/metrics/${key}?from=${anchor}&at=${laterAt}&view=chart`,
+    );
+    assert.equal(chartRes.status, 200);
+    metricWindowSurfaceSchema.parse(await chartRes.json());
+    assert.equal(
+      (await request(`/api${nas.href}/metrics/${key}?view=bad`)).status,
+      400,
+    );
+    assert.equal(
+      (await request(`/api${nas.href}/metrics/${key}/samples/not-a-ref`))
+        .status,
+      400,
+    );
+    assert.equal(
+      (await request(`/api${nas.href}/metrics/sys.load_1m/samples/${bRef}`))
+        .status,
+      404,
+    );
+    assert.equal((await request(`/api/nodes/absent/metrics`)).status, 404);
+    assert.equal(
+      (await request(`/api${nas.href}/metrics/absent.key/value`)).status,
+      404,
+    );
+
+    // Before first sample (while node already exists at g0.observedAt) & before node exists & 365-day boundary expiration
+    const beforeNodeRes = await request(
+      `/api${nas.href}/metrics/${key}/value?at=${g0.observedAt - 1}`,
+    );
+    assert.equal(beforeNodeRes.status, 404);
+    const beforeFirstRes = await request(
+      `/api${nas.href}/metrics/${key}/value?at=${g0.observedAt}`,
+    );
+    assert.equal(beforeFirstRes.status, 200);
+    const beforeFirst = metricPointResponseSchema.parse(
+      await beforeFirstRes.json(),
+    );
+    assert.equal(beforeFirst.status, "insufficient");
+    assert.equal(beforeFirst.reason, "before_first_sample");
+
+    // Retiring freezes metrics at snapshotAt and excludes post-retirement samples.
+    const retiredAt = world.clock.now();
+    assert.equal(
+      (await request(`/api${nas.href}/retire`, "POST", {})).status,
+      200,
+    );
+    world.clock.advance(1000);
+    await send({
+      ...secondNetwork,
+      envelopeId: "post-retire",
+      observedAt: world.clock.now(),
+      output: {
+        metrics: [
+          {
+            key,
+            kind: "counter" as const,
+            unit: "bytes" as const,
+            value: 99999,
+          },
+        ],
+      },
+    });
+    const retiredCatalog = nodeMetricsResponseSchema.parse(
+      await (await request(`/api${nas.href}/metrics`)).json(),
+    );
+    assert.equal(retiredCatalog.retiredAt, retiredAt);
+    assert.ok(retiredCatalog.snapshotAt !== undefined);
+    const retiredPoint = metricPointResponseSchema.parse(
+      await (await request(`/api${nas.href}/metrics/${key}/value`)).json(),
+    );
+    assert.equal(retiredPoint.status, "available");
+    assert.equal(retiredPoint.retiredAt, retiredAt);
+    assert.equal(retiredPoint.sample.value, 40);
+
+    // Advance past anchor + 365 days
+    world.clock.advance(anchor + 365 * day + 1 - world.clock.now());
+    const expiredRes = await request(
+      `/api${nas.href}/metrics/${key}/value?at=${anchor}`,
+    );
+    assert.equal(expiredRes.status, 200);
+    const expiredPoint = metricPointResponseSchema.parse(
+      await expiredRes.json(),
+    );
+    assert.equal(expiredPoint.status, "insufficient");
+    assert.equal(expiredPoint.reason, "retention_expired");
+    assert.equal(
+      (
+        await request(
+          `/api${nas.href}/metrics/${key}/samples/${point.sample.sampleRef}`,
+        )
+      ).status,
+      404,
+    );
+
+    // Confirm none of the metric queries triggered check evaluations!
+    assert.equal(evaluations.length, 0);
+  });
+});
+
+void it("resolves node aliases and retirement snapshots for metric endpoints and replays legacy metric_hours over HTTP", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-http-legacy-metrics-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "center.db");
+  const start = Date.UTC(2025, 0, 1);
+  const hour = 3_600_000;
+  const day = 24 * hour;
+
+  const old = new DatabaseSync(databasePath);
+  old.exec(`
+    PRAGMA user_version = 1;
+    CREATE TABLE edge_tokens (observer_id TEXT NOT NULL PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, envelope_id)) STRICT;
+    CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
+    CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
+    CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
+    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, authority, first_ms)) STRICT;
+    CREATE TABLE metric_series (id INTEGER PRIMARY KEY, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, first_at INTEGER NOT NULL, UNIQUE (observer_id, collector_id, key, kind, unit)) STRICT;
+    CREATE TABLE metric_samples (series_id INTEGER NOT NULL REFERENCES metric_series(id), observed_at INTEGER NOT NULL, envelope_id TEXT NOT NULL, sample_index INTEGER NOT NULL, value REAL NOT NULL, previous_value REAL, PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)) STRICT;
+    CREATE INDEX metric_samples_by_age ON metric_samples(observed_at);
+    CREATE TABLE metric_hours (series_id INTEGER NOT NULL REFERENCES metric_series(id), hour_at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (series_id, hour_at)) STRICT;
+    CREATE INDEX metric_hours_by_age ON metric_hours(hour_at);
+
+    INSERT INTO topology_nodes VALUES (1, NULL);
+    INSERT INTO topology_nodes VALUES (2, 1);
+    INSERT INTO topology_identities VALUES ('observer:router', 1);
+    INSERT INTO self_observations VALUES ('router', ${start + hour});
+    INSERT INTO self_observations VALUES ('router', ${start + 2 * hour});
+    INSERT INTO metric_series VALUES (1, 'router', 'network', 'sys.load_1m', 'gauge', 'count', ${start});
+    INSERT INTO metric_hours VALUES (1, ${start + hour}, '${JSON.stringify({ kind: "gauge", count: 2, lastAt: start + 1.5 * hour, min: 1.5, avg: 2.5, max: 3.5 })}');
+    INSERT INTO observations VALUES ('router', 'e-raw', ${start + 2 * hour});
+    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"router"', 'router', 'network', '0.8.0', 'e-raw', ${start + 2 * hour});
+    INSERT INTO attribute_revisions VALUES (1, 'sys.name', 'self', '"router"', NULL, ${start + 2 * hour}, ${start + 2 * hour});
+    INSERT INTO metric_samples VALUES (1, ${start + 2 * hour}, 'e-raw', 0, 4.25, NULL);
+  `);
+  old.close();
+
+  const now = start + 10 * day;
+  const center = await startCenter({
+    adminToken: "legacy-metrics-admin",
+    databasePath,
+    port: 0,
+    clock: { now: () => now },
+    log() {},
+  });
+  try {
+    const request = centerRequest({
+      ...center,
+      adminToken: "legacy-metrics-admin",
+    });
+
+    // Old alias n00000002 resolves to canonical n00000001.
+    const catalog = nodeMetricsResponseSchema.parse(
+      await (await request("/api/nodes/n00000002/metrics")).json(),
+    );
+    assert.equal(catalog.nodeId, "n00000001");
+    assert.equal(catalog.metrics[0]?.key, "sys.load_1m");
+
+    // Hourly-only point read refuses to fake hour.avg and returns hourly_summary_only.
+    const hourlyPoint = metricPointResponseSchema.parse(
+      await (
+        await request(
+          `/api/nodes/n00000002/metrics/sys.load_1m/value?at=${start + 1.5 * hour}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(hourlyPoint, {
+      at: start + 1.5 * hour,
+      nodeId: "n00000001",
+      key: "sys.load_1m",
+      kind: "gauge",
+      unit: "count",
+      status: "insufficient",
+      reason: "hourly_summary_only",
+      retainedFrom: now - 365 * day,
+      hourlySummary: {
+        hourFrom: start + hour,
+        hourTo: start + 2 * hour,
+        min: 1.5,
+        avg: 2.5,
+        max: 3.5,
+      },
+    });
+
+    // Window combines legacy hourly summary and retained raw sample.
+    const win = metricWindowSchema.parse(
+      await (
+        await request(
+          `/api/nodes/n00000002/metrics/sys.load_1m?from=${start + hour}&at=${start + 2 * hour}`,
+        )
+      ).json(),
+    );
+    assert.equal(win.status, "available");
+    assert.equal(win.segments.length, 2);
+    assert.equal(win.segments[0]?.granularity, "hour");
+    assert.equal(win.segments[1]?.granularity, "raw");
+  } finally {
+    await center.close();
+  }
 });
