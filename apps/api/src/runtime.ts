@@ -2,11 +2,8 @@ import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 
 import {
-  counterWindowStart,
-  projectMetricWindowSurface,
   observationBatchSchema,
   observationEnvelopeSchema,
-  observedAtSchema,
   observerIdSchema,
   workspacePushSchema,
   notificationSinkSchema,
@@ -19,11 +16,10 @@ import { routePath } from "hono/route";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CheckService } from "./check-service.ts";
-import { failure, observedTime, readJson, type Env } from "./http.ts";
+import { failure, readJson, type Env } from "./http.ts";
 import { knowledgeRouter } from "./knowledge-routes.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
-import { readNodeAt } from "./surface-routes.ts";
 import { mountWebRoutes } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
@@ -191,72 +187,6 @@ export function createApp(
       return context.body(null, 204);
     })
     .route("/api", knowledgeRouter(database, checks, telemetry.clock))
-    .get("/api/nodes/:nodeId/metrics/:key", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const found = readNodeAt(
-        context,
-        database,
-        checks,
-        telemetry.clock.now(),
-        context.req.param("nodeId"),
-        context.req.query("at"),
-      );
-      if (found instanceof Response) return found;
-      const { node, at } = found;
-      const {
-        from: fromQuery,
-        windowSeconds,
-        monthlyResetDayAttr: requestedResetDay,
-        window,
-        view,
-      } = context.req.query();
-      if (
-        window !== undefined &&
-        (window !== "billing" || requestedResetDay !== undefined)
-      )
-        return failure(context, 400, "invalid_metric_window");
-      const monthlyResetDayAttr =
-        window === "billing" ? "billing.reset_day" : requestedResetDay;
-      if (
-        [fromQuery, windowSeconds, monthlyResetDayAttr].filter(
-          (value) => value !== undefined,
-        ).length > 1
-      )
-        return failure(context, 400, "invalid_metric_window");
-      const from =
-        fromQuery !== undefined
-          ? observedTime(fromQuery)
-          : monthlyResetDayAttr !== undefined
-            ? counterWindowStart(
-                at,
-                { monthlyResetDayAttr },
-                node.attributes[monthlyResetDayAttr],
-              )
-            : counterWindowStart(at, {
-                windowSeconds:
-                  windowSeconds === undefined ? 86_400 : Number(windowSeconds),
-              });
-      if (
-        from === undefined ||
-        from > at ||
-        !observedAtSchema.safeParse(from).success
-      )
-        return failure(context, 400, "invalid_metric_window");
-      const result = database.readMetricWindow(
-        node.nodeId,
-        context.req.param("key"),
-        {
-          from,
-          at,
-          now: telemetry.clock.now(),
-        },
-      );
-      if (result === undefined)
-        return failure(context, 404, "metric_not_found");
-      if (view !== "chart") return context.json(result);
-      return context.json(projectMetricWindowSurface(node.nodeId, result, at));
-    })
     .post("/api/ingest", async (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");

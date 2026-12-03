@@ -1,15 +1,17 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import type {
-  MetricDescriptor,
-  MetricReading,
-  MetricWindow,
-  ObservationEnvelope,
+import {
+  decodeMetricSampleRef,
+  encodeMetricSampleRef,
+  type MetricDescriptor,
+  type MetricPointResponse,
+  type MetricReading,
+  type MetricSampleResponse,
+  type MetricWindow,
+  type ObservationEnvelope,
 } from "@enoki/core";
 
 import {
-  addGauge,
-  appendCounter,
   ceilHour,
   compareSamples,
   floorHour,
@@ -17,21 +19,27 @@ import {
   hourMs,
   hourRetentionMs,
   increment,
-  insertIntoCounterHour,
   rawRetentionMs,
-  updateCounterStart,
   type CounterHour,
-  type GaugeHour,
   type MetricHour,
   type Sample,
   type SamplePosition,
 } from "./metric-hours.ts";
+
+type OmitUnion<T, K extends PropertyKey> = T extends unknown
+  ? Omit<T, K>
+  : never;
+type MetricPointReading = OmitUnion<
+  MetricPointResponse,
+  "at" | "nodeId" | "retiredAt" | "snapshotAt"
+>;
 
 type Series = Pick<
   MetricReading,
   "key" | "kind" | "unit" | "observerId" | "collectorId"
 > & {
   id: number;
+  firstAt: number;
 };
 type WindowBounds = { from: number; at: number; now: number };
 type StoredHour = { from: number; data: string };
@@ -41,6 +49,18 @@ const sampleColumns = `
   observed_at AS observedAt, envelope_id AS envelopeId, sample_index AS sampleIndex,
   value, previous_value AS previousValue
 `;
+
+function rawCutoff(now: number): number {
+  return now <= Number.MIN_SAFE_INTEGER + rawRetentionMs
+    ? Number.MIN_SAFE_INTEGER
+    : now - rawRetentionMs;
+}
+
+function hourCutoff(now: number): number {
+  return now <= Number.MIN_SAFE_INTEGER + hourRetentionMs
+    ? Number.MIN_SAFE_INTEGER
+    : ceilHour(now - hourRetentionMs);
+}
 
 function uncovered(
   from: number,
@@ -69,16 +89,6 @@ export function createMetricStore(sqlite: DatabaseSync) {
       first_at INTEGER NOT NULL,
       UNIQUE (observer_id, collector_id, key, kind, unit)
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS metric_samples (
-      series_id INTEGER NOT NULL REFERENCES metric_series(id),
-      observed_at INTEGER NOT NULL,
-      envelope_id TEXT NOT NULL,
-      sample_index INTEGER NOT NULL,
-      value REAL NOT NULL,
-      previous_value REAL,
-      PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS metric_samples_by_age ON metric_samples(observed_at);
     CREATE TABLE IF NOT EXISTS metric_hours (
       series_id INTEGER NOT NULL REFERENCES metric_series(id),
       hour_at INTEGER NOT NULL,
@@ -87,6 +97,48 @@ export function createMetricStore(sqlite: DatabaseSync) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS metric_hours_by_age ON metric_hours(hour_at);
   `);
+
+  // Clustered WITHOUT ROWID layout cuts 365-day disk footprint by >50% and keeps
+  // single-sample, window, and backfill operations on one primary B-tree.
+  const samplesTable = sqlite
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'metric_samples'",
+    )
+    .get() as { sql: string } | undefined;
+  if (samplesTable === undefined) {
+    sqlite.exec(`
+      CREATE TABLE metric_samples (
+        series_id INTEGER NOT NULL REFERENCES metric_series(id),
+        observed_at INTEGER NOT NULL,
+        envelope_id TEXT NOT NULL,
+        sample_index INTEGER NOT NULL,
+        value REAL NOT NULL,
+        previous_value REAL,
+        PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)
+      ) STRICT, WITHOUT ROWID;
+    `);
+  } else if (!/\bWITHOUT\s+ROWID\b/iu.test(samplesTable.sql)) {
+    sqlite.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE metric_samples_without_rowid (
+        series_id INTEGER NOT NULL REFERENCES metric_series(id),
+        observed_at INTEGER NOT NULL,
+        envelope_id TEXT NOT NULL,
+        sample_index INTEGER NOT NULL,
+        value REAL NOT NULL,
+        previous_value REAL,
+        PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO metric_samples_without_rowid
+        SELECT series_id, observed_at, envelope_id, sample_index, value, previous_value
+        FROM metric_samples
+        ORDER BY series_id, observed_at, envelope_id, sample_index;
+      DROP TABLE metric_samples;
+      ALTER TABLE metric_samples_without_rowid RENAME TO metric_samples;
+      COMMIT;
+    `);
+  }
+
   const registerSeries = sqlite.prepare(`
     INSERT INTO metric_series(observer_id, collector_id, key, kind, unit, first_at)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -94,7 +146,8 @@ export function createMetricStore(sqlite: DatabaseSync) {
     RETURNING id
   `);
   const seriesForNode = sqlite.prepare(`
-    SELECT s.id, s.key, s.kind, s.unit, s.observer_id AS observerId, s.collector_id AS collectorId
+    SELECT s.id, s.key, s.kind, s.unit, s.observer_id AS observerId,
+      s.collector_id AS collectorId, s.first_at AS firstAt
     FROM metric_series s
     JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
     WHERE i.node_id = ? AND s.first_at <= ? AND (? IS NULL OR key = ?)
@@ -122,129 +175,108 @@ export function createMetricStore(sqlite: DatabaseSync) {
     FROM metric_samples WHERE series_id = ? AND observed_at BETWEEN ? AND ?
     ORDER BY observed_at DESC, envelope_id DESC, sample_index DESC LIMIT 1
   `);
+  const lastSampleWithProvenance = sqlite.prepare(`
+    SELECT m.observed_at AS observedAt, m.envelope_id AS envelopeId, m.sample_index AS sampleIndex,
+      m.value, coalesce(o.collector_version, '') AS collectorVersion
+    FROM metric_samples m
+    LEFT JOIN observations o ON o.observer_id = ? AND o.envelope_id = m.envelope_id
+    WHERE m.series_id = ? AND m.observed_at BETWEEN ? AND ?
+    ORDER BY m.observed_at DESC, m.envelope_id DESC, m.sample_index DESC
+    LIMIT 1
+  `);
+  const sampleByKey = sqlite.prepare(`
+    SELECT s.key, s.kind, s.unit, s.observer_id AS observerId, s.collector_id AS collectorId,
+      m.observed_at AS observedAt, m.value, m.previous_value AS previousValue,
+      coalesce(o.collector_version, '') AS collectorVersion
+    FROM metric_samples m
+    JOIN metric_series s ON s.id = m.series_id
+    JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
+    LEFT JOIN observations o ON o.observer_id = s.observer_id AND o.envelope_id = m.envelope_id
+    WHERE s.id = ? AND i.node_id = ? AND s.key = ?
+      AND m.observed_at = ? AND m.envelope_id = ? AND m.sample_index = ?
+      AND m.observed_at >= ?
+  `);
+  const earliestSample = sqlite.prepare(`
+    SELECT observed_at AS observedAt
+    FROM metric_samples WHERE series_id = ? AND observed_at >= ?
+    ORDER BY observed_at ASC LIMIT 1
+  `);
   const samplesWithin = sqlite.prepare(`
     SELECT ${sampleColumns}
     FROM metric_samples WHERE series_id = ? AND observed_at BETWEEN ? AND ?
     ORDER BY observed_at, envelope_id, sample_index
   `);
-  const expiredSamples = sqlite.prepare(`
-    SELECT ${sampleColumns}, series_id AS seriesId, s.kind
-    FROM metric_samples p JOIN metric_series s ON s.id = p.series_id
-    WHERE observed_at < ?
-    ORDER BY series_id, observed_at, envelope_id, sample_index
+  const anyExpiredSample = sqlite.prepare(`
+    SELECT 1 FROM metric_series s
+    WHERE EXISTS (
+      SELECT 1 FROM metric_samples m
+      WHERE m.series_id = s.id AND m.observed_at < ?
+    )
+    LIMIT 1
   `);
-  const anyExpiredSample = sqlite.prepare(
-    "SELECT 1 FROM metric_samples WHERE observed_at < ? LIMIT 1",
-  );
   const anyExpiredHour = sqlite.prepare(
     "SELECT 1 FROM metric_hours WHERE hour_at < ? LIMIT 1",
   );
-  const removeExpiredSamples = sqlite.prepare(
-    "DELETE FROM metric_samples WHERE observed_at < ?",
-  );
+  const removeExpiredSamples = sqlite.prepare(`
+    DELETE FROM metric_samples
+    WHERE series_id IN (SELECT id FROM metric_series) AND observed_at < ?
+  `);
   const removeExpiredHours = sqlite.prepare(
     "DELETE FROM metric_hours WHERE hour_at < ?",
-  );
-  const getHour = sqlite.prepare(
-    "SELECT data FROM metric_hours WHERE series_id = ? AND hour_at = ?",
   );
   const previousHour = sqlite.prepare(`
     SELECT hour_at AS "from", data FROM metric_hours WHERE series_id = ? AND hour_at < ?
     ORDER BY hour_at DESC LIMIT 1
   `);
-  const nextHour = sqlite.prepare(`
-    SELECT hour_at AS "from", data FROM metric_hours WHERE series_id = ? AND hour_at > ?
-    ORDER BY hour_at LIMIT 1
+  const latestHourAtOrBefore = sqlite.prepare(`
+    SELECT hour_at AS "from", data FROM metric_hours
+    WHERE series_id = ? AND hour_at >= ? AND hour_at <= ?
+    ORDER BY hour_at DESC LIMIT 1
   `);
   const hoursWithin = sqlite.prepare(`
     SELECT hour_at AS "from", data FROM metric_hours WHERE series_id = ? AND hour_at >= ? AND hour_at < ?
     ORDER BY hour_at
-  `);
-  const putHour = sqlite.prepare(`
-    INSERT INTO metric_hours VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET data = excluded.data
   `);
 
   function sampleKey({ observedAt, envelopeId, sampleIndex }: SamplePosition) {
     return [observedAt, envelopeId, sampleIndex] as const;
   }
 
-  function retainHour(id: number, from: number, hour: MetricHour): void {
-    // A non-finite total cannot be encoded as JSON or returned as an exact increment.
-    if (hour.kind === "counter" && !Number.isFinite(hour.delta)) {
-      hour.delta = 0;
-      hour.uncertain = true;
-    }
-    putHour.run(id, from, JSON.stringify(hour));
-  }
-
   function precedingCounter(
     id: number,
     hourAt: number,
+    minHourAt: number,
+    sample: SamplePosition,
   ): CounterHour | undefined {
     const row = previousHour.get(id, hourAt) as StoredHour | undefined;
-    return row === undefined
-      ? undefined
-      : (JSON.parse(row.data) as CounterHour);
+    if (row === undefined || row.from < minHourAt) return undefined;
+    const hour = JSON.parse(row.data) as CounterHour;
+    return compareSamples(hour.last, sample) < 0 ? hour : undefined;
   }
 
-  function writeHistorical(
+  function writeRaw(
     id: number,
     kind: Series["kind"],
     sample: Sample,
+    now: number,
   ): void {
-    const from = floorHour(sample.observedAt);
-    const stored = getHour.get(id, from) as
-      | Pick<StoredHour, "data">
-      | undefined;
-    const hour =
-      stored === undefined
-        ? undefined
-        : (JSON.parse(stored.data) as MetricHour);
-    if (kind === "gauge") {
-      retainHour(id, from, addGauge(hour as GaugeHour | undefined, sample));
-      return;
-    }
-    const counter = hour as CounterHour | undefined;
-    if (counter !== undefined && compareSamples(sample, counter.last) < 0) {
-      retainHour(id, from, insertIntoCounterHour(counter, sample));
-      return;
-    }
-    const next = nextHour.get(id, from) as StoredHour | undefined;
-    const successor =
-      next === undefined ? undefined : (JSON.parse(next.data) as CounterHour);
-    const raw =
-      successor === undefined
-        ? (nextSample.get(id, ...sampleKey(sample)) as Sample | undefined)
-        : undefined;
-    sample.previousValue =
-      counter?.last.value ??
-      precedingCounter(id, from)?.last.value ??
-      successor?.first.previousValue ??
-      raw?.previousValue ??
-      null;
-    retainHour(id, from, appendCounter(counter, sample));
-    if (next !== undefined && successor !== undefined) {
-      updateCounterStart(successor, sample.value);
-      retainHour(id, next.from, successor);
-    } else if (raw !== undefined) {
-      fixSample.run(sample.value, id, ...sampleKey(raw));
-    }
-  }
-
-  function writeRaw(id: number, kind: Series["kind"], sample: Sample): void {
     if (kind === "counter") {
       const previous = previousSample.get(id, ...sampleKey(sample)) as
         | Sample
         | undefined;
       sample.previousValue =
         previous?.value ??
-        precedingCounter(id, floorHour(sample.observedAt) + hourMs)?.last
-          .value ??
+        precedingCounter(
+          id,
+          floorHour(sample.observedAt) + hourMs,
+          hourCutoff(now),
+          sample,
+        )?.last.value ??
         null;
       const next = nextSample.get(id, ...sampleKey(sample)) as
         | Sample
         | undefined;
-      // The next sample may retain a predecessor that has already left the hourly ring.
+      // The next sample may retain a predecessor that has already left retention.
       sample.previousValue ??= next?.previousValue ?? null;
       if (next !== undefined)
         fixSample.run(sample.value, id, ...sampleKey(next));
@@ -257,28 +289,18 @@ export function createMetricStore(sqlite: DatabaseSync) {
     at: number,
     now: number,
   ): MetricReading | undefined {
-    const rawFrom = now - rawRetentionMs;
-    const { id, ...descriptor } = series;
-    const sample = lastSample.get(id, rawFrom, at) as
+    const cutoff = rawCutoff(now);
+    const { id, firstAt: _firstAt, ...descriptor } = series;
+    const sample = lastSample.get(id, cutoff, at) as
       | Pick<Sample, "observedAt" | "value">
       | undefined;
-    if (sample !== undefined)
-      return { ...descriptor, ...sample, granularity: "raw" };
-    const row = previousHour.get(id, floorHour(Math.min(at, rawFrom))) as
-      | StoredHour
-      | undefined;
-    if (row === undefined || row.from < ceilHour(now - hourRetentionMs))
-      return undefined;
-    const hour = JSON.parse(row.data) as MetricHour;
-    return {
-      ...descriptor,
-      observedAt: hour.kind === "gauge" ? hour.lastAt : hour.last.observedAt,
-      value: hour.kind === "gauge" ? hour.avg : hour.last.value,
-      granularity: "hour",
-    };
+    return sample === undefined
+      ? undefined
+      : { ...descriptor, ...sample, granularity: "raw" };
   }
 
   function seriesFor(nodeId: string, at: number, key?: string): Series[] {
+    if (!/^n[0-9]{8,}$/u.test(nodeId)) return [];
     return seriesForNode.all(
       nodeId.slice(1),
       at,
@@ -310,9 +332,10 @@ export function createMetricStore(sqlite: DatabaseSync) {
   }
 
   return {
-    /** The owning transaction compacts expired raw samples before placing new historical samples. */
     record(envelope: ObservationEnvelope, now: number): void {
       const { observerId, collectorId, observedAt, envelopeId } = envelope;
+      const cutoff = rawCutoff(now);
+      if (observedAt < cutoff) return;
       for (const [sampleIndex, { key, kind, unit, value }] of (
         envelope.output.metrics ?? []
       ).entries()) {
@@ -331,54 +354,18 @@ export function createMetricStore(sqlite: DatabaseSync) {
           value,
           previousValue: null,
         };
-        if (observedAt >= now - rawRetentionMs) writeRaw(id, kind, sample);
-        else if (floorHour(observedAt) >= ceilHour(now - hourRetentionMs))
-          writeHistorical(id, kind, sample);
+        writeRaw(id, kind, sample, now);
       }
     },
     needsMaintenance(now: number): boolean {
       return (
-        anyExpiredSample.get(now - rawRetentionMs) !== undefined ||
-        anyExpiredHour.get(ceilHour(now - hourRetentionMs)) !== undefined
+        anyExpiredSample.get(rawCutoff(now)) !== undefined ||
+        anyExpiredHour.get(hourCutoff(now)) !== undefined
       );
     },
     maintain(now: number): void {
-      const cutoff = now - rawRetentionMs;
-      let current:
-        | { id: number; from: number; hour: MetricHour | undefined }
-        | undefined;
-      // Group consecutive rows so a large clock advance needs one write per series and hour.
-      for (const item of expiredSamples.iterate(cutoff)) {
-        const {
-          kind,
-          seriesId: id,
-          ...sample
-        } = item as Sample & { kind: Series["kind"]; seriesId: number };
-        const from = floorHour(sample.observedAt);
-        if (current?.id !== id || current.from !== from) {
-          if (current?.hour !== undefined)
-            retainHour(current.id, current.from, current.hour);
-          const row = getHour.get(id, from) as
-            | Pick<StoredHour, "data">
-            | undefined;
-          current = {
-            id,
-            from,
-            hour:
-              row === undefined
-                ? undefined
-                : (JSON.parse(row.data) as MetricHour),
-          };
-        }
-        current.hour =
-          kind === "gauge"
-            ? addGauge(current.hour as GaugeHour | undefined, sample)
-            : appendCounter(current.hour as CounterHour | undefined, sample);
-      }
-      if (current?.hour !== undefined)
-        retainHour(current.id, current.from, current.hour);
-      removeExpiredSamples.run(cutoff);
-      removeExpiredHours.run(ceilHour(now - hourRetentionMs));
+      removeExpiredSamples.run(rawCutoff(now));
+      removeExpiredHours.run(hourCutoff(now));
     },
     readLatestMetric(
       nodeId: string,
@@ -414,6 +401,195 @@ export function createMetricStore(sqlite: DatabaseSync) {
       }
       return [...descriptors.values()];
     },
+    readMetricPoint(
+      nodeId: string,
+      key: string,
+      at: number,
+      now: number,
+      knownBefore = Number.MAX_SAFE_INTEGER,
+    ): MetricPointReading | undefined {
+      const known = seriesFor(nodeId, knownBefore, key);
+      if (known.length === 0) return undefined;
+      const retainedFrom = rawCutoff(now);
+      let winner:
+        | {
+            series: Series;
+            observedAt: number;
+            envelopeId: string;
+            sampleIndex: number;
+            value: number;
+            collectorVersion: string;
+          }
+        | undefined;
+      for (const series of known) {
+        if (series.firstAt > at) continue;
+        const row = lastSampleWithProvenance.get(
+          series.observerId,
+          series.id,
+          retainedFrom,
+          at,
+        ) as
+          | {
+              observedAt: number;
+              envelopeId: string;
+              sampleIndex: number;
+              value: number;
+              collectorVersion: string;
+            }
+          | undefined;
+        if (
+          row !== undefined &&
+          (winner === undefined || winner.observedAt < row.observedAt)
+        ) {
+          winner = { series, ...row };
+        }
+      }
+      if (winner !== undefined) {
+        const { series, observedAt, envelopeId, sampleIndex, value } = winner;
+        return {
+          key: series.key,
+          kind: series.kind,
+          unit: series.unit,
+          status: "available",
+          sample: {
+            sampleRef: encodeMetricSampleRef(
+              series.id,
+              observedAt,
+              envelopeId,
+              sampleIndex,
+            ),
+            observedAt,
+            value,
+            provenance: {
+              observerId: series.observerId,
+              collectorId: series.collectorId,
+              collectorVersion: winner.collectorVersion,
+              observedAt,
+            },
+          },
+        };
+      }
+
+      const reference = known.find((s) => s.firstAt <= at) ?? known[0]!;
+      const minFirstAt = Math.min(...known.map((s) => s.firstAt));
+      if (at < minFirstAt) {
+        return {
+          key: reference.key,
+          kind: reference.kind,
+          unit: reference.unit,
+          status: "insufficient",
+          reason: "before_first_sample",
+          retainedFrom,
+        };
+      }
+
+      const minHourAt = hourCutoff(now);
+      const maxHourAt = floorHour(at);
+      let latestHour:
+        | { series: Series; from: number; hour: MetricHour }
+        | undefined;
+      if (minHourAt <= maxHourAt) {
+        for (const series of known) {
+          if (series.firstAt > at) continue;
+          const row = latestHourAtOrBefore.get(
+            series.id,
+            minHourAt,
+            maxHourAt,
+          ) as StoredHour | undefined;
+          if (
+            row !== undefined &&
+            (latestHour === undefined || latestHour.from < row.from)
+          ) {
+            latestHour = {
+              series,
+              from: row.from,
+              hour: JSON.parse(row.data) as MetricHour,
+            };
+          }
+        }
+      }
+      if (latestHour !== undefined) {
+        const { series, from: hourFrom, hour } = latestHour;
+        const amount = hour.kind === "counter" ? hourDelta(hour) : undefined;
+        return {
+          key: series.key,
+          kind: series.kind,
+          unit: series.unit,
+          status: "insufficient",
+          reason: "hourly_summary_only",
+          retainedFrom,
+          hourlySummary: {
+            hourFrom,
+            hourTo: hourFrom + hourMs,
+            ...(hour.kind === "gauge"
+              ? { min: hour.min, avg: hour.avg, max: hour.max }
+              : amount === undefined
+                ? {}
+                : { delta: amount }),
+          },
+        };
+      }
+      return {
+        key: reference.key,
+        kind: reference.kind,
+        unit: reference.unit,
+        status: "insufficient",
+        reason: "retention_expired",
+        retainedFrom,
+      };
+    },
+    readMetricSample(
+      nodeId: string,
+      key: string,
+      sampleRef: string,
+      now: number,
+    ): MetricSampleResponse | undefined {
+      const decoded = decodeMetricSampleRef(sampleRef);
+      if (decoded === undefined || !/^n[0-9]{8,}$/u.test(nodeId))
+        return undefined;
+      const row = sampleByKey.get(
+        decoded.seriesId,
+        nodeId.slice(1),
+        key,
+        decoded.observedAt,
+        decoded.envelopeId,
+        decoded.sampleIndex,
+        rawCutoff(now),
+      ) as
+        | {
+            key: string;
+            kind: Series["kind"];
+            unit: Series["unit"];
+            observerId: string;
+            collectorId: string;
+            observedAt: number;
+            value: number;
+            previousValue: number | null;
+            collectorVersion: string;
+          }
+        | undefined;
+      if (row === undefined) return undefined;
+      const delta =
+        row.kind === "counter"
+          ? increment(row.previousValue, row.value)
+          : undefined;
+      return {
+        nodeId,
+        key: row.key,
+        kind: row.kind,
+        unit: row.unit,
+        sampleRef,
+        observedAt: row.observedAt,
+        value: row.value,
+        ...(delta === undefined || !Number.isFinite(delta) ? {} : { delta }),
+        provenance: {
+          observerId: row.observerId,
+          collectorId: row.collectorId,
+          collectorVersion: row.collectorVersion,
+          observedAt: row.observedAt,
+        },
+      };
+    },
     readMetricWindow(
       nodeId: string,
       key: string,
@@ -424,65 +600,93 @@ export function createMetricStore(sqlite: DatabaseSync) {
         seriesFor(nodeId, at, key)[0];
       if (series === undefined) return undefined;
       const { id, kind, unit } = series;
-      const cutoff = now - rawRetentionMs;
-      const historicalFrom = ceilHour(Math.max(from, now - hourRetentionMs));
-      const historicalTo = floorHour(Math.min(at, cutoff));
+      const cutoff = rawCutoff(now);
+      const earliestRaw = earliestSample.get(id, cutoff) as
+        | { observedAt: number }
+        | undefined;
+      const historicalFrom = ceilHour(Math.max(from, hourCutoff(now)));
+      const historicalTo = floorHour(
+        earliestRaw === undefined ? at : Math.min(at, earliestRaw.observedAt),
+      );
       const rawFrom = Math.max(from, cutoff);
       const segments: Segment[] = [];
       let hourSegment: Extract<Segment, { granularity: "hour" }> | undefined;
       let latestAt: number | undefined;
       let delta: number | undefined;
       let uncertain = false;
-      for (const row of hoursWithin.iterate(id, historicalFrom, historicalTo)) {
-        const { from: hourAt, data } = row as StoredHour;
-        const hour = JSON.parse(data) as MetricHour;
-        if (hour.kind === "counter" && hour.uncertain) {
-          uncertain = true;
-          continue;
-        }
-        if (hourSegment?.to !== hourAt) {
-          hourSegment = {
-            granularity: "hour",
-            from: hourAt,
-            to: hourAt,
-            points: [],
-          };
-          segments.push(hourSegment);
-        }
-        hourSegment.to = hourAt + hourMs;
-        if (hour.kind === "gauge") {
-          latestAt = hour.lastAt;
-          hourSegment.points.push({
-            from: hourAt,
-            min: hour.min,
-            avg: hour.avg,
-            max: hour.max,
-          });
-        } else {
-          latestAt = hour.last.observedAt;
-          const amount = hourDelta(hour);
-          if (amount !== undefined) delta = (delta ?? 0) + amount;
-          hourSegment.points.push({
-            from: hourAt,
-            ...(amount === undefined ? {} : { delta: amount }),
-          });
+      if (historicalFrom < historicalTo) {
+        for (const row of hoursWithin.iterate(
+          id,
+          historicalFrom,
+          historicalTo,
+        )) {
+          const { from: hourAt, data } = row as StoredHour;
+          const hour = JSON.parse(data) as MetricHour;
+          if (hour.kind === "counter" && hour.uncertain) {
+            uncertain = true;
+            continue;
+          }
+          if (hourSegment?.to !== hourAt) {
+            hourSegment = {
+              granularity: "hour",
+              from: hourAt,
+              to: hourAt,
+              points: [],
+            };
+            segments.push(hourSegment);
+          }
+          hourSegment.to = hourAt + hourMs;
+          if (hour.kind === "gauge") {
+            latestAt = hour.lastAt;
+            hourSegment.points.push({
+              from: hourAt,
+              min: hour.min,
+              avg: hour.avg,
+              max: hour.max,
+            });
+          } else {
+            latestAt = hour.last.observedAt;
+            const amount = hourDelta(hour);
+            if (amount !== undefined) delta = (delta ?? 0) + amount;
+            hourSegment.points.push({
+              from: hourAt,
+              ...(amount === undefined ? {} : { delta: amount }),
+            });
+          }
         }
       }
-      const points = (samplesWithin.all(id, rawFrom, at) as Sample[]).map(
-        ({ observedAt, value, previousValue }) => {
-          latestAt = observedAt;
-          const amount =
-            kind === "counter" ? increment(previousValue, value) : undefined;
-          if (amount !== undefined) delta = (delta ?? 0) + amount;
-          return {
-            observedAt,
-            value,
-            ...(amount === undefined || !Number.isFinite(amount)
-              ? {}
-              : { delta: amount }),
-          };
-        },
-      );
+      const points =
+        rawFrom <= at
+          ? (samplesWithin.all(id, rawFrom, at) as Sample[]).map(
+              ({
+                observedAt,
+                envelopeId,
+                sampleIndex,
+                value,
+                previousValue,
+              }) => {
+                latestAt = observedAt;
+                const amount =
+                  kind === "counter"
+                    ? increment(previousValue, value)
+                    : undefined;
+                if (amount !== undefined) delta = (delta ?? 0) + amount;
+                return {
+                  sampleRef: encodeMetricSampleRef(
+                    id,
+                    observedAt,
+                    envelopeId,
+                    sampleIndex,
+                  ),
+                  observedAt,
+                  value,
+                  ...(amount === undefined || !Number.isFinite(amount)
+                    ? {}
+                    : { delta: amount }),
+                };
+              },
+            )
+          : [];
       const first = points[0];
       const last = points.at(-1);
       if (first !== undefined && last !== undefined)

@@ -382,6 +382,14 @@ export const observedAtSchema = z
   .min(-8_640_000_000_000_000)
   .max(8_640_000_000_000_000);
 
+export const provenanceSchema = z.object({
+  observerId: z.string(),
+  collectorId: z.string(),
+  collectorVersion: z.string(),
+  observedAt: z.number(),
+});
+export type Provenance = z.infer<typeof provenanceSchema>;
+
 export const observationEnvelopeSchema = z
   .strictObject({
     observerId: observerIdSchema,

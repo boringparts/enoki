@@ -10,6 +10,7 @@ import {
   scalarQuery,
   type Env,
 } from "./http.ts";
+import { metricRouter } from "./metric-routes.ts";
 import type { Observability } from "./observability.ts";
 import { surfaceRouter } from "./surface-routes.ts";
 
@@ -23,6 +24,7 @@ export function mountWebRoutes(
   const { clock } = telemetry;
   const routes = new Hono<Env>()
     .route("/", surfaceRouter(database, checks, telemetry))
+    .route("/", metricRouter(database, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
     .get("/checks/:checkId", scalarQuery("at"), (context) => {
       if (database === undefined)
