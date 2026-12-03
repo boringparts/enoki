@@ -4,10 +4,14 @@ import type {
   caseSurfaceSchema,
   CheckCatalogResponse,
   CheckDefinitionResponse,
+  CheckEvaluationsResponse,
   CheckResultResponse,
   CheckRevisionResponse,
   FleetSurface,
   GlobalSurface,
+  LensCatalogResponse,
+  LensDefinitionResponse,
+  LensResultResponse,
   MetricPointResponse,
   MetricSampleResponse,
   MetricWindow,
@@ -15,6 +19,7 @@ import type {
   NodeIdentityResponse,
   NodeMetricsResponse,
   NodeSurface,
+  RecordedCheckEvaluation,
   TopologyClaimsResponse,
   TopologyLinkDetailResponse,
   TopologyLinksResponse,
@@ -114,6 +119,39 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
     >;
   // @ts-expect-error Timeline windows start at from.
   await client.api.timeline.$get({ query: { since: "0" } });
+}
+
+export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
+  const catalog = await client.api.lenses.$get({ query: { scope: "global" } });
+  expectTypeOf(catalog.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies LensCatalogResponse;
+  // @ts-expect-error Lens catalog filters only by scope.
+  await client.api.lenses.$get({ query: { at: "0" } });
+
+  const definition = await client.api.lenses[":lensId"].$get({
+    param: { lensId: "router-flash" },
+    query: {},
+  });
+  expectTypeOf(definition.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (definition.status === 200)
+    (await definition.json()) satisfies LensDefinitionResponse;
+  await client.api.lenses[":lensId"].$get({
+    param: { lensId: "x" },
+    // @ts-expect-error Lens definitions accept no query fields.
+    query: { at: "0" },
+  });
+
+  const result = await client.api.lenses[":lensId"].result.$get({
+    param: { lensId: "router-flash" },
+    query: { at: "0", include: "series" },
+  });
+  expectTypeOf(result.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (result.status === 200) (await result.json()) satisfies LensResultResponse;
 }
 
 export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
@@ -219,6 +257,38 @@ export async function readSingleChecks(
     param: { checkId: "load" },
     // @ts-expect-error Single check result accepts only at.
     query: { node: "n1" },
+  });
+
+  const evaluations = await client.api.checks[":checkId"].evaluations.$get({
+    param: { checkId: "load" },
+    query: { at: "10", from: "0", limit: "25", cursor: "cec_abc" },
+  });
+  expectTypeOf(evaluations.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (evaluations.status === 200)
+    (await evaluations.json()) satisfies CheckEvaluationsResponse;
+  await client.api.checks[":checkId"].evaluations.$get({
+    param: { checkId: "load" },
+    // @ts-expect-error Evaluation list accepts only at, from, limit, and cursor.
+    query: { node: "n1" },
+  });
+
+  const evaluation = await client.api.checks[":checkId"].evaluations[
+    ":evaluationId"
+  ].$get({
+    param: { checkId: "load", evaluationId: "ce_abc" },
+    query: {},
+  });
+  expectTypeOf(evaluation.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (evaluation.status === 200)
+    (await evaluation.json()) satisfies RecordedCheckEvaluation;
+  await client.api.checks[":checkId"].evaluations[":evaluationId"].$get({
+    param: { checkId: "load", evaluationId: "ce_abc" },
+    // @ts-expect-error Single evaluation reads accept no query parameters.
+    query: { at: "0" },
   });
 }
 

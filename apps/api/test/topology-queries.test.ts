@@ -343,9 +343,12 @@ export default {
         "lenses/boom.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
+  kind: "stat",
+  id: "boom",
+  title: "Boom",
   project(ctx) {
     if (Date.parse(ctx.at) > ${world.clock.now()}) throw new Error("lens must not run");
-    return [];
+    return ctx.notApplicable();
   },
 } satisfies LensDefinition;`,
       },

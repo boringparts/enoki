@@ -5,9 +5,9 @@ import {
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
+  type LensCardOutcome,
   type LensPreview,
   type RuleDiagnostic,
-  type ViewBlock,
   type WorkspacePushResult,
 } from "@enoki/core";
 import { z } from "zod";
@@ -63,33 +63,29 @@ function centerFailure(error: {
   return { code: error.code, diagnostics: error.diagnostics };
 }
 
-function previewBlocks(blocks: ViewBlock[]): string {
-  return blocks.length === 0
-    ? "no blocks"
-    : blocks
-        .map((block) => {
-          switch (block.kind) {
-            case "stat":
-              return `${block.title} ${block.value}`;
-            case "meter":
-              return `${block.title} ${block.displayCurrent ?? block.current}/${block.displayMax ?? block.max}`;
-            case "table":
-              return `${block.title} (${block.rows.length} rows)`;
-            case "series":
-              return `${block.title} (${block.lines.length} series)`;
-          }
-        })
-        .join(", ");
+function previewOutcome(outcome: LensCardOutcome): string {
+  if (outcome.status === "not_applicable") return "not applicable";
+  if (outcome.status === "insufficient")
+    return `${outcome.title} (insufficient data)`;
+  if (outcome.status === "failed")
+    return `${outcome.title} (failed: ${outcome.error})`;
+  const { block } = outcome;
+  if (block.kind === "stat") return `${block.title} ${block.value}`;
+  if (block.kind === "meter")
+    return `${block.title} ${block.displayCurrent ?? block.current}/${block.displayMax ?? block.max}`;
+  if (block.kind === "table")
+    return `${block.title} (${block.rows.length} rows)`;
+  return `${block.title} (${block.lines.length} series)`;
 }
 
 function lensPreviewLines(side: string, preview: LensPreview | null): string[] {
   if (preview === null) return [`  ${side}  —`];
   if (preview.scope === "global")
-    return [`  ${side}  ${previewBlocks(preview.blocks)}`];
+    return [`  ${side}  ${previewOutcome(preview.outcome)}`];
   return [
     `  ${side}  ${preview.nodes.length} nodes`,
     ...preview.nodes.map(
-      ({ title, blocks }) => `    ${title}  ${previewBlocks(blocks)}`,
+      ({ title, outcome }) => `    ${title}  ${previewOutcome(outcome)}`,
     ),
   ];
 }

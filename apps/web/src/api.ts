@@ -3,9 +3,11 @@ import {
   caseSurfaceSchema,
   fleetSurfaceSchema,
   globalSurfaceSchema,
+  lensDefinitionResponseSchema,
   nodeSurfaceSchema,
   type FleetSurface,
   type GlobalSurface,
+  type LensDefinitionResponse,
   type NodeSurface,
   checkHistorySchema,
   timelineSurfaceSchema,
@@ -197,6 +199,22 @@ export async function readCheckHistory(
     typeof checkHistorySchema.parse
   >;
   return checkHistorySchema.parse(value);
+}
+
+export async function readLensDefinition(lensId: string, signal: AbortSignal) {
+  const response = await api.lenses[":lensId"].$get(
+    {
+      param: { lensId: encodeURIComponent(lensId) },
+      query: {},
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Lens definition request failed");
+  }
+  const value = (await response.json()) satisfies LensDefinitionResponse;
+  return lensDefinitionResponseSchema.parse(value);
 }
 
 export async function readTimeline(
