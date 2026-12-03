@@ -662,7 +662,12 @@ export function createCheckService(
   }
 
   /** Evaluates only the checks owned by `requestedId`, sharing one observation frame. */
-  function readForNode(requestedId: string, at: number, now: number) {
+  function readForNode(
+    requestedId: string,
+    at: number,
+    now: number,
+    evaluateChecks = true,
+  ) {
     const found = findNodeAt(requestedId, at, now);
     if (found === undefined) return undefined;
     if (found.kind === "retired") {
@@ -687,6 +692,23 @@ export function createCheckService(
     }
     const { nodeId, query } = found;
     const frame = query.frame();
+    const baseTopology = frame.nodes.has(nodeId)
+      ? frame.topology
+      : {
+          ...frame.topology,
+          nodes: collectTargetAddressNodes(at, query, frame.topology.nodes),
+        };
+    if (!evaluateChecks) {
+      const node = baseTopology.nodes.find((entry) => entry.nodeId === nodeId);
+      if (node === undefined) return undefined;
+      return {
+        node,
+        at: baseTopology.at,
+        requestedAt: at,
+        topology: baseTopology,
+        frame,
+      };
+    }
     const summaries: {
       check: CheckSurface;
       targetAddress?: { address: string; scopeKey: string };
@@ -698,12 +720,6 @@ export function createCheckService(
       const summary = evaluateSurfaceCheck(query, rule);
       if (summary !== undefined) summaries.push(summary);
     }
-    const baseTopology = frame.nodes.has(nodeId)
-      ? frame.topology
-      : {
-          ...frame.topology,
-          nodes: collectTargetAddressNodes(at, query, frame.topology.nodes),
-        };
     const topology = projectCheckTopology(
       baseTopology,
       summaries,

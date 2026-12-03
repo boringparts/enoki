@@ -401,3 +401,65 @@ void it("tracks per-read provenance and windows while excluding unpresented part
     ]);
   }
 });
+
+void it("resolves nodeCheckState lazily inside the sandbox only when accessed", () => {
+  const lazyContext: LensContext = {
+    path: "lenses/lazy-check-state.ts",
+    self: {
+      id: "n00000001",
+      title: "router",
+      onlineState: "up",
+    },
+    nodes: [
+      { id: "n00000001", title: "router", onlineState: "up" },
+      { id: "n00000002", title: "proxy-2", onlineState: "up" },
+    ],
+    refs: { router: "n00000001", "proxy-2": "n00000002" },
+  };
+  const requested: string[] = [];
+
+  const metricOnly = lens(`{
+    scope: "node",
+    kind: "stat",
+    id: "metric-only",
+    title: "Metric only",
+    project(ctx) {
+      const upCount = ctx.nodes().filter((n) => n.onlineState === "up").length;
+      return ctx.stat({ value: String(upCount) });
+    }
+  }`);
+  const metricOutcome = metricOnly.project(1000, lazyContext, (req) => {
+    requested.push(`${req.kind}:${req.nodeId}`);
+    return undefined;
+  });
+  assert.equal(metricOutcome.status, "available");
+  assert.equal(requested.length, 0);
+
+  const checkReader = lens(`{
+    scope: "node",
+    kind: "stat",
+    id: "check-reader",
+    title: "Check reader",
+    project(ctx) {
+      const first = ctx.self.nodeCheckState;
+      const again = ctx.self.nodeCheckState;
+      const spreadOther = { ...ctx.nodes()[1] }.nodeCheckState;
+      return ctx.stat({ value: [first, again, spreadOther].join("/") });
+    }
+  }`);
+  const checkOutcome = checkReader.project(1000, lazyContext, (req) => {
+    requested.push(`${req.kind}:${req.nodeId}`);
+    if (req.kind === "checkState") {
+      return req.nodeId === "n00000001" ? "degraded" : "down";
+    }
+    return undefined;
+  });
+  assert.equal(checkOutcome.status, "available");
+  if (
+    checkOutcome.status === "available" &&
+    checkOutcome.block.kind === "stat"
+  ) {
+    assert.equal(checkOutcome.block.value, "degraded/degraded/down");
+  }
+  assert.deepEqual(requested, ["checkState:n00000001", "checkState:n00000002"]);
+});

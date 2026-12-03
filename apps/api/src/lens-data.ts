@@ -66,12 +66,12 @@ export function lensMetadata(rule: LensActivation): LensCatalogEntry {
   };
 }
 
-function lensNode(node: NodeSurface): LensNode {
+function lensNode(node: NodeSurface, deferCheckState = false): LensNode {
   return {
     id: node.nodeId,
     title: node.title,
     onlineState: node.onlineState,
-    nodeCheckState: node.nodeCheckState,
+    ...(deferCheckState ? {} : { nodeCheckState: node.nodeCheckState }),
   };
 }
 
@@ -81,10 +81,36 @@ export function createLensProjection(
   frame: ObservationFrame,
   now: number,
   query = createQueryContext(database, frame.topology.at, now, frame),
+  resolveCheckState?: (
+    nodeId: string,
+  ) => LensNode["nodeCheckState"] | undefined,
 ) {
   const at = frame.topology.at;
-  const nodes = frame.topology.nodes.map(lensNode);
+  const deferCheckState = resolveCheckState !== undefined;
+  const nodes = frame.topology.nodes.map((node) =>
+    lensNode(node, deferCheckState),
+  );
   const readers = new Map(nodes.map((node) => [node.id, node]));
+  const resolvedIdCache = new Map<string, string>();
+  const resolveCachedNodeId = (id: string): string => {
+    let resolved = resolvedIdCache.get(id);
+    if (resolved === undefined) {
+      resolved = database.resolveNodeId(id);
+      resolvedIdCache.set(id, resolved);
+    }
+    return resolved;
+  };
+  const resolveRefs = (rawRefs: Readonly<Record<string, string>>) =>
+    Object.fromEntries(
+      Object.entries(rawRefs).map(([ref, id]) => {
+        const resolved = resolveCachedNodeId(id);
+        // A retired node remains in scope on its own archived detail surface.
+        const hidden = frame.retired.has(resolved) && !readers.has(resolved);
+        return [ref, hidden ? null : resolved];
+      }),
+    );
+  const baseRefs = resolveRefs(frame.refs);
+  const ruleRefsCache = new Map<string, Record<string, string | null>>();
 
   function expired(nodeId: string, observedAt: number): boolean {
     return (
@@ -95,6 +121,13 @@ export function createLensProjection(
 
   function read(request: LensRead) {
     const { kind, nodeId, key } = request;
+    if (kind === "checkState") {
+      return (
+        resolveCheckState?.(nodeId) ??
+        frame.nodes.get(nodeId)?.nodeCheckState ??
+        "unchecked"
+      );
+    }
     if (kind === "list") {
       return query.readLatestMetrics(nodeId).map((metric) => ({
         ...metric,
@@ -271,23 +304,22 @@ export function createLensProjection(
     nodeId?: string,
     onRead?: (request: LensRead) => void,
   ): LensCardOutcome {
+    let refs = ruleRefsCache.get(rule.path);
+    if (refs === undefined) {
+      const ruleRefs = rule.binding.refs;
+      refs =
+        Object.keys(ruleRefs).length === 0
+          ? baseRefs
+          : { ...baseRefs, ...resolveRefs(ruleRefs) };
+      ruleRefsCache.set(rule.path, refs);
+    }
     return runner.project(
       at,
       {
         path: rule.path,
         self: nodeId === undefined ? undefined : readers.get(nodeId),
         nodes,
-        refs: Object.fromEntries(
-          Object.entries({ ...frame.refs, ...rule.binding.refs }).map(
-            ([ref, id]) => {
-              const resolved = database.resolveNodeId(id);
-              // A retired node remains in scope on its own archived detail surface.
-              const hidden =
-                frame.retired.has(resolved) && !readers.has(resolved);
-              return [ref, hidden ? null : resolved];
-            },
-          ),
-        ),
+        refs,
       },
       (request) => {
         onRead?.(request);

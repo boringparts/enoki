@@ -153,6 +153,26 @@ export default {
     }
 
     const draft = { state, files: { ...files, "checks/load.ts": source } };
+    const invalidAt = await push({
+      ...draft,
+      dryRun: true,
+      at: "not-a-timestamp",
+    });
+    assert.equal(invalidAt.status, 400);
+    assert.deepEqual(await invalidAt.json(), {
+      code: "invalid_workspace",
+    });
+    const historicalPreview = await push({
+      ...draft,
+      dryRun: true,
+      at: new Date(sample.observedAt).toISOString(),
+    });
+    assert.equal(
+      historicalPreview.status,
+      200,
+      await historicalPreview.clone().text(),
+    );
+    assert.deepEqual((await (await pull()).json()).files, files);
     const preview = await push({ ...draft, dryRun: true });
     assert.equal(preview.status, 200, await preview.clone().text());
     assert.deepEqual((await preview.json()).changes, [

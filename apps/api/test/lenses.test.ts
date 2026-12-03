@@ -1600,3 +1600,245 @@ export default {
     }
   });
 });
+
+void it("defers check evaluation on lens-results and fallback-series unless a lens reads nodeCheckState", async () => {
+  let checkEvals = 0;
+  await (
+    await createTestWorld({
+      log(event) {
+        if (event.event === "check_evaluation") checkEvals++;
+      },
+    })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const [routerSys] = readScenarioSamples("hybrid-home", {
+      observerId: "router",
+      collectorId: "builtin:system",
+    });
+    const [nasSys] = readScenarioSamples("hybrid-home", {
+      observerId: "nas",
+      collectorId: "builtin:system",
+    });
+    assert.ok(routerSys && nasSys);
+    await send(routerSys);
+    await send(nasSys);
+
+    const request = centerRequest(world);
+    const { nodes } = await (await request("/api/nodes")).json();
+    const routerNode = nodes.find(
+      (n: { title: string }) => n.title === "router",
+    );
+    const nasNode = nodes.find((n: { title: string }) => n.title === "nas");
+    assert.ok(routerNode && nasNode);
+
+    const pulled = await (await request("/api/workspace/pull")).json();
+    const baseFiles = {
+      ...pulled.files,
+      "checks/router-up.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Router up", source: ${JSON.stringify(routerNode.title)}, ttlSeconds: 300,
+  evaluate(ctx) {
+    const uptime = ctx.self.metric("sys.uptime_seconds");
+    return uptime !== undefined && uptime >= 0 ? ctx.up() : ctx.down("missing");
+  }
+} satisfies CheckDefinition;`,
+      "checks/nas-load.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "NAS down", source: ${JSON.stringify(nasNode.title)}, ttlSeconds: 300,
+  evaluate(ctx) { return ctx.down("fault"); }
+} satisfies CheckDefinition;`,
+      "lenses/node-metric.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "stat", id: "node-metric", title: "Node metric",
+  project(ctx) {
+    const uptime = ctx.self.metric("sys.uptime_seconds");
+    return uptime === undefined ? ctx.insufficient() : ctx.stat({ value: String(Math.round(uptime)) });
+  }
+} satisfies LensDefinition;`,
+      "lenses/global-count.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "stat", id: "global-count", title: "Global count",
+  project(ctx) {
+    return ctx.stat({ value: String(ctx.nodes().filter((n) => n.onlineState === "up").length) });
+  }
+} satisfies LensDefinition;`,
+    };
+    const pushRes = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: baseFiles,
+    });
+    assert.equal(pushRes.status, 200, await pushRes.clone().text());
+
+    const at = world.clock.now();
+    checkEvals = 0;
+    for (const path of [
+      `/api/lens-results?at=${at}&scope=global`,
+      `/api/lens-results?at=${at}&scope=global&include=series,fallback`,
+      `/api/lenses/global-count/result?at=${at}`,
+      `/api/fallback-series?at=${at}&scope=global`,
+      `/api/lens-results?at=${at}&scope=node&kinds=meter,stat`,
+      `/api/lens-results?at=${at}&scope=node&node=${encodeURIComponent(routerNode.nodeId)}`,
+      `/api/lenses/node-metric/result?at=${at}&node=${encodeURIComponent(routerNode.nodeId)}`,
+      `/api/fallback-series?at=${at}&scope=node&node=${encodeURIComponent(routerNode.nodeId)}`,
+    ]) {
+      const res = await request(path);
+      assert.equal(res.status, 200, path);
+    }
+    assert.equal(
+      checkEvals,
+      0,
+      "Expected 0 check evaluations when active lenses do not access nodeCheckState",
+    );
+
+    // Install both node and global lenses that DO read nodeCheckState.
+    const nextPull = await (await request("/api/workspace/pull")).json();
+    assert.equal(
+      (
+        await request("/api/workspace/push", "POST", {
+          state: nextPull.state,
+          files: {
+            ...nextPull.files,
+            "lenses/node-check-badge.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "stat", id: "node-check-badge", title: "Node check badge",
+  project(ctx) {
+    return ctx.stat({ value: ctx.self.nodeCheckState });
+  }
+} satisfies LensDefinition;`,
+            "lenses/global-check-summary.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "stat", id: "global-check-summary", title: "Global check summary",
+  project(ctx) {
+    const downs = ctx.nodes().filter((n) => n.nodeCheckState === "down").length;
+    const ups = ctx.nodes().filter((n) => n.nodeCheckState === "up").length;
+    return ctx.stat({ value: ups + "/" + downs });
+  }
+} satisfies LensDefinition;`,
+          },
+        })
+      ).status,
+      200,
+    );
+
+    // Filtered out stat lenses must still skip check evaluation.
+    checkEvals = 0;
+    assert.equal(
+      (await request(`/api/lens-results?at=${at}&scope=node&kinds=series`))
+        .status,
+      200,
+    );
+    assert.equal(checkEvals, 0);
+
+    // Single node lens reading nodeCheckState evaluates only that node's check (1 eval, not all fleet checks).
+    checkEvals = 0;
+    const nasBadge = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/node-check-badge/result?at=${at}&node=${encodeURIComponent(nasNode.nodeId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(checkEvals, 1);
+    assert.equal(nasBadge.item.status, "available");
+    if (
+      nasBadge.item.status === "available" &&
+      nasBadge.item.block.kind === "stat"
+    ) {
+      assert.equal(nasBadge.item.block.value, "down");
+    }
+
+    // Global lens reading nodeCheckState computes accurate fleet check summary once per request.
+    checkEvals = 0;
+    const globalSummary = lensResultResponseSchema.parse(
+      await (
+        await request(`/api/lenses/global-check-summary/result?at=${at}`)
+      ).json(),
+    );
+    assert.equal(checkEvals, 2);
+    assert.equal(globalSummary.item.status, "available");
+    if (
+      globalSummary.item.status === "available" &&
+      globalSummary.item.block.kind === "stat"
+    ) {
+      assert.equal(globalSummary.item.block.value, "1/1");
+    }
+
+    // Mutate nas-load check to ctx.up() and confirm re-querying fixed `at` reflects updated nodeCheckState immediately.
+    const thirdPull = await (await request("/api/workspace/pull")).json();
+    assert.equal(
+      (
+        await request("/api/workspace/push", "POST", {
+          state: thirdPull.state,
+          files: {
+            ...thirdPull.files,
+            "checks/nas-load.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "NAS recovered", source: ${JSON.stringify(nasNode.title)}, ttlSeconds: 300,
+  evaluate(ctx) { return ctx.up(); }
+} satisfies CheckDefinition;`,
+          },
+        })
+      ).status,
+      200,
+    );
+    const updatedGlobal = lensResultResponseSchema.parse(
+      await (
+        await request(`/api/lenses/global-check-summary/result?at=${at}`)
+      ).json(),
+    );
+    assert.equal(updatedGlobal.item.status, "available");
+    if (
+      updatedGlobal.item.status === "available" &&
+      updatedGlobal.item.block.kind === "stat"
+    ) {
+      assert.equal(updatedGlobal.item.block.value, "2/0");
+    }
+
+    // Backfilling a newer reading at fixed `at` reflects immediately in both metric and check-reading lenses.
+    const metricAfterFix = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/node-metric/result?at=${at}&node=${encodeURIComponent(routerNode.nodeId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(metricAfterFix.item.status, "available");
+    const updatedRouterSample = structuredClone(routerSys);
+    updatedRouterSample.observedAt = at;
+    updatedRouterSample.envelopeId = "backfill-at-fixed-ms";
+    const metricEntry = updatedRouterSample.output.metrics?.find(
+      (m) => m.key === "sys.uptime_seconds",
+    );
+    assert.ok(metricEntry);
+    metricEntry.value = metricEntry.value + 123;
+    await send(updatedRouterSample);
+    const metricAfterBackfill = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/node-metric/result?at=${at}&node=${encodeURIComponent(routerNode.nodeId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(metricAfterBackfill.item.status, "available");
+    if (
+      metricAfterBackfill.item.status === "available" &&
+      metricAfterBackfill.item.block.kind === "stat"
+    ) {
+      assert.equal(
+        metricAfterBackfill.item.block.value,
+        String(Math.round(metricEntry.value)),
+      );
+    }
+
+    // Advancing the clock past the 365-day retention boundary clears raw metrics at old `at` cleanly.
+    world.clock.advance(366 * 24 * 3_600_000);
+    const afterRetention = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/node-metric/result?at=${at}&node=${encodeURIComponent(routerNode.nodeId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(afterRetention.item.status, "insufficient");
+  });
+});

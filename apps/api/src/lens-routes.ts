@@ -15,7 +15,7 @@ import {
   type SeriesSurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
-import { createLensRunner } from "@enoki/engine";
+import { createLensRunner, type LensNode } from "@enoki/engine";
 import { Hono, type Context } from "hono";
 
 import type { CheckService } from "./check-service.ts";
@@ -60,6 +60,43 @@ function parseKinds(
   return parsed.ok ? { ok: true, kinds: parsed.values } : { ok: false };
 }
 
+function createLazyCheckStateResolver(
+  checks: CheckService,
+  effectiveAt: number,
+  now: number,
+  query: ReturnType<typeof createQueryContext>,
+  targetNode?: NodeSurface,
+): (nodeId: string) => LensNode["nodeCheckState"] {
+  let allStates: Map<string, LensNode["nodeCheckState"]> | undefined;
+  let singleState: LensNode["nodeCheckState"] | undefined;
+  return (nodeId) => {
+    if (targetNode !== undefined && nodeId === targetNode.nodeId) {
+      if (targetNode.lifecycle === "retired") return targetNode.nodeCheckState;
+      if (allStates !== undefined) return allStates.get(nodeId) ?? "unchecked";
+      if (singleState === undefined) {
+        const status = checks.readNodeStatus(
+          nodeId,
+          effectiveAt,
+          now,
+          "checks",
+        );
+        singleState =
+          status !== undefined && "nodeCheckState" in status
+            ? status.nodeCheckState
+            : "unchecked";
+      }
+      return singleState;
+    }
+    if (allStates === undefined) {
+      const topology = checks.read(effectiveAt, now, false, query);
+      allStates = new Map(
+        topology.nodes.map((entry) => [entry.nodeId, entry.nodeCheckState]),
+      );
+    }
+    return allStates.get(nodeId) ?? "unchecked";
+  };
+}
+
 function resolveLensScopeContext(
   context: Context<Env>,
   database: CenterDatabase,
@@ -69,9 +106,14 @@ function resolveLensScopeContext(
   scope: LensScope,
   requestedNode: string | undefined,
 ) {
-  if (scope === "global") {
+  if (scope === "global" || requestedNode === undefined) {
     const query = createQueryContext(database, at, now);
-    const topology = checks.read(at, now, false, query);
+    const topology = checks.readDirectory(
+      at,
+      now,
+      { status: false, checkLinks: false },
+      query,
+    );
     const frame = query.frame();
     return {
       effectiveAt: at,
@@ -80,58 +122,50 @@ function resolveLensScopeContext(
         topology,
         nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
       },
-      targetNodes: [] as NodeSurface[],
+      targetNodes: scope === "global" ? ([] as NodeSurface[]) : topology.nodes,
       fallbackNodes: topology.nodes,
       fallbackGlobal: true,
       query,
+      resolveCheckState: createLazyCheckStateResolver(checks, at, now, query),
     };
   }
-  if (requestedNode !== undefined) {
-    const found = readNodeAt(
-      context,
+  const found = readNodeAt(
+    context,
+    database,
+    checks,
+    now,
+    requestedNode,
+    String(at),
+    false,
+  );
+  if (found instanceof Response) return found;
+  const { node, at: effectiveAt, topology, frame: cachedFrame } = found;
+  const query = createQueryContext(database, effectiveAt, now, cachedFrame);
+  const frame =
+    cachedFrame ??
+    observationFrame(
       database,
-      checks,
-      now,
-      requestedNode,
-      String(at),
-    );
-    if (found instanceof Response) return found;
-    const { node, at: effectiveAt, topology, frame: cachedFrame } = found;
-    const query = createQueryContext(database, effectiveAt, now, cachedFrame);
-    const frame =
-      cachedFrame ??
-      observationFrame(
-        database,
-        effectiveAt,
-        node.lifecycle === "retired" ? node.nodeId : undefined,
-      );
-    return {
       effectiveAt,
-      frame: {
-        ...frame,
-        topology,
-        nodes: new Map(topology.nodes.map((entry) => [entry.nodeId, entry])),
-      },
-      targetNodes: [node],
-      fallbackNodes: [node],
-      fallbackGlobal: false,
-      query,
-    };
-  }
-  const query = createQueryContext(database, at, now);
-  const topology = checks.read(at, now, false, query);
-  const frame = query.frame();
+      node.lifecycle === "retired" ? node.nodeId : undefined,
+    );
   return {
-    effectiveAt: at,
+    effectiveAt,
     frame: {
       ...frame,
       topology,
-      nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
+      nodes: new Map(topology.nodes.map((entry) => [entry.nodeId, entry])),
     },
-    targetNodes: topology.nodes,
-    fallbackNodes: topology.nodes,
-    fallbackGlobal: true,
+    targetNodes: [node],
+    fallbackNodes: [node],
+    fallbackGlobal: false,
     query,
+    resolveCheckState: createLazyCheckStateResolver(
+      checks,
+      effectiveAt,
+      now,
+      query,
+      node,
+    ),
   };
 }
 
@@ -146,11 +180,18 @@ function evaluateCollection(
   fallbackNodes: readonly NodeSurface[],
   fallbackGlobal: boolean,
   query: ReturnType<typeof createQueryContext>,
+  resolveCheckState: (nodeId: string) => LensNode["nodeCheckState"],
   kinds: ReadonlySet<LensBlockKind> | undefined,
   includeSeries: boolean,
   includeFallback: boolean,
 ) {
-  const projection = createLensProjection(database, frame, now, query);
+  const projection = createLensProjection(
+    database,
+    frame,
+    now,
+    query,
+    resolveCheckState,
+  );
   const rules = database
     .readLenses()
     .filter((rule) => lensMetadata(rule).scope === scope)
@@ -330,6 +371,7 @@ export function lensRouter(
             resolved.frame,
             now,
             resolved.query,
+            resolved.resolveCheckState,
           );
           const item = projection.projectOutcome(
             runner,
@@ -421,6 +463,7 @@ export function lensRouter(
             resolved.fallbackNodes,
             resolved.fallbackGlobal,
             resolved.query,
+            resolved.resolveCheckState,
             kinds.kinds,
             includeSeries,
             includeFallback,
@@ -479,6 +522,7 @@ export function lensRouter(
           resolved.fallbackNodes,
           resolved.fallbackGlobal,
           resolved.query,
+          resolved.resolveCheckState,
           undefined,
           false,
           true,
