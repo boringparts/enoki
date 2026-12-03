@@ -15,6 +15,7 @@ import {
   type DisconnectionReport,
   type NodeSurface,
   type ObservationEnvelope,
+  type Provenance,
   type StampedAttribute,
   type TopologyOutput,
 } from "@enoki/core";
@@ -33,6 +34,25 @@ export type NeighborCorrection = Pick<
   ObservationStamp,
   "observerId" | "envelopeId" | "observedAt"
 > & { signals: CheckSignal[] };
+
+export type StoredTopologyClaim = {
+  observerId: string;
+  nodeId?: string;
+  collectorId: string;
+  collectorVersion: string;
+  envelopeId: string;
+  validFrom: number;
+  validTo: number;
+  provenance: Provenance;
+  topology: TopologyOutput;
+};
+
+export type ReadTopologyClaimsQuery = {
+  at: number;
+  observerId?: string;
+  collectorId?: string;
+  envelopeId?: string;
+};
 
 type IdentityRow = { nodeId: string };
 type DisconnectionRow = Omit<DisconnectionReport, "frozenSnapshot"> & {
@@ -132,6 +152,7 @@ export function createObservationStore(
     ) STRICT;
     CREATE INDEX IF NOT EXISTS topology_by_start ON topology_intervals(valid_from);
     CREATE INDEX IF NOT EXISTS topology_by_interval ON topology_intervals(valid_to, valid_from);
+    CREATE INDEX IF NOT EXISTS topology_by_envelope ON topology_intervals(envelope_id, observer_id);
     CREATE TABLE IF NOT EXISTS self_observations (
       observer_id TEXT NOT NULL,
       observed_at INTEGER NOT NULL,
@@ -170,7 +191,6 @@ export function createObservationStore(
   const migrateAnchorAttribution =
     sqlite.prepare("PRAGMA user_version").get()?.user_version === 0;
   if (
-    migrateAnchorAttribution &&
     !sqlite
       .prepare(
         "SELECT 1 FROM pragma_table_info('topology_intervals') WHERE name = 'collector_version'",
@@ -719,6 +739,114 @@ export function createObservationStore(
     WHERE i.node_id = ? AND s.observed_at <= ?
     LIMIT 1
   `);
+  const claimSelect = `
+    SELECT
+      t.observer_id AS observerId,
+      (
+        SELECT printf('n%08d', coalesce(n.alias_of, i.node_id))
+        FROM topology_identities i
+        JOIN topology_nodes n ON n.id = i.node_id
+        WHERE i.identity = 'observer:' || t.observer_id
+        LIMIT 1
+      ) AS nodeId,
+      t.collector_id AS collectorId,
+      coalesce(
+        t.collector_version,
+        o.collector_version,
+        (
+          SELECT c.collector_version
+          FROM attribute_confirmations c
+          WHERE c.observer_id = t.observer_id AND c.envelope_id = t.envelope_id
+          LIMIT 1
+        ),
+        ''
+      ) AS collectorVersion,
+      t.envelope_id AS envelopeId,
+      t.valid_from AS validFrom,
+      t.valid_to AS validTo,
+      t.output AS output
+    FROM topology_intervals t
+    LEFT JOIN observations o
+      ON o.observer_id = t.observer_id AND o.envelope_id = t.envelope_id
+  `;
+  const readClaimsAt = sqlite.prepare(`
+    ${claimSelect}
+    WHERE t.valid_from <= ? AND t.valid_to > ?
+      AND (? IS NULL OR t.observer_id = ?)
+      AND (? IS NULL OR t.collector_id = ?)
+    ORDER BY t.observer_id ASC, t.collector_id ASC, t.valid_from DESC, t.envelope_id ASC
+  `);
+  const readClaimsByEnvelope = sqlite.prepare(`
+    ${claimSelect}
+    WHERE t.envelope_id = ?
+      AND (? IS NULL OR t.observer_id = ?)
+      AND (? IS NULL OR t.collector_id = ?)
+    ORDER BY t.valid_from DESC, t.observer_id ASC, t.collector_id ASC, t.envelope_id ASC
+  `);
+  const latestSelfObserver = sqlite.prepare(`
+    SELECT s.observer_id AS observerId
+    FROM self_observations s
+    JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
+    WHERE i.node_id = ? AND s.observed_at <= ?
+    ORDER BY s.observed_at DESC, s.observer_id DESC
+    LIMIT 1
+  `);
+  const activeSelfAnchor = sqlite.prepare(`
+    SELECT json_extract(t.output, '$.anchors[0]') AS anchor
+    FROM topology_intervals t
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+    WHERE i.node_id = ? AND t.valid_from <= ? AND t.valid_to > ?
+      AND json_array_length(t.output, '$.anchors') > 0
+    ORDER BY t.valid_from DESC, t.collector_id ASC, t.envelope_id DESC
+    LIMIT 1
+  `);
+  const latestSelfAnchor = sqlite.prepare(`
+    SELECT json_extract(t.output, '$.anchors[0]') AS anchor
+    FROM topology_intervals t
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+    WHERE i.node_id = ? AND t.valid_from <= ?
+      AND json_array_length(t.output, '$.anchors') > 0
+    ORDER BY t.valid_from DESC, t.collector_id ASC, t.envelope_id DESC
+    LIMIT 1
+  `);
+  const latestNeighborAnchor = sqlite.prepare(`
+    SELECT json_extract(peer.value, '$.anchors[0]') AS anchor
+    FROM topology_intervals t
+    JOIN json_each(t.output, '$.neighbors') peer
+    JOIN json_each(peer.value, '$.anchors') a
+    JOIN topology_identities i ON i.identity = 'anchor:' || a.value
+    WHERE i.node_id = ? AND t.valid_from <= ?
+      AND json_array_length(peer.value, '$.anchors') > 0
+    ORDER BY t.valid_from DESC, t.observer_id ASC, t.envelope_id DESC
+    LIMIT 1
+  `);
+  const boundAnchorIdentity = sqlite.prepare(`
+    SELECT substr(identity, 8) AS anchor
+    FROM topology_identities
+    WHERE node_id = ? AND identity GLOB 'anchor:*'
+    ORDER BY rowid ASC
+    LIMIT 1
+  `);
+  const lanPortIntervals = sqlite.prepare(`
+    SELECT t.valid_from AS validFrom, t.valid_to AS validTo
+    FROM topology_intervals t
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+    WHERE i.node_id = ? AND t.valid_from <= ?
+      AND EXISTS (
+        SELECT 1 FROM json_each(t.output, '$.lanInterfaces') p
+        WHERE json_extract(p.value, '$.interface') = ?
+          AND json_extract(p.value, '$.cidr') = ?
+      )
+    ORDER BY t.valid_from DESC
+    LIMIT 8
+  `);
+  const overlapStarts = sqlite.prepare(`
+    SELECT DISTINCT valid_from AS observedAt
+    FROM topology_intervals
+    WHERE valid_from > ? AND valid_from <= ?
+    ORDER BY valid_from DESC
+    LIMIT 4
+  `);
 
   function disconnection({
     observerId,
@@ -988,6 +1116,130 @@ export function createObservationStore(
         lifecycleValue.trim() === "ephemeral"
         ? "asleep"
         : "offline";
+    },
+    readTopologyClaims(
+      this: void,
+      { at, observerId, collectorId, envelopeId }: ReadTopologyClaimsQuery,
+    ): StoredTopologyClaim[] {
+      const rows = (
+        envelopeId === undefined
+          ? readClaimsAt.all(
+              at,
+              at,
+              observerId ?? null,
+              observerId ?? null,
+              collectorId ?? null,
+              collectorId ?? null,
+            )
+          : readClaimsByEnvelope.all(
+              envelopeId,
+              observerId ?? null,
+              observerId ?? null,
+              collectorId ?? null,
+              collectorId ?? null,
+            )
+      ) as {
+        observerId: string;
+        nodeId: string | null;
+        collectorId: string;
+        collectorVersion: string;
+        envelopeId: string;
+        validFrom: number;
+        validTo: number;
+        output: string;
+      }[];
+      const claims: StoredTopologyClaim[] = [];
+      for (const row of rows) {
+        const topology = JSON.parse(row.output) as TopologyOutput;
+        if (envelopeId === undefined && !hasTopology(topology)) continue;
+        claims.push({
+          observerId: row.observerId,
+          ...(row.nodeId === null ? {} : { nodeId: row.nodeId }),
+          collectorId: row.collectorId,
+          collectorVersion: row.collectorVersion,
+          envelopeId: row.envelopeId,
+          validFrom: row.validFrom,
+          validTo: row.validTo,
+          provenance: {
+            observerId: row.observerId,
+            collectorId: row.collectorId,
+            collectorVersion: row.collectorVersion,
+            observedAt: row.validFrom,
+          },
+          topology,
+        });
+      }
+      return claims;
+    },
+    readNodeIdentityMetadata(
+      this: void,
+      nodeId: string,
+      at: number,
+    ): { observerId?: string; identityAnchor?: string } {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return {};
+      const observerId = (
+        latestSelfObserver.get(id, at) as { observerId: string } | undefined
+      )?.observerId;
+      const anchor =
+        observerId !== undefined
+          ? ((
+              activeSelfAnchor.get(id, at, at) as
+                | { anchor: string | null }
+                | undefined
+            )?.anchor ??
+            (
+              latestSelfAnchor.get(id, at) as
+                | { anchor: string | null }
+                | undefined
+            )?.anchor ??
+            (
+              latestNeighborAnchor.get(id, at) as
+                | { anchor: string | null }
+                | undefined
+            )?.anchor)
+          : ((
+              latestNeighborAnchor.get(id, at) as
+                | { anchor: string | null }
+                | undefined
+            )?.anchor ??
+            (
+              boundAnchorIdentity.get(id) as
+                | { anchor: string | null }
+                | undefined
+            )?.anchor);
+      return {
+        ...(observerId === undefined ? {} : { observerId }),
+        ...(anchor == null ? {} : { identityAnchor: anchor }),
+      };
+    },
+    /** Returns candidate observation timestamps where an expired LAN port overlapped active observers. */
+    readLanPortObservationCandidates(
+      this: void,
+      nodeId: string,
+      iface: string,
+      cidr: string,
+      at: number,
+    ): number[] {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return [];
+      const times = new Set<number>();
+      for (const { validFrom, validTo } of lanPortIntervals.all(
+        id,
+        at,
+        iface,
+        cidr,
+      ) as { validFrom: number; validTo: number }[]) {
+        const end = Math.min(validTo - 1, at);
+        if (end >= validFrom) times.add(end);
+        for (const { observedAt } of overlapStarts.all(validFrom, end) as {
+          observedAt: number;
+        }[]) {
+          times.add(observedAt);
+        }
+        times.add(validFrom);
+      }
+      return [...times];
     },
     read(at: number) {
       const identities = new Map<string, string>(
