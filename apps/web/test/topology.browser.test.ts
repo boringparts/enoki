@@ -5,6 +5,7 @@ import { nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/api.ts";
+import { displayObservationTime } from "../src/observation-time.ts";
 import TopologyCanvas from "../src/TopologyCanvas.vue";
 import TopologyView from "../src/TopologyView.vue";
 
@@ -604,6 +605,7 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
 
   // Resolve drawer: commits atomically while Worker is held without clearing existing canvas!
+  const round2CommittedAt = Date.now();
   nodeRefreshDeferred.resolve(Response.json(makeNode(roundLabel)));
   nodeRefreshDeferred = undefined;
   await expect
@@ -635,7 +637,11 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
   await expect
-    .element(page.getByRole("status").getByText(/2025-01-01 10:00:30/u))
+    .element(
+      page
+        .getByRole("status")
+        .getByText(displayObservationTime(round2CommittedAt)),
+    )
     .toBeVisible();
   await expect
     .element(drawer.getByText("Refreshed Site Gateway"))

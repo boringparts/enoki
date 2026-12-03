@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
 import { lockSession } from "../src/api.ts";
 import NodeView from "../src/NodeView.vue";
+import { displayObservationTime } from "../src/observation-time.ts";
 import { networkSurface } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
@@ -235,6 +236,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
 
   // Successful 30s foreground refresh updates content and preserves tab, details and exact scrollY.
   await vi.advanceTimersByTimeAsync(30_000);
+  const round2CommittedAt = Date.now();
   await expect.element(page.getByText("Updated role")).toBeVisible();
   expect(
     page
@@ -249,7 +251,11 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   failARefresh = true;
   await vi.advanceTimersByTimeAsync(30_000);
   await expect
-    .element(page.getByRole("status").getByText(/2025-01-01 09:00:30/u))
+    .element(
+      page
+        .getByRole("status")
+        .getByText(displayObservationTime(round2CommittedAt)),
+    )
     .toBeVisible();
   expect(
     page
