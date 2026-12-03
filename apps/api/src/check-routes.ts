@@ -1,5 +1,9 @@
-import { rulePathSchema } from "@enoki/core";
-import type { CenterDatabase } from "@enoki/db";
+import {
+  decodeCheckEvaluationCursor,
+  decodeCheckEvaluationId,
+  rulePathSchema,
+} from "@enoki/core";
+import { checkRawRetainedFrom, type CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
 import type { CheckService } from "./check-service.ts";
@@ -153,5 +157,111 @@ export function checkRouter(
       return result === undefined
         ? failure(context, 404, "check_not_found")
         : context.json(result, 200);
-    });
+    })
+    .get(
+      "/checks/:checkId/evaluations",
+      scalarQuery("at", "from", "limit", "cursor"),
+      (context) => {
+        if (database === undefined)
+          return failure(context, 503, "database_unavailable");
+        const checkId = context.req.param("checkId");
+        const path = checkPath(checkId);
+        const {
+          at: time,
+          from: fromQuery,
+          limit: limitQuery,
+          cursor: cursorQuery,
+        } = context.req.valid("query");
+        const now = clock.now();
+        const at = time === undefined ? now : observedTime(time);
+        if (at === undefined)
+          return failure(context, 400, "invalid_observation_time");
+        const explicitFrom =
+          fromQuery === undefined ? undefined : observedTime(fromQuery);
+        const parsedLimit =
+          limitQuery === undefined
+            ? 100
+            : /^[1-9]\d*$/u.test(limitQuery)
+              ? Number(limitQuery)
+              : undefined;
+        if (
+          (fromQuery !== undefined &&
+            (explicitFrom === undefined || explicitFrom > at)) ||
+          parsedLimit === undefined ||
+          !Number.isSafeInteger(parsedLimit) ||
+          parsedLimit < 1 ||
+          parsedLimit > 1000
+        ) {
+          return failure(context, 400, "invalid_evaluation_window");
+        }
+        const cursor =
+          cursorQuery === undefined
+            ? undefined
+            : decodeCheckEvaluationCursor(cursorQuery);
+        if (cursorQuery !== undefined && cursor === undefined) {
+          return failure(context, 400, "invalid_cursor");
+        }
+        if (path === undefined) return failure(context, 404, "check_not_found");
+        const response = database.withReadSnapshot(() => {
+          const lifespan = database.readRuleLifespan(path, at);
+          if (lifespan === undefined) return undefined;
+          const retainedFrom = checkRawRetainedFrom(now);
+          const from =
+            explicitFrom ??
+            (at < retainedFrom
+              ? Math.min(at, lifespan.firstActivatedAt)
+              : Math.min(
+                  at,
+                  Math.max(lifespan.firstActivatedAt, retainedFrom),
+                ));
+          return database.readCheckEvaluations(path, {
+            from,
+            at,
+            now,
+            limit: parsedLimit,
+            ...(cursor === undefined ? {} : { cursor }),
+          });
+        });
+        return response === undefined
+          ? failure(context, 404, "check_not_found")
+          : context.json(response, 200);
+      },
+    )
+    .get(
+      "/checks/:checkId/evaluations/:evaluationId",
+      emptyQuery,
+      (context) => {
+        if (database === undefined)
+          return failure(context, 503, "database_unavailable");
+        const checkId = context.req.param("checkId");
+        const evaluationId = context.req.param("evaluationId");
+        if (decodeCheckEvaluationId(evaluationId) === undefined) {
+          return failure(context, 400, "invalid_evaluation_id");
+        }
+        const path = checkPath(checkId);
+        if (path === undefined) return failure(context, 404, "check_not_found");
+        const now = clock.now();
+        const found = database.withReadSnapshot(() => {
+          if (database.readRuleLifespan(path, now) === undefined) {
+            return { status: "missing_check" as const };
+          }
+          const evaluation = database.readCheckEvaluation(
+            path,
+            evaluationId,
+            now,
+          );
+          if (evaluation === undefined) {
+            return { status: "missing_evaluation" as const };
+          }
+          return { status: "ok" as const, evaluation };
+        });
+        if (found.status === "missing_check") {
+          return failure(context, 404, "check_not_found");
+        }
+        if (found.status === "missing_evaluation") {
+          return failure(context, 404, "check_evaluation_not_found");
+        }
+        return context.json(found.evaluation, 200);
+      },
+    );
 }

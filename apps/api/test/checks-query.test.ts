@@ -10,12 +10,17 @@ import { createTestWorld } from "@enoki/api/testing";
 import {
   checkCatalogResponseSchema,
   checkDefinitionResponseSchema,
+  checkEvaluationsResponseSchema,
   checkHistorySchema,
   checkResultResponseSchema,
   checkRevisionResponseSchema,
+  encodeCheckEvaluationCursor,
+  encodeCheckEvaluationId,
+  recordedCheckEvaluationSchema,
 } from "@enoki/core";
-import { rawRetentionMs } from "@enoki/db";
+import { checkRawRetentionMs, rawRetentionMs } from "@enoki/db";
 import {
+  createScenarioClient,
   loadHighCardinalityNetwork,
   loadNetworkScenario,
   readScenarioSamples,
@@ -1064,6 +1069,488 @@ export default {
     if (result.status === "insufficient") {
       assert.equal(result.coverage.retainedFrom, now - rawRetentionMs);
     }
+  } finally {
+    await center.close();
+  }
+});
+
+void it("validates check evaluation list and single evaluation parameters after authentication", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const validId = encodeCheckEvaluationId(1000, "sweep:0");
+    const wrongTypeCursor = encodeCheckEvaluationId(1000, "sweep:0");
+    for (const [path, status, code] of [
+      ["/api/checks/absent/evaluations?typo=1", 400, "invalid_query"],
+      ["/api/checks/absent/evaluations?at=0&at=1", 400, "invalid_query"],
+      [
+        "/api/checks/absent/evaluations?at=bad",
+        400,
+        "invalid_observation_time",
+      ],
+      [
+        "/api/checks/absent/evaluations?from=bad&at=10",
+        400,
+        "invalid_evaluation_window",
+      ],
+      [
+        "/api/checks/absent/evaluations?from=20&at=10",
+        400,
+        "invalid_evaluation_window",
+      ],
+      [
+        "/api/checks/absent/evaluations?limit=0",
+        400,
+        "invalid_evaluation_window",
+      ],
+      [
+        "/api/checks/absent/evaluations?limit=1001",
+        400,
+        "invalid_evaluation_window",
+      ],
+      [
+        "/api/checks/absent/evaluations?limit=1.5",
+        400,
+        "invalid_evaluation_window",
+      ],
+      [
+        "/api/checks/absent/evaluations?limit=abc",
+        400,
+        "invalid_evaluation_window",
+      ],
+      ["/api/checks/absent/evaluations?cursor=bad", 400, "invalid_cursor"],
+      [
+        `/api/checks/absent/evaluations?cursor=${wrongTypeCursor}`,
+        400,
+        "invalid_cursor",
+      ],
+      ["/api/checks/absent/evaluations", 404, "check_not_found"],
+      ["/api/checks/bad%2Fcheck/evaluations", 404, "check_not_found"],
+      [`/api/checks/absent/evaluations/${validId}?at=0`, 400, "invalid_query"],
+      [
+        "/api/checks/absent/evaluations/not-an-eval-id",
+        400,
+        "invalid_evaluation_id",
+      ],
+      [
+        `/api/checks/absent/evaluations/${encodeCheckEvaluationCursor(1000, "sweep:0")}`,
+        400,
+        "invalid_evaluation_id",
+      ],
+      [`/api/checks/absent/evaluations/${validId}`, 404, "check_not_found"],
+    ] as const) {
+      const anonymous = await fetch(new URL(path, world.url));
+      assert.equal(anonymous.status, 401, path);
+      assert.deepEqual(await anonymous.json(), { code: "unauthorized" });
+
+      const response = await request(path);
+      assert.equal(response.status, status, path);
+      assert.deepEqual(await response.json(), { code });
+    }
+  });
+});
+
+void it("records real evaluations across arrival, revision, sweep, backfill non-overwrite, restart, and 365-day boundary", async () => {
+  const logs: CenterLogEvent[] = [];
+  const samples = readScenarioSamples("bypass-gateway", {
+    observerId: "split",
+    collectorId: "builtin:system",
+  }).sort((a, b) => a.observedAt - b.observedAt);
+  const s0 = samples[0];
+  const s15 = samples[15];
+  const s44 = samples[44];
+  assert.ok(s0 && s15 && s44);
+
+  const world = await createTestWorld({
+    now: s0.observedAt,
+    log: (event) => logs.push(event),
+  });
+  await world.run(async () => {
+    const client = createScenarioClient(world);
+    const { edgeToken } = await client.issueEdgeToken(s0.observerId);
+    await client.ingest(edgeToken, s0);
+    world.clock.advance(s15.observedAt - world.clock.now());
+    await client.ingest(edgeToken, s15);
+
+    const request = centerRequest(world);
+    const lateArriveAt = s0.observedAt + 60_000 + 600_000;
+    const failAt = lateArriveAt + 30_000;
+    const pull1 = await (await request("/api/workspace/pull")).json();
+    const push1 = await request("/api/workspace/push", "POST", {
+      state: pull1.state,
+      files: {
+        ...pull1.files,
+        "checks/fresh.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Fresh",
+  source: "Bypass client",
+  ttlSeconds: 10,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) >= ${failAt}) {
+      throw new Error("boom-after-late");
+    }
+    const v = ctx.self.metric("sys.uptime_seconds");
+    return v >= 0 ? ctx.up("fresh-v1") : ctx.down("neg");
+  },
+} satisfies CheckDefinition;`,
+        "checks/other.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Other",
+  source: "Bypass client",
+  ttlSeconds: 60,
+  evaluate(ctx) { return ctx.up("other"); },
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push1.status, 200, await push1.clone().text());
+    const revisionAt = world.clock.now();
+
+    // Advance to 60s after s0 -> sweep records unknown because s15 (+14.001s) is >10s TTL.
+    const sweepAt = world.clock.advance(
+      s0.observedAt + 60_000 - world.clock.now(),
+    );
+    const beforeBackfillList = checkEvaluationsResponseSchema.parse(
+      await (await request("/api/checks/fresh/evaluations")).json(),
+    );
+    assert.equal(beforeBackfillList.status, "available");
+    const sweepEval = beforeBackfillList.evaluations.find(
+      (e) => e.observedAt === sweepAt,
+    );
+    assert.ok(sweepEval);
+    assert.deepEqual(sweepEval.outcome, {
+      status: "evaluated",
+      verdict: {
+        state: "unknown",
+        detail: "sys.uptime_seconds is missing or older than 10s.",
+      },
+    });
+
+    // Ten minutes later, late sample s44 (+59s, 1s before sweepAt) arrives.
+    world.clock.advance(lateArriveAt - world.clock.now());
+    await client.ingest(edgeToken, s44);
+
+    // Re-evaluating at sweepAt now passes, while the original sweep heartbeat stays unknown!
+    const reEvaluated = checkResultResponseSchema.parse(
+      await (await request(`/api/checks/fresh/result?at=${sweepAt}`)).json(),
+    );
+    assert.equal(reEvaluated.status, "evaluated");
+    if (reEvaluated.status === "evaluated") {
+      assert.deepEqual(reEvaluated.verdict, {
+        state: "up",
+        detail: "fresh-v1",
+      });
+    }
+
+    const originalById = recordedCheckEvaluationSchema.parse(
+      await (
+        await request(`/api/checks/fresh/evaluations/${sweepEval.evaluationId}`)
+      ).json(),
+    );
+    assert.deepEqual(originalById, sweepEval);
+
+    const lateEvalId = encodeCheckEvaluationId(
+      s44.observedAt,
+      JSON.stringify(["envelope", s44.observerId, s44.envelopeId]),
+    );
+    assert.equal(
+      (await request(`/api/checks/fresh/evaluations/${lateEvalId}`)).status,
+      200,
+    );
+    // Cross-check isolation: fresh's envelope evaluation does not resolve under other.
+    assert.equal(
+      (await request(`/api/checks/other/evaluations/${lateEvalId}`)).status,
+      404,
+    );
+
+    // Triggering a live failure on the next sweep records check_evaluation_failed with lastConfirmed,
+    // and revising the check records a new revision heartbeat.
+    world.clock.advance(30_000);
+    const afterRestartFailSweep = world.clock.now();
+    await world.restart();
+    const restartedRequest = centerRequest(world);
+
+    // Resend the same late envelope after restart (must stay deduplicated & keep original heartbeat).
+    await createScenarioClient(world).ingest(edgeToken, s44);
+    assert.deepEqual(
+      recordedCheckEvaluationSchema.parse(
+        await (
+          await restartedRequest(
+            `/api/checks/fresh/evaluations/${sweepEval.evaluationId}`,
+          )
+        ).json(),
+      ),
+      sweepEval,
+    );
+
+    const evalCountBeforeRead = logs.filter(
+      (event) => event.event === "check_evaluation",
+    ).length;
+
+    // Paginate all evaluations (revision, unknown sweep, late envelope at s44, failed sweeps).
+    const page1 = checkEvaluationsResponseSchema.parse(
+      await (
+        await restartedRequest("/api/checks/fresh/evaluations?limit=2")
+      ).json(),
+    );
+    assert.equal(page1.status, "available");
+    assert.equal(page1.evaluations.length, 2);
+    assert.ok(page1.nextCursor);
+    const failedEntry = page1.evaluations[0];
+    assert.ok(failedEntry);
+    assert.equal(failedEntry.observedAt, afterRestartFailSweep);
+    assert.equal(failedEntry.outcome.status, "failed");
+    if (failedEntry.outcome.status === "failed") {
+      assert.equal(failedEntry.outcome.errorCode, "check_evaluation_failed");
+      assert.equal(failedEntry.outcome.error, "boom-after-late");
+      assert.deepEqual(failedEntry.outcome.lastConfirmed, {
+        verdict: {
+          state: "unknown",
+          detail: "sys.uptime_seconds is missing or older than 10s.",
+        },
+        confirmedAt: lateArriveAt,
+      });
+    }
+
+    const page2 = checkEvaluationsResponseSchema.parse(
+      await (
+        await restartedRequest(
+          `/api/checks/fresh/evaluations?limit=2&cursor=${encodeURIComponent(page1.nextCursor)}`,
+        )
+      ).json(),
+    );
+    assert.equal(page2.evaluations.length, 2);
+
+    const collected = [...page1.evaluations, ...page2.evaluations];
+    let cursor = page2.nextCursor;
+    while (cursor !== undefined) {
+      const next = checkEvaluationsResponseSchema.parse(
+        await (
+          await restartedRequest(
+            `/api/checks/fresh/evaluations?limit=2&cursor=${encodeURIComponent(cursor)}`,
+          )
+        ).json(),
+      );
+      collected.push(...next.evaluations);
+      cursor = next.nextCursor;
+    }
+    assert.ok(
+      collected.some((e) => e.observedAt === revisionAt),
+      "expected initial revision heartbeat",
+    );
+    assert.ok(
+      collected.some(
+        (e) =>
+          e.observedAt === s44.observedAt &&
+          e.outcome.status === "evaluated" &&
+          e.outcome.verdict.state === "up",
+      ),
+      "expected backfilled envelope heartbeat at original observedAt",
+    );
+    assert.ok(
+      collected.some(
+        (e) =>
+          e.observedAt === sweepAt &&
+          e.evaluationId === sweepEval.evaluationId &&
+          e.outcome.status === "evaluated" &&
+          e.outcome.verdict.state === "unknown",
+      ),
+      "expected preserved unknown sweep heartbeat",
+    );
+    assert.equal(
+      logs.filter((event) => event.event === "check_evaluation").length,
+      evalCountBeforeRead,
+    );
+
+    // 365-day boundary: at exactly 365 days, sweepEval is still readable; 1ms later it expires.
+    const exactBoundary = sweepAt + checkRawRetentionMs;
+    world.clock.advance(exactBoundary - world.clock.now());
+    assert.equal(
+      (
+        await restartedRequest(
+          `/api/checks/fresh/evaluations/${sweepEval.evaluationId}`,
+        )
+      ).status,
+      200,
+    );
+    world.clock.advance(1);
+    assert.equal(
+      (
+        await restartedRequest(
+          `/api/checks/fresh/evaluations/${sweepEval.evaluationId}`,
+        )
+      ).status,
+      404,
+    );
+    const expiredWindow = checkEvaluationsResponseSchema.parse(
+      await (
+        await restartedRequest(
+          `/api/checks/fresh/evaluations?from=${revisionAt}&at=${sweepAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(expiredWindow.status, "insufficient");
+    assert.deepEqual(expiredWindow.evaluations, []);
+    assert.deepEqual(expiredWindow.gaps, [
+      { from: revisionAt, to: sweepAt, reason: "retention" },
+    ]);
+
+    const partialWindow = checkEvaluationsResponseSchema.parse(
+      await (
+        await restartedRequest(
+          `/api/checks/fresh/evaluations?from=${revisionAt}&at=${lateArriveAt}`,
+        )
+      ).json(),
+    );
+    assert.equal(partialWindow.status, "partial");
+    assert.deepEqual(partialWindow.gaps, [
+      {
+        from: revisionAt,
+        to: world.clock.now() - checkRawRetentionMs,
+        reason: "retention",
+      },
+    ]);
+  });
+});
+
+void it("replays legacy check_hours stats, preserves legacy unknown records, and reports hourly_only gaps via HTTP", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-http-legacy-evals-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "center.db");
+  const start = Date.UTC(2025, 0, 1);
+  const hour = 3_600_000;
+  const day = 24 * hour;
+
+  const old = new DatabaseSync(databasePath);
+  old.exec(`
+    PRAGMA user_version = 1;
+    CREATE TABLE edge_tokens (observer_id TEXT NOT NULL PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, envelope_id)) STRICT;
+    CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
+    CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
+    CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
+    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, authority, first_ms)) STRICT;
+    CREATE TABLE rule_revisions (revision_id INTEGER PRIMARY KEY, path TEXT NOT NULL, source TEXT NOT NULL, hash TEXT NOT NULL, javascript TEXT NOT NULL, binding TEXT NOT NULL, activated_at INTEGER NOT NULL, ended_at INTEGER) STRICT;
+    CREATE TABLE check_evaluations (path TEXT NOT NULL, trigger TEXT NOT NULL, observed_at INTEGER NOT NULL, revision_id INTEGER NOT NULL REFERENCES rule_revisions(revision_id), state TEXT NOT NULL, detail TEXT NOT NULL, signals TEXT NOT NULL, PRIMARY KEY (path, trigger)) STRICT;
+    CREATE TABLE check_hours (path TEXT NOT NULL, hour_at INTEGER NOT NULL, state TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (path, hour_at, state)) STRICT;
+
+    INSERT INTO topology_nodes VALUES (1, NULL);
+    INSERT INTO topology_identities VALUES ('observer:router', 1);
+    INSERT INTO self_observations VALUES ('router', ${start + 8 * day});
+    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"router"', 'router', 'network', '0.8.0', 'e1', ${start + 8 * day});
+    INSERT INTO attribute_revisions VALUES (1, 'sys.name', 'self', '"router"', NULL, ${start + 8 * day}, ${start + 8 * day});
+    INSERT INTO rule_revisions VALUES (
+      1,
+      'checks/legacy.ts',
+      'export default { name: "Legacy", source: "router", ttlSeconds: 60, evaluate(ctx) { return ctx.up("ok"); } };',
+      'h1',
+      'exports.default = { name: "Legacy", source: "router", ttlSeconds: 60, evaluate(ctx) { return ctx.up("ok"); } };',
+      '{"kind":"check","header":{"name":"Legacy","source":"router","ttlSeconds":60},"sourceId":"n00000001","refs":{}}',
+      ${start},
+      NULL
+    );
+    INSERT INTO check_hours VALUES ('checks/legacy.ts', ${start + hour}, 'up', 4);
+    INSERT INTO check_hours VALUES ('checks/legacy.ts', ${start + hour}, 'down', 1);
+    INSERT INTO check_evaluations VALUES ('checks/legacy.ts', 'sweep:${start + 8 * day}', ${start + 8 * day}, 1, 'unknown', 'legacy unknown detail', '[]');
+  `);
+  old.close();
+
+  const now = start + 10 * day;
+  const center = await startCenter({
+    adminToken: "legacy-evals-admin",
+    databasePath,
+    port: 0,
+    clock: { now: () => now },
+    log() {},
+  });
+  try {
+    const request = centerRequest({
+      ...center,
+      adminToken: "legacy-evals-admin",
+    });
+
+    const historicalGlobal = await (
+      await request(`/api/global?at=${start + 8 * day}`)
+    ).json();
+    const historicalLegacyUptime = historicalGlobal.uptime.find(
+      (c: { checkId: string }) => c.checkId === "legacy",
+    );
+    assert.deepEqual(historicalLegacyUptime.counts, {
+      up: 4,
+      degraded: 0,
+      down: 1,
+      unknown: 1,
+    });
+    const currentGlobal = await (await request("/api/global")).json();
+    const currentLegacyUptime = currentGlobal.uptime.find(
+      (c: { checkId: string }) => c.checkId === "legacy",
+    );
+    assert.deepEqual(currentLegacyUptime.counts, {
+      up: 5,
+      degraded: 0,
+      down: 1,
+      unknown: 1,
+    });
+
+    assert.equal(
+      (
+        await request(
+          `/api/checks/legacy/evaluations/${encodeCheckEvaluationId(start, "sweep:missing")}`,
+        )
+      ).status,
+      404,
+    );
+    assert.deepEqual(
+      await (
+        await request(
+          `/api/checks/legacy/evaluations/${encodeCheckEvaluationId(start, "sweep:missing")}`,
+        )
+      ).json(),
+      { code: "check_evaluation_not_found" },
+    );
+
+    const hourlyOnly = checkEvaluationsResponseSchema.parse(
+      await (
+        await request(
+          `/api/checks/legacy/evaluations?from=${start + hour}&at=${start + 2 * hour}`,
+        )
+      ).json(),
+    );
+    assert.equal(hourlyOnly.status, "insufficient");
+    assert.deepEqual(hourlyOnly.evaluations, []);
+    assert.deepEqual(hourlyOnly.gaps, [
+      { from: start + hour, to: start + 2 * hour, reason: "hourly_only" },
+    ]);
+
+    const mixed = checkEvaluationsResponseSchema.parse(
+      await (
+        await request(
+          `/api/checks/legacy/evaluations?from=${start + hour}&at=${start + 8 * day}`,
+        )
+      ).json(),
+    );
+    assert.equal(mixed.status, "partial");
+    assert.deepEqual(mixed.gaps, [
+      { from: start + hour, to: start + 2 * hour, reason: "hourly_only" },
+    ]);
+    const legacyUnknown = mixed.evaluations.find(
+      (e) => e.observedAt === start + 8 * day,
+    );
+    assert.ok(legacyUnknown);
+    assert.deepEqual(legacyUnknown.outcome, {
+      status: "evaluated",
+      verdict: { state: "unknown", detail: "legacy unknown detail" },
+    });
+
+    const singleLegacyUnknown = recordedCheckEvaluationSchema.parse(
+      await (
+        await request(
+          `/api/checks/legacy/evaluations/${legacyUnknown.evaluationId}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(singleLegacyUnknown, legacyUnknown);
   } finally {
     await center.close();
   }

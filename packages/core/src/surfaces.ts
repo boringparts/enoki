@@ -4,7 +4,9 @@ import {
   checkLinkSchema,
   checkSurfaceSchema,
   checkUptimeSchema,
+  type CheckState,
   type CheckSurface,
+  type CheckVerdict,
 } from "./checks.ts";
 import {
   caseIndexSchema,
@@ -256,16 +258,37 @@ export function withGuardrail(
   };
 }
 
+export type CheckIndicatorInput =
+  | { verdict: CheckVerdict }
+  | { status: "evaluated"; verdict: CheckVerdict }
+  | { status: "failed" | "insufficient" };
+
+/** Aggregates check outcomes into a node check state, treating execution failures and gaps as unknown. */
+export function aggregateNodeCheckState(
+  checks: readonly CheckIndicatorInput[],
+): NodeSurface["nodeCheckState"] {
+  const states = new Set<CheckState>(
+    checks.map((check) =>
+      "status" in check
+        ? check.status === "evaluated"
+          ? check.verdict.state
+          : "unknown"
+        : check.verdict.state,
+    ),
+  );
+  return (
+    (["down", "degraded", "unknown", "up"] as const).find((state) =>
+      states.has(state),
+    ) ?? "unchecked"
+  );
+}
+
 /** Check responsibility follows the link's target, or its source for a self-check. */
 export function withCheckIndicators(
   node: NodeSurface,
   checks: CheckSurface[],
 ): NodeSurface {
-  const states = new Set(checks.map(({ verdict }) => verdict.state));
-  const nodeCheckState =
-    (["down", "degraded", "unknown", "up"] as const).find((state) =>
-      states.has(state),
-    ) ?? "unchecked";
+  const nodeCheckState = aggregateNodeCheckState(checks);
   return {
     ...node,
     checks,
