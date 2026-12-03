@@ -30,6 +30,34 @@ export function observedTime(input: string | undefined) {
   return result.success ? result.data : undefined;
 }
 
+const minObservedAt = -8_640_000_000_000_000;
+
+/** Parses optional `(from, limit)` window bounds bounded above by `at`. */
+export function parsePagedWindow(
+  fromQuery: string | undefined,
+  limitQuery: string | undefined,
+  at: number,
+): { from: number; limit: number } | undefined {
+  const from =
+    fromQuery === undefined ? minObservedAt : observedTime(fromQuery);
+  const limit =
+    limitQuery === undefined
+      ? 100
+      : /^[1-9]\d*$/u.test(limitQuery)
+        ? Number(limitQuery)
+        : Number.NaN;
+  if (
+    from === undefined ||
+    from > at ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 1000
+  ) {
+    return undefined;
+  }
+  return { from, limit };
+}
+
 export function atFor(context: Context<Env>, now: number) {
   const query = context.req.query("at");
   return query === undefined ? now : observedTime(query);

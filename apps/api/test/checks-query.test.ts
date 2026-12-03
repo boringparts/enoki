@@ -1868,20 +1868,11 @@ export default {
     assert.equal(failedItem.uptime.availability, 1);
     assert.equal(failedItem.uptime.counts.down, 0);
     assert.equal(failedItem.uptime.counts.degraded, 0);
-    assert.equal(
-      failedItem.recent.evaluations.at(-1)?.outcome.status,
-      "failed",
-    );
-    if (failedItem.recent.evaluations.at(-1)?.outcome.status === "failed") {
-      assert.equal(
-        failedItem.recent.evaluations.at(-1)?.outcome.error,
-        "boom-after-up",
-      );
-      assert.equal(
-        failedItem.recent.evaluations.at(-1)?.outcome.lastConfirmed?.verdict
-          .state,
-        "up",
-      );
+    const lastOutcome = failedItem.recent.evaluations.at(-1)?.outcome;
+    assert.equal(lastOutcome?.status, "failed");
+    if (lastOutcome?.status === "failed") {
+      assert.equal(lastOutcome.error, "boom-after-up");
+      assert.equal(lastOutcome.lastConfirmed?.verdict.state, "up");
     }
   });
 });

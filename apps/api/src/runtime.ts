@@ -130,11 +130,6 @@ export function createApp(
       }
       return context.json({ observerId, createdAt, edgeToken }, 201);
     })
-    .get("/api/edge-tokens", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      return context.json({ tokens: database.listEdgeTokens() });
-    })
     .delete("/api/edge-tokens/:observerId", (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
@@ -171,11 +166,6 @@ export function createApp(
       }
       if (request.data.dryRun !== true) notifications?.flush();
       return context.json(result.result);
-    })
-    .get("/api/notification-sink", (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      return context.json({ url: database.readNotificationSink() });
     })
     .put("/api/notification-sink", async (context) => {
       if (database === undefined)

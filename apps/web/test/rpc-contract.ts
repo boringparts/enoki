@@ -1,6 +1,10 @@
 import type { WebAppType } from "@enoki/api";
 import type {
   AddressOwnerResponse,
+  AttributeObservationDetailResponse,
+  AttributeObservationsResponse,
+  AttributeRevisionDetailResponse,
+  AttributeRevisionsResponse,
   caseSurfaceSchema,
   CheckCatalogResponse,
   CheckDefinitionResponse,
@@ -9,19 +13,27 @@ import type {
   CheckResultsCollection,
   CheckRevisionResponse,
   CheckUptimeDetail,
+  EdgeTokenListResponse,
+  EdgeTokenSummary,
+  FallbackSeriesResponse,
   FleetSurface,
   GlobalSurface,
   LensCatalogResponse,
   LensDefinitionResponse,
   LensResultResponse,
+  LensResultsCollection,
   MetricPointResponse,
   MetricSampleResponse,
   MetricWindow,
   NodeAddressesResponse,
+  NodeAttributesCatalog,
+  NodeAttributeValueResponse,
   NodeIdentityResponse,
   NodeMetricsResponse,
   NodeSurface,
+  NotificationSinkResponse,
   RecordedCheckEvaluation,
+  TimelineEventDetailResponse,
   TopologyClaimsResponse,
   TopologyLinkDetailResponse,
   TopologyLinksResponse,
@@ -112,7 +124,15 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   });
 
   const timeline = await client.api.timeline.$get({
-    query: { at: "0", from: "-1", limit: "100" },
+    query: {
+      at: "0",
+      from: "-1",
+      limit: "100",
+      cursor: "tc_abc",
+      kind: "attributeRevision",
+      node: "n1",
+      check: "load",
+    },
   });
   expectTypeOf(timeline.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (timeline.status === 200)
@@ -121,6 +141,120 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
     >;
   // @ts-expect-error Timeline windows start at from.
   await client.api.timeline.$get({ query: { since: "0" } });
+
+  const timelineEvent = await client.api.timeline[":eventRef"].$get({
+    param: { eventRef: "transition-1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(timelineEvent.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (timelineEvent.status === 200)
+    (await timelineEvent.json()) satisfies TimelineEventDetailResponse;
+  await client.api.timeline[":eventRef"].$get({
+    param: { eventRef: "transition-1" },
+    // @ts-expect-error Timeline event detail accepts only at.
+    query: { kind: "transitionEvent" },
+  });
+}
+
+export async function readAttributes(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const catalog = await client.api.nodes[":nodeId"].attributes.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0" },
+  });
+  expectTypeOf(catalog.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies NodeAttributesCatalog;
+  await client.api.nodes[":nodeId"].attributes.$get({
+    param: { nodeId: "n1" },
+    // @ts-expect-error Attribute key catalog accepts only at.
+    query: { from: "0" },
+  });
+
+  const value = await client.api.nodes[":nodeId"].attributes[":key"].$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    query: { at: "0" },
+  });
+  expectTypeOf(value.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (value.status === 200)
+    (await value.json()) satisfies NodeAttributeValueResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    // @ts-expect-error Single attribute value accepts only at.
+    query: { limit: "10" },
+  });
+
+  const observations = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].observations.$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    query: { at: "0", from: "0", limit: "10", cursor: "aoc_abc" },
+  });
+  expectTypeOf(observations.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (observations.status === 200)
+    (await observations.json()) satisfies AttributeObservationsResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].observations.$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    // @ts-expect-error Attribute observations do not accept kind.
+    query: { kind: "self" },
+  });
+
+  const observation = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].observations[":observationRef"].$get({
+    param: { nodeId: "n1", key: "sys.name", observationRef: "ao_abc" },
+    query: {},
+  });
+  expectTypeOf(observation.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (observation.status === 200)
+    (await observation.json()) satisfies AttributeObservationDetailResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].observations[
+    ":observationRef"
+  ].$get({
+    param: { nodeId: "n1", key: "sys.name", observationRef: "ao_abc" },
+    // @ts-expect-error Single observation reads accept no query parameters.
+    query: { at: "0" },
+  });
+
+  const revisions = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].revisions.$get({
+    param: { nodeId: "n1", key: "sys.name" },
+    query: { at: "0", from: "0", limit: "10", cursor: "arc_abc" },
+  });
+  expectTypeOf(revisions.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (revisions.status === 200)
+    (await revisions.json()) satisfies AttributeRevisionsResponse;
+
+  const revision = await client.api.nodes[":nodeId"].attributes[
+    ":key"
+  ].revisions[":revisionRef"].$get({
+    param: { nodeId: "n1", key: "sys.name", revisionRef: "ar_abc" },
+    query: { at: "0" },
+  });
+  expectTypeOf(revision.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (revision.status === 200)
+    (await revision.json()) satisfies AttributeRevisionDetailResponse;
+  await client.api.nodes[":nodeId"].attributes[":key"].revisions[
+    ":revisionRef"
+  ].$get({
+    param: { nodeId: "n1", key: "sys.name", revisionRef: "ar_abc" },
+    // @ts-expect-error Single revision reads accept only at.
+    query: { from: "0" },
+  });
 }
 
 export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
@@ -154,6 +288,36 @@ export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (result.status === 200) (await result.json()) satisfies LensResultResponse;
+
+  const batch = await client.api["lens-results"].$get({
+    query: {
+      at: "0",
+      scope: "node",
+      node: "n1",
+      kinds: "meter,stat",
+      include: "series,fallback",
+    },
+  });
+  expectTypeOf(batch.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (batch.status === 200)
+    (await batch.json()) satisfies LensResultsCollection;
+  await client.api["lens-results"].$get({
+    // @ts-expect-error Batch lens results reject unknown query fields.
+    query: { scope: "global", typo: "1" },
+  });
+
+  const fallback = await client.api["fallback-series"].$get({
+    query: { at: "0", scope: "global" },
+  });
+  expectTypeOf(fallback.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (fallback.status === 200)
+    (await fallback.json()) satisfies FallbackSeriesResponse;
+  await client.api["fallback-series"].$get({
+    // @ts-expect-error Fallback series does not accept include.
+    query: { scope: "global", include: "series" },
+  });
 }
 
 export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
@@ -317,6 +481,42 @@ export async function readSingleChecks(
   await client.api["check-results"].$get({ query: { typo: "1" } });
 }
 
+export async function readOpsAndCredentials(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const tokens = await client.api["edge-tokens"].$get({ query: {} });
+  expectTypeOf(tokens.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (tokens.status === 200)
+    (await tokens.json()) satisfies EdgeTokenListResponse;
+  // @ts-expect-error Edge token list accepts no query parameters.
+  await client.api["edge-tokens"].$get({ query: { at: "0" } });
+
+  const token = await client.api["edge-tokens"][":observerId"].$get({
+    param: { observerId: "router" },
+    query: {},
+  });
+  expectTypeOf(token.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (token.status === 200) (await token.json()) satisfies EdgeTokenSummary;
+  if (token.status === 404) (await token.json()).code satisfies string;
+  await client.api["edge-tokens"][":observerId"].$get({
+    param: { observerId: "router" },
+    // @ts-expect-error Single edge token reads accept no query parameters.
+    query: { at: "0" },
+  });
+  await client.api["edge-tokens"][":observerId"].$get({
+    // @ts-expect-error The path parameter is named observerId.
+    param: { id: "router" },
+    query: {},
+  });
+
+  const sink = await client.api["notification-sink"].$get({ query: {} });
+  expectTypeOf(sink.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (sink.status === 200)
+    (await sink.json()) satisfies NotificationSinkResponse;
+  // @ts-expect-error Notification sink reads accept no query parameters.
+  await client.api["notification-sink"].$get({ query: { at: "0" } });
+}
+
 export async function readTopologyEvidence(
   client: ReturnType<typeof hc<WebAppType>>,
 ) {
@@ -426,6 +626,10 @@ export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   void client.api.ingest.$post;
   // @ts-expect-error The Web client cannot issue credentials.
   void client.api["edge-tokens"].$post;
+  // @ts-expect-error The Web client cannot revoke credentials.
+  void client.api["edge-tokens"][":observerId"].$delete;
+  // @ts-expect-error The Web client cannot mutate the notification sink.
+  void client.api["notification-sink"].$put;
   // @ts-expect-error The anonymous health check is outside the Web contract.
   void client.api.health.$get;
 }

@@ -184,6 +184,13 @@ export const notificationSinkSchema = z.strictObject({
   url: z.url({ protocol: /^https?$/u }).nullable(),
 });
 
+export const notificationSinkResponseSchema = z.object({
+  url: z.string().nullable(),
+});
+export type NotificationSinkResponse = z.infer<
+  typeof notificationSinkResponseSchema
+>;
+
 export const checkHistorySchema = z.object({
   checkId: z.string(),
   revisions: z.array(

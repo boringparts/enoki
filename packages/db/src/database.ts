@@ -2,7 +2,20 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { DisconnectionReport, ObservationEnvelope } from "@enoki/core";
+import {
+  encodeTimelineCursor,
+  type AttributeObservationCursor,
+  type AttributeRevisionCursor,
+  type DecodedAttributeObservationRef,
+  type DecodedAttributeRevisionRef,
+  type DecodedTimelineEventRef,
+  type DisconnectionReport,
+  type EdgeTokenSummary,
+  type ObservationEnvelope,
+  type TimelineCursor,
+  type TimelineEventEntry,
+  type TimelineEventKind,
+} from "@enoki/core";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-sqlite";
 import {
@@ -21,6 +34,7 @@ import {
   type NeighborCorrection,
 } from "./observation-store.ts";
 import { createRuleStore } from "./rule-store.ts";
+import { compareTimelineEvents } from "./timeline-cursor.ts";
 
 const edgeTokens = sqliteTable("edge_tokens", {
   observerId: text("observer_id").primaryKey(),
@@ -261,6 +275,133 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         return accepted;
       });
     }
+    function queryTimeline({
+      from,
+      at,
+      limit,
+      cursor,
+      kind,
+      nodeId,
+      observerId,
+      checkId,
+    }: {
+      from: number;
+      at: number;
+      limit: number;
+      cursor?: TimelineCursor | undefined;
+      kind?: TimelineEventKind | undefined;
+      nodeId?: string | undefined;
+      observerId?: string | undefined;
+      checkId?: string | undefined;
+    }): { events: TimelineEventEntry[]; nextCursor?: string } {
+      if (from > at || limit < 1) return { events: [] };
+      if (
+        checkId !== undefined &&
+        kind !== undefined &&
+        kind !== "transitionEvent"
+      )
+        return { events: [] };
+      const merged: TimelineEventEntry[] = [];
+      if (
+        (kind === undefined || kind === "attributeRevision") &&
+        checkId === undefined
+      ) {
+        merged.push(
+          ...observationsStore.readAttributeTimelineEntries(from, at, limit, {
+            cursor,
+            nodeId,
+          }),
+        );
+      }
+      if (
+        (kind === undefined || kind === "disconnectionRecord") &&
+        checkId === undefined
+      ) {
+        merged.push(
+          ...observationsStore.readDisconnectionTimelineEntries(
+            from,
+            at,
+            limit,
+            {
+              cursor,
+              nodeId,
+              observerId,
+            },
+          ),
+        );
+      }
+      if (kind === undefined || kind === "transitionEvent") {
+        merged.push(
+          ...checks.readTransitionTimelineEntries(from, at, limit, {
+            cursor,
+            nodeId,
+            checkId,
+            resolveNodeId: (id) => observationsStore.resolveNodeId(id),
+          }),
+        );
+      }
+      if (
+        (kind === undefined || kind === "caseArchived") &&
+        checkId === undefined
+      ) {
+        merged.push(
+          ...knowledge.readCaseTimelineEntries(from, at, limit, {
+            cursor,
+            nodeId,
+          }),
+        );
+      }
+      if (
+        (kind === undefined || kind === "nodeRetired") &&
+        checkId === undefined
+      ) {
+        merged.push(
+          ...knowledge.readRetirementTimelineEntries(from, at, limit, {
+            cursor,
+            nodeId,
+          }),
+        );
+      }
+      merged.sort(compareTimelineEvents);
+      const hasMore = merged.length > limit;
+      const events = hasMore ? merged.slice(0, limit) : merged;
+      const last = hasMore ? events.at(-1) : undefined;
+      return {
+        events,
+        ...(last === undefined
+          ? {}
+          : {
+              nextCursor: encodeTimelineCursor(last.observedAt, last.eventRef),
+            }),
+      };
+    }
+
+    function readTimelineEvent(
+      ref: DecodedTimelineEventRef,
+      at: number,
+    ): TimelineEventEntry | undefined {
+      switch (ref.kind) {
+        case "transitionEvent":
+          return checks.readTransitionTimelineEvent(ref.id, at);
+        case "attributeRevision":
+          return observationsStore.readAttributeTimelineEvent(ref, at);
+        case "disconnectionRecord":
+          return observationsStore.readDisconnectionTimelineEvent(ref, at);
+        case "nodeRetired":
+          return knowledge.readRetirementTimelineEvent(
+            ref.nodeId,
+            ref.retiredAt,
+            at,
+          );
+        case "caseArchived":
+          return knowledge.readCaseTimelineEvent(
+            ref.caseId,
+            ref.archivedAt,
+            at,
+          );
+      }
+    }
+
     return {
       sqlite,
       ...rules,
@@ -291,7 +432,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
             .run().changes === 1
         );
       },
-      listEdgeTokens() {
+      listEdgeTokens(): EdgeTokenSummary[] {
         return db
           .select({
             observerId: edgeTokens.observerId,
@@ -300,6 +441,16 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           .from(edgeTokens)
           .orderBy(edgeTokens.observerId)
           .all();
+      },
+      readEdgeToken(observerId: string): EdgeTokenSummary | undefined {
+        return db
+          .select({
+            observerId: edgeTokens.observerId,
+            createdAt: edgeTokens.createdAt,
+          })
+          .from(edgeTokens)
+          .where(eq(edgeTokens.observerId, observerId))
+          .get();
       },
       revokeEdgeToken(observerId: string): boolean {
         return (
@@ -323,22 +474,62 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       /** Derives check effects from the complete accepted upload before committing it. */
       appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
+      queryTimeline,
+      readTimelineEvent,
       readTopologyClaims: observationsStore.readTopologyClaims,
       readNodeIdentityMetadata: observationsStore.readNodeIdentityMetadata,
       readLanPortObservationCandidates:
         observationsStore.readLanPortObservationCandidates,
       readTimeline: (from: number, at: number, limit: number) =>
-        [
-          ...observationsStore.readTimeline(from, at, limit),
-          ...checks.readTransitions(from, at, limit),
-          ...knowledge.readCaseTimeline(from, at, limit),
-          ...knowledge.readRetirementTimeline(from, at, limit),
-        ]
-          .sort((left, right) => right.observedAt - left.observedAt)
-          .slice(0, limit),
+        queryTimeline({ from, at, limit }).events,
       readNodeBlame: observationsStore.readNodeBlame,
-      listAttributeKeys: (nodeId: string) =>
-        observationsStore.listAttributeKeys(nodeId),
+      listAttributeKeys: (nodeId: string, at?: number) =>
+        observationsStore.listAttributeKeys(nodeId, at),
+      hasNodeAttributeAt: (nodeId: string, at: number) =>
+        observationsStore.hasNodeAttributeAt(nodeId, at),
+      firstAttributeObservationAt: (
+        nodeId: string,
+        key: string,
+        knownBefore?: number,
+      ) =>
+        observationsStore.firstAttributeObservationAt(nodeId, key, knownBefore),
+      readNodeAttributeRevisionWithRefAt: (
+        nodeId: string,
+        key: string,
+        at: number,
+      ) =>
+        observationsStore.readNodeAttributeRevisionWithRefAt(nodeId, key, at),
+      readAttributeObservations: (
+        nodeId: string,
+        key: string,
+        options: {
+          from: number;
+          at: number;
+          limit: number;
+          cursor?: AttributeObservationCursor | undefined;
+        },
+      ) => observationsStore.readAttributeObservations(nodeId, key, options),
+      readAttributeObservationByRef: (
+        nodeId: string,
+        key: string,
+        ref: DecodedAttributeObservationRef,
+      ) => observationsStore.readAttributeObservationByRef(nodeId, key, ref),
+      readAttributeRevisions: (
+        nodeId: string,
+        key: string,
+        options: {
+          from: number;
+          at: number;
+          limit: number;
+          cursor?: AttributeRevisionCursor | undefined;
+        },
+      ) => observationsStore.readAttributeRevisions(nodeId, key, options),
+      readAttributeRevisionByRef: (
+        nodeId: string,
+        key: string,
+        at: number,
+        ref: DecodedAttributeRevisionRef,
+      ) => observationsStore.readAttributeRevisionByRef(nodeId, key, at, ref),
       listMetricKeys: (nodeId: string, at?: number) =>
         metrics.listMetricKeys(nodeId, at),
       maintainMetrics,
@@ -352,6 +543,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       },
       readLatestMetrics(nodeId: string, at: number, current = now()) {
         return metrics.readLatestMetrics(nodeId, at, current);
+      },
+      readLatestMetricsWithProvenance(
+        nodeId: string,
+        at: number,
+        current = now(),
+      ) {
+        return metrics.readLatestMetricsWithProvenance(nodeId, at, current);
       },
       listMetricDescriptors(nodeId: string, at: number, current = now()) {
         return metrics.listMetricDescriptors(nodeId, at, current);

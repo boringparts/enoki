@@ -186,6 +186,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         </section>
         <WhiteboardBlocks
           :blocks="node.blocks"
+          :outcomes="node.lensOutcomes"
           :checks="checks"
           :series="node.series"
           :fallback-metrics="node.fallbackMetrics"
