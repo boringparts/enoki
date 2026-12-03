@@ -13,7 +13,7 @@ import { ref } from "vue";
 
 import { readLensDefinition } from "./api.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 
 const { lensId, title, triggerClass } = defineProps<{
   lensId: string;
@@ -21,7 +21,7 @@ const { lensId, title, triggerClass } = defineProps<{
   triggerClass?: string;
 }>();
 const open = ref(false);
-const { data, failed, reload } = useSurfaceData(
+const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
   () => (open.value ? lensId : undefined),
   (id, _at, signal) => readLensDefinition(id, signal),
 );
@@ -64,7 +64,8 @@ const { data, failed, reload } = useSurfaceData(
         </div>
         <SurfaceStatus
           :failed="failed"
-          :loading="data === undefined"
+          :loading="loading || data === undefined"
+          :last-success-at="lastSuccessAt"
           @retry="reload"
         >
           <pre

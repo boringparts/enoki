@@ -72,9 +72,11 @@ export function createApp(
               : database?.edgeObserver(tokenHash(token).toString("hex"));
           if (observerId !== undefined) {
             context.set("observerId", observerId);
+            context.header("X-Center-Time", String(telemetry.clock.now()));
             return await next();
           }
         } else if (token !== undefined && matchesToken(token, adminHash)) {
+          context.header("X-Center-Time", String(telemetry.clock.now()));
           return await next();
         }
         context.header("WWW-Authenticate", "Bearer");

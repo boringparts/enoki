@@ -6,15 +6,17 @@ import { readNode } from "./api.ts";
 import NodeOverview from "./NodeOverview.vue";
 import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 
 const props = defineProps<{ nodeId: string }>();
 const { replayLink } = useObservationTime();
 const {
   data: node,
+  loading,
   failed,
+  lastSuccessAt,
   reload,
-} = useSurfaceData(() => props.nodeId, readNode);
+} = useScreenQuery(() => props.nodeId, readNode);
 </script>
 
 <template>
@@ -26,7 +28,12 @@ const {
   >
     <ArrowLeft :size="18" />
   </RouterLink>
-  <SurfaceStatus :failed="failed" :loading="node === undefined" @retry="reload">
-    <NodeOverview v-if="node" :node="node" class="mt-4 max-w-5xl" />
+  <SurfaceStatus
+    :failed="failed"
+    :loading="loading || node === undefined"
+    :last-success-at="lastSuccessAt"
+    @retry="reload"
+  >
+    <NodeOverview v-if="node" :node="node" class="mt-4" />
   </SurfaceStatus>
 </template>
