@@ -62,7 +62,8 @@ function readNodeResetDay(
 ) {
   return found.snapshot !== undefined
     ? found.snapshot.attributes[attrKey]
-    : database.readNodeAttributeAt(found.nodeId, attrKey, found.effectiveAt);
+    : database.readNodeAttributeAt(found.nodeId, attrKey, found.effectiveAt)
+        ?.value;
 }
 
 /** Serves metric catalogs, point reads, single-sample lookups, and windows inside read snapshots. */

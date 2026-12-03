@@ -13,6 +13,7 @@ import {
   type AttributeValue,
   type DisconnectionRecord,
   type DisconnectionReport,
+  type NodeSurface,
   type ObservationEnvelope,
   type StampedAttribute,
   type TopologyOutput,
@@ -550,16 +551,7 @@ export function createObservationStore(
     SELECT observer_id AS observerId, max(observed_at) AS lastSelfAt
     FROM self_observations WHERE observed_at <= ? GROUP BY observer_id ORDER BY observer_id
   `);
-  const readRevisions = sqlite.prepare(`
-    WITH visible AS (
-      SELECT *, row_number() OVER (PARTITION BY node_id, key
-        ORDER BY authority DESC, first_ms DESC) AS precedence
-      FROM attribute_revisions WHERE first_ms <= ?
-    )
-    SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
-      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
-      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
-    FROM visible rev
+  const latestConfirmationJoin = `
     JOIN attribute_confirmations c ON c.rowid = (
       SELECT f.rowid FROM attribute_confirmations f
       WHERE f.node_id = rev.node_id AND f.key = rev.key AND f.authority = rev.authority
@@ -567,7 +559,54 @@ export function createObservationStore(
       ORDER BY f.observed_at DESC, f.observer_id DESC, f.collector_id DESC, f.envelope_id DESC
       LIMIT 1
     )
+  `;
+  const revisionSelect = `
+    SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
+      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+  `;
+  const readRevisions = sqlite.prepare(`
+    WITH visible AS (
+      SELECT *, row_number() OVER (PARTITION BY node_id, key
+        ORDER BY authority DESC, first_ms DESC) AS precedence
+      FROM attribute_revisions WHERE first_ms <= ?
+    )
+    ${revisionSelect}
+    FROM visible rev
+    ${latestConfirmationJoin}
     WHERE precedence = 1 ORDER BY rev.node_id, rev.key
+  `);
+  const readSingleNodeAttributes = sqlite.prepare(`
+    WITH visible AS (
+      SELECT *, row_number() OVER (PARTITION BY key
+        ORDER BY authority DESC, first_ms DESC) AS precedence
+      FROM attribute_revisions WHERE node_id = ? AND first_ms <= ?
+    )
+    ${revisionSelect}
+    FROM visible rev
+    ${latestConfirmationJoin}
+    WHERE precedence = 1 ORDER BY rev.key
+  `);
+  const readSingleNodeAttribute = sqlite.prepare(`
+    ${revisionSelect}
+    FROM attribute_revisions rev
+    ${latestConfirmationJoin}
+    WHERE rev.node_id = ? AND rev.key = ? AND rev.first_ms <= ?
+    ORDER BY rev.authority DESC, rev.first_ms DESC
+    LIMIT 1
+  `);
+  const readSingleNodeAttributeByAuthority = sqlite.prepare(`
+    ${revisionSelect}
+    FROM attribute_revisions rev
+    ${latestConfirmationJoin}
+    WHERE rev.node_id = ? AND rev.key = ? AND rev.authority = ? AND rev.first_ms <= ?
+    ORDER BY rev.first_ms DESC
+    LIMIT 1
+  `);
+  const readNodeActiveIntervals = sqlite.prepare(`
+    SELECT t.output FROM topology_intervals t
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+    WHERE i.node_id = ? AND t.valid_from <= ? AND t.valid_to > ?
   `);
   const lastConfirmedValue = sqlite.prepare(`
     SELECT max(c.observed_at) AS observedAt
@@ -680,12 +719,6 @@ export function createObservationStore(
     WHERE i.node_id = ? AND s.observed_at <= ?
     LIMIT 1
   `);
-  const nodeAttributeValueAt = sqlite.prepare(`
-    SELECT value FROM attribute_revisions
-    WHERE node_id = ? AND key = ? AND first_ms <= ?
-    ORDER BY authority DESC, first_ms DESC
-    LIMIT 1
-  `);
 
   function disconnection({
     observerId,
@@ -705,6 +738,13 @@ export function createObservationStore(
         snapshot,
       ) as DisconnectionReport["frozenSnapshot"],
     };
+  }
+
+  function canonicalNodeNumericId(nodeId: string): string | undefined {
+    const canonical = /^n[0-9]{8,}$/u.test(nodeId)
+      ? (findAlias(nodeId.slice(1)) ?? nodeId)
+      : nodeId;
+    return /^n[0-9]{8,}$/u.test(canonical) ? canonical.slice(1) : undefined;
   }
 
   return {
@@ -866,24 +906,8 @@ export function createObservationStore(
       );
     },
     hasSelfObservationAt(this: void, nodeId: string, at: number): boolean {
-      return (
-        /^n[0-9]{8,}$/u.test(nodeId) &&
-        hasSelfObservation.get(nodeId.slice(1), at) !== undefined
-      );
-    },
-    readNodeAttributeAt(
-      this: void,
-      nodeId: string,
-      key: string,
-      at: number,
-    ): AttributeValue | undefined {
-      if (!/^n[0-9]{8,}$/u.test(nodeId)) return undefined;
-      const row = nodeAttributeValueAt.get(nodeId.slice(1), key, at) as
-        | { value: string }
-        | undefined;
-      return row === undefined
-        ? undefined
-        : (JSON.parse(row.value) as AttributeValue);
+      const id = canonicalNodeNumericId(nodeId);
+      return id !== undefined && hasSelfObservation.get(id, at) !== undefined;
     },
     lastAttributeConfirmationAt(
       this: void,
@@ -907,6 +931,63 @@ export function createObservationStore(
       return /^n[0-9]{8,}$/u.test(nodeId)
         ? (findAlias(nodeId.slice(1)) ?? nodeId)
         : nodeId;
+    },
+    readNodeAttributeAt(
+      this: void,
+      nodeId: string,
+      key: string,
+      at: number,
+      authority?: AttributeRevision["claimAuthority"],
+    ): AttributeRevision | undefined {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return undefined;
+      const row = (
+        authority === undefined
+          ? readSingleNodeAttribute.get(at, id, key, at)
+          : readSingleNodeAttributeByAuthority.get(at, id, key, authority, at)
+      ) as RevisionRow | undefined;
+      return row === undefined ? undefined : attributeRevision(row);
+    },
+    readNodeAttributesAt(
+      this: void,
+      nodeId: string,
+      at: number,
+    ): Record<string, AttributeRevision> {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return {};
+      const rows = readSingleNodeAttributes.all(id, at, at) as RevisionRow[];
+      return Object.fromEntries(
+        rows.map((row) => [row.key, attributeRevision(row)]),
+      );
+    },
+    readNodeOnlineStateAt(
+      this: void,
+      nodeId: string,
+      at: number,
+    ): NodeSurface["onlineState"] {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return "unmanaged";
+      if (hasSelfObservation.get(id, at) === undefined) return "unmanaged";
+      for (const { output } of readNodeActiveIntervals.all(id, at, at) as {
+        output: string;
+      }[]) {
+        if (hasTopology(JSON.parse(output) as TopologyOutput)) return "up";
+      }
+      const lifecycleRow = readSingleNodeAttributeByAuthority.get(
+        at,
+        id,
+        "sys.lifecycle",
+        "self",
+        at,
+      ) as RevisionRow | undefined;
+      const lifecycleValue =
+        lifecycleRow === undefined
+          ? undefined
+          : (JSON.parse(lifecycleRow.value) as AttributeValue);
+      return typeof lifecycleValue === "string" &&
+        lifecycleValue.trim() === "ephemeral"
+        ? "asleep"
+        : "offline";
     },
     read(at: number) {
       const identities = new Map<string, string>(

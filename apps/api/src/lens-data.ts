@@ -122,9 +122,10 @@ export function projectNodeLenses(
   telemetry: Observability,
   targetId?: string,
   includeGlobal = false,
+  cachedFrame?: ObservationFrame,
 ) {
   const rules = database.readLenses();
-  const frame = observationFrame(database, topology.at);
+  const frame = cachedFrame ?? observationFrame(database, topology.at);
   const projection = createLensProjection(
     database,
     {

@@ -1,6 +1,10 @@
 import type { WebAppType } from "@enoki/api";
 import type {
   caseSurfaceSchema,
+  CheckCatalogResponse,
+  CheckDefinitionResponse,
+  CheckResultResponse,
+  CheckRevisionResponse,
   FleetSurface,
   GlobalSurface,
   MetricPointResponse,
@@ -147,6 +151,66 @@ export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
     param: { nodeId: "n1", key: "sys.load_1m", sampleRef: "ms_abc" },
     // @ts-expect-error Sample reads accept no query parameters.
     query: { at: "0" },
+  });
+}
+
+export async function readSingleChecks(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const catalog = await client.api.checks.$get({
+    query: { at: "0", node: "n1" },
+  });
+  expectTypeOf(catalog.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (catalog.status === 200)
+    (await catalog.json()) satisfies CheckCatalogResponse;
+  // @ts-expect-error Checks catalog only accepts at and node.
+  await client.api.checks.$get({ query: { typo: "1" } });
+
+  const definition = await client.api.checks[":checkId"].definition.$get({
+    param: { checkId: "load" },
+    query: { at: "0" },
+  });
+  expectTypeOf(definition.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (definition.status === 200)
+    (await definition.json()) satisfies CheckDefinitionResponse;
+  await client.api.checks[":checkId"].definition.$get({
+    param: { checkId: "load" },
+    // @ts-expect-error Check definition accepts only at.
+    query: { node: "n1" },
+  });
+
+  const revision = await client.api.checks[":checkId"].revisions[
+    ":revisionId"
+  ].$get({
+    param: { checkId: "load", revisionId: "1" },
+    query: {},
+  });
+  expectTypeOf(revision.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (revision.status === 200)
+    (await revision.json()) satisfies CheckRevisionResponse;
+  await client.api.checks[":checkId"].revisions[":revisionId"].$get({
+    param: { checkId: "load", revisionId: "1" },
+    // @ts-expect-error Specific revisions accept no query parameters.
+    query: { at: "0" },
+  });
+
+  const result = await client.api.checks[":checkId"].result.$get({
+    param: { checkId: "load" },
+    query: { at: "0" },
+  });
+  expectTypeOf(result.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (result.status === 200)
+    (await result.json()) satisfies CheckResultResponse;
+  await client.api.checks[":checkId"].result.$get({
+    param: { checkId: "load" },
+    // @ts-expect-error Single check result accepts only at.
+    query: { node: "n1" },
   });
 }
 

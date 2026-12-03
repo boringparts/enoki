@@ -381,7 +381,37 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
       assert.equal(view.at, betweenSweeps);
       assert.equal(view.uptime[0].verdict.state, "unknown");
       assert.deepEqual(view.uptime[0].counts, fresh.counts);
+
+      const single = await (
+        await request(`/api/checks/fresh/result${query}`)
+      ).json();
+      assert.equal(single.at, betweenSweeps);
+      assert.equal(single.status, "evaluated");
+      assert.deepEqual(single.verdict, view.uptime[0].verdict);
+
+      const nodeDetail = await (
+        await request(`/api/nodes/${fresh.sourceId}${query}`)
+      ).json();
+      assert.deepEqual(nodeDetail.checks[0].verdict, single.verdict);
+
+      const brief = await (await request(`/api/brief${query}`)).json();
+      assert.equal(brief.at, betweenSweeps);
+      const briefNode = brief.nodes.find(
+        (n: { nodeId: string }) => n.nodeId === fresh.sourceId,
+      );
+      assert.deepEqual(briefNode.checks[0].verdict, single.verdict);
     }
+    const betweenTimeline = await (await request("/api/timeline")).json();
+    assert.deepEqual(
+      betweenTimeline.events.filter(
+        (e: { kind: string }) => e.kind === "transitionEvent",
+      ),
+      [],
+    );
+    assert.deepEqual(
+      (await (await request("/api/global")).json()).uptime[0].counts,
+      fresh.counts,
+    );
     const expiredAt = world.clock.advance(29_999);
     const timeline = await (await request("/api/timeline")).json();
     assert.partialDeepStrictEqual(

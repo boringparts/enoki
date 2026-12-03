@@ -128,6 +128,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const lenses = createLensStore(sqlite);
     let writing = false;
     let snapshotDepth = 0;
+    const health = sqlite.prepare(
+      "SELECT observer_id FROM edge_tokens LIMIT 1",
+    );
     function transact<T>(write: () => T): T {
       if (snapshotDepth > 0)
         throw new Error("Cannot open write transaction inside read snapshot");
@@ -144,6 +147,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         writing = false;
       }
     }
+    /** Pins one consistent SQLite read snapshot across related lookups without nesting transactions. */
     function withReadSnapshot<T>(read: () => T): T {
       if (writing || snapshotDepth > 0) return read();
       sqlite.exec("BEGIN DEFERRED");
@@ -154,7 +158,11 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         sqlite.exec("COMMIT");
         return result;
       } catch (error) {
-        sqlite.exec("ROLLBACK");
+        try {
+          sqlite.exec("ROLLBACK");
+        } catch {
+          // Ignore rollback failure when SQLite already aborted the transaction.
+        }
         throw error;
       } finally {
         snapshotDepth--;
@@ -190,9 +198,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       });
     }
     const db = drizzle({ client: sqlite });
-    const health = sqlite.prepare(
-      "SELECT observer_id FROM edge_tokens LIMIT 1",
-    );
     function appendObservations(
       envelopes: readonly ObservationEnvelope[],
       at = now(),
@@ -258,6 +263,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       hasObservedNode: observationsStore.hasObservedNode,
       hasSelfObservationAt: observationsStore.hasSelfObservationAt,
       readNodeAttributeAt: observationsStore.readNodeAttributeAt,
+      readNodeAttributesAt: observationsStore.readNodeAttributesAt,
+      readNodeOnlineStateAt: observationsStore.readNodeOnlineStateAt,
       lastObservedAt: observationsStore.lastObservedAt,
       sharedGatewayObservationTimes:
         observationsStore.sharedGatewayObservationTimes,

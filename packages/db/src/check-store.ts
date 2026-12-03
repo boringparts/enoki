@@ -23,7 +23,7 @@ export type CheckSignal = {
 };
 
 export type CheckRuntime = {
-  stable: { revisionId: number; verdict: CheckVerdict };
+  stable: { revisionId: number; verdict: CheckVerdict; confirmedAt?: number };
   latest: CheckVerdict;
   needsRefresh?: true;
   pendingCount: number;
