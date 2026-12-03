@@ -23,6 +23,8 @@ export const centerErrorMessages = {
   invalid_metric_window: "The center rejected the metric window.",
   invalid_observation_time: "The center rejected the observation time.",
   invalid_timeline_window: "The center rejected the timeline window.",
+  invalid_cursor: "The center rejected the pagination cursor.",
+  invalid_query: "The center rejected the query parameters.",
   invalid_workspace: "The center rejected the workspace.",
   workspace_conflict: "The workspace has concurrent changes.",
   typecheck_failed: "The workspace failed TypeScript checking.",

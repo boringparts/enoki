@@ -1,6 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
+  encodeAttributeObservationCursor,
+  encodeAttributeObservationRef,
+  encodeAttributeRevisionCursor,
+  encodeAttributeRevisionRef,
+  encodeTimelineEventRef,
   hasTopology,
   planAttributeConfirmation,
   planTopologyLease,
@@ -8,18 +13,28 @@ import {
   replayAttributeConfirmations,
   resolveNeighborId,
   type AttributeConfirmation,
+  type AttributeObservation,
+  type AttributeObservationCursor,
   type AttributeRevision,
+  type AttributeRevisionCursor,
+  type AttributeRevisionEntry,
   type AttributeTimelineEvent,
   type AttributeValue,
+  type DecodedAttributeObservationRef,
+  type DecodedAttributeRevisionRef,
+  type DecodedTimelineEventRef,
   type DisconnectionRecord,
   type DisconnectionReport,
   type NodeSurface,
   type ObservationEnvelope,
   type StampedAttribute,
+  type TimelineCursor,
+  type TimelineEventEntry,
   type TopologyOutput,
 } from "@enoki/core";
 
 import type { CheckSignal } from "./check-store.ts";
+import { collectTimelineSlice } from "./timeline-cursor.ts";
 
 type ObservationStamp = Pick<
   ObservationEnvelope,
@@ -152,6 +167,9 @@ export function createObservationStore(
     CREATE INDEX IF NOT EXISTS confirmations_by_node ON attribute_confirmations(
       node_id, key, authority, observed_at, observer_id, collector_id, envelope_id
     );
+    CREATE INDEX IF NOT EXISTS confirmations_by_node_time ON attribute_confirmations(
+      node_id, key, observed_at DESC, observer_id DESC, collector_id DESC, envelope_id DESC, authority DESC
+    );
     CREATE TABLE IF NOT EXISTS attribute_revisions (
       node_id INTEGER NOT NULL REFERENCES topology_nodes(id),
       key TEXT NOT NULL,
@@ -162,6 +180,7 @@ export function createObservationStore(
       last_confirmed_ms INTEGER NOT NULL,
       PRIMARY KEY (node_id, key, authority, first_ms)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS revisions_by_first_ms ON attribute_revisions(first_ms DESC);
     COMMIT;
   `);
 
@@ -617,39 +636,126 @@ export function createObservationStore(
     WHERE r.node_id = ? AND r.key = ? AND r.authority = ? AND r.value = ?
       AND c.observed_at <= ?
   `);
-  function attributeEventsSql(nodeOnly: boolean) {
-    const visible = nodeOnly
-      ? "SELECT * FROM attribute_revisions WHERE node_id = ? AND first_ms <= ?"
-      : `SELECT * FROM attribute_revisions WHERE first_ms BETWEEN ? AND ?
-         ORDER BY first_ms DESC, node_id, key, authority LIMIT ?`;
-    return `
-    WITH visible AS (${visible})
+  const readNodeRevisions = sqlite.prepare(`
+    WITH visible AS (SELECT * FROM attribute_revisions WHERE node_id = ? AND first_ms <= ?)
+    ${revisionSelect}
+    FROM visible rev
+    ${latestConfirmationJoin}
+    ORDER BY firstMs DESC, rev.node_id, rev.key, rev.authority
+  `);
+  const attributeTimelineAll = sqlite.prepare(`
     SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
       rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
       c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
-    FROM visible rev
-    JOIN attribute_confirmations c ON c.rowid = (
-      SELECT f.rowid FROM attribute_confirmations f
-      WHERE f.node_id = rev.node_id AND f.key = rev.key AND f.authority = rev.authority
-        AND f.observed_at BETWEEN rev.first_ms AND min(rev.last_confirmed_ms, ?)
-      ORDER BY f.observed_at DESC, f.observer_id DESC, f.collector_id DESC, f.envelope_id DESC
-      LIMIT 1
-    )
-    ORDER BY firstMs DESC, rev.node_id, rev.key, rev.authority
-  `;
-  }
-  const readAttributeEvents = sqlite.prepare(attributeEventsSql(false));
-  const readNodeRevisions = sqlite.prepare(attributeEventsSql(true));
+    FROM attribute_revisions rev
+    ${latestConfirmationJoin}
+    WHERE rev.first_ms BETWEEN ? AND ?
+    ORDER BY rev.first_ms DESC
+  `);
+  const attributeTimelineByNode = sqlite.prepare(`
+    SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
+      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+    FROM attribute_revisions rev
+    ${latestConfirmationJoin}
+    WHERE rev.node_id = ? AND rev.first_ms BETWEEN ? AND ?
+    ORDER BY rev.first_ms DESC
+  `);
+  const attributeTimelineByKey = sqlite.prepare(`
+    SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.authority, rev.value,
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
+      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+    FROM attribute_revisions rev
+    ${latestConfirmationJoin}
+    WHERE rev.node_id = ? AND rev.key = ? AND rev.authority = ? AND rev.first_ms = ?
+    LIMIT 1
+  `);
   const recordDisconnection = sqlite.prepare(`
     INSERT INTO disconnection_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
   `);
-  const attributeKeys = sqlite.prepare(
-    "SELECT DISTINCT key FROM attribute_confirmations WHERE node_id = ? ORDER BY key",
+  const attributeKeysAt = sqlite.prepare(
+    "SELECT DISTINCT key FROM attribute_confirmations WHERE node_id = ? AND observed_at <= ? ORDER BY key",
   );
-  const readDisconnections = sqlite.prepare(`
+  const hasNodeAttribute = sqlite.prepare(
+    "SELECT 1 FROM attribute_confirmations WHERE node_id = ? AND observed_at <= ? LIMIT 1",
+  );
+  const firstAttributeObservation = sqlite.prepare(
+    "SELECT min(observed_at) AS observedAt FROM attribute_confirmations WHERE node_id = ? AND key = ? AND observed_at <= ?",
+  );
+  const observationColumns = `
+    authority, value, observer_id AS observerId, collector_id AS collectorId,
+    collector_version AS collectorVersion, envelope_id AS envelopeId, observed_at AS observedAt
+  `;
+  const attributeObservationsPage = sqlite.prepare(`
+    SELECT ${observationColumns} FROM attribute_confirmations
+    WHERE node_id = ? AND key = ? AND observed_at BETWEEN ? AND ?
+    ORDER BY observed_at DESC, observer_id DESC, collector_id DESC, envelope_id DESC, authority DESC
+    LIMIT ?
+  `);
+  const attributeObservationsPageAfterCursor = sqlite.prepare(`
+    SELECT ${observationColumns} FROM attribute_confirmations
+    WHERE node_id = ? AND key = ? AND observed_at BETWEEN ? AND ?
+      AND (observed_at, observer_id, collector_id, envelope_id, authority) < (?, ?, ?, ?, ?)
+    ORDER BY observed_at DESC, observer_id DESC, collector_id DESC, envelope_id DESC, authority DESC
+    LIMIT ?
+  `);
+  const attributeObservationByRef = sqlite.prepare(`
+    SELECT ${observationColumns} FROM attribute_confirmations
+    WHERE node_id = ? AND key = ? AND authority = ?
+      AND observed_at = ? AND observer_id = ? AND collector_id = ? AND envelope_id = ?
+    LIMIT 1
+  `);
+  const attributeRevisionsPage = sqlite.prepare(`
+    WITH visible AS (
+      SELECT * FROM attribute_revisions
+      WHERE node_id = ? AND key = ? AND first_ms BETWEEN ? AND ?
+      ORDER BY first_ms DESC, authority DESC
+      LIMIT ?
+    )
+    ${revisionSelect}
+    FROM visible rev
+    ${latestConfirmationJoin}
+    ORDER BY rev.first_ms DESC, rev.authority DESC
+  `);
+  const attributeRevisionsPageAfterCursor = sqlite.prepare(`
+    WITH visible AS (
+      SELECT * FROM attribute_revisions
+      WHERE node_id = ? AND key = ? AND first_ms BETWEEN ? AND ?
+        AND (first_ms, authority) < (?, ?)
+      ORDER BY first_ms DESC, authority DESC
+      LIMIT ?
+    )
+    ${revisionSelect}
+    FROM visible rev
+    ${latestConfirmationJoin}
+    ORDER BY rev.first_ms DESC, rev.authority DESC
+  `);
+  const disconnectionTimelineAll = sqlite.prepare(`
     SELECT observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt, snapshot
     FROM disconnection_records WHERE recovered_at BETWEEN ? AND ?
-    ORDER BY recovered_at DESC, observer_id, started_at LIMIT ?
+    ORDER BY recovered_at DESC
+  `);
+  const disconnectionTimelineByNode = sqlite.prepare(`
+    SELECT r.observer_id AS observerId, r.started_at AS startedAt, r.recovered_at AS recoveredAt, r.snapshot
+    FROM disconnection_records r
+    WHERE r.recovered_at BETWEEN ? AND ?
+      AND EXISTS (
+        SELECT 1 FROM topology_identities i
+        WHERE i.identity = 'observer:' || r.observer_id AND i.node_id = ?
+      )
+    ORDER BY r.recovered_at DESC
+  `);
+  const disconnectionTimelineByObserver = sqlite.prepare(`
+    SELECT observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt, snapshot
+    FROM disconnection_records
+    WHERE recovered_at BETWEEN ? AND ? AND observer_id = ?
+    ORDER BY recovered_at DESC
+  `);
+  const disconnectionByRef = sqlite.prepare(`
+    SELECT observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt, snapshot
+    FROM disconnection_records
+    WHERE observer_id = ? AND started_at = ? AND recovered_at = ?
+    LIMIT 1
   `);
   const readNodeDisconnections = sqlite.prepare(`
     SELECT r.observer_id AS observerId, r.started_at AS startedAt, r.recovered_at AS recoveredAt, r.snapshot
@@ -738,6 +844,55 @@ export function createObservationStore(
         snapshot,
       ) as DisconnectionReport["frozenSnapshot"],
     };
+  }
+
+  type ConfirmationRow = {
+    authority: AttributeRevision["claimAuthority"];
+    value: string;
+    observerId: string;
+    collectorId: string;
+    collectorVersion: string;
+    envelopeId: string;
+    observedAt: number;
+  };
+
+  function attributeObservation(row: ConfirmationRow): AttributeObservation {
+    return {
+      observationRef: encodeAttributeObservationRef(
+        row.authority,
+        row.observedAt,
+        row.observerId,
+        row.collectorId,
+        row.envelopeId,
+      ),
+      value: JSON.parse(row.value) as AttributeValue,
+      claimAuthority: row.authority,
+      envelopeId: row.envelopeId,
+      provenance: {
+        observerId: row.observerId,
+        collectorId: row.collectorId,
+        collectorVersion: row.collectorVersion,
+        observedAt: row.observedAt,
+      },
+    };
+  }
+
+  function attributeTimelineEntry(row: RevisionRow): TimelineEventEntry {
+    const event: AttributeTimelineEvent = {
+      kind: "attributeRevision",
+      observedAt: row.firstMs,
+      nodeId: row.nodeId,
+      key: row.key,
+      revision: attributeRevision(row),
+    };
+    return { ...event, eventRef: encodeTimelineEventRef(event) };
+  }
+
+  function disconnectionTimelineEntry(
+    row: DisconnectionRow,
+  ): TimelineEventEntry {
+    const event = disconnection(row);
+    return { ...event, eventRef: encodeTimelineEventRef(event) };
   }
 
   function canonicalNodeNumericId(nodeId: string): string | undefined {
@@ -835,25 +990,116 @@ export function createObservationStore(
         JSON.stringify(frozenSnapshot),
       );
     },
-    readTimeline(from: number, at: number, limit: number) {
-      const revisions = (
-        readAttributeEvents.all(from, at, limit, at) as RevisionRow[]
-      ).map(
-        (row) =>
-          ({
-            kind: "attributeRevision",
-            observedAt: row.firstMs,
-            nodeId: row.nodeId,
-            key: row.key,
-            revision: attributeRevision(row),
-          }) satisfies AttributeTimelineEvent,
+    readAttributeTimelineEntries(
+      from: number,
+      at: number,
+      limit: number,
+      options?: {
+        cursor?: TimelineCursor | undefined;
+        nodeId?: string | undefined;
+      },
+    ): TimelineEventEntry[] {
+      const upperAt =
+        options?.cursor === undefined
+          ? at
+          : Math.min(at, options.cursor.observedAt);
+      if (upperAt < from) return [];
+      let rows: Iterable<RevisionRow>;
+      if (options?.nodeId !== undefined) {
+        const id = canonicalNodeNumericId(options.nodeId);
+        if (id === undefined) return [];
+        rows = attributeTimelineByNode.iterate(
+          at,
+          id,
+          from,
+          upperAt,
+        ) as Iterable<RevisionRow>;
+      } else {
+        rows = attributeTimelineAll.iterate(
+          at,
+          from,
+          upperAt,
+        ) as Iterable<RevisionRow>;
+      }
+      return collectTimelineSlice(
+        rows,
+        attributeTimelineEntry,
+        limit,
+        options?.cursor,
       );
-      const disconnections = (
-        readDisconnections.all(from, at, limit) as DisconnectionRow[]
-      ).map(disconnection);
-      return [...disconnections, ...revisions]
-        .sort((left, right) => right.observedAt - left.observedAt)
-        .slice(0, limit);
+    },
+    readDisconnectionTimelineEntries(
+      from: number,
+      at: number,
+      limit: number,
+      options?: {
+        cursor?: TimelineCursor | undefined;
+        nodeId?: string | undefined;
+        observerId?: string | undefined;
+      },
+    ): TimelineEventEntry[] {
+      const upperAt =
+        options?.cursor === undefined
+          ? at
+          : Math.min(at, options.cursor.observedAt);
+      if (upperAt < from) return [];
+      let rows: Iterable<DisconnectionRow>;
+      if (options?.nodeId !== undefined) {
+        const id = canonicalNodeNumericId(options.nodeId);
+        if (id !== undefined) {
+          rows = disconnectionTimelineByNode.iterate(
+            from,
+            upperAt,
+            id,
+          ) as Iterable<DisconnectionRow>;
+        } else if (options.observerId !== undefined) {
+          rows = disconnectionTimelineByObserver.iterate(
+            from,
+            upperAt,
+            options.observerId,
+          ) as Iterable<DisconnectionRow>;
+        } else {
+          return [];
+        }
+      } else {
+        rows = disconnectionTimelineAll.iterate(
+          from,
+          upperAt,
+        ) as Iterable<DisconnectionRow>;
+      }
+      return collectTimelineSlice(
+        rows,
+        disconnectionTimelineEntry,
+        limit,
+        options?.cursor,
+      );
+    },
+    readAttributeTimelineEvent(
+      ref: Extract<DecodedTimelineEventRef, { kind: "attributeRevision" }>,
+      at: number,
+    ): TimelineEventEntry | undefined {
+      if (ref.firstMs > at || !/^n[0-9]{8,}$/u.test(ref.nodeId))
+        return undefined;
+      const row = attributeTimelineByKey.get(
+        at,
+        ref.nodeId.slice(1),
+        ref.key,
+        ref.authority,
+        ref.firstMs,
+      ) as RevisionRow | undefined;
+      return row === undefined ? undefined : attributeTimelineEntry(row);
+    },
+    readDisconnectionTimelineEvent(
+      ref: Extract<DecodedTimelineEventRef, { kind: "disconnectionRecord" }>,
+      at: number,
+    ): TimelineEventEntry | undefined {
+      if (ref.recoveredAt > at) return undefined;
+      const row = disconnectionByRef.get(
+        ref.observerId,
+        ref.startedAt,
+        ref.recoveredAt,
+      ) as DisconnectionRow | undefined;
+      return row === undefined ? undefined : disconnectionTimelineEntry(row);
     },
     readNodeBlame(this: void, nodeId: string, at: number) {
       if (!/^n[0-9]{8,}$/u.test(nodeId)) return {};
@@ -871,11 +1117,181 @@ export function createObservationStore(
         ).map(disconnection),
       };
     },
-    listAttributeKeys(nodeId: string): string[] {
-      if (!/^n[0-9]{8,}$/u.test(nodeId)) return [];
-      return (attributeKeys.all(nodeId.slice(1)) as { key: string }[]).map(
+    listAttributeKeys(nodeId: string, at = Number.MAX_SAFE_INTEGER): string[] {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return [];
+      return (attributeKeysAt.all(id, at) as { key: string }[]).map(
         ({ key }) => key,
       );
+    },
+    hasNodeAttributeAt(nodeId: string, at: number): boolean {
+      const id = canonicalNodeNumericId(nodeId);
+      return id !== undefined && hasNodeAttribute.get(id, at) !== undefined;
+    },
+    firstAttributeObservationAt(
+      nodeId: string,
+      key: string,
+      knownBefore = Number.MAX_SAFE_INTEGER,
+    ): number | undefined {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return undefined;
+      const row = firstAttributeObservation.get(id, key, knownBefore) as {
+        observedAt: number | null;
+      };
+      return row.observedAt ?? undefined;
+    },
+    readNodeAttributeRevisionWithRefAt(
+      nodeId: string,
+      key: string,
+      at: number,
+    ): { revisionRef: string; revision: AttributeRevision } | undefined {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return undefined;
+      const row = readSingleNodeAttribute.get(at, id, key, at) as
+        | RevisionRow
+        | undefined;
+      if (row === undefined) return undefined;
+      return {
+        revisionRef: encodeAttributeRevisionRef(row.authority, row.firstMs),
+        revision: attributeRevision(row),
+      };
+    },
+    readAttributeObservations(
+      nodeId: string,
+      key: string,
+      {
+        from,
+        at,
+        limit,
+        cursor,
+      }: {
+        from: number;
+        at: number;
+        limit: number;
+        cursor?: AttributeObservationCursor | undefined;
+      },
+    ): { observations: AttributeObservation[]; nextCursor?: string } {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined || from > at) return { observations: [] };
+      const rows = (
+        cursor === undefined
+          ? attributeObservationsPage.all(id, key, from, at, limit + 1)
+          : attributeObservationsPageAfterCursor.all(
+              id,
+              key,
+              from,
+              at,
+              cursor.observedAt,
+              cursor.observerId,
+              cursor.collectorId,
+              cursor.envelopeId,
+              cursor.authority,
+              limit + 1,
+            )
+      ) as ConfirmationRow[];
+      const hasMore = rows.length > limit;
+      const page = (hasMore ? rows.slice(0, limit) : rows).map(
+        attributeObservation,
+      );
+      const last = hasMore ? page.at(-1) : undefined;
+      return {
+        observations: page,
+        ...(last === undefined
+          ? {}
+          : {
+              nextCursor: encodeAttributeObservationCursor(
+                last.provenance.observedAt,
+                last.provenance.observerId,
+                last.provenance.collectorId,
+                last.envelopeId,
+                last.claimAuthority,
+              ),
+            }),
+      };
+    },
+    readAttributeObservationByRef(
+      nodeId: string,
+      key: string,
+      ref: DecodedAttributeObservationRef,
+    ): AttributeObservation | undefined {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined) return undefined;
+      const row = attributeObservationByRef.get(
+        id,
+        key,
+        ref.authority,
+        ref.observedAt,
+        ref.observerId,
+        ref.collectorId,
+        ref.envelopeId,
+      ) as ConfirmationRow | undefined;
+      return row === undefined ? undefined : attributeObservation(row);
+    },
+    readAttributeRevisions(
+      nodeId: string,
+      key: string,
+      {
+        from,
+        at,
+        limit,
+        cursor,
+      }: {
+        from: number;
+        at: number;
+        limit: number;
+        cursor?: AttributeRevisionCursor | undefined;
+      },
+    ): { revisions: AttributeRevisionEntry[]; nextCursor?: string } {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined || from > at) return { revisions: [] };
+      const rows = (
+        cursor === undefined
+          ? attributeRevisionsPage.all(id, key, from, at, limit + 1, at)
+          : attributeRevisionsPageAfterCursor.all(
+              id,
+              key,
+              from,
+              at,
+              cursor.firstMs,
+              cursor.authority,
+              limit + 1,
+              at,
+            )
+      ) as RevisionRow[];
+      const hasMore = rows.length > limit;
+      const page = (hasMore ? rows.slice(0, limit) : rows).map((row) => ({
+        ...attributeRevision(row),
+        revisionRef: encodeAttributeRevisionRef(row.authority, row.firstMs),
+      }));
+      const last = hasMore ? page.at(-1) : undefined;
+      return {
+        revisions: page,
+        ...(last === undefined
+          ? {}
+          : {
+              nextCursor: encodeAttributeRevisionCursor(
+                last.firstMs,
+                last.claimAuthority,
+              ),
+            }),
+      };
+    },
+    readAttributeRevisionByRef(
+      nodeId: string,
+      key: string,
+      at: number,
+      ref: DecodedAttributeRevisionRef,
+    ): AttributeRevision | undefined {
+      const id = canonicalNodeNumericId(nodeId);
+      if (id === undefined || ref.firstMs > at) return undefined;
+      const row = attributeTimelineByKey.get(
+        at,
+        id,
+        key,
+        ref.authority,
+        ref.firstMs,
+      ) as RevisionRow | undefined;
+      return row === undefined ? undefined : attributeRevision(row);
     },
     lastObservedAt(this: void, nodeId: string, at: number): number | undefined {
       if (!/^n[0-9]{8,}$/u.test(nodeId)) return undefined;

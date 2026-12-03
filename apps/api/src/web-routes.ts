@@ -2,6 +2,7 @@ import { projectCaseSurface } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
+import { attributeRouter } from "./attribute-routes.ts";
 import { checkRouter } from "./check-routes.ts";
 import type { CheckService } from "./check-service.ts";
 import {
@@ -14,6 +15,7 @@ import {
 import { metricRouter } from "./metric-routes.ts";
 import type { Observability } from "./observability.ts";
 import { surfaceRouter } from "./surface-routes.ts";
+import { timelineRouter } from "./timeline-routes.ts";
 
 /** Mount the Web reads before other endpoints so their RPC contract includes only these routes. */
 export function mountWebRoutes(
@@ -27,39 +29,9 @@ export function mountWebRoutes(
     .route("/", surfaceRouter(database, checks, telemetry))
     .route("/", metricRouter(database, telemetry))
     .route("/", checkRouter(database, checks, telemetry))
+    .route("/", attributeRouter(database, telemetry))
+    .route("/", timelineRouter(database, telemetry))
     .get("/session", emptyQuery, (context) => context.body(null, 204))
-    .get("/timeline", scalarQuery("at", "from", "limit"), (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const {
-        at: time,
-        from: fromQuery,
-        limit: limitQuery,
-      } = context.req.valid("query");
-      const at = time === undefined ? clock.now() : observedTime(time);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      const from =
-        fromQuery === undefined
-          ? -8_640_000_000_000_000
-          : observedTime(fromQuery);
-      const limit = limitQuery === undefined ? 100 : Number(limitQuery);
-      if (
-        from === undefined ||
-        from > at ||
-        !Number.isInteger(limit) ||
-        limit < 1 ||
-        limit > 1000
-      )
-        return failure(context, 400, "invalid_timeline_window");
-      return context.json(
-        {
-          at,
-          events: database.readTimeline(from, at, limit),
-        },
-        200,
-      );
-    })
     .get("/cases", scalarQuery("at", "node"), (context) => {
       if (database === undefined)
         return failure(context, 503, "database_unavailable");

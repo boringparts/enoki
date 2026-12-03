@@ -5,6 +5,7 @@ import {
   observedAtSchema,
   provenanceSchema,
 } from "./observation-envelope.ts";
+import { decodeTaggedRef, encodeTaggedRef } from "./ref-encoding.ts";
 
 export const metricDescriptorSchema = metricSampleSchema.omit({ value: true });
 export type MetricDescriptor = z.infer<typeof metricDescriptorSchema>;
@@ -121,65 +122,6 @@ export const metricSampleResponseSchema = metricDescriptorSchema.extend({
 });
 export type MetricSampleResponse = z.infer<typeof metricSampleResponseSchema>;
 
-const base64UrlAlphabet =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-function encodeUtf8Base64Url(text: string): string {
-  const escaped = encodeURIComponent(text);
-  const bytes: number[] = [];
-  for (let i = 0; i < escaped.length; i++) {
-    if (escaped[i] === "%") {
-      bytes.push(Number.parseInt(escaped.slice(i + 1, i + 3), 16));
-      i += 2;
-    } else {
-      bytes.push(escaped.charCodeAt(i));
-    }
-  }
-  let output = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i]!;
-    const b = bytes[i + 1] ?? 0;
-    const c = bytes[i + 2] ?? 0;
-    const combined = (a << 16) | (b << 8) | c;
-    output +=
-      base64UrlAlphabet[(combined >> 18) & 63]! +
-      base64UrlAlphabet[(combined >> 12) & 63]!;
-    if (i + 1 < bytes.length)
-      output += base64UrlAlphabet[(combined >> 6) & 63]!;
-    if (i + 2 < bytes.length) output += base64UrlAlphabet[combined & 63]!;
-  }
-  return output;
-}
-
-function decodeUtf8Base64Url(encoded: string): string | undefined {
-  if (encoded.length === 0 || encoded.length % 4 === 1) return undefined;
-  const values: number[] = [];
-  for (const ch of encoded) {
-    const index = base64UrlAlphabet.indexOf(ch);
-    if (index === -1) return undefined;
-    values.push(index);
-  }
-  const bytes: number[] = [];
-  for (let i = 0; i < values.length; i += 4) {
-    const c0 = values[i]!;
-    const c1 = values[i + 1]!;
-    const c2 = values[i + 2] ?? 0;
-    const c3 = values[i + 3] ?? 0;
-    const combined = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
-    bytes.push((combined >> 16) & 255);
-    if (i + 2 < values.length) bytes.push((combined >> 8) & 255);
-    if (i + 3 < values.length) bytes.push(combined & 255);
-  }
-  try {
-    let escaped = "";
-    for (const byte of bytes)
-      escaped += `%${byte.toString(16).padStart(2, "0")}`;
-    return decodeURIComponent(escaped);
-  } catch {
-    return undefined;
-  }
-}
-
 export type DecodedMetricSampleRef = {
   seriesId: number;
   observedAt: number;
@@ -194,24 +136,21 @@ export function encodeMetricSampleRef(
   envelopeId: string,
   sampleIndex: number,
 ): string {
-  return `ms_${encodeUtf8Base64Url(JSON.stringify([seriesId, observedAt, envelopeId, sampleIndex]))}`;
+  return encodeTaggedRef("ms_", [
+    seriesId,
+    observedAt,
+    envelopeId,
+    sampleIndex,
+  ]);
 }
 
 /** Decodes and validates a metric sample reference, returning undefined on malformed tokens. */
 export function decodeMetricSampleRef(
   ref: string,
 ): DecodedMetricSampleRef | undefined {
-  if (!ref.startsWith("ms_")) return undefined;
-  const json = decodeUtf8Base64Url(ref.slice(3));
-  if (json === undefined) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(json);
-  } catch {
-    return undefined;
-  }
-  if (!Array.isArray(parsed) || parsed.length !== 4) return undefined;
-  const [seriesId, observedAt, envelopeId, sampleIndex] = parsed as unknown[];
+  const parsed = decodeTaggedRef("ms_", ref);
+  if (parsed === undefined || parsed.length !== 4) return undefined;
+  const [seriesId, observedAt, envelopeId, sampleIndex] = parsed;
   if (
     typeof seriesId !== "number" ||
     !Number.isSafeInteger(seriesId) ||

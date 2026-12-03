@@ -130,8 +130,8 @@ function apply(): void {
           </p>
           <ol v-else class="divide-y divide-line">
             <li
-              v-for="(event, index) in data?.events"
-              :key="index"
+              v-for="event in data?.events"
+              :key="event.eventRef"
               class="py-4"
             >
               <button

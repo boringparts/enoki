@@ -1,4 +1,8 @@
-import type { TimelineEvent } from "@enoki/core";
+import {
+  encodeTimelineEventRef,
+  type TimelineEvent,
+  type TimelineEventEntry,
+} from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
@@ -9,13 +13,17 @@ import TimelineControl from "../src/TimelineControl.vue";
 it("applies a UTC observation time, jumps to an event and returns to live", async ({
   onTestFinished,
 }) => {
-  const event: TimelineEvent = {
+  const baseEvent: TimelineEvent = {
     kind: "caseArchived",
     observedAt: Date.UTC(2025, 4, 11, 8, 20, 15),
     caseId: "link-recovery",
     title: "链路恢复",
     verdict: "已恢复",
     nodeIds: [],
+  };
+  const event: TimelineEventEntry = {
+    ...baseEvent,
+    eventRef: encodeTimelineEventRef(baseEvent),
   };
   const liveAt = Date.UTC(2025, 4, 12, 12);
   const reads: { at: string | null; signal: AbortSignal | null | undefined }[] =

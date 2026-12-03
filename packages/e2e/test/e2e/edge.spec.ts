@@ -417,6 +417,7 @@ test("retries the same committed observation and replays older samples after a r
       ).toEqual([
         {
           kind: "disconnectionRecord",
+          eventRef: expect.stringMatching(/^te_/u),
           nodeId: currentNode.nodeId,
           observedAt: report.recoveredAt,
           observerId,
