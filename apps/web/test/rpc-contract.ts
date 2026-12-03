@@ -6,6 +6,8 @@ import type {
   CheckEvaluationsResponse,
   CheckResultResponse,
   CheckRevisionResponse,
+  EdgeTokenListResponse,
+  EdgeTokenSummary,
   FleetSurface,
   GlobalSurface,
   LensCatalogResponse,
@@ -16,6 +18,7 @@ import type {
   MetricWindow,
   NodeMetricsResponse,
   NodeSurface,
+  NotificationSinkResponse,
   RecordedCheckEvaluation,
   TopologySurface,
   checkHistorySchema,
@@ -284,6 +287,42 @@ export async function readSingleChecks(
   });
 }
 
+export async function readOpsAndCredentials(
+  client: ReturnType<typeof hc<WebAppType>>,
+) {
+  const tokens = await client.api["edge-tokens"].$get({ query: {} });
+  expectTypeOf(tokens.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (tokens.status === 200)
+    (await tokens.json()) satisfies EdgeTokenListResponse;
+  // @ts-expect-error Edge token list accepts no query parameters.
+  await client.api["edge-tokens"].$get({ query: { at: "0" } });
+
+  const token = await client.api["edge-tokens"][":observerId"].$get({
+    param: { observerId: "router" },
+    query: {},
+  });
+  expectTypeOf(token.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
+  if (token.status === 200) (await token.json()) satisfies EdgeTokenSummary;
+  if (token.status === 404) (await token.json()).code satisfies string;
+  await client.api["edge-tokens"][":observerId"].$get({
+    param: { observerId: "router" },
+    // @ts-expect-error Single edge token reads accept no query parameters.
+    query: { at: "0" },
+  });
+  await client.api["edge-tokens"][":observerId"].$get({
+    // @ts-expect-error The path parameter is named observerId.
+    param: { id: "router" },
+    query: {},
+  });
+
+  const sink = await client.api["notification-sink"].$get({ query: {} });
+  expectTypeOf(sink.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (sink.status === 200)
+    (await sink.json()) satisfies NotificationSinkResponse;
+  // @ts-expect-error Notification sink reads accept no query parameters.
+  await client.api["notification-sink"].$get({ query: { at: "0" } });
+}
+
 export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   // @ts-expect-error Workspace pushes are restricted to workspace clients.
   void client.api.workspace.push.$post;
@@ -291,6 +330,10 @@ export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   void client.api.ingest.$post;
   // @ts-expect-error The Web client cannot issue credentials.
   void client.api["edge-tokens"].$post;
+  // @ts-expect-error The Web client cannot revoke credentials.
+  void client.api["edge-tokens"][":observerId"].$delete;
+  // @ts-expect-error The Web client cannot mutate the notification sink.
+  void client.api["notification-sink"].$put;
   // @ts-expect-error The anonymous health check is outside the Web contract.
   void client.api.health.$get;
 }

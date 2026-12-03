@@ -8,6 +8,7 @@ import { createTestWorld } from "@enoki/api/testing";
 import {
   checkEvaluationsResponseSchema,
   checkResultResponseSchema,
+  notificationSinkResponseSchema,
 } from "@enoki/core";
 import {
   createScenarioClient,
@@ -339,6 +340,185 @@ export default {
     }
     assert.equal(deliveries[1]?.type, "recovery");
     assert.equal(deliveries[1]?.event.after.state, "up");
+  });
+});
+
+void it("reads, updates, clears, and enforces permissions on notification-sink while committing ingest checks atomically", async (t) => {
+  const hook1Deliveries: string[] = [];
+  const hook2Deliveries: string[] = [];
+  const startReceiver = async (target: string[]) => {
+    const server = createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      target.push(Buffer.concat(chunks).toString());
+      res.writeHead(204).end();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    });
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    return `http://127.0.0.1:${address.port}/events`;
+  };
+  const hook1Url = await startReceiver(hook1Deliveries);
+  const hook2Url = await startReceiver(hook2Deliveries);
+
+  const samples = readScenarioSamples("bypass-gateway", {
+    observerId: "split",
+    collectorId: "builtin:system",
+  })
+    .sort((a, b) => a.observedAt - b.observedAt)
+    .filter(
+      (s, i, list) =>
+        i === 0 ||
+        metric(s, "sys.uptime_seconds") >
+          metric(list[i - 1]!, "sys.uptime_seconds"),
+    );
+  const [s0, s1, s2] = samples;
+  assert.ok(s0 && s1 && s2);
+
+  await (
+    await createTestWorld({ now: s0.observedAt })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const { edgeToken } = await client.issueEdgeToken(s0.observerId);
+    await client.ingest(edgeToken, s0);
+    const request = centerRequest(world);
+
+    // Default notification sink is null, and edge/missing/wrong credentials are rejected (401).
+    assert.deepEqual(
+      notificationSinkResponseSchema.parse(
+        await (await request("/api/notification-sink")).json(),
+      ),
+      { url: null },
+    );
+    for (const [method, path, token, body] of [
+      ["GET", "/api/notification-sink", undefined, undefined],
+      ["GET", "/api/notification-sink", "wrong-token", undefined],
+      ["GET", "/api/notification-sink", edgeToken, undefined],
+      ["PUT", "/api/notification-sink", undefined, { url: hook1Url }],
+      ["PUT", "/api/notification-sink", "wrong-token", { url: hook1Url }],
+      ["PUT", "/api/notification-sink", edgeToken, { url: hook1Url }],
+    ] as const) {
+      const denied = await fetch(new URL(path, world.url), {
+        method,
+        headers: {
+          ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      assert.equal(denied.status, 401, `${method} ${path}`);
+      assert.deepEqual(await denied.json(), { code: "unauthorized" });
+    }
+
+    assert.equal((await request("/api/notification-sink?at=0")).status, 400);
+    for (const invalidSink of [
+      { url: "ftp://hooks.example.test/events" },
+      { url: "not-a-url" },
+      { url: null, extra: 1 },
+      {},
+    ]) {
+      const res = await request("/api/notification-sink", "PUT", invalidSink);
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), { code: "invalid_notification_sink" });
+    }
+
+    // Set, then update the notification sink URL.
+    const setRes = await request("/api/notification-sink", "PUT", {
+      url: hook1Url,
+    });
+    assert.equal(setRes.status, 204);
+    assert.equal(await setRes.text(), "");
+    assert.deepEqual(
+      notificationSinkResponseSchema.parse(
+        await (await request("/api/notification-sink")).json(),
+      ),
+      { url: hook1Url },
+    );
+
+    const updateRes = await request("/api/notification-sink", "PUT", {
+      url: hook2Url,
+    });
+    assert.equal(updateRes.status, 204);
+    assert.deepEqual(
+      notificationSinkResponseSchema.parse(
+        await (await request("/api/notification-sink")).json(),
+      ),
+      { url: hook2Url },
+    );
+
+    // Push a check, then ingest s1 (down) and verify observation, evaluation, transition, and hook2 delivery commit together.
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "checks/sink-check.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Sink check",
+  source: "Bypass client",
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    return ctx.self.metric("sys.uptime_seconds") === ${metric(s1, "sys.uptime_seconds")}
+      ? ctx.down("down-at-s1")
+      : ctx.up("up");
+  },
+} satisfies CheckDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    world.clock.advance(s1.observedAt - world.clock.now());
+    await client.ingest(edgeToken, s1);
+    await t.waitFor(() => assert.equal(hook2Deliveries.length, 1));
+    assert.equal(hook1Deliveries.length, 0);
+    assert.equal(JSON.parse(hook2Deliveries[0]!).type, "alert");
+
+    const evalsAfterS1 = checkEvaluationsResponseSchema.parse(
+      await (await request("/api/checks/sink-check/evaluations")).json(),
+    );
+    assert.equal(evalsAfterS1.evaluations.length, 2);
+    assert.equal(evalsAfterS1.evaluations[0]?.observedAt, s1.observedAt);
+    assert.deepEqual(evalsAfterS1.evaluations[0]?.outcome, {
+      status: "evaluated",
+      verdict: { state: "down", detail: "down-at-s1" },
+    });
+
+    // Clear notification sink to null and verify subsequent recovery transition is recorded without webhook delivery.
+    const clearRes = await request("/api/notification-sink", "PUT", {
+      url: null,
+    });
+    assert.equal(clearRes.status, 204);
+    assert.equal(await clearRes.text(), "");
+    assert.deepEqual(
+      notificationSinkResponseSchema.parse(
+        await (await request("/api/notification-sink")).json(),
+      ),
+      { url: null },
+    );
+
+    world.clock.advance(s2.observedAt - world.clock.now());
+    await client.ingest(edgeToken, s2);
+    await setTimeout(30);
+    assert.equal(hook1Deliveries.length, 0);
+    assert.equal(hook2Deliveries.length, 1);
+
+    const timeline = (await (await request("/api/timeline")).json()) as {
+      events: { kind: string; after?: { state: string } }[];
+    };
+    const transitions = timeline.events.filter(
+      (event) => event.kind === "transitionEvent",
+    );
+    assert.equal(transitions.length, 2);
+    assert.equal(transitions[0]?.after?.state, "up");
   });
 });
 

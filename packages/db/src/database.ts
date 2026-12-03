@@ -2,7 +2,11 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import type { DisconnectionReport, ObservationEnvelope } from "@enoki/core";
+import type {
+  DisconnectionReport,
+  EdgeTokenSummary,
+  ObservationEnvelope,
+} from "@enoki/core";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-sqlite";
 import {
@@ -284,7 +288,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
             .run().changes === 1
         );
       },
-      listEdgeTokens() {
+      listEdgeTokens(): EdgeTokenSummary[] {
         return db
           .select({
             observerId: edgeTokens.observerId,
@@ -293,6 +297,16 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           .from(edgeTokens)
           .orderBy(edgeTokens.observerId)
           .all();
+      },
+      readEdgeToken(observerId: string): EdgeTokenSummary | undefined {
+        return db
+          .select({
+            observerId: edgeTokens.observerId,
+            createdAt: edgeTokens.createdAt,
+          })
+          .from(edgeTokens)
+          .where(eq(edgeTokens.observerId, observerId))
+          .get();
       },
       revokeEdgeToken(observerId: string): boolean {
         return (
