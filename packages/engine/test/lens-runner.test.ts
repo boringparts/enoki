@@ -247,3 +247,157 @@ void it("interrupts a runaway lens projection at the 50ms sandbox limit", () => 
     /50ms limit/u,
   );
 });
+
+void it("tracks per-read provenance and windows while excluding unpresented partner metrics from presentedMetrics", () => {
+  const provenance = {
+    observerId: "router",
+    collectorId: "builtin:network",
+    collectorVersion: "1.2.3",
+    observedAt: 1000,
+  };
+  const diskRunner = lens(`{
+    scope: "node",
+    kind: "meter",
+    id: "disk",
+    title: "Disk",
+    project(ctx) {
+      const total = ctx.self.metric("sys.disk_total_bytes");
+      const used = ctx.self.metric("sys.disk_used_bytes");
+      if (total === undefined || used === undefined) return ctx.insufficient();
+      return ctx.meter({ current: used, max: total, unit: "bytes" });
+    }
+  }`);
+  const missingPartner = diskRunner.project(1000, nodeContext, (req) =>
+    req.kind === "metric" && req.key === "sys.disk_total_bytes"
+      ? { value: 1000, observedAt: 1000, stale: false, provenance }
+      : undefined,
+  );
+  assert.equal(missingPartner.status, "insufficient");
+  if (missingPartner.status === "insufficient") {
+    assert.deepEqual(missingPartner.presentedMetrics, []);
+    assert.deepEqual(missingPartner.inputs, [
+      {
+        nodeId: "n00000001",
+        kind: "metric",
+        key: "sys.disk_total_bytes",
+        stale: false,
+        provenance,
+      },
+    ]);
+  }
+
+  const partialDisk = diskRunner.project(1000, nodeContext, (req) => {
+    if (req.kind === "metric" && req.key === "sys.disk_total_bytes")
+      return { value: 1000, observedAt: 1000, stale: false, provenance };
+    return undefined;
+  });
+  assert.equal(partialDisk.status, "insufficient");
+
+  const partialMeterRunner = lens(`{
+    scope: "node",
+    kind: "meter",
+    id: "disk-partial",
+    title: "Disk partial",
+    project(ctx) {
+      const total = ctx.self.metric("sys.disk_total_bytes");
+      const used = ctx.self.metric("sys.disk_used_bytes");
+      if (total !== undefined && used === undefined) {
+        return ctx.insufficient({ max: total, unit: "bytes" });
+      }
+      if (total === undefined || used === undefined) return ctx.insufficient();
+      return ctx.meter({ current: used, max: total, unit: "bytes" });
+    }
+  }`);
+  const partialWithMax = partialMeterRunner.project(1000, nodeContext, (req) =>
+    req.kind === "metric" && req.key === "sys.disk_total_bytes"
+      ? { value: 1000, observedAt: 1000, stale: false, provenance }
+      : undefined,
+  );
+  assert.equal(partialWithMax.status, "insufficient");
+  if (partialWithMax.status === "insufficient") {
+    assert.deepEqual(partialWithMax.presentedMetrics, [
+      { nodeId: "n00000001", key: "sys.disk_total_bytes" },
+    ]);
+  }
+
+  const counterRunner = lens(`{
+    scope: "node",
+    kind: "stat",
+    id: "traffic",
+    title: "Traffic",
+    project(ctx) {
+      const sum = ctx.self.counterDelta(["net.rx", "net.tx"], { windowSeconds: 60 });
+      if (sum === undefined) return ctx.stat({ value: "0" });
+      return ctx.stat({ value: String(sum) });
+    }
+  }`);
+  const partnerMissingCounter = counterRunner.project(
+    1000,
+    nodeContext,
+    (req) =>
+      req.kind === "counter" && req.key === "net.rx"
+        ? {
+            value: 50,
+            observedAt: 1000,
+            stale: false,
+            provenance,
+            window: { from: -59_000, to: 1000 },
+          }
+        : undefined,
+  );
+  assert.equal(partnerMissingCounter.status, "available");
+  if (partnerMissingCounter.status === "available") {
+    assert.deepEqual(partnerMissingCounter.presentedMetrics, []);
+    assert.deepEqual(partnerMissingCounter.inputs, [
+      {
+        nodeId: "n00000001",
+        kind: "counter",
+        key: "net.rx",
+        stale: false,
+        provenance,
+        window: { from: -59_000, to: 1000 },
+      },
+    ]);
+  }
+
+  const listRunner = lens(`{
+    scope: "node",
+    kind: "stat",
+    id: "list-read",
+    title: "List",
+    project(ctx) {
+      const items = ctx.self.listMetrics("sys.");
+      return ctx.stat({ value: String(items[0]?.value ?? 0) });
+    }
+  }`);
+  const listResult = listRunner.project(1000, nodeContext, (req) =>
+    req.kind === "list"
+      ? [
+          {
+            key: "sys.load_1m",
+            kind: "gauge",
+            unit: "count",
+            value: 2,
+            observedAt: 1000,
+            observerId: "router",
+            collectorId: "builtin:system",
+            granularity: "raw",
+            stale: false,
+            provenance,
+          },
+        ]
+      : undefined,
+  );
+  assert.equal(listResult.status, "available");
+  if (listResult.status === "available") {
+    assert.deepEqual(listResult.inputs, [
+      {
+        nodeId: "n00000001",
+        kind: "metric",
+        key: "sys.load_1m",
+        stale: false,
+        provenance,
+      },
+    ]);
+  }
+});

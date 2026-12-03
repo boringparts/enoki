@@ -23,6 +23,7 @@ const {
     <div v-if="fleet" class="space-y-5">
       <WhiteboardBlocks
         :blocks="fleet.blocks"
+        :outcomes="fleet.lensOutcomes"
         :uptime="fleet.uptime"
         :series="fleet.series"
         :fallback-metrics="fleet.fallbackMetrics"

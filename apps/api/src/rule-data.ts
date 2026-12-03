@@ -17,6 +17,7 @@ import {
   type MetricWindow,
   type NodeSurface,
   type ObservationGraph,
+  type Provenance,
   type ScopedAddress,
 } from "@enoki/core";
 import {
@@ -486,11 +487,20 @@ export function checkTarget(
 export type QueryDiagnostics = {
   graphBuilds: number;
   checkRuns: number;
+  lensRuns: number;
   attributeReads: number;
   metricPointReads: number;
+  metricListReads: number;
   metricWindowReads: number;
   onlineStateReads: number;
 };
+
+type MetricPointDetail = NonNullable<
+  ReturnType<CenterDatabase["readMetricPoint"]>
+>;
+type MetricListReading = ReturnType<
+  CenterDatabase["readLatestMetricsWithProvenance"]
+>[number];
 
 export type CheckEvaluationOutcome =
   | {
@@ -540,13 +550,17 @@ export function createQueryContext(
   const retirementCache = new Map<string, number | undefined>();
   const attributeCache = new Map<string, AttributeRevision | undefined>();
   const onlineStateCache = new Map<string, NodeSurface["onlineState"]>();
-  const metricPointCache = new Map<string, MetricReading | undefined>();
+  const metricPointCache = new Map<string, MetricPointDetail | undefined>();
+  const metricListCache = new Map<string, MetricListReading[]>();
   const metricWindowCache = new Map<string, MetricWindow | undefined>();
+  const sampleProvenanceCache = new Map<string, Provenance | undefined>();
   const diagnostics: QueryDiagnostics = {
     graphBuilds: 0,
     checkRuns: 0,
+    lensRuns: 0,
     attributeReads: 0,
     metricPointReads: 0,
+    metricListReads: 0,
     metricWindowReads: 0,
     onlineStateReads: 0,
   };
@@ -649,17 +663,64 @@ export function createQueryContext(
     return onlineState;
   }
 
-  function readLatestMetricCached(
+  function readMetricPointCached(
     nodeId: string,
     key: string,
-  ): MetricReading | undefined {
+  ): MetricPointDetail | undefined {
     const canonical = resolveKnownNodeId(nodeId);
     const cacheKey = JSON.stringify([canonical, key]);
     if (metricPointCache.has(cacheKey)) return metricPointCache.get(cacheKey);
     diagnostics.metricPointReads++;
-    const metric = database.readLatestMetric(canonical, key, at, now);
-    metricPointCache.set(cacheKey, metric);
-    return metric;
+    const point = database.readMetricPoint(canonical, key, at, now);
+    metricPointCache.set(cacheKey, point);
+    return point;
+  }
+
+  function readLatestMetricCached(
+    nodeId: string,
+    key: string,
+  ): MetricReading | undefined {
+    const point = readMetricPointCached(nodeId, key);
+    if (point?.status !== "available") return undefined;
+    const { sample, key: metricKey, kind, unit } = point;
+    return {
+      key: metricKey,
+      kind,
+      unit,
+      value: sample.value,
+      observedAt: sample.observedAt,
+      observerId: sample.provenance.observerId,
+      collectorId: sample.provenance.collectorId,
+      granularity: "raw",
+    };
+  }
+
+  function readLatestMetricsCached(nodeId: string): MetricListReading[] {
+    const canonical = resolveKnownNodeId(nodeId);
+    const cached = metricListCache.get(canonical);
+    if (cached !== undefined) return cached;
+    diagnostics.metricListReads++;
+    const list = database.readLatestMetricsWithProvenance(canonical, at, now);
+    metricListCache.set(canonical, list);
+    return list;
+  }
+
+  function readMetricSampleProvenanceCached(
+    nodeId: string,
+    key: string,
+    sampleRef: string,
+  ): Provenance | undefined {
+    const canonical = resolveKnownNodeId(nodeId);
+    if (sampleProvenanceCache.has(sampleRef))
+      return sampleProvenanceCache.get(sampleRef);
+    const provenance = database.readMetricSample(
+      canonical,
+      key,
+      sampleRef,
+      now,
+    )?.provenance;
+    sampleProvenanceCache.set(sampleRef, provenance);
+    return provenance;
   }
 
   function readMetricWindowCached(
@@ -718,7 +779,10 @@ export function createQueryContext(
     key: string,
     time: number,
   ): number | undefined {
-    const point = database.readMetricPoint(canonical, key, time, now);
+    const point =
+      time === at
+        ? readMetricPointCached(canonical, key)
+        : database.readMetricPoint(canonical, key, time, now);
     return point?.status === "insufficient" &&
       point.reason !== "before_first_sample"
       ? point.retainedFrom
@@ -913,9 +977,15 @@ export function createQueryContext(
     readAttribute,
     readOnlineState,
     readLatestMetric: readLatestMetricCached,
+    readMetricPoint: readMetricPointCached,
+    readLatestMetrics: readLatestMetricsCached,
+    readMetricSampleProvenance: readMetricSampleProvenanceCached,
     readMetricWindow: readMetricWindowCached,
     readCheckCatalog,
     evaluateCheckRule,
+    recordLensRun() {
+      diagnostics.lensRuns++;
+    },
   };
 }
 
