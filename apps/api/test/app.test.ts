@@ -49,6 +49,60 @@ void it("requires the admin bearer for every non-health API route before routing
   });
 });
 
+void it("attaches X-Center-Time only to authenticated API responses", async () => {
+  const world = await createTestWorld();
+  await world.run(async ({ adminToken, clock, url }) => {
+    const [sample] = readScenarioSamples(
+      "all-in-one",
+      { observerId: "router", collectorId: "builtin:system" },
+      clock.now(),
+    );
+    assert.ok(sample);
+    const issued = await fetch(new URL("/api/edge-tokens", url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ observerId: sample.observerId }),
+    });
+    assert.equal(issued.status, 201);
+    const { edgeToken } = (await issued.json()) as { edgeToken: string };
+
+    clock.advance(42_000);
+    const expected = String(clock.now());
+
+    const health = await fetch(new URL("/api/health", url));
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get("X-Center-Time"), null);
+    await health.text();
+
+    const unauth = await fetch(new URL("/api/session", url));
+    assert.equal(unauth.status, 401);
+    assert.equal(unauth.headers.get("X-Center-Time"), null);
+    await unauth.text();
+
+    const session = await fetch(new URL("/api/session", url), {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(session.status, 204);
+    assert.equal(session.headers.get("X-Center-Time"), expected);
+    await session.text();
+
+    const ingest = await fetch(new URL("/api/ingest", url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${edgeToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(sample),
+    });
+    assert.equal(ingest.status, 202);
+    assert.equal(ingest.headers.get("X-Center-Time"), expected);
+    await ingest.text();
+  });
+});
+
 void it("issues, lists and selectively revokes observer-bound edge credentials", async () => {
   const world = await createTestWorld();
   await world.run(async ({ url, adminToken, clock }) => {

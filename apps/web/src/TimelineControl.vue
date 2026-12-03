@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { TimelineEvent } from "@enoki/core";
 import { Clock3, FastForward, X } from "@lucide/vue";
 import {
   DialogClose,
@@ -21,7 +22,7 @@ import {
   useObservationTime,
 } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 
 const causeLabels = {
   realityChange: "现实变化",
@@ -31,14 +32,37 @@ const causeLabels = {
 const open = ref(false);
 const selection = ref("");
 const { at, changeObservationTime, replayLink } = useObservationTime();
-const { data, failed, reload } = useSurfaceData(
+const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
   () => open.value || undefined,
   (_open, at, signal) => readTimeline(at, signal),
 );
+
+function eventKey(event: TimelineEvent, index: number): string {
+  switch (event.kind) {
+    case "transitionEvent":
+      return `transition:${event.eventId}`;
+    case "attributeRevision":
+      return `attr:${event.nodeId}:${event.key}:${event.observedAt}:${index}`;
+    case "disconnectionRecord":
+      return `disconnect:${event.observerId}:${event.startedAt}:${event.recoveredAt}`;
+    case "caseArchived":
+      return `case:${event.caseId}:${event.observedAt}`;
+    case "nodeRetired":
+      return `retired:${event.nodeId}:${event.observedAt}`;
+  }
+}
+
 watch(
-  () => at.value ?? data.value?.at,
-  (time) => {
-    if (time !== undefined) selection.value = dateTimeInput(time);
+  [open, at, () => data.value?.at],
+  ([isOpen, routeAt, dataAt], [wasOpen, prevRouteAt, prevDataAt]) => {
+    const candidate = routeAt ?? dataAt;
+    if (candidate === undefined) return;
+    const justOpened = isOpen && !wasOpen;
+    const routeChanged = routeAt !== prevRouteAt;
+    const initialLoad = dataAt !== undefined && prevDataAt === undefined;
+    if (justOpened || routeChanged || initialLoad || selection.value === "") {
+      selection.value = dateTimeInput(candidate);
+    }
   },
   { immediate: true },
 );
@@ -122,7 +146,8 @@ function apply(): void {
         </form>
         <SurfaceStatus
           :failed="failed"
-          :loading="data === undefined"
+          :loading="loading || data === undefined"
+          :last-success-at="lastSuccessAt"
           @retry="reload"
         >
           <p v-if="data?.events.length === 0" class="py-6 text-sm text-muted">
@@ -131,7 +156,7 @@ function apply(): void {
           <ol v-else class="divide-y divide-line">
             <li
               v-for="(event, index) in data?.events"
-              :key="index"
+              :key="eventKey(event, index)"
               class="py-4"
             >
               <button

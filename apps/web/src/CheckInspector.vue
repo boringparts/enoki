@@ -14,19 +14,33 @@ import { computed, ref, watch } from "vue";
 import { readCheckHistory } from "./api.ts";
 import { displayObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 
 const { checkId, name } = defineProps<{ checkId: string; name: string }>();
 const open = ref(false);
 const mode = ref<"source" | "diff">("source");
 const selected = ref<number>();
-const { data, failed, reload } = useSurfaceData(
+const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
   () => (open.value ? checkId : undefined),
   readCheckHistory,
 );
+watch(open, (isOpen) => {
+  if (!isOpen) {
+    selected.value = undefined;
+    mode.value = "source";
+  }
+});
 watch(data, (history) => {
-  selected.value = history?.revisions[0]?.revisionId;
-  mode.value = "source";
+  if (!history?.revisions.length) {
+    selected.value = undefined;
+    return;
+  }
+  if (
+    !history.revisions.some(({ revisionId }) => revisionId === selected.value)
+  ) {
+    selected.value = history.revisions[0]!.revisionId;
+    mode.value = "source";
+  }
 });
 const index = computed(
   () =>
@@ -94,7 +108,8 @@ const difference = computed(() => {
         </div>
         <SurfaceStatus
           :failed="failed"
-          :loading="data === undefined"
+          :loading="loading || data === undefined"
+          :last-success-at="lastSuccessAt"
           @retry="reload"
         >
           <template v-if="revision">
