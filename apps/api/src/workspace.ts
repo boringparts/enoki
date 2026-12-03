@@ -248,13 +248,14 @@ export function pushWorkspace(
                 refs: { ...live.refs, ...previous?.binding.refs },
               },
             };
-            const onRead = ({ relative, ...read }: LensRead) => {
-              if (read.kind !== "list")
+            const onRead = ({ nodeId, kind, key, relative }: LensRead) => {
+              if (kind === "attr" || kind === "metric" || kind === "counter") {
                 addUnobserved(
                   path,
-                  read,
+                  { nodeId, kind, key },
                   relative ? [...observed.nodes.keys()] : undefined,
                 );
+              }
             };
             after = projection.preview(candidate, onRead, runner);
             lenses.set(path, candidate);

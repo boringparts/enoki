@@ -19,11 +19,11 @@ export type LensNode = {
   id: string;
   title: string;
   onlineState: "up" | "asleep" | "offline" | "unmanaged";
-  nodeCheckState: "up" | "degraded" | "down" | "unknown" | "unchecked";
+  nodeCheckState?: "up" | "degraded" | "down" | "unknown" | "unchecked";
 };
 export type LensRead = (
   | (CheckRead & { kind: "attr" | "metric" | "counter" })
-  | { nodeId: string; kind: "list"; key: string }
+  | { nodeId: string; kind: "list" | "checkState"; key: string }
 ) & { relative: boolean };
 
 export type LensContext = {
@@ -40,6 +40,11 @@ export type LensReading = CheckReading & {
   window?: LensInputWindow;
 };
 type LensMetric = MetricReading & { stale: boolean; provenance?: Provenance };
+type LensWireResult =
+  | LensReading
+  | LensMetric[]
+  | LensNode["nodeCheckState"]
+  | undefined;
 
 function validateTableShape(
   columns: ReadonlyArray<{ key: string }>,
@@ -141,17 +146,15 @@ function runLens(
       ...(window === undefined ? {} : { window }),
     });
   }
-  function request(payload: LensRead): LensReading | LensMetric[] | undefined {
+  function request(payload: LensRead): LensWireResult {
     if (!payload.nodeId) return undefined;
     if (
       typeof payload.key !== "string" ||
       (!payload.key && payload.kind !== "list")
     )
       throw new Error("A lens data key must be a nonempty string.");
-    return (JSON.parse(read(JSON.stringify(payload))) ?? undefined) as
-      | LensReading
-      | LensMetric[]
-      | undefined;
+    return (JSON.parse(read(JSON.stringify(payload))) ??
+      undefined) as LensWireResult;
   }
   function scalar(payload: LensRead): LensReading | undefined {
     const result = request(payload) as LensReading | undefined;
@@ -170,11 +173,25 @@ function runLens(
     return result;
   }
   function reader(node: LensNode, relative: boolean) {
-    const { id: nodeId } = node;
+    const { id: nodeId, title, onlineState } = node;
+    let checkState = node.nodeCheckState;
     const attr = (key: string) =>
       scalar({ nodeId, kind: "attr", key, relative })?.value;
     return Object.freeze({
-      ...node,
+      id: nodeId,
+      title,
+      onlineState,
+      // Resolve nodeCheckState on first property read so lenses not inspecting check state avoid running check sandboxes.
+      get nodeCheckState() {
+        checkState ??=
+          (request({
+            nodeId,
+            kind: "checkState",
+            key: "nodeCheckState",
+            relative,
+          }) as LensNode["nodeCheckState"] | undefined) ?? "unchecked";
+        return checkState;
+      },
       attr,
       metric: (key: string) =>
         scalar({ nodeId, kind: "metric", key, relative })?.value,
@@ -486,7 +503,7 @@ export function createLensRunner(javascript: string) {
     project(
       at: number,
       context: LensContext,
-      read: (request: LensRead) => LensReading | LensMetric[] | undefined,
+      read: (request: LensRead) => LensWireResult,
     ): LensCardOutcome {
       const input: Invocation = { at, context };
       const raw = execute(input, (message) =>

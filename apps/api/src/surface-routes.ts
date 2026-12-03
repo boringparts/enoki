@@ -46,13 +46,14 @@ export function readNodeAt(
   now: number,
   requestedId: string,
   time: string | undefined,
+  evaluateChecks = true,
 ) {
   if (checks === undefined)
     return failure(context, 503, "database_unavailable");
   const at = time === undefined ? now : observedTime(time);
   if (at === undefined)
     return failure(context, 400, "invalid_observation_time");
-  const found = checks.readForNode(requestedId, at, now);
+  const found = checks.readForNode(requestedId, at, now, evaluateChecks);
   return found ?? failure(context, 404, "node_not_found");
 }
 
