@@ -1,0 +1,564 @@
+import {
+  encodeCheckEvaluationId,
+  type CheckCounts,
+  type CheckUptime,
+  type CheckUptimeSummary,
+  type GlobalSurface,
+  type NodeSurface,
+  type RecordedCheckEvaluation,
+} from "@enoki/core";
+import { expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { h } from "vue";
+
+import GlobalView from "../src/GlobalView.vue";
+import NodeView from "../src/NodeView.vue";
+import TopologyView from "../src/TopologyView.vue";
+import { networkSurface } from "./network-surface.ts";
+import { renderSurfaceView } from "./surface-view.ts";
+
+const dayMs = 86_400_000;
+
+function makeDays(
+  at: number,
+  todayCounts: CheckCounts,
+): CheckUptimeSummary["days"] {
+  const from = (Math.floor(at / dayMs) - 89) * dayMs;
+  return Array.from({ length: 90 }, (_entry, index) => ({
+    from: from + index * dayMs,
+    counts:
+      index === 89 ? todayCounts : { up: 0, degraded: 0, down: 0, unknown: 0 },
+  }));
+}
+
+function makeUptimeSummary(
+  at: number,
+  counts: CheckCounts,
+  overrides: Partial<CheckUptimeSummary> = {},
+): CheckUptimeSummary {
+  const from = (Math.floor(at / dayMs) - 89) * dayMs;
+  const known = counts.up + counts.degraded + counts.down;
+  return {
+    from,
+    to: at,
+    status: "available",
+    availability: known === 0 ? null : counts.up / known,
+    counts,
+    days: makeDays(at, counts),
+    gaps: [],
+    ...overrides,
+  };
+}
+
+function makeEval(
+  checkId: string,
+  observedAt: number,
+  outcome: RecordedCheckEvaluation["outcome"],
+  trigger = `sweep:${observedAt}`,
+  revisionId = 1,
+): RecordedCheckEvaluation {
+  return {
+    evaluationId: encodeCheckEvaluationId(observedAt, trigger),
+    checkId,
+    observedAt,
+    revisionId,
+    outcome,
+  };
+}
+
+function makeCheckRow(
+  at: number,
+  checkId: string,
+  name: string,
+  counts: CheckCounts,
+  evaluations: RecordedCheckEvaluation[],
+  options: {
+    revisionId?: number;
+    hasLegacyGap?: boolean;
+    uptimeOverrides?: Partial<CheckUptimeSummary>;
+  } = {},
+): CheckUptime {
+  const uptime = makeUptimeSummary(at, counts, options.uptimeOverrides);
+  const lastOutcome = evaluations.at(-1)?.outcome;
+  const latestVerdict =
+    lastOutcome?.status === "evaluated"
+      ? lastOutcome.verdict
+      : {
+          state: "unknown" as const,
+          detail: "The check could not be evaluated.",
+        };
+  return {
+    checkId,
+    revisionId: options.revisionId ?? 1,
+    name,
+    sourceId: "n00000001",
+    verdict: latestVerdict,
+    counts: uptime.counts,
+    days: uptime.days,
+    recent: {
+      evaluations,
+      hasLegacyGap: options.hasLegacyGap ?? false,
+    },
+    uptime,
+  };
+}
+
+it("renders exact pill threshold colors without rounding up, removes persistent heading, and opens period and daily counts", async () => {
+  await page.viewport(1280, 820);
+  const at = Date.UTC(2025, 0, 10, 12, 0, 0);
+  const rows: CheckUptime[] = [
+    makeCheckRow(
+      at,
+      "exact-99",
+      "Boundary 99",
+      { up: 99, degraded: 1, down: 0, unknown: 40 },
+      [
+        makeEval("exact-99", at, {
+          status: "evaluated",
+          verdict: { state: "up", detail: "ok-99" },
+        }),
+      ],
+    ),
+    makeCheckRow(
+      at,
+      "below-99",
+      "Boundary 98.9",
+      { up: 9899, degraded: 101, down: 0, unknown: 0 },
+      [
+        makeEval("below-99", at, {
+          status: "evaluated",
+          verdict: { state: "degraded", detail: "slow-9899" },
+        }),
+      ],
+    ),
+    makeCheckRow(
+      at,
+      "exact-95",
+      "Boundary 95",
+      { up: 95, degraded: 0, down: 5, unknown: 0 },
+      [
+        makeEval("exact-95", at, {
+          status: "evaluated",
+          verdict: { state: "up", detail: "ok-95" },
+        }),
+      ],
+    ),
+    makeCheckRow(
+      at,
+      "below-95",
+      "Boundary 94.9",
+      { up: 949, degraded: 0, down: 51, unknown: 0 },
+      [
+        makeEval("below-95", at, {
+          status: "evaluated",
+          verdict: { state: "down", detail: "err-949" },
+        }),
+      ],
+    ),
+    makeCheckRow(
+      at,
+      "unknown-only",
+      "Unknown only",
+      { up: 0, degraded: 0, down: 0, unknown: 12 },
+      [
+        makeEval("unknown-only", at, {
+          status: "evaluated",
+          verdict: { state: "unknown", detail: "no data" },
+        }),
+      ],
+    ),
+    makeCheckRow(
+      at,
+      "fail-after-up",
+      "Passes then fails",
+      { up: 10, degraded: 0, down: 0, unknown: 0 },
+      [
+        makeEval("fail-after-up", at - 30_000, {
+          status: "evaluated",
+          verdict: { state: "up", detail: "prior-ok" },
+        }),
+        makeEval("fail-after-up", at, {
+          status: "failed",
+          errorCode: "check_evaluation_failed",
+          error: "ReferenceError: probe is not defined",
+          lastConfirmed: {
+            verdict: { state: "up", detail: "prior-ok" },
+            confirmedAt: at - 30_000,
+          },
+        }),
+      ],
+    ),
+  ];
+
+  const base = networkSurface().nodes[0]!;
+  const node: NodeSurface = {
+    ...base,
+    nodeId: "n00000001",
+    href: "/nodes/n00000001",
+    title: "Gateway",
+    checks: rows.map(({ checkId, revisionId, name, sourceId, verdict }) => ({
+      checkId,
+      revisionId,
+      name,
+      sourceId,
+      verdict,
+    })),
+    uptime: rows,
+    blocks: [],
+  };
+  const globalSurface: GlobalSurface = {
+    at,
+    nodes: [node],
+    blocks: [],
+    uptime: rows,
+  };
+
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/global?at=${at}`]: globalSurface,
+  });
+
+  await expect
+    .element(page.getByRole("button", { name: "90 天通过率 99%" }))
+    .toBeVisible();
+  await expect.element(page.getByText("90 天可用率")).not.toBeInTheDocument();
+
+  const pillColor = (label: string) => {
+    const el = page.getByRole("button", { name: label }).element();
+    return getComputedStyle(el).backgroundColor;
+  };
+  const green99 = pillColor("90 天通过率 99%");
+  const yellow989 = pillColor("90 天通过率 98.9%");
+  const yellow95 = pillColor("90 天通过率 95%");
+  const red949 = pillColor("90 天通过率 94.9%");
+  const grayUnknown = pillColor("90 天通过率 —");
+  const green100 = pillColor("90 天通过率 100%");
+
+  expect(green99).toBe(green100);
+  expect(yellow989).toBe(yellow95);
+  expect(green99).not.toBe(yellow989);
+  expect(yellow95).not.toBe(red949);
+  expect(red949).not.toBe(grayUnknown);
+  expect(green99).not.toBe(grayUnknown);
+
+  // Opening the 99% pill displays UTC statistical period and daily counts.
+  await page.getByRole("button", { name: "90 天通过率 99%" }).click();
+  const statsDialog = page.getByRole("dialog", {
+    name: "Boundary 99 90 天统计",
+  });
+  await expect.element(statsDialog).toBeVisible();
+  await expect
+    .element(statsDialog.getByText(/2025-01-10 12:00:00Z/u))
+    .toBeVisible();
+  await expect.element(statsDialog.getByText("2025-01-10")).toBeVisible();
+  await expect.element(statsDialog.getByText(/通过 99/u)).toBeVisible();
+  await expect.element(statsDialog.getByText(/未知 40/u)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(statsDialog).not.toBeInTheDocument();
+});
+
+it("lists each check once on NodeView, inspects >60 dots by hover, focus, and tap, and opens active revision source", async () => {
+  await page.viewport(1280, 820);
+  const at = Date.UTC(2025, 0, 10, 12, 0, 0);
+  const evals = Array.from({ length: 65 }, (_entry, idx) => {
+    const time = at - (64 - idx) * 30_000;
+    if (idx === 64) {
+      return makeEval("busy", time, {
+        status: "failed",
+        errorCode: "check_evaluation_failed",
+        error: "Timeout after 50ms",
+        lastConfirmed: {
+          verdict: { state: "up", detail: "eval-63" },
+          confirmedAt: at - 30_000,
+        },
+      });
+    }
+    return makeEval("busy", time, {
+      status: "evaluated",
+      verdict: {
+        state: idx === 62 ? "degraded" : "up",
+        detail: `eval-${idx}`,
+      },
+    });
+  });
+  const row = makeCheckRow(
+    at,
+    "busy",
+    "Busy check",
+    { up: 63, degraded: 1, down: 0, unknown: 0 },
+    evals.slice(-60),
+    { revisionId: 2 },
+  );
+  const onboardedRow = makeCheckRow(
+    at,
+    "onboarded",
+    "Freshly onboarded",
+    { up: 1, degraded: 0, down: 0, unknown: 0 },
+    [
+      makeEval("onboarded", at, {
+        status: "evaluated",
+        verdict: { state: "up", detail: "first-check-pass" },
+      }),
+    ],
+  );
+  const base = networkSurface().nodes[0]!;
+  const node: NodeSurface = {
+    ...base,
+    nodeId: "n00000001",
+    href: "/nodes/n00000001",
+    title: "Gateway",
+    checks: [
+      {
+        checkId: "busy",
+        revisionId: 2,
+        name: "Busy check",
+        sourceId: "n00000001",
+        verdict: {
+          state: "unknown",
+          detail: "The check could not be evaluated.",
+        },
+      },
+      {
+        checkId: "onboarded",
+        revisionId: 1,
+        name: "Freshly onboarded",
+        sourceId: "n00000001",
+        verdict: { state: "up", detail: "first-check-pass" },
+      },
+    ],
+    uptime: [row, onboardedRow],
+    blocks: [],
+  };
+
+  await renderSurfaceView(
+    { render: () => h(NodeView, { nodeId: node.nodeId }) },
+    `${node.href}?at=${at}`,
+    {
+      [`/api${node.href}?at=${at}`]: node,
+      [`/api/checks/busy?at=${at}`]: {
+        checkId: "busy",
+        revisions: [
+          {
+            revisionId: 2,
+            activatedAt: at - 1_800_000,
+            source: 'export default { name: "Busy check", ttlSeconds: 60 };',
+          },
+          {
+            revisionId: 1,
+            activatedAt: at - 3_600_000,
+            endedAt: at - 1_800_000,
+            source: 'export default { name: "Busy check", ttlSeconds: 30 };',
+          },
+        ],
+      },
+    },
+  );
+
+  const busyButton = page.getByRole("button", {
+    name: "Busy check",
+    exact: true,
+  });
+  await expect.element(busyButton).toBeVisible();
+  expect(busyButton.elements()).toHaveLength(1);
+  expect(
+    page
+      .getByRole("button", { name: "Freshly onboarded", exact: true })
+      .elements(),
+  ).toHaveLength(1);
+  await expect.element(page.getByText("90 天可用率")).not.toBeInTheDocument();
+
+  const busyRow = busyButton.element().closest("li")!;
+  const strip = page
+    .elementLocator(busyRow)
+    .getByRole("group", { name: "近期求值记录" });
+  await expect.element(strip).toBeVisible();
+  const dots = strip.getByRole("button").elements();
+  expect(dots).toHaveLength(60);
+
+  // Oldest shown is eval-5 (65 - 60 = 5); newest on the right is failed eval-64.
+  expect(dots[0]!.getAttribute("aria-label")).toContain("2025-01-10 11:30:30Z");
+  const lastDot = dots[59]!;
+  expect(lastDot.getAttribute("aria-label")).toContain("2025-01-10 12:00:00Z");
+  expect(lastDot.getAttribute("aria-label")).toContain("执行失败");
+  const lastStyle = getComputedStyle(lastDot);
+  expect(lastStyle.backgroundImage).toContain("linear-gradient");
+
+  // Layout order on desktop: pill -> name -> strip on one row.
+  const pillRect = page
+    .elementLocator(busyRow)
+    .getByRole("button", { name: /90 天通过率/u })
+    .element()
+    .getBoundingClientRect();
+  const nameRect = busyButton.element().getBoundingClientRect();
+  const stripRect = strip.element().getBoundingClientRect();
+  expect(pillRect.right).toBeLessThanOrEqual(nameRect.left + 1);
+  expect(nameRect.right).toBeLessThanOrEqual(stripRect.left + 1);
+  expect(Math.abs(pillRect.top - stripRect.top)).toBeLessThan(20);
+
+  // Hover shows eval-62 output + UTC timestamp.
+  await page.elementLocator(dots[57]!).hover();
+  const detailRegion = page.getByRole("region", {
+    name: "Busy check 求值详情",
+  });
+  await expect.element(detailRegion.getByText("eval-62")).toBeVisible();
+  await expect
+    .element(detailRegion.getByText("2025-01-10 11:59:00Z"))
+    .toBeVisible();
+
+  // Keyboard focus moves inspection to eval-63.
+  (dots[58] as HTMLElement).focus();
+  await expect.element(detailRegion.getByText("eval-63")).toBeVisible();
+
+  // Click/tap pins failed dot with purple pill, original error, and lastConfirmed.
+  await page.elementLocator(lastDot).click();
+  await expect.element(detailRegion.getByText("执行失败")).toBeVisible();
+  await expect
+    .element(detailRegion.getByText("Timeout after 50ms"))
+    .toBeVisible();
+  await expect
+    .element(
+      detailRegion.getByText(/上次确认：通过.*2025-01-10 11:59:30Z.*eval-63/u),
+    )
+    .toBeVisible();
+
+  // Clicking again unpins/closes detail.
+  await page.elementLocator(lastDot).click();
+  await expect.element(detailRegion).not.toBeInTheDocument();
+
+  // Clicking check name opens CheckInspector with active revision source at `at`.
+  await busyButton.click();
+  const inspector = page.getByRole("dialog", { name: "Busy check" });
+  await expect
+    .element(inspector.getByText(/Busy check.*ttlSeconds: 60/u))
+    .toBeVisible();
+});
+
+it("stacks into two left-aligned rows and trims visible dots to fit narrow drawers and mobile viewports", async () => {
+  await page.viewport(375, 700);
+  const at = Date.UTC(2025, 0, 10, 12, 0, 0);
+  const evals = Array.from({ length: 60 }, (_entry, idx) =>
+    makeEval("mobile", at - (59 - idx) * 30_000, {
+      status: "evaluated",
+      verdict: { state: "up", detail: `m-${idx}` },
+    }),
+  );
+  const row = makeCheckRow(
+    at,
+    "mobile",
+    "Very long check name visible without truncation",
+    { up: 60, degraded: 0, down: 0, unknown: 0 },
+    evals,
+  );
+  const base = networkSurface().nodes[0]!;
+  const node: NodeSurface = {
+    ...base,
+    nodeId: "n00000001",
+    href: "/nodes/n00000001",
+    title: "Gateway",
+    checks: [],
+    uptime: [row],
+    blocks: [],
+  };
+
+  await renderSurfaceView(
+    { render: () => h(NodeView, { nodeId: node.nodeId }) },
+    `${node.href}?at=${at}`,
+    {
+      [`/api${node.href}?at=${at}`]: node,
+    },
+  );
+
+  const strip = page.getByRole("group", { name: "近期求值记录" });
+  await expect.element(strip).toBeVisible();
+  const visibleDots = strip.getByRole("button").elements();
+  expect(visibleDots.length).toBeGreaterThan(0);
+  expect(visibleDots.length).toBeLessThan(60);
+  expect(visibleDots.at(-1)!.getAttribute("aria-label")).toContain(
+    "2025-01-10 12:00:00Z",
+  );
+
+  const pillRect = page
+    .getByRole("button", { name: "90 天通过率 100%" })
+    .element()
+    .getBoundingClientRect();
+  const nameRect = page
+    .getByRole("button", {
+      name: "Very long check name visible without truncation",
+      exact: true,
+    })
+    .element()
+    .getBoundingClientRect();
+  const stripRect = strip.element().getBoundingClientRect();
+  expect(stripRect.top).toBeGreaterThanOrEqual(nameRect.bottom - 1);
+  expect(Math.abs(stripRect.left - pillRect.left)).toBeLessThanOrEqual(2);
+
+  // Narrow topology drawer on desktop also wraps into two left-aligned rows.
+  await page.viewport(1280, 820);
+  const topology = networkSurface();
+  const target = topology.nodes[0]!;
+  await renderSurfaceView(TopologyView, `/topology?at=${at}`, {
+    [`/api/topology?at=${at}`]: { ...topology, at },
+    [`/api${target.href}?at=${at}`]: { ...target, uptime: [row], checks: [] },
+  });
+  await page
+    .getByRole("group", { name: "网络拓扑" })
+    .getByRole("link", { name: target.title, exact: true })
+    .click();
+  const drawer = page.getByRole("dialog", { name: target.title });
+  const drawerStrip = drawer.getByRole("group", { name: "近期求值记录" });
+  await expect.element(drawerStrip).toBeVisible();
+  const drawerPill = drawer
+    .getByRole("button", { name: "90 天通过率 100%" })
+    .element()
+    .getBoundingClientRect();
+  const drawerStripRect = drawerStrip.element().getBoundingClientRect();
+  expect(drawerStripRect.top).toBeGreaterThan(drawerPill.bottom - 1);
+  expect(Math.abs(drawerStripRect.left - drawerPill.left)).toBeLessThanOrEqual(
+    2,
+  );
+});
+
+it("displays an explicit legacy summary notice and coverage gap when per-evaluation details are absent", async () => {
+  await page.viewport(1024, 768);
+  const at = Date.UTC(2025, 0, 10, 12, 0, 0);
+  const row = makeCheckRow(
+    at,
+    "legacy",
+    "Legacy check",
+    { up: 4, degraded: 0, down: 1, unknown: 0 },
+    [],
+    {
+      hasLegacyGap: true,
+      uptimeOverrides: {
+        status: "partial",
+        gaps: [{ from: at - 89 * dayMs, to: at - 60 * dayMs }],
+      },
+    },
+  );
+  const base = networkSurface().nodes[0]!;
+  const node: NodeSurface = {
+    ...base,
+    nodeId: "n00000001",
+    href: "/nodes/n00000001",
+    title: "Gateway",
+    checks: [],
+    uptime: [row],
+    blocks: [],
+  };
+  await renderSurfaceView(
+    { render: () => h(NodeView, { nodeId: node.nodeId }) },
+    `${node.href}?at=${at}`,
+    {
+      [`/api${node.href}?at=${at}`]: node,
+    },
+  );
+  const pill = page.getByRole("button", { name: "90 天通过率 80%" });
+  await expect.element(pill).toBeVisible();
+  await expect.element(page.getByText(/旧汇总.*逐次/u)).toBeVisible();
+
+  await pill.click();
+  const dialog = page.getByRole("dialog", { name: "Legacy check 90 天统计" });
+  await expect.element(dialog.getByText(/部分覆盖/u)).toBeVisible();
+  await expect
+    .element(dialog.getByText(/旧库小时汇总区间.*缺少逐次求值详情/u))
+    .toBeVisible();
+});

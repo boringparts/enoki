@@ -1,4 +1,8 @@
-import { workspacePullSchema } from "@enoki/core";
+import {
+  checkResultsCollectionSchema,
+  checkUptimeDetailSchema,
+  workspacePullSchema,
+} from "@enoki/core";
 import { loadNetworkScenario } from "@enoki/test-scenarios";
 
 import { expect, test } from "./fixtures.ts";
@@ -41,9 +45,9 @@ export default {
   const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
   await unlock.getByLabel("访问密钥").fill(world.adminToken);
   await unlock.getByRole("button", { name: "解锁" }).click();
-  const matrix = page.getByRole("region", { name: "90 天可用率" });
+  const matrix = page.getByRole("region", { name: "检查" });
   const row = matrix.getByRole("listitem").filter({ hasText: "NAS load" });
-  await expect(row.getByLabel("90 天求值记录")).toBeVisible();
+  await expect(row.getByRole("group", { name: "近期求值记录" })).toBeVisible();
   await row.getByRole("button", { name: "NAS load" }).click();
   const inspector = page.getByRole("dialog", { name: "NAS load" });
   await inspector.getByRole("button", { name: "修订差异" }).click();
@@ -54,9 +58,56 @@ export default {
   const nav = page.getByRole("navigation", { name: "主导航" });
   await nav.getByRole("link", { name: "节点" }).click();
   await page.getByRole("link", { name: /Virtual NAS/u }).click();
-  await expect(
-    page.getByText("Revised assessment", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "NAS load" })).toHaveCount(1);
+  const nodeCheckRow = page
+    .getByRole("region", { name: "检查" })
+    .getByRole("listitem")
+    .filter({ hasText: "NAS load" });
+  await nodeCheckRow
+    .getByRole("group", { name: "近期求值记录" })
+    .getByRole("button")
+    .last()
+    .click();
+  const evalDetail = nodeCheckRow.getByRole("region", {
+    name: "NAS load 求值详情",
+  });
+  await expect(evalDetail.getByText("Revised assessment")).toBeVisible();
+  await evalDetail.getByRole("button", { name: "收起求值详情" }).click();
+
+  // Verify HTTP check uptime & collection payloads match rendered counts.
+  const nodeId = new URL(page.url()).pathname.split("/").pop() ?? "";
+  const [uptimeRes, collectionRes] = await Promise.all([
+    fetch(new URL("/api/checks/nas-load/uptime", world.url), { headers }),
+    fetch(
+      new URL(
+        `/api/check-results?node=${encodeURIComponent(nodeId)}&include=recent,uptime`,
+        world.url,
+      ),
+      { headers },
+    ),
+  ]);
+  expect(uptimeRes.status).toBe(200);
+  expect(collectionRes.status).toBe(200);
+  const uptime = checkUptimeDetailSchema.parse(await uptimeRes.json());
+  const collection = checkResultsCollectionSchema.parse(
+    await collectionRes.json(),
+  );
+  const nasItem = collection.items.find((item) => item.checkId === "nas-load");
+  expect(nasItem?.uptime).toEqual({
+    from: uptime.from,
+    to: uptime.to,
+    status: uptime.status,
+    availability: uptime.availability,
+    counts: uptime.counts,
+    days: uptime.days,
+    gaps: uptime.gaps,
+  });
+  const recentButtons = await nodeCheckRow
+    .getByRole("group", { name: "近期求值记录" })
+    .getByRole("button")
+    .count();
+  expect(recentButtons).toBe(nasItem?.recent?.evaluations.length);
+
   await page.getByRole("button", { name: "时间线" }).click();
   const dialog = page.getByRole("dialog", { name: "观察时间线" });
   await expect(dialog.getByText("降级 → 通过 · 检查修订")).toBeVisible();
@@ -70,9 +121,12 @@ export default {
   }, before);
   await dialog.getByLabel(/观察时刻/u).fill(localTime);
   await dialog.getByRole("button", { name: "应用" }).click();
-  await expect(
-    page.getByText("First assessment", { exact: true }),
-  ).toBeVisible();
+  await nodeCheckRow
+    .getByRole("group", { name: "近期求值记录" })
+    .getByRole("button")
+    .last()
+    .click();
+  await expect(evalDetail.getByText("First assessment")).toBeVisible();
   await expect(page.getByRole("banner").getByRole("time")).toHaveAttribute(
     "datetime",
     new Date(before).toISOString(),

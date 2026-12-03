@@ -591,9 +591,7 @@ void it("distinguishes snapshotAt, retiredAt, and at when retiring an expired un
     assert.equal(idRes.retiredAt, retiredAt);
     assert.equal(idRes.snapshotAt, nasTs.observedAt);
     assert.equal(idRes.lifecycle, "retired");
-    assert.ok(
-      idRes.snapshotAt! < idRes.retiredAt! && idRes.retiredAt! < idRes.at,
-    );
+    assert.ok(idRes.snapshotAt < idRes.retiredAt && idRes.retiredAt < idRes.at);
 
     const addrRes = nodeAddressesResponseSchema.parse(
       await (

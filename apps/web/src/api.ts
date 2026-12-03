@@ -1,18 +1,22 @@
 import type { WebAppType } from "@enoki/api";
 import {
   caseSurfaceSchema,
+  checkHistorySchema,
+  checkResultsCollectionSchema,
+  checkUptimeDetailSchema,
   fleetSurfaceSchema,
   globalSurfaceSchema,
   lensDefinitionResponseSchema,
   nodeSurfaceSchema,
   observedAtSchema,
+  timelineSurfaceSchema,
+  topologySurfaceSchema,
+  type CheckResultsCollection,
+  type CheckUptimeDetail,
   type FleetSurface,
   type GlobalSurface,
   type LensDefinitionResponse,
   type NodeSurface,
-  checkHistorySchema,
-  timelineSurfaceSchema,
-  topologySurfaceSchema,
   type TopologySurface,
 } from "@enoki/core";
 import { hc } from "hono/client";
@@ -216,6 +220,55 @@ export async function readCheckHistory(
     typeof checkHistorySchema.parse
   >;
   return checkHistorySchema.parse(value);
+}
+
+export async function readCheckUptime(
+  checkId: string,
+  at: number | undefined,
+  signal: AbortSignal,
+): Promise<CheckUptimeDetail> {
+  const response = await api.checks[":checkId"].uptime.$get(
+    {
+      param: { checkId: encodeURIComponent(checkId) },
+      query: { at: at?.toString() },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Check uptime request failed");
+  }
+  const value = (await response.json()) satisfies CheckUptimeDetail;
+  return checkUptimeDetailSchema.parse(value);
+}
+
+export async function readCheckResults(
+  {
+    node,
+    include,
+  }: {
+    node?: string | undefined;
+    include?: readonly ("recent" | "uptime")[] | undefined;
+  },
+  at: number | undefined,
+  signal: AbortSignal,
+): Promise<CheckResultsCollection> {
+  const response = await api["check-results"].$get(
+    {
+      query: {
+        at: at?.toString(),
+        node,
+        include: include?.length ? include.join(",") : undefined,
+      },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new Error("Check results request failed");
+  }
+  const value = (await response.json()) satisfies CheckResultsCollection;
+  return checkResultsCollectionSchema.parse(value);
 }
 
 export async function readLensDefinition(lensId: string, signal: AbortSignal) {

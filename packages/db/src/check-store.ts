@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
+  calculateCheckAvailability,
   decodeCheckEvaluationId,
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
@@ -8,8 +9,12 @@ import {
   type CheckEvaluationGap,
   type CheckEvaluationsResponse,
   type CheckState,
+  type CheckUptimeGap,
+  type CheckUptimeStatus,
+  type CheckUptimeSummary,
   type CheckVerdict,
   type DecodedCheckEvaluationKey,
+  type RecentCheckEvaluations,
   type RecordedCheckEvaluation,
   type TransitionEvent,
 } from "@enoki/core";
@@ -164,17 +169,29 @@ function blankCounts(): CheckCounts {
   return { up: 0, degraded: 0, down: 0, unknown: 0 };
 }
 
-function mergeGap(gaps: CheckEvaluationGap[], next: CheckEvaluationGap): void {
+function mergeTimeGap<T extends { from: number; to: number }>(
+  gaps: T[],
+  next: T,
+  canMerge: (previous: T, candidate: T) => boolean = () => true,
+): void {
   const previous = gaps.at(-1);
   if (
     previous !== undefined &&
-    previous.reason === next.reason &&
+    canMerge(previous, next) &&
     previous.to >= next.from
   ) {
     previous.to = Math.max(previous.to, next.to);
     return;
   }
   gaps.push(next);
+}
+
+function mergeGap(gaps: CheckEvaluationGap[], next: CheckEvaluationGap): void {
+  mergeTimeGap(
+    gaps,
+    next,
+    (previous, candidate) => previous.reason === candidate.reason,
+  );
 }
 
 const evaluationColumns = `path, trigger, observed_at AS observedAt, revision_id AS revisionId, state, detail, signals, last_confirmed_state AS lastConfirmedState, last_confirmed_detail AS lastConfirmedDetail, last_confirmed_at AS lastConfirmedAt`;
@@ -598,31 +615,112 @@ export function createCheckStore(sqlite: DatabaseSync) {
       removeRaw.run(checkRawRetainedFrom(now));
       removeHours.run(firstRetainedHour(now));
     },
-    readCheckUptime(path: string, at: number, now = at) {
+    /** Returns up to `limit` (default 60) recent evaluations in ascending order `(observedAt ASC, trigger ASC)`. */
+    readRecentCheckEvaluations(
+      path: string,
+      at: number,
+      now = at,
+      limit = 60,
+    ): RecentCheckEvaluations {
+      const retainedFrom = checkRawRetainedFrom(now);
+      if (at < retainedFrom) {
+        return { evaluations: [], hasLegacyGap: false };
+      }
+      const rows = (
+        pageEvaluations.all(path, retainedFrom, at, limit) as EvaluationRow[]
+      ).reverse();
+      const hourlyGaps = evaluationGaps(
+        path,
+        retainedFrom,
+        at,
+        now,
+        retainedFrom,
+      ).filter((gap) => gap.reason === "hourly_only");
+      const oldestShown = rows[0];
+      const hasLegacyGap =
+        hourlyGaps.length > 0 &&
+        (rows.length < limit ||
+          (oldestShown !== undefined &&
+            hourlyGaps.some((gap) => gap.to > oldestShown.observedAt)));
+      const checkId = checkIdFromPath(path);
+      return {
+        evaluations: rows.map((row) => toRecordedEvaluation(checkId, row)),
+        hasLegacyGap,
+      };
+    },
+    readCheckUptime(path: string, at: number, now = at): CheckUptimeSummary {
       const start = (Math.floor(at / dayMs) - 89) * dayMs;
       const days = Array.from({ length: 90 }, (_day, index) => ({
         from: start + index * dayMs,
         counts: blankCounts(),
       }));
       const counts = blankCounts();
-      const rawStart = Math.max(start, checkRawRetainedFrom(now));
+      const retainedFrom = checkRawRetainedFrom(now);
+      const rawStart = Math.max(start, retainedFrom);
       const hourStart = Math.max(start, firstRetainedHour(now));
-      for (const row of dailyCounts.all(
-        path,
-        rawStart,
-        at,
-        path,
-        hourStart,
-        at,
-      ) as {
-        day: number;
-        state: CheckState;
-        count: number;
-      }[]) {
-        days[(row.day - start) / dayMs]!.counts[row.state] += row.count;
-        counts[row.state] += row.count;
+      if (at >= rawStart) {
+        for (const row of dailyCounts.all(
+          path,
+          rawStart,
+          at,
+          path,
+          hourStart,
+          at,
+        ) as {
+          day: number;
+          state: CheckState;
+          count: number;
+        }[]) {
+          const idx = Math.round((row.day - start) / dayMs);
+          if (idx >= 0 && idx < 90) {
+            days[idx]!.counts[row.state] += row.count;
+            counts[row.state] += row.count;
+          }
+        }
       }
-      return { counts, days };
+      const gaps: CheckUptimeGap[] = [];
+      let status: CheckUptimeStatus;
+      if (at < retainedFrom) {
+        gaps.push({ from: start, to: at });
+        status = "insufficient";
+      } else {
+        if (start < retainedFrom) {
+          gaps.push({ from: start, to: retainedFrom });
+        }
+        const trailingHours = hoursForPathWindow.all(
+          path,
+          hourStart,
+          at,
+          at,
+        ) as { hourAt: number }[];
+        for (const { hourAt } of trailingHours) {
+          const clippedFrom = Math.max(rawStart, hourAt);
+          if (clippedFrom >= at) continue;
+          const { minObservedAt } = minRawInHour.get(path, clippedFrom, at) as {
+            minObservedAt: number | null;
+          };
+          const gapTo =
+            minObservedAt === null ? at : Math.min(at, minObservedAt);
+          if (clippedFrom < gapTo) {
+            mergeTimeGap(gaps, { from: clippedFrom, to: gapTo });
+          }
+        }
+        status =
+          gaps.length === 0
+            ? "available"
+            : gaps.some((gap) => gap.from <= start && gap.to >= at)
+              ? "insufficient"
+              : "partial";
+      }
+      return {
+        from: start,
+        to: at,
+        status,
+        availability: calculateCheckAvailability(counts),
+        counts,
+        days,
+        gaps,
+      };
     },
     recordTransition(
       input: Omit<TransitionEvent, "eventId">,

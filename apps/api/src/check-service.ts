@@ -2,6 +2,7 @@ import {
   projectCheckTopology,
   projectRetiredNode,
   rulePathSchema,
+  type CheckResultCollectionItem,
   type CheckResultResponse,
   type CheckSurface,
   type CheckTopologyLinkItem,
@@ -473,11 +474,16 @@ export function createCheckService(
       const summary = evaluateSurfaceCheck(query, rule);
       if (summary === undefined) continue;
       summaries.push(summary);
-      if (includeUptime)
+      if (includeUptime) {
+        const uptimeSummary = database.readCheckUptime(rule.path, at, now);
         uptime.push({
           ...summary.check,
-          ...database.readCheckUptime(rule.path, at, now),
+          counts: uptimeSummary.counts,
+          days: uptimeSummary.days,
+          recent: database.readRecentCheckEvaluations(rule.path, at, now, 60),
+          uptime: uptimeSummary,
         });
+      }
     }
     return projectCheckTopology(
       frame.topology,
@@ -535,6 +541,50 @@ export function createCheckService(
     return { node, at: topology.at, topology, frame };
   }
 
+  function buildCheckItem(
+    rule: RuleRevision,
+    outcome: Exclude<CheckEvaluationOutcome, { status: "inactive" }>,
+    at: number,
+  ): CheckResultCollectionItem {
+    const id = checkId(rule.path);
+    const base = {
+      checkId: id,
+      revisionId: rule.revisionId,
+      name: rule.binding.header.name,
+      sourceId: outcome.sourceId,
+      ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
+      ownerNodeId: outcome.ownerNodeId,
+    };
+    if (outcome.status === "evaluated") {
+      return { ...base, status: "evaluated", verdict: outcome.verdict };
+    }
+    if (outcome.status === "insufficient") {
+      return {
+        ...base,
+        status: "insufficient",
+        coverage: { retainedFrom: outcome.retainedFrom },
+      };
+    }
+    const runtime = database.readCheckRuntime(rule.path);
+    const stable = runtime?.stable;
+    const confirmedAt = stable?.confirmedAt ?? runtime?.lastObservationAt;
+    const lastConfirmed =
+      stable !== undefined && confirmedAt !== undefined && confirmedAt <= at
+        ? {
+            verdict: stable.verdict,
+            revisionId: stable.revisionId,
+            confirmedAt,
+          }
+        : undefined;
+    return {
+      ...base,
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: outcome.error,
+      ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
+    };
+  }
+
   function readCheck(
     id: string,
     at: number,
@@ -571,43 +621,59 @@ export function createCheckService(
         retiredAt: outcome.retiredAt,
       };
     }
-    const base = {
-      at,
-      checkId: id,
-      revisionId: rule.revisionId,
-      name: rule.binding.header.name,
-      sourceId: outcome.sourceId,
-      ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
-      ownerNodeId: outcome.ownerNodeId,
-    };
-    if (outcome.status === "evaluated") {
-      return { ...base, status: "evaluated", verdict: outcome.verdict };
+    return { at, ...buildCheckItem(rule, outcome, at) };
+  }
+
+  function readCheckResults(
+    at: number,
+    now: number,
+    options: {
+      node?: string;
+      includeRecent?: boolean;
+      includeUptime?: boolean;
+    } = {},
+    query = createQueryContext(database, at, now),
+  ): { at: number; items: CheckResultCollectionItem[] } {
+    const filterNodeId =
+      options.node === undefined
+        ? undefined
+        : query.resolveEndpoint(options.node);
+    if (
+      filterNodeId !== undefined &&
+      query.retiredAt(filterNodeId) !== undefined
+    ) {
+      return { at, items: [] };
     }
-    if (outcome.status === "insufficient") {
-      return {
-        ...base,
-        status: "insufficient",
-        coverage: { retainedFrom: outcome.retainedFrom },
-      };
+    const items: CheckResultCollectionItem[] = [];
+    for (const rule of database.readRules(at)) {
+      if (filterNodeId !== undefined) {
+        const sourceId = query.resolveEndpoint(rule.binding.sourceId);
+        const { nodeId: targetId } = query.targetOf(rule);
+        if ((targetId ?? sourceId) !== filterNodeId) continue;
+      }
+      const outcome = query.evaluateCheckRule(rule, reportEvaluation, {
+        getRunner: () => runnerFor(rule),
+      });
+      if (outcome.status === "inactive") continue;
+      const item = buildCheckItem(rule, outcome, at);
+      items.push({
+        ...item,
+        ...(options.includeRecent
+          ? {
+              recent: database.readRecentCheckEvaluations(
+                rule.path,
+                at,
+                now,
+                60,
+              ),
+            }
+          : {}),
+        ...(options.includeUptime
+          ? { uptime: database.readCheckUptime(rule.path, at, now) }
+          : {}),
+      });
     }
-    const runtime = database.readCheckRuntime(path);
-    const stable = runtime?.stable;
-    const confirmedAt = stable?.confirmedAt ?? runtime?.lastObservationAt;
-    const lastConfirmed =
-      stable !== undefined && confirmedAt !== undefined && confirmedAt <= at
-        ? {
-            verdict: stable.verdict,
-            revisionId: stable.revisionId,
-            confirmedAt,
-          }
-        : undefined;
-    return {
-      ...base,
-      status: "failed",
-      errorCode: "check_evaluation_failed",
-      error: outcome.error,
-      ...(lastConfirmed === undefined ? {} : { lastConfirmed }),
-    };
+    return { at, items };
   }
 
   function formatCheckLink(
@@ -748,6 +814,7 @@ export function createCheckService(
     read,
     readForNode,
     readCheck,
+    readCheckResults,
     readCheckLinks,
     readCheckLink,
   };

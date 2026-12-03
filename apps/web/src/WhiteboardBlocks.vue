@@ -1,28 +1,31 @@
 <script setup lang="ts">
 import type {
-  CheckUptime as Uptime,
   FallbackMetricGroup,
   SeriesSurface,
   ViewBlock,
 } from "@enoki/core";
+import { computed } from "vue";
 
+import type { CheckRowItem } from "./check-row.ts";
 import CheckUptime from "./CheckUptime.vue";
 import CompactBlocks from "./CompactBlocks.vue";
 import LensInspector from "./LensInspector.vue";
 import SeriesChart from "./SeriesChart.vue";
 
-defineProps<{
+const props = defineProps<{
   blocks: ViewBlock[];
-  uptime?: Uptime[] | undefined;
+  checks?: CheckRowItem[] | undefined;
+  uptime?: CheckRowItem[] | undefined;
   series?: SeriesSurface[] | undefined;
   fallbackMetrics?: FallbackMetricGroup[] | undefined;
 }>();
+
+const checkRows = computed(() => props.checks ?? props.uptime);
 </script>
 
 <template>
   <CompactBlocks :blocks="blocks" inspectable />
-  <slot name="checks" />
-  <CheckUptime v-if="uptime?.length" :checks="uptime" />
+  <CheckUptime v-if="checkRows?.length" :checks="checkRows" />
   <SeriesChart v-for="chart in series" :key="chart.blockId" :block="chart" />
   <template v-for="block in blocks" :key="block.blockId">
     <div

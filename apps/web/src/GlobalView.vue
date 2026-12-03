@@ -26,7 +26,7 @@ const {
     <div v-if="fleet" class="space-y-5">
       <WhiteboardBlocks
         :blocks="fleet.blocks"
-        :uptime="fleet.uptime"
+        :checks="fleet.uptime"
         :series="fleet.series"
         :fallback-metrics="fleet.fallbackMetrics"
       />

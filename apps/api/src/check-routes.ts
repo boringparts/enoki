@@ -11,6 +11,7 @@ import {
   emptyQuery,
   failure,
   observedTime,
+  parseInclude,
   scalarQuery,
   type Env,
 } from "./http.ts";
@@ -263,5 +264,51 @@ export function checkRouter(
         }
         return context.json(found.evaluation, 200);
       },
-    );
+    )
+    .get("/checks/:checkId/uptime", scalarQuery("at"), (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const checkId = context.req.param("checkId");
+      const path = checkPath(checkId);
+      const { at: time } = context.req.valid("query");
+      const now = clock.now();
+      const at = time === undefined ? now : observedTime(time);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      if (path === undefined) return failure(context, 404, "check_not_found");
+      const uptime = database.withReadSnapshot(() => {
+        if (database.readRuleLifespan(path, at) === undefined) return undefined;
+        return {
+          at,
+          checkId,
+          ...database.readCheckUptime(path, at, now),
+        };
+      });
+      return uptime === undefined
+        ? failure(context, 404, "check_not_found")
+        : context.json(uptime, 200);
+    })
+    .get("/check-results", scalarQuery("at", "node", "include"), (context) => {
+      if (database === undefined || checks === undefined)
+        return failure(context, 503, "database_unavailable");
+      const {
+        at: time,
+        node,
+        include: includeRaw,
+      } = context.req.valid("query");
+      const now = clock.now();
+      const at = time === undefined ? now : observedTime(time);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      const include = parseInclude(includeRaw, ["recent", "uptime"] as const);
+      if (include === undefined) return failure(context, 400, "invalid_query");
+      const result = database.withReadSnapshot(() =>
+        checks.readCheckResults(at, now, {
+          ...(node === undefined ? {} : { node }),
+          includeRecent: include.has("recent"),
+          includeUptime: include.has("uptime"),
+        }),
+      );
+      return context.json(result, 200);
+    });
 }
