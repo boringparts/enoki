@@ -2,57 +2,151 @@
 import type { NodeSurface } from "@enoki/core";
 import { Maximize2, X } from "@lucide/vue";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "reka-ui";
-import { shallowRef } from "vue";
+import {
+  computed,
+  onUnmounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from "vue";
 import { RouterLink } from "vue-router";
 
 import { readNode, readTopology } from "./api.ts";
 import NodeOverview from "./NodeOverview.vue";
-import { useObservationTime } from "./observation-time.ts";
+import {
+  displayObservationTime,
+  useObservationTime,
+} from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
 import TopologyCanvas from "./TopologyCanvas.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenGroup } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
-const selection = shallowRef<NodeSurface>();
+const root = useTemplateRef<HTMLDivElement>("root");
+const selectedNodeId = ref<string>();
+const fallbackSelection = shallowRef<NodeSurface>();
 // The open drawer can switch nodes, so restore focus to the latest trigger.
 let selectionTrigger: HTMLAnchorElement | undefined;
 
-function selectNode(node: NodeSurface, trigger: HTMLAnchorElement): void {
-  selection.value = node;
+const screen = useScreenGroup();
+const {
+  data: topology,
+  loading: topologyLoading,
+  failed: topologyFailed,
+  reload: reloadTopology,
+} = screen.query(
+  () => true,
+  (_sel, at, signal) => readTopology(at, signal),
+);
+const {
+  data: node,
+  loading: nodeLoading,
+  failed: nodeFailed,
+  reload: reloadNode,
+} = screen.query(
+  () => selectedNodeId.value,
+  (nodeId, at, signal) => readNode(nodeId, at, signal),
+  { role: "detail" },
+);
+
+const selection = computed(() => {
+  if (selectedNodeId.value === undefined) return undefined;
+  return (
+    topology.value?.nodes.find(
+      ({ nodeId }) => nodeId === selectedNodeId.value,
+    ) ??
+    node.value ??
+    fallbackSelection.value
+  );
+});
+
+function selectNode(
+  selectedNode: NodeSurface,
+  trigger: HTMLAnchorElement,
+): void {
+  selectedNodeId.value = selectedNode.nodeId;
+  fallbackSelection.value = selectedNode;
   selectionTrigger = trigger;
 }
 
 function restoreSelectionFocus(): void {
   selectionTrigger?.focus();
 }
-const {
-  data: topology,
-  failed,
-  reload,
-} = useSurfaceData(
-  () => true,
-  (_, at, signal) => readTopology(at, signal),
+
+const exposedInset = ref({ right: 0, bottom: 0 });
+let layoutObserver: ResizeObserver | undefined;
+
+function updateExposedInset(): void {
+  const host = root.value;
+  if (host === null || selection.value === undefined) {
+    exposedInset.value = { right: 0, bottom: 0 };
+    return;
+  }
+  const canvas = host.querySelector<HTMLElement>("[data-topology-canvas]");
+  const dialog = host.querySelector<HTMLElement>('[role="dialog"]');
+  if (canvas === null || dialog === null) {
+    exposedInset.value = { right: 0, bottom: 0 };
+    return;
+  }
+  const canvasWidth = canvas.clientWidth;
+  const canvasHeight = canvas.clientHeight;
+  if (canvasWidth === 0 || canvasHeight === 0) {
+    exposedInset.value = { right: 0, bottom: 0 };
+    return;
+  }
+  // Use layout offsets instead of transformed bounding rects so drawer slide-in
+  // animation does not shift the resting exposed canvas calculation.
+  if (dialog.offsetTop < canvasHeight * 0.25) {
+    exposedInset.value = {
+      right: Math.max(0, canvasWidth - dialog.offsetLeft),
+      bottom: 0,
+    };
+  } else {
+    exposedInset.value = {
+      right: 0,
+      bottom: Math.max(0, canvasHeight - dialog.offsetTop),
+    };
+  }
+}
+
+watch(
+  [() => selection.value?.nodeId, () => topology.value?.nodes.length],
+  () => {
+    layoutObserver?.disconnect();
+    layoutObserver = undefined;
+    updateExposedInset();
+    const host = root.value;
+    if (host === null) return;
+    const canvas = host.querySelector<HTMLElement>("[data-topology-canvas]");
+    const dialog = host.querySelector<HTMLElement>('[role="dialog"]');
+    if (canvas === null && dialog === null) return;
+    layoutObserver = new ResizeObserver(updateExposedInset);
+    if (canvas !== null) layoutObserver.observe(canvas);
+    if (dialog !== null) layoutObserver.observe(dialog);
+  },
+  { flush: "post", immediate: true },
 );
-const {
-  data: node,
-  failed: nodeFailed,
-  reload: reloadNode,
-} = useSurfaceData(() => selection.value?.nodeId, readNode);
+
+onUnmounted(() => layoutObserver?.disconnect());
 </script>
 
 <template>
-  <div class="px-4 sm:px-8">
+  <div ref="root" class="px-4 sm:px-8">
     <SurfaceStatus
-      :failed="failed"
-      :loading="topology === undefined"
-      @retry="reload"
+      :failed="topologyFailed && topology === undefined"
+      :loading="topologyLoading || topology === undefined"
+      @retry="reloadTopology"
     >
       <DialogRoot
         :open="selection !== undefined"
         :modal="false"
         @update:open="
           (open) => {
-            if (!open) selection = undefined;
+            if (!open) {
+              selectedNodeId = undefined;
+              fallbackSelection = undefined;
+            }
           }
         "
       >
@@ -60,9 +154,35 @@ const {
           v-if="topology?.nodes.length"
           :topology="topology"
           :selected="selection?.nodeId"
+          :exposed-inset="exposedInset"
           @select="selectNode"
         />
         <p v-else class="py-8 text-sm text-muted">暂无节点。</p>
+        <div
+          v-if="
+            screen.failed.value &&
+            topology !== undefined &&
+            screen.lastSuccessAt.value !== undefined
+          "
+          role="status"
+          class="pointer-events-auto absolute top-15 left-3 z-2 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-panel/95 px-3 py-1.5 text-xs text-muted shadow-sm"
+        >
+          <span
+            >刷新失败，当前显示上次成功更新于
+            <time
+              :datetime="new Date(screen.lastSuccessAt.value).toISOString()"
+              class="tabular-nums"
+              >{{ displayObservationTime(screen.lastSuccessAt.value) }}</time
+            ></span
+          >
+          <button
+            type="button"
+            class="font-medium text-action underline underline-offset-4"
+            @click="screen.reload()"
+          >
+            重试
+          </button>
+        </div>
         <!-- Leave the upper canvas available for touch selection. -->
         <DialogContent
           v-if="selection"
@@ -92,8 +212,8 @@ const {
             class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-4 sm:px-5 sm:pb-5"
           >
             <SurfaceStatus
-              :failed="nodeFailed"
-              :loading="node === undefined"
+              :failed="nodeFailed && node === undefined"
+              :loading="nodeLoading || node === undefined"
               @retry="reloadNode"
             >
               <NodeOverview v-if="node" :node="node" />

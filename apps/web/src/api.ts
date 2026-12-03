@@ -4,6 +4,7 @@ import {
   fleetSurfaceSchema,
   globalSurfaceSchema,
   nodeSurfaceSchema,
+  observedAtSchema,
   type FleetSurface,
   type GlobalSurface,
   type NodeSurface,
@@ -28,7 +29,20 @@ function storedToken(): string | undefined {
 }
 
 let token = storedToken();
+let centerClockOffset = 0;
 export const sessionStatus = readonly(status);
+
+/** Returns the current center UTC time in milliseconds, adjusted for center clock offset. */
+export function currentCenterNow(): number {
+  return Date.now() + centerClockOffset;
+}
+
+function syncCenterClock(response: Response): void {
+  const header = response.headers.get("X-Center-Time");
+  if (header === null || !/^-?\d+$/u.test(header)) return;
+  const parsed = observedAtSchema.safeParse(Number(header));
+  if (parsed.success) centerClockOffset = parsed.data - Date.now();
+}
 
 function setToken(value: string | undefined): void {
   token = value;
@@ -41,18 +55,21 @@ function setToken(value: string | undefined): void {
 }
 
 export function lockSession(): void {
+  centerClockOffset = 0;
   setToken(undefined);
   status.value = "locked";
 }
 
-function send(
+async function send(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   bearer: string | undefined,
 ): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (bearer !== undefined) headers.set("Authorization", `Bearer ${bearer}`);
-  return fetch(input, { ...init, headers, redirect: "error" });
+  const response = await fetch(input, { ...init, headers, redirect: "error" });
+  if (response.status !== 401) syncCenterClock(response);
+  return response;
 }
 
 async function authenticatedFetch(

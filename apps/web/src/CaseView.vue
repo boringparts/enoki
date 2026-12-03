@@ -9,11 +9,11 @@ import {
   useObservationTime,
 } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useSurfaceData } from "./use-surface.ts";
+import { useScreenQuery } from "./use-surface.ts";
 
 const route = useRoute();
 const { replayLink } = useObservationTime();
-const { data, failed, reload } = useSurfaceData(
+const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
   () => ({
     node: typeof route.query.node === "string" ? route.query.node : undefined,
   }),
@@ -50,7 +50,12 @@ const entryLabels = {
     class="mb-4 inline-block text-sm font-medium text-action hover:underline"
     >查看全部案卷</RouterLink
   >
-  <SurfaceStatus :failed="failed" :loading="data === undefined" @retry="reload">
+  <SurfaceStatus
+    :failed="failed"
+    :loading="loading || data === undefined"
+    :last-success-at="lastSuccessAt"
+    @retry="reload"
+  >
     <div v-if="data" class="max-w-4xl space-y-6">
       <section
         v-for="group in groups"
