@@ -7,8 +7,16 @@ import {
   projectNodeSurface,
   withCheckIndicators,
   withGuardrail,
+  type NodeDirectoryEntry,
+  type NodeDirectoryList,
+  type NodeDirectoryStatusEntry,
+  type NodeDirectoryWithStatus,
   type NodeSurface,
+  type TopologyGraph,
   type TopologySurface,
+  type TopologyWithCheckLinks,
+  type TopologyWithStatus,
+  type TopologyWithStatusAndCheckLinks,
   type BriefSurface,
 } from "./surfaces.ts";
 import { unobservedAddressNode } from "./topology.ts";
@@ -94,6 +102,93 @@ function openCaseCount(files: readonly CaseIndex[], nodeId?: string) {
   ).length;
   return count === 0 ? {} : { openCaseCount: count };
 }
+function toNodeDirectoryEntry(node: NodeSurface): NodeDirectoryEntry {
+  const {
+    nodeId,
+    href,
+    title,
+    role,
+    claimAuthority,
+    lifecycle,
+    lanScopes,
+    parentId,
+  } = node;
+  return {
+    nodeId,
+    href,
+    title,
+    ...(role === undefined ? {} : { role }),
+    claimAuthority,
+    lifecycle,
+    lanScopes,
+    ...(parentId === undefined ? {} : { parentId }),
+  };
+}
+
+function toNodeDirectoryStatusEntry(
+  node: NodeSurface,
+): NodeDirectoryStatusEntry {
+  return {
+    ...toNodeDirectoryEntry(node),
+    onlineState: node.onlineState,
+    nodeCheckState: node.nodeCheckState,
+    topologyConflicts: node.topologyConflicts,
+    nodeIndicator: node.nodeIndicator,
+  };
+}
+
+/** Projects a lightweight node directory without embedded checks, lenses, or attribute payloads. */
+export function projectNodeDirectory(
+  topology: TopologySurface,
+): NodeDirectoryList {
+  return {
+    at: topology.at,
+    nodes: topology.nodes.map(toNodeDirectoryEntry),
+  };
+}
+
+/** Projects a node directory annotated with online, check, conflict, and indicator status. */
+export function projectNodeDirectoryWithStatus(
+  topology: TopologySurface,
+): NodeDirectoryWithStatus {
+  return {
+    at: topology.at,
+    nodes: topology.nodes.map(toNodeDirectoryStatusEntry),
+  };
+}
+
+/** Projects a lightweight topology graph without embedded layout coordinates, lenses, or status. */
+export function projectTopologyGraph(topology: TopologySurface): TopologyGraph {
+  return {
+    at: topology.at,
+    nodes: topology.nodes.map(toNodeDirectoryEntry),
+    links: topology.links,
+    lanScopes: topology.lanScopes,
+  };
+}
+
+/** Projects a topology graph with optional node status and cross-node check links. */
+export function projectTopologyGraphWithIncludes(
+  topology: TopologySurface,
+  includes: { status: boolean; checkLinks: boolean },
+):
+  | TopologyGraph
+  | TopologyWithStatus
+  | TopologyWithCheckLinks
+  | TopologyWithStatusAndCheckLinks {
+  return {
+    at: topology.at,
+    nodes: topology.nodes.map((node) =>
+      includes.status
+        ? toNodeDirectoryStatusEntry(node)
+        : toNodeDirectoryEntry(node),
+    ),
+    links: topology.links,
+    lanScopes: topology.lanScopes,
+    ...(includes.checkLinks ? { checkLinks: topology.checkLinks } : {}),
+  };
+}
+
 export function projectFleetSurface(topology: TopologySurface) {
   return { at: topology.at, nodes: topology.nodes, uptime: topology.uptime };
 }
@@ -105,9 +200,11 @@ export function projectNodeDetail(
   consumed: ReadonlySet<string> | undefined,
   uptime: CheckUptime[],
   charts: ReturnType<typeof projectCharts>,
+  detailAt = at,
 ) {
   return {
     ...node,
+    at: detailAt,
     ...openCaseCount(cases, node.nodeId),
     ...charts,
     metricWindows: {
@@ -193,6 +290,8 @@ export function createBrief(
     at,
     lanScopes,
     checkLinks,
+    guardrailScope: "current",
+    verdictScope: "current",
     nodes: topology.nodes.map((node) => {
       const {
         nodeId,
@@ -210,7 +309,12 @@ export function createBrief(
       } = node;
       const openCases = open
         .filter(({ nodeIds }) => nodeIds.includes(nodeId))
-        .map(({ caseId, title, verdict }) => ({ caseId, title, verdict }));
+        .map(({ caseId, title, verdict, verdictScope }) => ({
+          caseId,
+          title,
+          verdict,
+          verdictScope,
+        }));
       return {
         nodeId,
         title,
@@ -222,6 +326,9 @@ export function createBrief(
         lanScopes,
         lastSeenAt,
         guardrail,
+        ...(guardrail === undefined
+          ? {}
+          : { guardrailScope: "current" as const }),
         ...(node.topologyConflicts.length
           ? { topologyConflicts: node.topologyConflicts }
           : {}),
@@ -250,10 +357,11 @@ export function createBrief(
       };
     }),
     cases: [...open, ...recent].map(
-      ({ caseId, title, verdict, nodeIds, archivedAt }) => ({
+      ({ caseId, title, verdict, verdictScope, nodeIds, archivedAt }) => ({
         caseId,
         title,
         verdict,
+        verdictScope,
         nodeIds,
         archivedAt,
       }),

@@ -1,33 +1,52 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { RouterLink } from "vue-router";
 
-import { readFleet } from "./api.ts";
+import { readFleet, readLensResults } from "./api.ts";
 import CompactBlocks from "./CompactBlocks.vue";
+import { groupNodeCompactCards } from "./node-compact-cards.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
 import SurfaceStatus from "./SurfaceStatus.vue";
-import { useScreenQuery } from "./use-surface.ts";
+import { useScreenGroup } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
 
+const screen = useScreenGroup();
 const {
   data: fleet,
-  loading,
-  failed,
-  lastSuccessAt,
-  reload,
-} = useScreenQuery(
+  loading: fleetLoading,
+  failed: fleetFailed,
+} = screen.query(
   () => true,
-  (_, at, signal) => readFleet(at, signal),
+  (_sel, at, signal) => readFleet(at, signal),
+);
+const {
+  data: lensResults,
+  loading: lensesLoading,
+  failed: lensesFailed,
+} = screen.query(
+  () => true,
+  (_sel, at, signal) =>
+    readLensResults({ scope: "node", kinds: ["meter", "stat"], at }, signal),
+);
+
+const cardsByNode = computed(() =>
+  groupNodeCompactCards(lensResults.value?.items),
 );
 </script>
 
 <template>
   <SurfaceStatus
-    :failed="failed"
-    :loading="loading || fleet === undefined"
-    :last-success-at="lastSuccessAt"
-    @retry="reload"
+    :failed="screen.failed.value || fleetFailed || lensesFailed"
+    :loading="
+      fleetLoading ||
+      lensesLoading ||
+      fleet === undefined ||
+      lensResults === undefined
+    "
+    :last-success-at="screen.lastSuccessAt.value"
+    @retry="screen.reload()"
   >
     <p v-if="fleet?.nodes.length === 0" class="text-sm text-muted">
       暂无节点。
@@ -53,7 +72,10 @@ const {
                 {{ node.role }}
               </p>
             </div>
-            <CompactBlocks :blocks="node.blocks" />
+            <CompactBlocks
+              :blocks="cardsByNode.get(node.nodeId)?.blocks ?? []"
+              :outcomes="cardsByNode.get(node.nodeId)?.outcomes"
+            />
           </div>
         </RouterLink>
       </li>

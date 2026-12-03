@@ -1,5 +1,6 @@
 import type { WebAppType } from "@enoki/api";
 import type {
+  BriefSurface,
   CaseEntriesResponse,
   CaseEntryDetail,
   CaseFile,
@@ -20,7 +21,6 @@ import type {
   EdgeTokenListResponse,
   EdgeTokenSummary,
   FallbackSeriesResponse,
-  FleetSurface,
   Guardrail,
   LensCatalogResponse,
   LensDefinitionResponse,
@@ -32,23 +32,35 @@ import type {
   NodeAddressesResponse,
   NodeAttributesCatalog,
   NodeAttributeValueResponse,
+  NodeDirectoryList,
+  NodeDirectoryWithStatus,
   NodeIdentityResponse,
   NodeMetricsResponse,
+  NodeStatusChecks,
+  NodeStatusConflicts,
+  NodeStatusFull,
+  NodeStatusIndicator,
+  NodeStatusOnline,
   NodeSurface,
   NotificationSinkResponse,
   RecordedCheckEvaluation,
   TimelineEventDetailResponse,
   TopologyClaimsResponse,
+  TopologyGraph,
   TopologyLinkDetailResponse,
   TopologyLinksResponse,
   TopologyScopeDetail,
   TopologyScopesResponse,
-  TopologySurface,
+  TopologyWithCheckLinks,
+  TopologyWithStatus,
+  TopologyWithStatusAndCheckLinks,
   checkHistorySchema,
   timelineSurfaceSchema,
 } from "@enoki/core";
 import type { hc } from "hono/client";
 import { expectTypeOf } from "vitest";
+
+import type { RpcWireContract } from "../src/api.ts";
 
 // Checked by vue-tsc against the API package's built declarations.
 export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
@@ -126,19 +138,43 @@ export async function readFleetSurfaces(
   const fleet = await client.api.nodes.$get({ query: {} });
   expectTypeOf(fleet.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (fleet.status === 200) {
-    const surface = (await fleet.json()) satisfies FleetSurface;
-    // @ts-expect-error Fleet surfaces do not expose global whiteboard blocks.
-    void surface.blocks;
+    const directory = (await fleet.json()) satisfies
+      | NodeDirectoryList
+      | NodeDirectoryWithStatus;
+    void directory;
   }
+
+  const fleetWithStatus = await client.api.nodes.$get({
+    query: { at: "0", include: "status" },
+  });
+  if (fleetWithStatus.status === 200)
+    (await fleetWithStatus.json()) satisfies
+      | NodeDirectoryList
+      | NodeDirectoryWithStatus;
+
+  const brief = await client.api.brief.$get({
+    query: { at: "0", includeHost: "false" },
+  });
+  expectTypeOf(brief.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (brief.status === 200) (await brief.json()) satisfies BriefSurface;
+  // @ts-expect-error Brief rejects unknown query fields.
+  await client.api.brief.$get({ query: { includeAll: "true" } });
 }
 
 export async function readTopologyAndNode(
   client: ReturnType<typeof hc<WebAppType>>,
 ) {
-  const topology = await client.api.topology.$get({ query: { at: "0" } });
+  const topology = await client.api.topology.$get({
+    query: { at: "0", include: "status,checkLinks" },
+  });
   expectTypeOf(topology.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
-  if (topology.status === 200)
-    (await topology.json()) satisfies TopologySurface;
+  if (topology.status === 200) {
+    (await topology.json()) satisfies
+      | TopologyGraph
+      | TopologyWithStatus
+      | TopologyWithCheckLinks
+      | TopologyWithStatusAndCheckLinks;
+  }
 
   const detail = await client.api.nodes[":nodeId"].$get({
     param: { nodeId: "n1" },
@@ -147,12 +183,34 @@ export async function readTopologyAndNode(
   expectTypeOf(detail.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
-  if (detail.status === 200) (await detail.json()) satisfies NodeSurface;
+  if (detail.status === 200)
+    (await detail.json()) satisfies RpcWireContract<NodeSurface>;
   if (detail.status === 404) (await detail.json()).code satisfies string;
   await client.api.nodes[":nodeId"].$get({
     // @ts-expect-error The node path parameter is named nodeId.
     param: { nodeID: "n1" },
     query: {},
+  });
+
+  const status = await client.api.nodes[":nodeId"].status.$get({
+    param: { nodeId: "n1" },
+    query: { at: "0", part: "online" },
+  });
+  expectTypeOf(status.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (status.status === 200) {
+    (await status.json()) satisfies
+      | NodeStatusFull
+      | NodeStatusOnline
+      | NodeStatusChecks
+      | NodeStatusConflicts
+      | NodeStatusIndicator;
+  }
+  await client.api.nodes[":nodeId"].status.$get({
+    param: { nodeId: "n1" },
+    // @ts-expect-error Node status accepts only at and part.
+    query: { scope: "online" },
   });
 }
 
@@ -184,8 +242,8 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   });
   expectTypeOf(timeline.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (timeline.status === 200)
-    (await timeline.json()) satisfies ReturnType<
-      typeof timelineSurfaceSchema.parse
+    (await timeline.json()) satisfies RpcWireContract<
+      ReturnType<typeof timelineSurfaceSchema.parse>
     >;
   // @ts-expect-error Timeline windows start at from.
   await client.api.timeline.$get({ query: { since: "0" } });
@@ -198,7 +256,7 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (timelineEvent.status === 200)
-    (await timelineEvent.json()) satisfies TimelineEventDetailResponse;
+    (await timelineEvent.json()) satisfies RpcWireContract<TimelineEventDetailResponse>;
   await client.api.timeline[":eventRef"].$get({
     param: { eventRef: "transition-1" },
     // @ts-expect-error Timeline event detail accepts only at.

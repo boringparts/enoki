@@ -1,4 +1,11 @@
-import type { TopologySurface } from "@enoki/core";
+import {
+  projectNodeDirectoryWithStatus,
+  projectTopologyGraphWithIncludes,
+  type LensResultsCollection,
+  type NodeDirectoryWithStatus,
+  type TopologySurface,
+  type TopologyWithStatusAndCheckLinks,
+} from "@enoki/core";
 
 const indicators = [
   ["critical", "up", "down", "down"],
@@ -68,4 +75,23 @@ export function networkSurface(): TopologySurface {
     }
   }
   return surface;
+}
+
+export function directoryWithStatus(
+  surface: TopologySurface,
+): NodeDirectoryWithStatus {
+  return projectNodeDirectoryWithStatus(surface);
+}
+
+export function topologyWithStatus(
+  surface: TopologySurface,
+): TopologyWithStatusAndCheckLinks {
+  return projectTopologyGraphWithIncludes(surface, {
+    status: true,
+    checkLinks: true,
+  }) as TopologyWithStatusAndCheckLinks;
+}
+
+export function emptyNodeLensResults(at: number): LensResultsCollection {
+  return { at, scope: "node", versionScope: "current", items: [] };
 }

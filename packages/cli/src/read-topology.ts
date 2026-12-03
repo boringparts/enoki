@@ -151,8 +151,19 @@ function diagnosticLines(
           : [conflict.reason, conflict.mac].filter(Boolean).join(" ");
     return `  Topology conflict (${conflict.kind}): ${detail} [${conflict.nodeIds.join(", ")}]`;
   });
-  for (const [key, detail] of Object.entries(node.collectorErrors ?? {}))
-    lines.push(`  Collector error: ${key} — ${detail}`);
+  for (const [key, detail] of Object.entries(node.collectorErrors ?? {})) {
+    const provenance =
+      "attributeRevisions" in node
+        ? node.attributeRevisions[key]?.provenance
+        : undefined;
+    lines.push(
+      `  Collector error: ${key} — ${detail}${
+        provenance === undefined
+          ? ""
+          : ` (${provenance.observerId}/${provenance.collectorId} at ${formatTime(provenance.observedAt)})`
+      }`,
+    );
+  }
   return lines;
 }
 
@@ -178,16 +189,24 @@ function briefLines({
   nodes,
   cases,
   checkLinks,
+  guardrailScope,
+  verdictScope,
 }: BriefSurface): string[] {
   const lines: string[] = [];
   const described = new Set<string>();
   function describe(node: BriefSurface["nodes"][number]): string[] {
     if (described.has(node.nodeId)) return [`  ${node.title}	${node.nodeId}`];
     described.add(node.nodeId);
+    const hasGuardrail = Boolean(
+      node.guardrail?.pointer.length || node.guardrail?.taboo.length,
+    );
     return [
       nodeLine(node),
       ...diagnosticLines(node),
       `  Online state: ${node.onlineState}\tCheck state: ${node.nodeCheckState}`,
+      ...(hasGuardrail
+        ? [`  Guardrail scope: ${node.guardrailScope ?? guardrailScope}`]
+        : []),
       ...(node.guardrail?.pointer.map((value) => `  Pointer: ${value}`) ?? []),
       ...(node.guardrail?.taboo.map((value) => `  Taboo: ${value}`) ?? []),
       ...node.checks.map(
@@ -195,8 +214,8 @@ function briefLines({
           `  Check ${checkId} (${name}, ${sourceId}${targetId === undefined ? "" : ` → ${targetId}`}): ${verdict.state}${verdict.detail ? ` — ${verdict.detail}` : ""}`,
       ),
       ...(node.openCases?.map(
-        ({ caseId, title, verdict }) =>
-          `  Case ${caseId} (${title}): ${verdict}`,
+        ({ caseId, title, verdict, verdictScope: scope }) =>
+          `  Case ${caseId} (${title}, ${scope ?? verdictScope} verdict): ${verdict}`,
       ) ?? []),
     ];
   }
@@ -222,11 +241,19 @@ function briefLines({
       ({ openCases }) => openCases?.map(({ caseId }) => caseId) ?? [],
     ),
   );
-  for (const { caseId, title, verdict, archivedAt } of cases) {
+  for (const {
+    caseId,
+    title,
+    verdict,
+    verdictScope: scope,
+    archivedAt,
+  } of cases) {
     if (archivedAt !== undefined)
       lines.push(`Archived ${caseId} (${title}, ${formatTime(archivedAt)})`);
     else if (!displayedCases.has(caseId))
-      lines.push(`Case ${caseId} (${title}): ${verdict}`);
+      lines.push(
+        `Case ${caseId} (${title}, ${scope ?? verdictScope} verdict): ${verdict}`,
+      );
   }
   return lines;
 }
@@ -420,6 +447,15 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                 nodes: ({ nodes }) => {
                   const [first, ...rest] = nodes.flatMap((node) => [
                     `${nodeLine(node)}\tOnline state: ${node.onlineState}\tCheck state: ${node.nodeCheckState}`,
+                    ...(node.retiredAt === undefined
+                      ? []
+                      : [
+                          `  Retired: ${formatTime(node.retiredAt)}${
+                            node.snapshotAt === undefined
+                              ? ""
+                              : ` (snapshot ${formatTime(node.snapshotAt)})`
+                          }`,
+                        ]),
                     ...diagnosticLines(node),
                     ...node.checks.map(
                       ({ name, verdict }) =>

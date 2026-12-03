@@ -1,31 +1,55 @@
 <script setup lang="ts">
-import type { AttributeValue, NodeSurface } from "@enoki/core";
+import {
+  observedAtSchema,
+  type AttributeValue,
+  type NodeSurface,
+} from "@enoki/core";
+import { computed, inject } from "vue";
+import { routeLocationKey } from "vue-router";
 
 import { displayObservationTime } from "./observation-time.ts";
 
-defineProps<{ node: NodeSurface }>();
+const props = defineProps<{ node: NodeSurface }>();
+const route = inject(routeLocationKey, undefined);
+const replayAt = computed(() => {
+  const query = route?.query.at;
+  if (typeof query !== "string" || !/^-?\d+$/u.test(query)) return undefined;
+  const parsed = observedAtSchema.safeParse(Number(query));
+  return parsed.success ? parsed.data : undefined;
+});
 const displayValue = (value: AttributeValue) =>
   value === null
     ? "空"
     : typeof value === "string"
       ? value
       : JSON.stringify(value);
-const guardrailLabels = { pointer: "连接与配置", taboo: "操作禁忌" };
+const guardrailLabels = { pointer: "连接与配置", taboo: "操作禁忌" } as const;
+const guardrailSections = computed(() =>
+  (["pointer", "taboo"] as const).flatMap((kind) => {
+    const entries = props.node.guardrail?.[kind];
+    return entries?.length
+      ? [{ kind, label: guardrailLabels[kind], entries }]
+      : [];
+  }),
+);
 </script>
 
 <template>
   <div class="space-y-5">
-    <section
-      v-for="(label, kind) in guardrailLabels"
-      v-show="node.guardrail?.[kind].length"
-      :key="kind"
-    >
-      <h2 class="font-semibold">{{ label }}</h2>
+    <section v-for="section in guardrailSections" :key="section.kind">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 class="font-semibold">{{ section.label }}</h2>
+        <span
+          v-if="replayAt !== undefined"
+          class="rounded-full border border-line bg-paper px-2 py-0.5 text-xs font-medium text-muted"
+          >当前保存护栏</span
+        >
+      </div>
       <ul
         class="mt-2 space-y-1 rounded-lg border border-line bg-panel p-3 text-sm"
       >
         <li
-          v-for="(entry, index) in node.guardrail?.[kind]"
+          v-for="(entry, index) in section.entries"
           :key="index"
           class="wrap-anywhere"
         >

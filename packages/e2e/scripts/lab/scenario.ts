@@ -394,12 +394,15 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     );
   };
   const topology = async () => {
-    const response = await fetch(center.url + "/api/topology", {
-      headers: { authorization: `Bearer ${adminToken}` },
-    });
+    const response = await fetch(
+      center.url + "/api/topology?include=status,checkLinks",
+      {
+        headers: { authorization: `Bearer ${adminToken}` },
+      },
+    );
     assert.equal(response.status, 200);
-    return (await response.json()) as {
-      nodes: NodeView[];
+    const graph = (await response.json()) as {
+      nodes: { nodeId: string }[];
       checkLinks: {
         checkId: string;
         sourceId: string;
@@ -407,6 +410,21 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         verdict: { state: string };
       }[];
       links: { sourceId: string; targetId: string; kind: string }[];
+    };
+    const nodes = await Promise.all(
+      graph.nodes.map(async ({ nodeId }) => {
+        const detailResponse = await fetch(
+          `${center.url}/api/nodes/${encodeURIComponent(nodeId)}`,
+          { headers: { authorization: `Bearer ${adminToken}` } },
+        );
+        assert.equal(detailResponse.status, 200);
+        return (await detailResponse.json()) as NodeView;
+      }),
+    );
+    return {
+      nodes,
+      checkLinks: graph.checkLinks,
+      links: graph.links,
     };
   };
   const brief = async (): Promise<BriefNode[]> =>

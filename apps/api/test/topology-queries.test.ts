@@ -790,7 +790,9 @@ void it("reads global, lan, and host scopes and isolates identical addresses acr
     );
 
     // All three topology conflict kinds (address, anchor, parent) are separately visible across nodes and claims.
-    const topoAll = await (await request(`/api/topology?at=${at}`)).json();
+    const topoAll = await (
+      await request(`/api/topology?at=${at}&include=status,checkLinks`)
+    ).json();
     const conflictKinds = new Set(
       topoAll.nodes.flatMap((n: { topologyConflicts: { kind: string }[] }) =>
         n.topologyConflicts.map((c) => c.kind),

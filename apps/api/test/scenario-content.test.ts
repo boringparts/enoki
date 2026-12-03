@@ -10,7 +10,8 @@ import {
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
-  topologySurfaceSchema,
+  nodeSurfaceSchema,
+  topologyWithStatusAndCheckLinksSchema,
   timelineSurfaceSchema,
 } from "@enoki/core";
 import {
@@ -30,8 +31,8 @@ void it("follows the gateway VIP and retains its investigation through failover 
     await loadScenarioContent(world, "bypass-gateway");
     const request = centerRequest(world);
     const topology = async () =>
-      topologySurfaceSchema.parse(
-        await (await request("/api/topology")).json(),
+      topologyWithStatusAndCheckLinksSchema.parse(
+        await (await request("/api/topology?include=status,checkLinks")).json(),
       );
     for (const [title, state] of [
       ["Primary router", "up"],
@@ -105,18 +106,25 @@ void it("follows the gateway VIP and retains its investigation through failover 
     for (const expected of ["up", "unknown", "up"]) {
       assert.ok(await scenario.advance());
       const current = await topology();
-      const client = current.nodes.find((n) => n.title === "Bypass client");
-      assert.ok(client);
+      const clientRef = current.nodes.find((n) => n.title === "Bypass client");
+      assert.ok(clientRef);
+      const client = nodeSurfaceSchema.parse(
+        await (await request(`/api/nodes/${clientRef.nodeId}`)).json(),
+      );
       assert.equal(
         client.checks.find((c) => c.checkId === "carrier")?.verdict.state,
         expected,
       );
       const upstream = current.checkLinks.find((l) => l.checkId === "upstream");
-      assert.equal(upstream?.sourceId, client.nodeId);
+      assert.equal(upstream?.sourceId, clientRef.nodeId);
       assert.equal(upstream?.verdict.state, expected);
     }
-    const bypass = graph.nodes.find((n) => n.title === "Bypass router");
-    assert.ok(bypass?.guardrail?.pointer.length);
+    const bypassRef = graph.nodes.find((n) => n.title === "Bypass router");
+    assert.ok(bypassRef);
+    const bypass = nodeSurfaceSchema.parse(
+      await (await request(`/api/nodes/${bypassRef.nodeId}`)).json(),
+    );
+    assert.ok(bypass.guardrail?.pointer.length);
     const cases = caseIndexListSchema.parse(
       await (await request("/api/cases")).json(),
     );
@@ -140,11 +148,14 @@ void it("checks host memory and both guests and compares their observed resource
     await loadNetworkScenario(world, "all-in-one");
     await loadScenarioContent(world, "all-in-one");
     const request = centerRequest(world);
-    const graph = topologySurfaceSchema.parse(
-      await (await request("/api/topology")).json(),
+    const graph = topologyWithStatusAndCheckLinksSchema.parse(
+      await (await request("/api/topology?include=status,checkLinks")).json(),
     );
-    const host = graph.nodes.find((n) => n.title === "Virtualization host");
-    assert.ok(host);
+    const hostRef = graph.nodes.find((n) => n.title === "Virtualization host");
+    assert.ok(hostRef);
+    const host = nodeSurfaceSchema.parse(
+      await (await request(`/api/nodes/${hostRef.nodeId}`)).json(),
+    );
     assert.partialDeepStrictEqual(
       host.checks.find((c) => c.checkId === "host-memory"),
       {
@@ -179,13 +190,15 @@ void it("checks host memory and both guests and compares their observed resource
     for (const row of resources.rows)
       assert.ok(Number(row.memoryAvailable) > 0);
     world.clock.advance(120_000);
-    const expired = topologySurfaceSchema.parse(
-      await (await request("/api/topology")).json(),
+    const expired = topologyWithStatusAndCheckLinksSchema.parse(
+      await (await request("/api/topology?include=status,checkLinks")).json(),
+    );
+    const expiredHost = nodeSurfaceSchema.parse(
+      await (await request(`/api/nodes/${host.nodeId}`)).json(),
     );
     assert.equal(
-      expired.nodes
-        .find((n) => n.nodeId === host.nodeId)
-        ?.checks.find((c) => c.checkId === "host-memory")?.verdict.state,
+      expiredHost.checks.find((c) => c.checkId === "host-memory")?.verdict
+        .state,
       "unknown",
     );
     const links = expired.checkLinks.filter((l) => l.sourceId === host.nodeId);
@@ -212,12 +225,17 @@ void it("replays the proxy's region drift under both standards across a center r
       [drift, "CN", "degraded"],
       [revised, "CN", "up"],
     ] as const) {
-      const graph = topologySurfaceSchema.parse(
-        await (await request(`/api/topology?at=${at}`)).json(),
+      const graph = topologyWithStatusAndCheckLinksSchema.parse(
+        await (
+          await request(`/api/topology?at=${at}&include=status,checkLinks`)
+        ).json(),
       );
-      const router = graph.nodes.find((n) => n.title === "router");
+      const routerRef = graph.nodes.find((n) => n.title === "router");
       const proxy = graph.nodes.find((n) => n.title === "proxy-1");
-      assert.ok(router && proxy);
+      assert.ok(routerRef && proxy);
+      const router = nodeSurfaceSchema.parse(
+        await (await request(`/api/nodes/${routerRef.nodeId}?at=${at}`)).json(),
+      );
       for (const family of ["v4", "v6"])
         assert.equal(
           router.attributes[`probe.proxy-1.${family}.region`],
@@ -305,8 +323,10 @@ void it("replays the proxy's region drift under both standards across a center r
       ),
       trafficResult.series,
     );
-    const topologyAtDrift = topologySurfaceSchema.parse(
-      await (await request(`/api/topology?at=${drift}`)).json(),
+    const topologyAtDrift = topologyWithStatusAndCheckLinksSchema.parse(
+      await (
+        await request(`/api/topology?at=${drift}&include=status,checkLinks`)
+      ).json(),
     );
     const proxy2 = topologyAtDrift.nodes.find((n) => n.title === "proxy-2");
     assert.ok(proxy2);

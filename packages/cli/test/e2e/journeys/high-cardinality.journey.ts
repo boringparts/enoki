@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   briefSurfaceSchema,
   metricWindowSchema,
-  topologySurfaceSchema,
+  nodeDirectoryWithStatusSchema,
+  nodeStatusFullSchema,
+  topologyWithStatusAndCheckLinksSchema,
 } from "@enoki/core";
 import { loadHighCardinalityNetwork } from "@enoki/test-scenarios";
 
@@ -14,11 +16,27 @@ const journey: CliJourney = {
   modes: ["packed"],
   async run({ world, command }) {
     const at = await loadHighCardinalityNetwork(world);
-    const response = await fetch(new URL("/api/topology", world.url), {
-      headers: { Authorization: "Bearer " + world.adminToken },
-    });
+    const response = await fetch(
+      new URL("/api/topology?include=status,checkLinks", world.url),
+      {
+        headers: { Authorization: "Bearer " + world.adminToken },
+      },
+    );
     assert.equal(response.status, 200);
-    const topology = topologySurfaceSchema.parse(await response.json());
+    const topology = topologyWithStatusAndCheckLinksSchema.parse(
+      await response.json(),
+    );
+    const dirResponse = await fetch(
+      new URL("/api/nodes?include=status", world.url),
+      {
+        headers: { Authorization: "Bearer " + world.adminToken },
+      },
+    );
+    assert.equal(dirResponse.status, 200);
+    const directory = nodeDirectoryWithStatusSchema.parse(
+      await dirResponse.json(),
+    );
+    assert.deepEqual(directory.nodes, topology.nodes);
     assert.ok(topology.nodes.length >= 40);
     assert.ok(topology.checkLinks.length >= 15);
 
@@ -40,15 +58,31 @@ const journey: CliJourney = {
         (entry) => entry.nodeId === node.nodeId,
       )!;
       assert.equal(briefNode.onlineState, node.onlineState);
+      assert.equal(briefNode.nodeCheckState, node.nodeCheckState);
       assert.equal(briefNode.nodeIndicator, node.nodeIndicator);
-      assert.deepEqual(
-        briefNode.checks,
-        node.checks.filter((check) => check.verdict.state !== "up"),
-      );
       assert.deepEqual(
         briefNode.topologyConflicts ?? [],
         node.topologyConflicts,
       );
+    }
+    for (const sampleNode of [
+      topology.nodes.find(
+        (n) => n.onlineState === "up" && n.topologyConflicts.length === 0,
+      )!,
+      topology.nodes.find((n) => n.onlineState === "asleep")!,
+      topology.nodes.find((n) => n.onlineState === "offline")!,
+      topology.nodes.find((n) => n.topologyConflicts.length > 0)!,
+    ]) {
+      const status = nodeStatusFullSchema.parse(
+        await (
+          await fetch(
+            new URL(`/api/nodes/${sampleNode.nodeId}/status`, world.url),
+            { headers: { Authorization: "Bearer " + world.adminToken } },
+          )
+        ).json(),
+      );
+      assert.equal(status.nodeIndicator, sampleNode.nodeIndicator);
+      assert.equal(status.nodeCheckState, sampleNode.nodeCheckState);
     }
     assert.deepEqual(result.checkLinks, topology.checkLinks);
     assert.deepEqual(result.lanScopes, topology.lanScopes);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { NodeSurface, TopologySurface } from "@enoki/core";
+import type { ViewBlock } from "@enoki/core";
 import { Scan } from "@lucide/vue";
 import {
   computed,
@@ -15,18 +15,24 @@ import { RouterLink } from "vue-router";
 import { checkLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
-import { layoutTopology, type TopologyPath } from "./topology-layout.ts";
+import {
+  layoutTopology,
+  type TopologyPath,
+  type TopologyRenderNode,
+  type TopologyRenderSurface,
+} from "./topology-layout.ts";
 import { compactBlocks, meterCurrent } from "./view-blocks.ts";
 
 const props = defineProps<{
-  topology: TopologySurface;
+  topology: TopologyRenderSurface;
+  compactBlocks?: ReadonlyMap<string, readonly ViewBlock[]> | undefined;
   selected: string | undefined;
   exposedInset?: { right: number; bottom: number } | undefined;
 }>();
 const emit = defineEmits<{
-  select: [node: NodeSurface, trigger: HTMLAnchorElement];
+  select: [node: TopologyRenderNode, trigger: HTMLAnchorElement];
 }>();
-function openNode(event: MouseEvent, node: NodeSurface): void {
+function openNode(event: MouseEvent, node: TopologyRenderNode): void {
   if (
     !(event.currentTarget instanceof HTMLAnchorElement) ||
     event.button !== 0 ||
@@ -102,18 +108,23 @@ function resetCamera(): void {
 }
 
 watch(
-  [() => props.topology, aspectRatio, layoutAttempt],
-  async ([surface, ratio], previous, cleanup) => {
+  [() => props.topology, () => props.compactBlocks, aspectRatio, layoutAttempt],
+  async ([surface, blocks, ratio], previous, cleanup) => {
     if (ratio === undefined) return;
     const controller = new AbortController();
     cleanup(() => controller.abort());
-    const ratioChanged = previous !== undefined && ratio !== previous[1];
+    const ratioChanged = previous !== undefined && ratio !== previous[2];
     // Clear stale tiles across aspect-ratio changes so controls match the active viewport,
     // while keeping the existing drawing and camera across same-viewport data refreshes.
     if (ratioChanged) layout.value = undefined;
     layoutError.value = false;
     try {
-      const drawing = await layoutTopology(surface, ratio, controller.signal);
+      const drawing = await layoutTopology(
+        surface,
+        ratio,
+        controller.signal,
+        blocks,
+      );
       if (controller.signal.aborted) return;
       layout.value = drawing;
       if (
@@ -415,7 +426,7 @@ function tileOpacity(nodeId: string): number {
               </span>
             </span>
             <span
-              v-for="block in compactBlocks(tile.node.blocks).slice(0, 2)"
+              v-for="block in compactBlocks(tile.blocks).slice(0, 2)"
               :key="block.blockId"
               class="flex min-w-0 items-baseline justify-between gap-1 pl-4 text-[11px] leading-3.5 tabular-nums"
               :class="block.stale ? 'text-slate-500' : 'text-muted'"

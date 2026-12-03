@@ -1,13 +1,22 @@
 import {
-  projectFleetSurface,
+  createBrief,
   projectNodeDetail,
+  projectNodeDirectory,
+  projectNodeDirectoryWithStatus,
+  projectTopologyGraphWithIncludes,
   type LensCardOutcome,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { Hono, type Context } from "hono";
 
 import type { CheckService } from "./check-service.ts";
-import { failure, observedTime, scalarQuery, type Env } from "./http.ts";
+import {
+  failure,
+  observedTime,
+  parseInclude,
+  scalarQuery,
+  type Env,
+} from "./http.ts";
 import { projectNodeLenses } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
 import { createQueryContext } from "./rule-data.ts";
@@ -27,21 +36,6 @@ function collectSeriesSpecs(
       .filter((spec): spec is SeriesSpec => spec !== undefined);
   }
   return blocks.filter((block): block is SeriesSpec => block.kind === "series");
-}
-
-function readTopologyAt(
-  context: Context<Env>,
-  checks: CheckService | undefined,
-  now: number,
-  time: string | undefined,
-  query?: ReturnType<typeof createQueryContext>,
-) {
-  if (checks === undefined)
-    return failure(context, 503, "database_unavailable");
-  const at = time === undefined ? now : observedTime(time);
-  if (at === undefined)
-    return failure(context, 400, "invalid_observation_time");
-  return checks.read(at, now, false, query);
 }
 
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */
@@ -67,36 +61,31 @@ export function surfaceRouter(
   checks: CheckService | undefined,
   telemetry: Observability,
 ) {
-  function fleetAt(context: Context<Env>, time: string | undefined) {
-    if (database === undefined)
-      return failure(context, 503, "database_unavailable");
-    const now = telemetry.clock.now();
-    const at = time === undefined ? now : observedTime(time);
-    if (at === undefined)
-      return failure(context, 400, "invalid_observation_time");
-    const query = createQueryContext(database, at, now);
-    const topology = readTopologyAt(context, checks, now, time, query);
-    if (topology instanceof Response) return topology;
-    const lenses = projectNodeLenses(
-      database,
-      topology,
-      telemetry,
-      undefined,
-      false,
-      query.frame(),
-      query,
-    );
-    return { database, lenses, query, now };
-  }
-
   return new Hono<Env>()
-    .get("/topology", scalarQuery("at"), (context) => {
-      if (database === undefined)
+    .get("/topology", scalarQuery("at", "include"), (context) => {
+      if (database === undefined || checks === undefined)
         return failure(context, 503, "database_unavailable");
+      const now = telemetry.clock.now();
+      const { at: atQuery, include: rawInclude } = context.req.valid("query");
+      const at = atQuery === undefined ? now : observedTime(atQuery);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      const includes = parseInclude(rawInclude, [
+        "status",
+        "checkLinks",
+      ] as const);
+      if (includes === undefined) return failure(context, 400, "invalid_query");
       return database.withReadSnapshot(() => {
-        const fleet = fleetAt(context, context.req.valid("query").at);
-        if (fleet instanceof Response) return fleet;
-        return context.json(fleet.lenses.topology, 200);
+        const query = createQueryContext(database, at, now);
+        const options = {
+          status: includes.has("status"),
+          checkLinks: includes.has("checkLinks"),
+        };
+        const topology = checks.readDirectory(at, now, options, query);
+        return context.json(
+          projectTopologyGraphWithIncludes(topology, options),
+          200,
+        );
       });
     })
     .get("/nodes/:nodeId", scalarQuery("at"), (context) => {
@@ -113,7 +102,7 @@ export function surfaceRouter(
           context.req.valid("query").at,
         );
         if (found instanceof Response) return found;
-        const { node, at, topology, frame } = found;
+        const { node, at, requestedAt, topology, frame } = found;
         const query = createQueryContext(database, at, now, frame);
         const lenses = projectNodeLenses(
           database,
@@ -157,23 +146,76 @@ export function surfaceRouter(
           projectNodeDetail(
             { ...projected, ...blame },
             at,
-            database.readCaseIndex(),
+            database.readCasesAt(requestedAt, {
+              includeEntries: false,
+              includeResolution: false,
+            }),
             metrics,
             lenses.consumed.get(node.nodeId),
             uptime,
             charts,
+            requestedAt,
           ),
           200,
         );
       });
     })
-    .get("/nodes", scalarQuery("at"), (context) => {
-      if (database === undefined)
+    .get("/nodes", scalarQuery("at", "include"), (context) => {
+      if (database === undefined || checks === undefined)
         return failure(context, 503, "database_unavailable");
+      const now = telemetry.clock.now();
+      const { at: atQuery, include: rawInclude } = context.req.valid("query");
+      const at = atQuery === undefined ? now : observedTime(atQuery);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      const includes = parseInclude(rawInclude, ["status"] as const);
+      if (includes === undefined) return failure(context, 400, "invalid_query");
+      const withStatus = includes.has("status");
       return database.withReadSnapshot(() => {
-        const fleet = fleetAt(context, context.req.valid("query").at);
-        if (fleet instanceof Response) return fleet;
-        return context.json(projectFleetSurface(fleet.lenses.topology), 200);
+        const query = createQueryContext(database, at, now);
+        const topology = checks.readDirectory(
+          at,
+          now,
+          { status: withStatus, checkLinks: false },
+          query,
+        );
+        return context.json(
+          withStatus
+            ? projectNodeDirectoryWithStatus(topology)
+            : projectNodeDirectory(topology),
+          200,
+        );
       });
+    })
+    .get("/brief", scalarQuery("at", "includeHost"), (context) => {
+      if (database === undefined || checks === undefined)
+        return failure(context, 503, "database_unavailable");
+      const now = telemetry.clock.now();
+      const { at: atQuery, includeHost: rawIncludeHost } =
+        context.req.valid("query");
+      const at = atQuery === undefined ? now : observedTime(atQuery);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
+      if (
+        rawIncludeHost !== undefined &&
+        rawIncludeHost !== "true" &&
+        rawIncludeHost !== "false"
+      ) {
+        return failure(context, 400, "invalid_query");
+      }
+      const includeHost = rawIncludeHost === "true";
+      return context.json(
+        database.withReadSnapshot(() =>
+          createBrief(
+            checks.read(at, now),
+            database.readCasesAt(at, {
+              includeEntries: false,
+              includeResolution: false,
+            }),
+            includeHost,
+          ),
+        ),
+        200,
+      );
     });
 }

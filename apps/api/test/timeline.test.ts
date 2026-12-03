@@ -108,7 +108,13 @@ void it("backfills an earlier direct contact without replacing the peer's newer 
       [relay.observedAt, "relay", relay.observedAt, relay],
     ] as const) {
       const { nodes } = await (await request(`/api/nodes?at=${at}`)).json();
-      const peer = nodes.find((n: { title: string }) => n.title === "laptop");
+      const peerEntry = nodes.find(
+        (n: { title: string }) => n.title === "laptop",
+      );
+      assert.ok(peerEntry);
+      const peer = await (
+        await request(`/api/nodes/${peerEntry.nodeId}?at=${at}`)
+      ).json();
       assert.partialDeepStrictEqual(peer.attributeRevisions[key], {
         value,
         firstMs,

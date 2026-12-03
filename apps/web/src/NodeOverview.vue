@@ -4,6 +4,7 @@ import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed } from "vue";
 
 import NodeKnowledge from "./NodeKnowledge.vue";
+import { displayObservationTime } from "./observation-time.ts";
 import WhiteboardBlocks from "./WhiteboardBlocks.vue";
 
 const { node } = defineProps<{ node: NodeSurface }>();
@@ -97,7 +98,25 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           />
           {{ online.label }}
         </span>
-        <template v-if="node.lifecycle !== 'retired'">
+        <template v-if="node.lifecycle === 'retired'">
+          <span v-if="node.retiredAt !== undefined" class="text-xs text-muted">
+            退役于
+            <time
+              :datetime="new Date(node.retiredAt).toISOString()"
+              class="tabular-nums"
+              >{{ displayObservationTime(node.retiredAt) }}</time
+            >
+          </span>
+          <span v-if="node.snapshotAt !== undefined" class="text-xs text-muted">
+            快照截至
+            <time
+              :datetime="new Date(node.snapshotAt).toISOString()"
+              class="tabular-nums"
+              >{{ displayObservationTime(node.snapshotAt) }}</time
+            >
+          </span>
+        </template>
+        <template v-else>
           <span
             role="group"
             aria-label="节点检查态"
@@ -178,9 +197,19 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         </section>
         <section v-if="node.collectorErrors">
           <h2 class="font-semibold">采集器故障</h2>
-          <ul class="mt-2 space-y-1 text-sm wrap-anywhere">
+          <ul class="mt-2 space-y-2 text-sm wrap-anywhere">
             <li v-for="(detail, key) in node.collectorErrors" :key="key">
-              {{ key }} · {{ detail }}
+              <p>{{ key }} · {{ detail }}</p>
+              <p v-if="node.attributeRevisions[key]" class="text-xs text-muted">
+                {{ node.attributeRevisions[key].provenance.observerId }} ·
+                {{ node.attributeRevisions[key].provenance.collectorId }} ·
+                {{ node.attributeRevisions[key].provenance.collectorVersion }} ·
+                {{
+                  displayObservationTime(
+                    node.attributeRevisions[key].provenance.observedAt,
+                  )
+                }}
+              </p>
             </li>
           </ul>
         </section>

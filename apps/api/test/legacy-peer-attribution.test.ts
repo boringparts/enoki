@@ -8,7 +8,8 @@ import { it } from "node:test";
 import { startCenter } from "@enoki/api";
 import {
   checkResultsCollectionSchema,
-  type TopologySurface,
+  type NodeSurface,
+  type TopologyWithStatusAndCheckLinks,
 } from "@enoki/core";
 
 import { centerRequest } from "./center.ts";
@@ -43,26 +44,37 @@ void it("restores peer attribution and live checks on the first read of a legacy
         ...center,
         adminToken: options.adminToken,
       });
-      for (const suffix of ["", `?at=${at}`]) {
+      for (const suffix of [
+        "?include=status,checkLinks",
+        `?at=${at}&include=status,checkLinks`,
+      ]) {
         const { nodes } = (await (
           await request(`/api/topology${suffix}`)
-        ).json()) as TopologySurface;
-        const first = nodes.find((node) => node.title === "first");
-        const second = nodes.find((node) => node.title === "second");
-        assert.equal(first?.attributes["test.peer_mark"], "initial");
-        assert.equal(second?.attributes["test.peer_mark"], "ok");
+        ).json()) as TopologyWithStatusAndCheckLinks;
+        const first = nodes.find((node) => node.title === "first")!;
+        const second = nodes.find((node) => node.title === "second")!;
+        const atSuffix = suffix.startsWith("?at=") ? `?at=${at}` : "";
+        const firstDetail = (await (
+          await request(`/api/nodes/${first.nodeId}${atSuffix}`)
+        ).json()) as NodeSurface;
+        const secondDetail = (await (
+          await request(`/api/nodes/${second.nodeId}${atSuffix}`)
+        ).json()) as NodeSurface;
+        assert.equal(firstDetail.attributes["test.peer_mark"], "initial");
+        assert.equal(secondDetail.attributes["test.peer_mark"], "ok");
         assert.equal(second.nodeCheckState, "up");
         assert.equal(second.nodeIndicator, "healthy");
       }
       const earlier = (await (
-        await request(`/api/topology?at=${at - 3}`)
-      ).json()) as TopologySurface;
-      assert.equal(
-        earlier.nodes.find((node) => node.title === "second")?.attributes[
-          "test.peer_mark"
-        ],
-        "pending",
-      );
+        await request(`/api/topology?at=${at - 3}&include=status,checkLinks`)
+      ).json()) as TopologyWithStatusAndCheckLinks;
+      const earlierSecond = earlier.nodes.find(
+        (node) => node.title === "second",
+      )!;
+      const earlierSecondDetail = (await (
+        await request(`/api/nodes/${earlierSecond.nodeId}?at=${at - 3}`)
+      ).json()) as NodeSurface;
+      assert.equal(earlierSecondDetail.attributes["test.peer_mark"], "pending");
       const collection = checkResultsCollectionSchema.parse(
         await (await request("/api/check-results?include=uptime")).json(),
       );

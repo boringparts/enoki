@@ -8,6 +8,7 @@ import {
 } from "./attributes.ts";
 import {
   checkLinkSchema,
+  checkResultCollectionItemSchema,
   checkSurfaceSchema,
   checkUptimeSchema,
   type CheckState,
@@ -77,7 +78,31 @@ export const topologyConflictSchema = z.discriminatedUnion("kind", [
 ]);
 export type TopologyConflict = z.infer<typeof topologyConflictSchema>;
 
+const onlineStateFieldSchema = z.enum(["up", "asleep", "offline", "unmanaged"]);
+
+export const nodeCheckStateSchema = z.enum([
+  "up",
+  "degraded",
+  "down",
+  "unknown",
+  "unchecked",
+]);
+export type NodeCheckState = z.infer<typeof nodeCheckStateSchema>;
+
+export const nodeIndicatorSchema = z.enum([
+  "critical",
+  "warning",
+  "asleep",
+  "unknown",
+  "healthy",
+  "unchecked",
+]);
+export type NodeIndicator = z.infer<typeof nodeIndicatorSchema>;
+
+const lifecycleFieldSchema = z.enum(["alwaysOn", "ephemeral", "retired"]);
+
 export const nodeSurfaceSchema = z.object({
+  at: z.number().optional(),
   nodeId: z.string(),
   href: z.string(),
   title: z.string(),
@@ -85,18 +110,12 @@ export const nodeSurfaceSchema = z.object({
   guardrail: guardrailSchema.optional(),
   openCaseCount: z.number().int().positive().optional(),
   retiredAt: z.number().optional(),
-  onlineState: z.enum(["up", "asleep", "offline", "unmanaged"]),
-  nodeCheckState: z.enum(["up", "degraded", "down", "unknown", "unchecked"]),
-  nodeIndicator: z.enum([
-    "critical",
-    "warning",
-    "asleep",
-    "unknown",
-    "healthy",
-    "unchecked",
-  ]),
+  snapshotAt: z.number().optional(),
+  onlineState: onlineStateFieldSchema,
+  nodeCheckState: nodeCheckStateSchema,
+  nodeIndicator: nodeIndicatorSchema,
   claimAuthority: claimAuthoritySchema,
-  lifecycle: z.enum(["alwaysOn", "ephemeral", "retired"]),
+  lifecycle: lifecycleFieldSchema,
   lanScopes: z.array(z.string()),
   parentId: z.string().optional(),
   addresses: z.array(scopedAddressSchema),
@@ -117,11 +136,11 @@ export const nodeSurfaceSchema = z.object({
       billingAvailable: z.boolean(),
     })
     .optional(),
-  blocks: z.array(viewBlockSchema).default([]),
+  blocks: z.array(viewBlockSchema),
   lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
   series: z.array(seriesSurfaceSchema).optional(),
   fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
-  checks: z.array(checkSurfaceSchema).default([]),
+  checks: z.array(checkSurfaceSchema),
   uptime: z.array(checkUptimeSchema).optional(),
 });
 export type NodeSurface = z.infer<typeof nodeSurfaceSchema>;
@@ -149,10 +168,138 @@ export type FleetSurface = z.infer<typeof fleetSurfaceSchema>;
 
 export const topologySurfaceSchema = fleetSurfaceSchema.extend({
   links: z.array(topologyLinkSchema),
-  checkLinks: z.array(checkLinkSchema).default([]),
+  checkLinks: z.array(checkLinkSchema),
   lanScopes: z.array(lanScopeSchema),
 });
 export type TopologySurface = z.infer<typeof topologySurfaceSchema>;
+
+export const nodeStatusFieldsSchema = z.object({
+  onlineState: onlineStateFieldSchema,
+  nodeCheckState: nodeCheckStateSchema,
+  topologyConflicts: z.array(topologyConflictSchema),
+  nodeIndicator: nodeIndicatorSchema,
+});
+export type NodeStatusFields = z.infer<typeof nodeStatusFieldsSchema>;
+
+export const nodeDirectoryEntrySchema = nodeSurfaceSchema.pick({
+  nodeId: true,
+  href: true,
+  title: true,
+  role: true,
+  claimAuthority: true,
+  lifecycle: true,
+  lanScopes: true,
+  parentId: true,
+});
+export type NodeDirectoryEntry = z.infer<typeof nodeDirectoryEntrySchema>;
+
+export const nodeDirectoryStatusEntrySchema = nodeDirectoryEntrySchema.extend(
+  nodeStatusFieldsSchema.shape,
+);
+export type NodeDirectoryStatusEntry = z.infer<
+  typeof nodeDirectoryStatusEntrySchema
+>;
+
+export const nodeDirectoryListSchema = z.object({
+  at: z.number(),
+  nodes: z.array(nodeDirectoryEntrySchema),
+});
+export type NodeDirectoryList = z.infer<typeof nodeDirectoryListSchema>;
+
+export const nodeDirectoryWithStatusSchema = z.object({
+  at: z.number(),
+  nodes: z.array(nodeDirectoryStatusEntrySchema),
+});
+export type NodeDirectoryWithStatus = z.infer<
+  typeof nodeDirectoryWithStatusSchema
+>;
+
+export const topologyNodeRefSchema = nodeDirectoryEntrySchema;
+export type TopologyNodeRef = z.infer<typeof topologyNodeRefSchema>;
+
+export const topologyNodeWithStatusSchema = nodeDirectoryStatusEntrySchema;
+export type TopologyNodeWithStatus = z.infer<
+  typeof topologyNodeWithStatusSchema
+>;
+
+export const topologyGraphSchema = z.object({
+  at: z.number(),
+  nodes: z.array(topologyNodeRefSchema),
+  links: z.array(topologyLinkSchema),
+  lanScopes: z.array(lanScopeSchema),
+});
+export type TopologyGraph = z.infer<typeof topologyGraphSchema>;
+
+export const topologyWithStatusSchema = topologyGraphSchema.extend({
+  nodes: z.array(topologyNodeWithStatusSchema),
+});
+export type TopologyWithStatus = z.infer<typeof topologyWithStatusSchema>;
+
+export const topologyWithCheckLinksSchema = topologyGraphSchema.extend({
+  checkLinks: z.array(checkLinkSchema),
+});
+export type TopologyWithCheckLinks = z.infer<
+  typeof topologyWithCheckLinksSchema
+>;
+
+export const topologyWithStatusAndCheckLinksSchema =
+  topologyWithStatusSchema.extend({
+    checkLinks: z.array(checkLinkSchema),
+  });
+export type TopologyWithStatusAndCheckLinks = z.infer<
+  typeof topologyWithStatusAndCheckLinksSchema
+>;
+
+export const nodeStatusPartSchema = z.enum([
+  "online",
+  "checks",
+  "conflicts",
+  "indicator",
+]);
+export type NodeStatusPart = z.infer<typeof nodeStatusPartSchema>;
+
+const nodeStatusBaseSchema = z.object({
+  at: z.number(),
+  nodeId: z.string(),
+  lifecycle: lifecycleFieldSchema,
+  retiredAt: z.number().optional(),
+  snapshotAt: z.number().optional(),
+});
+
+export const nodeStatusOnlineSchema = nodeStatusBaseSchema.extend({
+  onlineState: onlineStateFieldSchema,
+  lastSelfAt: z.number().optional(),
+  lastSeenAt: z.number().optional(),
+  collectorErrors: nodeSurfaceSchema.shape.collectorErrors,
+});
+export type NodeStatusOnline = z.infer<typeof nodeStatusOnlineSchema>;
+
+export const nodeStatusChecksSchema = nodeStatusBaseSchema.extend({
+  nodeCheckState: nodeCheckStateSchema,
+  checks: z.array(checkResultCollectionItemSchema),
+});
+export type NodeStatusChecks = z.infer<typeof nodeStatusChecksSchema>;
+
+export const nodeStatusConflictsSchema = nodeStatusBaseSchema.extend({
+  topologyConflicts: z.array(topologyConflictSchema),
+});
+export type NodeStatusConflicts = z.infer<typeof nodeStatusConflictsSchema>;
+
+export const nodeStatusIndicatorSchema = nodeStatusBaseSchema.extend({
+  nodeIndicator: nodeIndicatorSchema,
+});
+export type NodeStatusIndicator = z.infer<typeof nodeStatusIndicatorSchema>;
+
+export const nodeStatusFullSchema = nodeStatusBaseSchema.extend({
+  onlineState: onlineStateFieldSchema,
+  nodeCheckState: nodeCheckStateSchema,
+  topologyConflicts: z.array(topologyConflictSchema),
+  nodeIndicator: nodeIndicatorSchema,
+  lastSelfAt: z.number().optional(),
+  lastSeenAt: z.number().optional(),
+  collectorErrors: nodeSurfaceSchema.shape.collectorErrors,
+});
+export type NodeStatusFull = z.infer<typeof nodeStatusFullSchema>;
 
 /** Reserved for server-side filtering and ordering across presentation surfaces. */
 export type SurfaceQuery = Readonly<Record<string, never>>;
@@ -297,7 +444,8 @@ export function withCheckIndicators(
   };
 }
 
-function nodeIndicator(
+/** Derives the unified six-state node indicator dot from connectivity, conflicts, and checks. */
+export function nodeIndicator(
   onlineState: NodeSurface["onlineState"],
   conflicts: readonly TopologyConflict[],
   nodeCheckState: NodeSurface["nodeCheckState"],
@@ -313,10 +461,15 @@ function nodeIndicator(
 /** Retirement preserves observation evidence and ends current check responsibility. */
 export function projectRetiredNode(
   node: NodeSurface,
-  retirement: { nodeId: string; title: string; retiredAt: number },
+  retirement: {
+    nodeId: string;
+    title: string;
+    retiredAt: number;
+    snapshotAt?: number;
+  },
   guardrail?: Guardrail,
 ): NodeSurface {
-  const { nodeId, title, retiredAt } = retirement;
+  const { nodeId, title, retiredAt, snapshotAt } = retirement;
   const {
     guardrail: oldGuardrail,
     uptime: _uptime,
@@ -336,6 +489,7 @@ export function projectRetiredNode(
     href: `/nodes/${encodeURIComponent(nodeId)}`,
     title,
     retiredAt,
+    ...(snapshotAt === undefined ? {} : { snapshotAt }),
     lifecycle: "retired",
     onlineState,
     nodeCheckState: "unchecked",
@@ -352,6 +506,7 @@ const briefCaseSchema = caseIndexSchema.pick({
   caseId: true,
   title: true,
   verdict: true,
+  verdictScope: true,
 });
 
 export const briefNodeSchema = nodeSurfaceSchema
@@ -369,6 +524,7 @@ export const briefNodeSchema = nodeSurfaceSchema
     checks: true,
   })
   .extend({
+    guardrailScope: z.literal("current").optional(),
     addresses: z.array(
       scopedAddressSchema.pick({ address: true, scope: true }).extend({
         scopeKey: scopedAddressSchema.shape.scopeKey
@@ -386,6 +542,8 @@ export const briefNodeSchema = nodeSurfaceSchema
 export const briefSurfaceSchema = topologySurfaceSchema
   .pick({ at: true, lanScopes: true, checkLinks: true })
   .extend({
+    guardrailScope: z.literal("current"),
+    verdictScope: z.literal("current"),
     nodes: z.array(briefNodeSchema),
     cases: z.array(
       briefCaseSchema.extend({

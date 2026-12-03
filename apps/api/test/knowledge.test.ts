@@ -322,8 +322,9 @@ export default {
       checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       openCaseCount: 1,
     });
-    const other = initial.find((n: { title: string }) => n.title === "nas");
-    assert.ok(other);
+    const otherRef = initial.find((n: { title: string }) => n.title === "nas");
+    assert.ok(otherRef);
+    const other = await (await request(`/api${otherRef.href}`)).json();
     assert.equal(other.guardrail, undefined);
     assert.deepEqual(other.checks, []);
     world.clock.advance(10);
@@ -574,6 +575,11 @@ void it("captures a timestamp-only retirement when an older database first reope
     (n: { claimAuthority: string }) => n.claimAuthority === "self",
   );
   assert.ok(peer && router);
+  const snapshots = await Promise.all(
+    [peer, router].map(async (entry) =>
+      (await request(`/api${entry.href}`)).json(),
+    ),
+  );
   for (const node of [peer, router]) {
     assert.equal(
       (await request(`/api${node.href}/retire`, "POST", {})).status,
@@ -583,7 +589,7 @@ void it("captures a timestamp-only retirement when an older database first reope
   await world.reopenLegacyDatabase();
   world.clock.advance(10);
   await createScenarioClient(world).ingest(edgeToken, network);
-  for (const node of [peer, router]) {
+  for (const node of snapshots) {
     const response = await request(`/api${node.href}`);
     assert.equal(response.status, 200);
     const archived = await response.json();
@@ -614,8 +620,14 @@ void it("preserves the retired guest's missing parent when its former host later
   const send = archivedObserver(world);
   for (const sample of [laptop, host, guest]) await send(sample);
   const { nodes } = await (await request("/api/topology")).json();
-  const formerHost = nodes.find((n: { addresses: { address: string }[] }) =>
-    n.addresses.some((a) => a.address === "192.168.10.20"),
+  const nodeDetails = await Promise.all(
+    nodes.map(async (n: { nodeId: string; href: string }) =>
+      (await request(`/api${n.href}`)).json(),
+    ),
+  );
+  const formerHost = nodeDetails.find(
+    (n: { addresses: { address: string }[] }) =>
+      n.addresses.some((a) => a.address === "192.168.10.20"),
   );
   const child = nodes.find(
     (n: { parentId?: string }) =>
@@ -858,8 +870,9 @@ void it("migrates a materialized retirement without losing its frozen conflicts 
   const request = centerRequest(world);
   await archivedObserver(world)(network);
   const {
-    nodes: [node],
+    nodes: [nodeRef],
   } = await (await request("/api/nodes")).json();
+  const node = await (await request(`/api${nodeRef.href}`)).json();
   assert.equal(
     (await request(`/api${node.href}/retire`, "POST", {})).status,
     200,
@@ -966,12 +979,16 @@ export default {
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
 
-    const checkLinks = (await (await request("/api/topology")).json())
-      .checkLinks as { checkId: string; targetId: string }[];
+    const checkLinks = (
+      await (await request("/api/topology?include=status,checkLinks")).json()
+    ).checkLinks as { checkId: string; targetId: string }[];
     const blackboxId = checkLinks.find(
       (l) => l.checkId === "blackbox",
     )?.targetId;
     assert.ok(blackboxId);
+    const provisionalIdentity = await (
+      await request(`/api/nodes/${provisionalId}/identity`)
+    ).json();
 
     // Put guardrail v1 on provisional neighbor, then merge provisionalId into self-claimed laptop node.
     const guardrailV1 = {
@@ -999,8 +1016,8 @@ export default {
           ...laptopSample.output.topology,
           anchors: [
             ...(laptopSample.output.topology?.anchors ?? []),
-            ...(provisionalLaptop.identityAnchor
-              ? [provisionalLaptop.identityAnchor]
+            ...(provisionalIdentity.identityAnchor
+              ? [provisionalIdentity.identityAnchor]
               : []),
           ],
         },

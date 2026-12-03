@@ -472,7 +472,9 @@ export default {name:"VIP",source:"Primary client",target:{address:"192.168.2.25
     assert.equal(pushed.status, 200, await pushed.clone().text());
     for (const title of ["Primary router", "Bypass router"]) {
       if (title === "Bypass router") await scenario.advance();
-      const graph = await (await request("/api/topology")).json();
+      const graph = await (
+        await request("/api/topology?include=status,checkLinks")
+      ).json();
       const owner = graph.nodes.find(
         (n: { title: string }) => n.title === title,
       );
@@ -504,7 +506,8 @@ void it("reattaches unscoped global and LAN checks to new owners while keeping t
     const send = archivedObserver(world);
     await send(source);
     const request = centerRequest(world);
-    const graph = async () => await (await request("/api/topology")).json();
+    const graph = async () =>
+      await (await request("/api/topology?include=status,checkLinks")).json();
     const sourceId = (await graph()).nodes.find(
       (n: { claimAuthority: string }) => n.claimAuthority === "self",
     ).nodeId;
@@ -551,15 +554,17 @@ export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"
       const owner = after.nodes.find(
         (n: { nodeId: string }) => n.nodeId === target,
       );
+      const ownerDetail = (await (
+        await request(`/api/nodes/${target}`)
+      ).json()) as import("@enoki/core").NodeSurface;
       assert.equal(owner.claimAuthority, "self");
       assert.ok(
-        owner.addresses.some(
-          (a: { address: string; scope: string }) =>
-            a.address === address && a.scope === scope,
+        ownerDetail.addresses.some(
+          (a) => a.address === address && a.scope === scope,
         ),
       );
       assert.equal(owner.nodeIndicator, "critical");
-      assert.equal(owner.guardrail, undefined);
+      assert.equal(ownerDetail.guardrail, undefined);
     }
     assert.partialDeepStrictEqual(
       await (await request(`/api/nodes/${blackbox}`)).json(),
@@ -702,17 +707,33 @@ void it("keeps a bridge shared only while another endpoint is referenced at obse
       const graph = async (at?: number) =>
         await (
           await request(
-            at === undefined ? "/api/topology" : "/api/topology?at=" + at,
+            at === undefined
+              ? "/api/topology?include=status,checkLinks"
+              : `/api/topology?at=${at}&include=status,checkLinks`,
           )
         ).json();
-      const hostAddress = (surface: Awaited<ReturnType<typeof graph>>) =>
-        surface.nodes
+      const hostAddress = async (at?: number) => {
+        const topology = await graph(at);
+        const details = await Promise.all(
+          topology.nodes.map(async (node: { nodeId: string }) =>
+            (
+              await request(
+                at === undefined
+                  ? `/api/nodes/${node.nodeId}`
+                  : `/api/nodes/${node.nodeId}?at=${at}`,
+              )
+            ).json(),
+          ),
+        );
+        return details
           .flatMap(
-            (node: { addresses: { address: string; scope: string }[] }) =>
-              node.addresses,
+            (node: {
+              addresses: { address: string; scope: string; scopeKey: string }[];
+            }) => node.addresses,
           )
           .find((e: { address: string }) => e.address === bridge.address);
-      assert.equal(hostAddress(await graph()).scope, "host");
+      };
+      assert.equal((await hostAddress())?.scope, "host");
       world.clock.advance(1);
       const { state, files } = await (
         await request("/api/workspace/pull")
@@ -726,12 +747,13 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
       });
       assert.equal(push.status, 200, await push.clone().text());
       const shared = await graph();
-      assert.equal(hostAddress(shared).scope, "lan");
+      const sharedAddr = await hostAddress();
+      assert.equal(sharedAddr?.scope, "lan");
       const target = shared.checkLinks[0].targetId;
       assert.deepEqual(
         shared.nodes.find((n: { nodeId: string }) => n.nodeId === target)
           .lanScopes,
-        [hostAddress(shared).scopeKey],
+        [sharedAddr?.scopeKey],
       );
       world.clock.advance(1);
       const gap = world.clock.now();
@@ -744,7 +766,7 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
         assert.equal(result.status, 200, await result.clone().text());
       };
       await performPush(files);
-      assert.equal(hostAddress(await graph()).scope, "host");
+      assert.equal((await hostAddress())?.scope, "host");
       world.clock.advance(1);
       await performPush({ ...files, [path]: source });
       assert.equal((await graph()).checkLinks[0].targetId, target);
@@ -776,9 +798,9 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
       await performPush(files);
       const retained = await graph();
       assert.equal(retained.checkLinks.length, 0);
-      assert.equal(hostAddress(retained).scope, "lan");
-      assert.equal(hostAddress(await graph(sample.observedAt)).scope, "host");
-      assert.equal(hostAddress(await graph(gap)).scope, "host");
+      assert.equal((await hostAddress())?.scope, "lan");
+      assert.equal((await hostAddress(sample.observedAt))?.scope, "host");
+      assert.equal((await hostAddress(gap))?.scope, "host");
     });
   }
 });
@@ -810,8 +832,8 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
     const request = centerRequest(world);
     const graph = async (time = world.clock.now()) =>
       (await (
-        await request("/api/topology?at=" + time)
-      ).json()) as import("@enoki/core").TopologySurface;
+        await request(`/api/topology?at=${time}&include=status,checkLinks`)
+      ).json()) as import("@enoki/core").TopologyWithStatusAndCheckLinks;
     await send({
       ...guest,
       observedAt: at,
@@ -878,10 +900,15 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
         active ? target : undefined,
       );
       const device = surface.nodes.find((n) => n.nodeId === target)!;
-      assert.deepEqual(device.guardrail, guardrail);
-      const addresses = surface.nodes.find(
-        (n) => n.nodeId === initial.checkLinks[0]!.sourceId,
-      )!.addresses;
+      const deviceDetail = (await (
+        await request(`/api/nodes/${target}`)
+      ).json()) as import("@enoki/core").NodeSurface;
+      assert.deepEqual(deviceDetail.guardrail, guardrail);
+      const addresses = (
+        (await (
+          await request(`/api/nodes/${initial.checkLinks[0]!.sourceId}`)
+        ).json()) as import("@enoki/core").NodeSurface
+      ).addresses;
       const shared = addresses.find((a) => a.address === bridge.address)!;
       assert.equal(shared.scope, "lan");
       assert.deepEqual(device.lanScopes, [shared.scopeKey]);

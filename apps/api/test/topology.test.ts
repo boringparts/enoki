@@ -4,8 +4,9 @@ import { it } from "node:test";
 import { createTestWorld } from "@enoki/api/testing";
 import {
   checkResultsCollectionSchema,
+  type NodeSurface,
   type ObservationEnvelope,
-  type TopologySurface,
+  type TopologyWithStatusAndCheckLinks,
 } from "@enoki/core";
 import {
   createScenarioClient,
@@ -22,6 +23,16 @@ void it("reads the topology at a single observation time", async () => {
     const replay = await request("/api/topology?at=0");
     assert.equal(replay.status, 200);
     assert.deepEqual(await replay.json(), {
+      at: 0,
+      nodes: [],
+      links: [],
+      lanScopes: [],
+    });
+    const replayWithIncludes = await request(
+      "/api/topology?at=0&include=status,checkLinks",
+    );
+    assert.equal(replayWithIncludes.status, 200);
+    assert.deepEqual(await replayWithIncludes.json(), {
       at: 0,
       nodes: [],
       links: [],
@@ -191,10 +202,16 @@ void it("expires one collector lease while another collector still owns its over
     await send(network);
     await send(overlay);
     const request = centerRequest(world);
-    const read = async () =>
-      (await (await request("/api/topology")).json()).nodes.find(
+    const read = async () => {
+      const { nodes } = await (await request("/api/topology")).json();
+      const target = nodes.find(
         (n: { claimAuthority: string }) => n.claimAuthority === "self",
       );
+      assert.ok(target);
+      return (await (
+        await request(`/api${target.href}`)
+      ).json()) as NodeSurface;
+    };
     const before = await read();
     assert.ok(
       before.addresses.some(
@@ -278,9 +295,19 @@ void it("preserves promoted neighbor identity and node knowledge through a share
     const send = archivedObserver(world);
     const request = centerRequest(world);
     await send(nas);
-    const read = async () =>
-      (await (await request("/api/topology")).json())
-        .nodes as import("@enoki/core").NodeSurface[];
+    const read = async () => {
+      const topology = (await (
+        await request("/api/topology?include=status,checkLinks")
+      ).json()) as TopologyWithStatusAndCheckLinks;
+      return Promise.all(
+        topology.nodes.map(async (node) => {
+          const detail = (await (
+            await request(`/api${node.href}`)
+          ).json()) as NodeSurface;
+          return { ...detail, ...node };
+        }),
+      );
+    };
     const initial = await read();
     const host = initial.find((n) => n.claimAuthority === "self")!;
     const guest = initial.find((n) => n.title === "laptop");
@@ -387,20 +414,32 @@ void it("attributes peer observations and check signals to the unique live ancho
       }
       const graph = async (step: number) =>
         (await (
-          await request("/api/topology?at=" + (t + step))
-        ).json()) as TopologySurface;
+          await request(`/api/topology?at=${t + step}&include=status`)
+        ).json()) as TopologyWithStatusAndCheckLinks;
+      const detail = async (nodeId: string, step: number) =>
+        (await (
+          await request(
+            `/api/nodes/${encodeURIComponent(nodeId)}?at=${t + step}`,
+          )
+        ).json()) as NodeSurface;
       const owner = report(nas, 0);
       owner.output.topology!.anchors = [anchor];
       if (end === "expiry") owner.leaseMs = 4;
       await ingest(owner);
       await ingest(report(router, 1));
       const initial = await graph(1);
-      const host = initial.nodes.find((n) =>
+      const initialDetails = await Promise.all(
+        initial.nodes.map((n) => detail(n.nodeId, 1)),
+      );
+      const host = initialDetails.find((n) =>
         n.addresses.some((a) => a.address === "192.168.10.20"),
       )!;
       const third = initial.nodes.find((n) => n.title === "router")!;
-      const witnessed = (graph: TopologySurface, targetId: string) =>
-        graph.links.some(
+      const witnessed = (
+        topology: TopologyWithStatusAndCheckLinks,
+        targetId: string,
+      ) =>
+        topology.links.some(
           (link) =>
             link.kind === "neighbor" &&
             link.sourceId === third.nodeId &&
@@ -422,7 +461,10 @@ void it("attributes peer observations and check signals to the unique live ancho
       )!;
       laptopPeer.anchors.push(guestAnchor);
       await ingest(initialLaptop);
-      const guest = (await graph(2)).nodes.find(
+      const at2 = await graph(2);
+      const guest = (
+        await Promise.all(at2.nodes.map((n) => detail(n.nodeId, 2)))
+      ).find(
         (n) =>
           n.claimAuthority === "self" &&
           n.addresses.some((a) => a.address === "192.168.10.50"),
@@ -450,15 +492,11 @@ export default {
       assert.ok(witnessed(result, guest.nodeId));
       assert.equal(witnessed(result, host.nodeId), false);
       assert.equal(
-        result.nodes.find((n) => n.nodeId === guest.nodeId)!.attributes[
-          transport
-        ],
+        (await detail(guest.nodeId, 5)).attributes[transport],
         "relay",
       );
       assert.equal(
-        result.nodes.find((n) => n.nodeId === host.nodeId)!.attributes[
-          transport
-        ],
+        (await detail(host.nodeId, 5)).attributes[transport],
         "unknown",
       );
       const checkCollection = checkResultsCollectionSchema.parse(
@@ -477,7 +515,7 @@ export default {
             (c) => c.kind === "anchor" && c.anchor === anchor,
           ),
         );
-        assert.notEqual(node.attributes[transport], "direct");
+        assert.notEqual((await detail(id, 3)).attributes[transport], "direct");
       }
       assert.deepEqual((await graph(1)).links, initial.links);
     });
