@@ -82,7 +82,7 @@ export default {
       columns,
       rows: clients.map((n) => ({
         client: n.title,
-        gateway: String(n.attr("lan.default_gateway") ?? "未知"),
+        gateway: n.attr<string>("lan.default_gateway") || null,
       })),
     });
   },
@@ -96,8 +96,8 @@ export default {
   project(ctx) {
     const split = ctx.nodes().find((n) => n.title === "Bypass client");
     if (!split) return ctx.insufficient();
-    const gateway = split.attr("lan.default_gateway");
-    return ctx.stat({ value: String(gateway ?? "未知") });
+    const gateway = split.attr<string>("lan.default_gateway");
+    return gateway ? ctx.stat({ value: gateway }) : ctx.insufficient();
   },
 } satisfies LensDefinition;`,
   "lenses/client-connectivity.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -110,7 +110,6 @@ export default {
     const split = ctx.nodes().find((n) => n.title === "Bypass client");
     if (!split) return ctx.insufficient();
     return ctx.series({
-      unit: "",
       lines: [
         { node: split.id, label: "载波", metricKey: "lan.stable_carrier" },
         {
@@ -186,7 +185,7 @@ export default {
     if (ctx.self.title !== "Virtualization host") return ctx.notApplicable();
     const cpus = ctx.self.metric("sys.cpu_count");
     if (cpus === undefined) return ctx.insufficient();
-    return ctx.stat({ value: String(cpus) });
+    return ctx.stat({ value: cpus });
   },
 } satisfies LensDefinition;`,
   "lenses/host-memory.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -239,18 +238,18 @@ export default {
       );
     const columns = [
       { key: "node" as const, label: "节点" },
-      { key: "cpus" as const, label: "逻辑 CPU", align: "right" as const },
+      { key: "cpus" as const, label: "逻辑 CPU" },
       {
         key: "memoryAvailable" as const,
-        label: "可用内存（字节）",
-        align: "right" as const,
+        label: "可用内存",
+        unit: ctx.units.bytes,
       },
     ];
     if (members.length === 0) return ctx.insufficient({ columns });
     const rows = members.map((node) => ({
       node: node.title,
-      cpus: node.metric("sys.cpu_count") ?? "未知",
-      memoryAvailable: node.metric("sys.mem_avail_bytes") ?? "未知",
+      cpus: node.metric("sys.cpu_count") ?? null,
+      memoryAvailable: node.metric("sys.mem_avail_bytes") ?? null,
     }));
     return ctx.table({ columns, rows });
   },

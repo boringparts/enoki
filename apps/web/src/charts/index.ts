@@ -27,7 +27,6 @@ export type {
   ComparisonChartField,
   ComparisonChartInput,
   ComparisonChartItem,
-  SeriesChartCapacity,
   SeriesChartInput,
   SeriesChartLine,
 } from "./types.ts";

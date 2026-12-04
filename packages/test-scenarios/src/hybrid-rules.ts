@@ -86,12 +86,12 @@ export default {
   scope: "global",
   kind: "stat",
   id: "certificate-days",
-  title: "中继证书剩余天数",
+  title: "中继证书到期",
   project(ctx) {
     const relay = ctx.nodes().find((n) => n.title === "relay-cn");
-    const days = relay?.untilDays("probe.tls_expiry");
-    if (days === undefined) return ctx.insufficient();
-    return ctx.stat({ value: String(Math.ceil(days)) });
+    const expiresAt = relay?.timestamp("probe.tls_expiry");
+    if (expiresAt === undefined) return ctx.insufficient();
+    return ctx.stat({ value: expiresAt, unit: ctx.units.countdown });
   },
 } satisfies LensDefinition;`,
   "lenses/router-flash.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -127,11 +127,11 @@ export default {
       const prefix = "probe." + proxy;
       const v4up = router.attr<boolean>(prefix + ".v4.reachable");
       const v6up = router.attr<boolean>(prefix + ".v6.reachable");
-      if (v4up !== undefined && v6up !== undefined) {
+      if (v4up !== undefined || v6up !== undefined) {
         rows.push({
           proxy,
-          v4: v4up ? router.attr<string>(prefix + ".v4.region") ?? "未知" : "不可达",
-          v6: v6up ? router.attr<string>(prefix + ".v6.region") ?? "未知" : "不可达",
+          v4: v4up ? router.attr<string>(prefix + ".v4.region") ?? null : null,
+          v6: v6up ? router.attr<string>(prefix + ".v6.region") ?? null : null,
         });
       }
     }

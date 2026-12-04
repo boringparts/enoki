@@ -68,7 +68,7 @@ export default {
 export default {
   scope: "node",
   project(ctx) {
-    return ctx.stat({ id: "load", title: "Load", value: "1" });
+    return ctx.stat({ value: 1 });
   },
 };`;
   const rejectedHeader = compileRuleWorkspace(
@@ -101,7 +101,7 @@ export default {
       windowSeconds: 7 * 86_400,
       bucketSeconds: 3600,
       relation: "bidirectional",
-      capacity: { value: 1_000_000_000, label: "1G" },
+      capacity: 1_000_000_000,
       lines: [
         { label: "RX", node: ctx.self.id, metricKey: "net.eth0.rx_bytes", transform: "rate", scale: 8, direction: "in" },
         { label: "TX", node: ctx.self.id, metricKey: "net.eth0.tx_bytes", transform: "delta", scale: 8, direction: "out" },
@@ -119,7 +119,7 @@ export default {
   id: "disk",
   title: "Disk",
   project(ctx) {
-    return ctx.meter({ current: 100, max: 200, unit: ctx.units.bytes, detail: "50% free" });
+    return ctx.meter({ current: 100, max: 200, unit: ctx.units.bytes });
   },
 } satisfies LensDefinition;`,
     ],
@@ -135,7 +135,7 @@ export default {
     return ctx.table({
       columns: [
         { key: "node", label: "Node" },
-        { key: "rx", label: "RX", unit: ctx.units.bytesPerSec, align: "right" },
+        { key: "rx", label: "RX", unit: ctx.units.bytesPerSec },
       ],
       rows: [{ node: "router", rx: 1024 }],
     });
@@ -152,7 +152,7 @@ export default {
   title: "Memory",
   project(ctx) {
     return ctx.comparison({
-      unit: { base: 1024, units: ["B", "KiB", "MiB"] },
+      unit: ctx.units.custom({ base: 1024, units: ["B", "KiB", "MiB"] }),
       composition: "parts",
       total: 4096,
       items: [{ label: "router", value: 1024 }],
@@ -198,7 +198,6 @@ export default {
   title: "Bad",
   project(ctx) {
     return ctx.series({
-      unit: "count",
       mode: "area",
       lines: [{ label: "RX", node: ctx.self.id, metricKey: "net.eth0.rx_bytes" }],
     });
@@ -258,7 +257,6 @@ export default {
   title: "Bad comp",
   project(ctx) {
     return ctx.comparison({
-      unit: "count",
       fields: [{ key: "rx", label: "RX" }],
       items: [{ label: "eth0", values: { tx: 1 } }],
     });

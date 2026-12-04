@@ -27,14 +27,11 @@ export type LensCardModel = CardMetadata &
   (
     | {
         kind: "stat";
-        content: Pick<LensPartial, "value" | "unit" | "subtitle">;
+        content: Pick<LensPartial, "value" | "unit">;
       }
     | {
         kind: "meter";
-        content: Pick<
-          LensPartial,
-          "current" | "max" | "ratio" | "unit" | "detail"
-        >;
+        content: Pick<LensPartial, "current" | "max" | "ratio" | "unit">;
       }
     | {
         kind: "table";
@@ -98,7 +95,6 @@ function toLensCard(
         content: {
           value: data?.value,
           unit: data?.unit,
-          subtitle: data?.subtitle,
         },
       };
     }
@@ -114,7 +110,6 @@ function toLensCard(
           max: data?.max,
           ratio: data?.ratio,
           unit: data?.unit,
-          detail: data?.detail,
         },
       };
     }

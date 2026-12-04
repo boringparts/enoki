@@ -30,7 +30,7 @@ export default {
   id: "count",
   title: "Fleet size",
   project(ctx) {
-    return ctx.stat({ value: String(ctx.nodes().length) });
+    return ctx.stat({ value: ctx.nodes().length });
   },
 } satisfies LensDefinition;`,
         "lenses/fleet-load.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -41,7 +41,6 @@ export default {
   title: "Fleet load",
   project(ctx) {
     return ctx.series({
-      unit: "",
       lines: [{ label: "nas load", node: "nas", metricKey: "sys.load_1m" }],
     });
   },
@@ -67,7 +66,7 @@ export default {
   project(ctx) {
     const load = ctx.self.metric("sys.load_1m");
     if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
-    return ctx.stat({ value: String(load) });
+    return ctx.stat({ value: load });
   },
 } satisfies LensDefinition;`,
         "lenses/box-headroom.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -79,7 +78,7 @@ export default {
   project(ctx) {
     const load = ctx.self.metric("sys.load_1m");
     if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
-    return ctx.stat({ value: String(20 - load) });
+    return ctx.stat({ value: 20 - load });
   },
 } satisfies LensDefinition;`,
         "lenses/box-series.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -92,7 +91,6 @@ export default {
     const load = ctx.self.metric("sys.load_1m");
     if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
     return ctx.series({
-      unit: "",
       lines: [
         { label: "One minute", node: ctx.self.id, metricKey: "sys.load_1m" },
         { label: "Five minutes", node: ctx.self.id, metricKey: "sys.load_5m" },
@@ -235,6 +233,6 @@ export default {
     page.getByRole("figure", { name: "sys.cpu_count", exact: true }),
   ).toHaveCount(0);
   const order = await page.locator("main").innerText();
-  expect(order.indexOf("Fleet size")).toBeLessThan(order.indexOf("nas check"));
-  expect(order.indexOf("nas check")).toBeLessThan(order.indexOf("Fleet load"));
+  expect(order.indexOf("nas check")).toBeLessThan(order.indexOf("Fleet size"));
+  expect(order.indexOf("Fleet size")).toBeLessThan(order.indexOf("Fleet load"));
 });

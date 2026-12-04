@@ -55,16 +55,9 @@ export type CustomUnitSpec =
   | z.infer<typeof unitBaseSchema>
   | z.infer<typeof unitStepsSchema>;
 
-export const semanticUnitSchema = z.union([
+export const unitFormatSchema = z.union([
   z.strictObject({ kind: z.enum(semanticUnitKinds) }),
   customUnitSchema,
-]);
-export type SemanticUnitFormat = z.infer<typeof semanticUnitSchema>;
-export const unitFormatSchema = z.union([
-  semanticUnitSchema,
-  z.string(),
-  unitBaseSchema,
-  unitStepsSchema,
 ]);
 export type UnitFormat = z.infer<typeof unitFormatSchema>;
 
@@ -176,9 +169,7 @@ export function formatUnitValue(
 ): string {
   if (!Number.isFinite(value)) return "—";
   if (unit === undefined) return formatNumber(value);
-  if (typeof unit === "string")
-    return withUnitSuffix(formatNumber(value), unit);
-  if ("kind" in unit && unit.kind !== "custom") {
+  if (unit.kind !== "custom") {
     switch (unit.kind) {
       case "bytes":
         return formatScaled(value, 1024, ["B", "KiB", "MiB", "GiB", "TiB"]);
@@ -268,12 +259,11 @@ const discreteStatValue = z.union([requiredText, z.boolean()]);
 const statFields = {
   ...block,
   kind: z.literal("stat"),
-  subtitle: z.string().optional(),
 };
 const numericStatBlock = z.strictObject({
   ...statFields,
   value: z.number().finite(),
-  unit: semanticUnitSchema.optional(),
+  unit: unitFormatSchema.optional(),
 });
 const discreteStatBlock = z.strictObject({
   ...statFields,
@@ -287,13 +277,11 @@ const meterBlock = z.strictObject({
   max: z.number().finite().nonnegative(),
   ratio: z.number().min(0).max(1),
   unit: unitFormatSchema.optional(),
-  detail: z.string().optional(),
 });
 const tableColumnSchema = z.strictObject({
   key: requiredText,
   label: requiredText,
   unit: unitFormatSchema.optional(),
-  align: z.enum(["left", "right"]).optional(),
 });
 const tableRowSchema = z.record(
   requiredText,
@@ -352,13 +340,7 @@ export type SeriesRelation = z.infer<typeof seriesRelationSchema>;
 export const seriesDirectionSchema = z.enum(["in", "out"]);
 export type SeriesDirection = z.infer<typeof seriesDirectionSchema>;
 
-const seriesCapacitySchema = z.union([
-  z.number().finite().nonnegative(),
-  z.strictObject({
-    value: z.number().finite().nonnegative(),
-    label: requiredText.optional(),
-  }),
-]);
+const seriesCapacitySchema = z.number().finite().nonnegative();
 const seriesPointSchema = z.tuple([
   z.number().finite(),
   z.number().finite().nullable(),
@@ -634,11 +616,9 @@ const partialComparisonMultiItemSchema = z.strictObject({
 });
 
 const lensPartialFields = z.strictObject({
-  subtitle: z.string().optional(),
   current: z.number().finite().nonnegative().optional(),
   max: z.number().finite().nonnegative().optional(),
   ratio: z.number().min(0).max(1).optional(),
-  detail: z.string().optional(),
   columns: z.array(tableColumnSchema).optional(),
   rows: z.array(tableRowSchema).optional(),
   windowSeconds: z
@@ -670,7 +650,7 @@ export const lensPartialSchema = z
   .union([
     lensPartialFields.extend({
       value: z.number().finite(),
-      unit: semanticUnitSchema.optional(),
+      unit: unitFormatSchema.optional(),
     }),
     lensPartialFields.extend({
       value: discreteStatValue,

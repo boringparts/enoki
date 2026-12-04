@@ -273,8 +273,10 @@ void it("replays the proxy's region drift under both standards across a center r
       globalBlocks.some(
         (b) =>
           b.kind === "stat" &&
-          b.title === "中继证书剩余天数" &&
-          Number(b.value) > 0,
+          b.title === "中继证书到期" &&
+          b.unit?.kind === "countdown" &&
+          typeof b.value === "number" &&
+          b.value > drift,
       ),
     );
     const flash = globalBlocks.find((b) => b.title === "家庭路由器闪存");

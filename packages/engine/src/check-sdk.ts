@@ -71,8 +71,7 @@ ${attributes}
   type UnitSteps = { readonly steps: readonly [readonly [number, string], ...Array<readonly [number, string]>] };
   export type CustomUnitSpec = { readonly suffix: string } | UnitBase | UnitSteps;
   type CustomUnit = { readonly kind: "custom" } & CustomUnitSpec;
-  type SemanticUnit = { readonly kind: SemanticUnitKind } | CustomUnit;
-  export type UnitFormat = SemanticUnit | string | UnitBase | UnitSteps;
+  export type UnitFormat = { readonly kind: SemanticUnitKind } | CustomUnit;
   export type LensUnits = {
     readonly [Kind in SemanticUnitKind]: { readonly kind: Kind };
   } & { readonly custom: (spec: CustomUnitSpec) => CustomUnit };
@@ -80,12 +79,12 @@ ${attributes}
   type NumericCellKey<Row> = {
     [Key in keyof Row]-?: Exclude<Row[Key], null> extends number ? Key : never;
   }[keyof Row] & string;
-  type TableColumn<Row> = { label: string; align?: "left" | "right" } & (
+  type TableColumn<Row> = { label: string } & (
     | { key: keyof Row & string; unit?: never }
     | { key: NumericCellKey<Row>; unit?: UnitFormat }
   );
   type StatInput<Discrete extends string | boolean> =
-    | { value: number; unit?: SemanticUnit }
+    | { value: number; unit?: UnitFormat }
     | { value: Discrete & (Discrete extends "" ? never : unknown); unit?: never };
   const lensResult: unique symbol;
   export type ViewBlock = { readonly [lensResult]: "block" };
@@ -101,10 +100,8 @@ ${attributes}
     listMetrics(prefix?: string): Array<{ key: string; kind: "gauge" | "counter"; value: number; unit: MetricUnit }>;
     counterDelta(keys: M | string | readonly string[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number | undefined;
     timestamp(key: keyof A & string | (string & {})): number | undefined;
-    untilDays(key: keyof A & string | (string & {})): number | undefined;
   }
   export type SeriesTransform = "raw" | "rate" | "delta" | "cumulative_delta";
-  type SeriesCapacity = number | { value: number; label?: string };
   export type SeriesLineSpec<N extends string = NodeRef, M extends string = MetricKey> = {
     label: string;
     node: N;
@@ -114,23 +111,19 @@ ${attributes}
   };
   export type SeriesSpec<N extends string = NodeRef, M extends string = MetricKey> =
     | {
-        id?: string;
-        title?: string;
         unit?: UnitFormat;
         windowSeconds?: number;
         bucketSeconds?: number;
         relation?: "independent" | "parts";
-        capacity?: SeriesCapacity;
+        capacity?: number;
         lines: Array<SeriesLineSpec<N, M> & { direction?: never }>;
       }
     | {
-        id?: string;
-        title?: string;
         unit?: UnitFormat;
         windowSeconds?: number;
         bucketSeconds?: number;
         relation: "bidirectional";
-        capacity?: SeriesCapacity;
+        capacity?: number;
         lines: Array<SeriesLineSpec<N, M> & { direction: "in" | "out" }>;
       };
   export interface LensProjectContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
@@ -140,16 +133,14 @@ ${attributes}
     nodes(): Array<LensNodeReader<A, M, N>>;
     notApplicable(): LensOutcome;
     insufficient<Discrete extends string | boolean>(partial?: {
-      subtitle?: string;
       current?: number;
       max?: number;
-      detail?: string;
-      columns?: Array<{ key: string; label: string; unit?: UnitFormat; align?: "left" | "right" }>;
+      columns?: Array<{ key: string; label: string; unit?: UnitFormat }>;
       rows?: Array<Record<string, TableCell>>;
       windowSeconds?: number;
       bucketSeconds?: number;
       relation?: "independent" | "parts" | "bidirectional";
-      capacity?: SeriesCapacity;
+      capacity?: number;
       lines?: Array<SeriesLineSpec<N, M> & { direction?: "in" | "out" }>;
       composition?: "independent" | "parts";
       total?: number;
@@ -159,17 +150,14 @@ ${attributes}
         | { label: string; values: Record<string, number | null>; total?: number }
       >;
     } & (StatInput<Discrete> | { value?: never; unit?: UnitFormat })): LensOutcome;
-    stat<Discrete extends string | boolean>(spec: StatInput<Discrete> & { id?: string; title?: string; subtitle?: string }): ViewBlock;
-    meter(spec: { id?: string; title?: string; current: number; max: number; unit?: UnitFormat; detail?: string }): ViewBlock;
+    stat<Discrete extends string | boolean>(spec: StatInput<Discrete>): ViewBlock;
+    meter(spec: { current: number; max: number; unit?: UnitFormat }): ViewBlock;
     table<Row extends Record<string, TableCell>>(spec: {
-      id?: string; title?: string;
       columns: Array<TableColumn<NoInfer<Row>>>;
       rows: Row[];
     }): ViewBlock;
     series(spec: SeriesSpec<N, M>): ViewBlock;
     comparison<FieldKey extends string = never>(spec: {
-      id?: string;
-      title?: string;
       unit?: UnitFormat;
       composition?: "independent" | "parts";
       total?: number;

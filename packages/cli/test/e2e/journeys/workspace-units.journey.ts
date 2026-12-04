@@ -2,17 +2,29 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { loadNetworkScenario } from "@enoki/test-scenarios";
+
 import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "workspace-units",
   modes: ["source", "packed"],
   async run({ command, workDir, world }) {
+    await loadNetworkScenario(world, "all-in-one");
     const work = join(workDir, "rules");
     const pull = await command(["pull", work]);
     assert.equal(pull.exitCode, 0, pull.stderr);
     const state = join(work, ".enoki", "state.json");
     const before = await readFile(state, "utf8");
+
+    for (const name of ["system-load", "system-uptime"]) {
+      const file = join(work, "lenses", `${name}.ts`);
+      await writeFile(file, `${await readFile(file, "utf8")}\n`);
+    }
+    const defaults = await command(["workspace", "diff", work]);
+    assert.equal(defaults.exitCode, 0, defaults.stderr);
+    assert.match(defaults.stdout, /过去 1 分钟平均系统负载/u);
+    assert.match(defaults.stdout, /运行时长 (?:\d+ (?:天|小时|分钟|秒))/u);
 
     const target = world.clock.now();
     const description = "Expiry at the selected observation time";

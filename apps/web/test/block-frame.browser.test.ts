@@ -514,7 +514,6 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
         max: 3_600_000,
         ratio: 0.025,
         unit: lensUnits.duration,
-        detail: "目标 1 h",
         stale: true,
       },
       inputs: [],

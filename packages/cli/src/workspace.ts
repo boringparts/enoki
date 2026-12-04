@@ -123,11 +123,8 @@ function comparisonReadings(
   });
 }
 
-function meterReading(
-  { current, max, unit, detail }: LensPartial,
-  at: number,
-): string {
-  return `${previewValue(current, unit, at)}/${previewValue(max, unit, at)}${detail ? ` (${detail})` : ""}`;
+function meterReading({ current, max, unit }: LensPartial, at: number): string {
+  return `${previewValue(current, unit, at)}/${previewValue(max, unit, at)}`;
 }
 
 function partialReadings(

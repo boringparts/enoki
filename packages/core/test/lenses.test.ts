@@ -38,7 +38,7 @@ void it("validates batch lens results, input windows, and optional surface lens 
       current: 0,
       max: 1000,
       ratio: 0,
-      unit: "bytes",
+      unit: lensUnits.bytes,
       stale: false,
     },
     inputs: [
@@ -102,7 +102,7 @@ void it("validates batch lens results, input windows, and optional surface lens 
         title: "灾备代理流量",
         stale: false,
         partial: {
-          unit: "bytes",
+          unit: lensUnits.bytes,
           lines: [
             {
               label: "接收",
@@ -173,9 +173,8 @@ void it("keeps non-available and global lens outcomes on single-track projected 
 
 void it("validates and formats declarative UnitFormat rules and lensUnits presets", () => {
   for (const valid of [
-    "",
-    "%",
-    "req/s",
+    lensUnits.percent,
+    lensUnits.custom({ suffix: "req/s" }),
     lensUnits.bytes,
     lensUnits.bytesPerSec,
     lensUnits.bitsPerSec,
@@ -184,25 +183,27 @@ void it("validates and formats declarative UnitFormat rules and lensUnits preset
     assert.equal(unitFormatSchema.safeParse(valid).success, true);
   }
   for (const invalid of [
-    { base: 1, units: ["B"] },
-    { base: 0, units: ["B"] },
-    { base: Number.POSITIVE_INFINITY, units: ["B"] },
-    { base: 1024, units: [] },
-    { steps: [] },
-    { steps: [[0, "ms"]] },
+    { kind: "custom", base: 1, units: ["B"] },
+    { kind: "custom", base: 0, units: ["B"] },
+    { kind: "custom", base: Number.POSITIVE_INFINITY, units: ["B"] },
+    { kind: "custom", base: 1024, units: [] },
+    { kind: "custom", steps: [] },
+    { kind: "custom", steps: [[0, "ms"]] },
     {
+      kind: "custom",
       steps: [
         [60, "min"],
         [60, "h"],
       ],
     },
     {
+      kind: "custom",
       steps: [
         [60, "min"],
         [30, "s"],
       ],
     },
-    { base: 1024, units: ["B"], extra: true },
+    { kind: "custom", base: 1024, units: ["B"], extra: true },
   ]) {
     assert.equal(unitFormatSchema.safeParse(invalid).success, false);
   }
@@ -215,10 +216,12 @@ void it("validates and formats declarative UnitFormat rules and lensUnits preset
   assert.equal(formatUnitValue(0.5, lensUnits.duration), "0.5 毫秒");
   assert.equal(formatUnitValue(90_000, lensUnits.duration), "1 分钟 30 秒");
   assert.equal(formatUnitValue(86_400_000, lensUnits.duration), "1 天");
-  assert.equal(formatUnitValue(42, "%"), "42%");
-  assert.equal(formatUnitValue(12.345, "req/s"), "12.35 req/s");
-  assert.equal(formatUnitValue(12, ""), "12");
-  assert.equal(formatUnitValue(12, "count"), "12 count");
+  assert.equal(formatUnitValue(42, lensUnits.percent), "42%");
+  assert.equal(
+    formatUnitValue(12.345, lensUnits.custom({ suffix: "req/s" })),
+    "12.35 req/s",
+  );
+  assert.equal(formatUnitValue(12), "12");
   assert.equal(formatUnitValue(Number.NaN, lensUnits.bytes), "—");
   const rawWindowSurface = projectMetricWindowSurface(
     "n1",
@@ -247,7 +250,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
     max: 1024,
     ratio: 0.5,
     unit: lensUnits.bytes,
-    detail: "50% free",
     stale: false,
   });
   assert.equal(validMeter.success, true);
@@ -273,7 +275,7 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       title: "Traffic",
       columns: [
         { key: "iface", label: "Interface" },
-        { key: "rx", label: "RX", unit: lensUnits.bitsPerSec, align: "right" },
+        { key: "rx", label: "RX", unit: lensUnits.bitsPerSec },
       ],
       rows: [{ iface: "eth0", rx: 1000 }],
       stale: false,
@@ -289,7 +291,7 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
     windowSeconds: 7 * 86_400,
     bucketSeconds: 3600,
     relation: "bidirectional",
-    capacity: { value: 1_000_000_000, label: "1G" },
+    capacity: 1_000_000_000,
     from: 0,
     to: 7 * 86_400_000,
     stale: false,
@@ -313,7 +315,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "series",
       blockId: "s-mode",
       title: "Mode",
-      unit: "count",
       mode: "area",
       stale: false,
       lines: [{ label: "a", nodeId: "n1", metricKey: "k" }],
@@ -322,7 +323,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "series",
       blockId: "s-bucket-gt-win",
       title: "Bucket",
-      unit: "count",
       windowSeconds: 60,
       bucketSeconds: 120,
       stale: false,
@@ -332,7 +332,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "series",
       blockId: "s-win-too-big",
       title: "Win",
-      unit: "count",
       windowSeconds: 366 * 86_400,
       stale: false,
       lines: [{ label: "a", nodeId: "n1", metricKey: "k" }],
@@ -341,7 +340,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "series",
       blockId: "s-bad-scale",
       title: "Scale",
-      unit: "count",
       stale: false,
       lines: [{ label: "a", nodeId: "n1", metricKey: "k", scale: 0 }],
     },
@@ -349,7 +347,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "series",
       blockId: "s-missing-dir",
       title: "Bi",
-      unit: "count",
       relation: "bidirectional",
       stale: false,
       lines: [{ label: "a", nodeId: "n1", metricKey: "k" }],
@@ -358,7 +355,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "series",
       blockId: "s-extra-dir",
       title: "Indep",
-      unit: "count",
       relation: "independent",
       stale: false,
       lines: [{ label: "a", nodeId: "n1", metricKey: "k", direction: "in" }],
@@ -403,7 +399,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "comparison",
       blockId: "c-bad-parts",
       title: "Bad parts",
-      unit: "count",
       composition: "parts",
       items: [{ label: "A", value: -1 }],
       stale: false,
@@ -415,7 +410,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
       kind: "comparison",
       blockId: "c-bad-keys",
       title: "Bad keys",
-      unit: "count",
       fields: [{ key: "rx", label: "RX" }],
       items: [{ label: "eth0", values: { tx: 1 } }],
       stale: false,

@@ -54,14 +54,10 @@ function toNodeCompactTileRow(
             card.content.unit,
             at,
           );
-  const detail =
-    status === "available" && card.kind === "meter"
-      ? card.content.detail
-      : undefined;
   return {
     blockId: card.blockId,
     title: card.title,
-    summary: detail ? `${reading.text} · ${detail}` : reading.text,
+    summary: reading.text,
     readingTitle: reading.title,
     status,
     stale: card.stale,

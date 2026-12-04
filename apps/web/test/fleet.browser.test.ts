@@ -28,7 +28,6 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
     blockId: "load:north-0",
     title: "负载",
     value: 0.42,
-    subtitle: "1 分钟",
     stale: false,
   };
   const uptimeBlock: ViewBlock = {

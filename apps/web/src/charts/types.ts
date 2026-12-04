@@ -20,13 +20,6 @@ export type SeriesChartLine = {
     | undefined;
 };
 
-export type SeriesChartCapacity =
-  | number
-  | {
-      readonly value: number;
-      readonly label?: string | undefined;
-    };
-
 export type SeriesChartInput = {
   readonly blockId: string;
   readonly title: string;
@@ -36,7 +29,7 @@ export type SeriesChartInput = {
   readonly windowSeconds?: number | undefined;
   readonly bucketSeconds?: number | undefined;
   readonly relation?: SeriesRelation | undefined;
-  readonly capacity?: SeriesChartCapacity | undefined;
+  readonly capacity?: number | undefined;
   readonly from?: number | undefined;
   readonly to?: number | undefined;
   readonly lines: readonly SeriesChartLine[];

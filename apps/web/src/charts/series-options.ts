@@ -202,10 +202,7 @@ export function buildSeriesOption(
 ): EnokiChartOption {
   const bucketed = isBucketedSeries(spec);
   const relation = spec.relation ?? "independent";
-  const capacityValue =
-    typeof spec.capacity === "number" ? spec.capacity : spec.capacity?.value;
-  const capacityLabel =
-    typeof spec.capacity === "object" ? spec.capacity.label : undefined;
+  const { capacity } = spec;
   const window = getSeriesTimeWindow(spec);
 
   const visibleLookups: LineSampleLookup[] = [];
@@ -319,19 +316,18 @@ export function buildSeriesOption(
   }
 
   // Keep objective physical capacity reference lines visible even when all lines are toggled off.
-  if (capacityValue !== undefined) {
-    const reading = formatUnitValue(capacityValue, spec.unit, { at: spec.at });
-    const labelText = capacityLabel ? `${capacityLabel} (${reading})` : reading;
+  if (capacity !== undefined) {
+    const labelText = formatUnitValue(capacity, spec.unit, { at: spec.at });
     const markLineData: NonNullable<MarkLineComponentOption["data"]> =
-      relation === "bidirectional" && capacityValue > 0
+      relation === "bidirectional" && capacity > 0
         ? [
-            { yAxis: capacityValue },
+            { yAxis: capacity },
             {
-              yAxis: -capacityValue,
+              yAxis: -capacity,
               label: { position: "insideEndTop", formatter: labelText },
             },
           ]
-        : [{ yAxis: capacityValue }];
+        : [{ yAxis: capacity }];
     const markLine: MarkLineComponentOption = {
       symbol: ["none", "none"],
       silent: true,
@@ -353,7 +349,7 @@ export function buildSeriesOption(
     };
     seriesOptions.push({
       id: "__capacity__",
-      name: capacityLabel ?? "容量上限",
+      name: "容量上限",
       type: "line",
       data: [],
       silent: true,
@@ -456,11 +452,9 @@ export function buildSeriesOption(
     yAxis: {
       type: "value",
       min: ({ min, max }) =>
-        computeSeriesYAxisRange(relation, bucketed, capacityValue, min, max)
-          .min,
+        computeSeriesYAxisRange(relation, bucketed, capacity, min, max).min,
       max: ({ min, max }) =>
-        computeSeriesYAxisRange(relation, bucketed, capacityValue, min, max)
-          .max,
+        computeSeriesYAxisRange(relation, bucketed, capacity, min, max).max,
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
