@@ -9,6 +9,7 @@ import {
 
 const props = defineProps<{
   cards?: readonly ScalarLensCard[] | undefined;
+  observationAt?: number | undefined;
   retrying: ReadonlySet<string>;
 }>();
 const emit = defineEmits<{ retry: [card: ScalarLensCard] }>();
@@ -23,6 +24,7 @@ const groups = computed(() => partitionScalarLensCards(props.cards ?? []));
         v-for="card in groups.meters"
         :key="card.blockId"
         :card="card"
+        :observation-at="observationAt"
         :retrying="retrying.has(card.blockId)"
         @retry="emit('retry', card)"
       />
@@ -32,9 +34,20 @@ const groups = computed(() => partitionScalarLensCards(props.cards ?? []));
         v-for="card in groups.stats"
         :key="card.blockId"
         :card="card"
+        :observation-at="observationAt"
         :retrying="retrying.has(card.blockId)"
         @retry="emit('retry', card)"
       />
     </ul>
   </div>
 </template>
+
+<style scoped>
+/* Allow deadline tooltips to receive pointer hover above the stretched link. */
+:deep([data-block-content]:has([title])),
+:deep([title]) {
+  position: relative;
+  z-index: 2;
+  cursor: pointer;
+}
+</style>

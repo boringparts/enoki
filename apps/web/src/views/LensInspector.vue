@@ -9,7 +9,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "reka-ui";
-import { ref } from "vue";
+import { ref, useId } from "vue";
 
 import { readLensDefinition } from "../state/api.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
@@ -27,6 +27,7 @@ const lensQuery = useScreenQuery(
   (id, _at, signal) => readLensDefinition(id, signal),
 );
 const data = lensQuery.data;
+const descriptionId = useId();
 </script>
 
 <template>
@@ -42,7 +43,7 @@ const data = lensQuery.data;
     <DialogPortal>
       <DialogOverlay class="fixed inset-0 z-20 bg-action/25 backdrop-blur-sm" />
       <DialogContent
-        :aria-describedby="undefined"
+        :aria-describedby="data?.description ? descriptionId : undefined"
         class="fixed inset-x-3 top-[8dvh] z-30 mx-auto max-w-4xl rounded-xl border border-line bg-panel p-4 shadow-xl shadow-action/15 outline-none sm:p-6"
       >
         <div class="flex items-start justify-between gap-4">
@@ -56,9 +57,28 @@ const data = lensQuery.data;
                 >当前透镜</span
               >
             </div>
+            <p
+              v-if="data?.description"
+              :id="descriptionId"
+              class="text-sm wrap-anywhere text-muted"
+            >
+              {{ data.description }}
+            </p>
             <p v-if="data" class="font-mono text-xs text-muted">
               {{ data.path }}
             </p>
+            <template v-else-if="lensQuery.initialLoading.value">
+              <div class="flex h-5 items-center" aria-hidden="true">
+                <span
+                  class="h-3 w-56 max-w-full animate-pulse rounded bg-line/60"
+                />
+              </div>
+              <div class="flex h-4 items-center" aria-hidden="true">
+                <span
+                  class="h-2.5 w-40 max-w-full animate-pulse rounded bg-line/50"
+                />
+              </div>
+            </template>
           </div>
           <DialogClose aria-label="关闭" title="关闭" class="icon-button">
             <X :size="18" />

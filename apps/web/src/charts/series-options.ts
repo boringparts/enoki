@@ -1,10 +1,11 @@
+import { formatUnitValue } from "@enoki/core";
 import type { BarSeriesOption, LineSeriesOption } from "echarts/charts";
 import type {
   DataZoomComponentOption,
   MarkLineComponentOption,
 } from "echarts/components";
 
-import { formatBlockUnit } from "../blocks/unit-format.ts";
+import { formatReading } from "../blocks/unit-format.ts";
 import { isSeriesLineAvailable } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
@@ -129,14 +130,17 @@ function buildTooltipHtml(
     ({ line, color, byTimestamp }) => {
       const sample = byTimestamp.get(anchorTs);
       const raw = sample?.rawValue ?? null;
-      const valueText =
-        raw === null
-          ? "—"
-          : formatBlockUnit(
-              spec.relation === "bidirectional" ? Math.abs(raw) : raw,
-              spec.unit,
-            );
-      return { color, label: line.label, valueText };
+      const reading = formatReading(
+        raw !== null && spec.relation === "bidirectional" ? Math.abs(raw) : raw,
+        spec.unit,
+        spec.at,
+      );
+      return {
+        color,
+        label: line.label,
+        valueText: reading.text,
+        valueTitle: reading.title,
+      };
     },
   );
   const headerHtml = `<div class="flex items-center justify-between gap-3 border-b pb-1 text-[11px]" style="border-color:${escapeChartHtml(theme.line)}"><span><span class="font-medium tabular-nums">${escapeChartHtml(startText)}</span>${rangeSuffix ? `<span class="tabular-nums">${escapeChartHtml(rangeSuffix)}</span>` : ""}</span><span style="color:${escapeChartHtml(theme.muted)}">UTC</span></div>`;
@@ -198,10 +202,10 @@ export function buildSeriesOption(
 ): EnokiChartOption {
   const bucketed = isBucketedSeries(spec);
   const relation = spec.relation ?? "independent";
-  const capacity =
-    typeof spec.capacity === "number"
-      ? { value: spec.capacity, label: undefined }
-      : spec.capacity;
+  const capacityValue =
+    typeof spec.capacity === "number" ? spec.capacity : spec.capacity?.value;
+  const capacityLabel =
+    typeof spec.capacity === "object" ? spec.capacity.label : undefined;
   const window = getSeriesTimeWindow(spec);
 
   const visibleLookups: LineSampleLookup[] = [];
@@ -315,21 +319,19 @@ export function buildSeriesOption(
   }
 
   // Keep objective physical capacity reference lines visible even when all lines are toggled off.
-  if (capacity !== undefined) {
-    const cap = capacity;
-    const labelText = cap.label
-      ? `${cap.label} (${formatBlockUnit(cap.value, spec.unit)})`
-      : formatBlockUnit(cap.value, spec.unit);
+  if (capacityValue !== undefined) {
+    const reading = formatUnitValue(capacityValue, spec.unit, { at: spec.at });
+    const labelText = capacityLabel ? `${capacityLabel} (${reading})` : reading;
     const markLineData: NonNullable<MarkLineComponentOption["data"]> =
-      relation === "bidirectional" && cap.value > 0
+      relation === "bidirectional" && capacityValue > 0
         ? [
-            { yAxis: cap.value },
+            { yAxis: capacityValue },
             {
-              yAxis: -cap.value,
+              yAxis: -capacityValue,
               label: { position: "insideEndTop", formatter: labelText },
             },
           ]
-        : [{ yAxis: cap.value }];
+        : [{ yAxis: capacityValue }];
     const markLine: MarkLineComponentOption = {
       symbol: ["none", "none"],
       silent: true,
@@ -351,7 +353,7 @@ export function buildSeriesOption(
     };
     seriesOptions.push({
       id: "__capacity__",
-      name: cap.label ?? "容量上限",
+      name: capacityLabel ?? "容量上限",
       type: "line",
       data: [],
       silent: true,
@@ -454,10 +456,10 @@ export function buildSeriesOption(
     yAxis: {
       type: "value",
       min: ({ min, max }) =>
-        computeSeriesYAxisRange(relation, bucketed, capacity?.value, min, max)
+        computeSeriesYAxisRange(relation, bucketed, capacityValue, min, max)
           .min,
       max: ({ min, max }) =>
-        computeSeriesYAxisRange(relation, bucketed, capacity?.value, min, max)
+        computeSeriesYAxisRange(relation, bucketed, capacityValue, min, max)
           .max,
       axisLine: { show: false },
       axisTick: { show: false },
@@ -466,9 +468,10 @@ export function buildSeriesOption(
         fontFamily: theme.fontFamily,
         fontSize: 11,
         formatter: (value: number) =>
-          formatBlockUnit(
+          formatUnitValue(
             relation === "bidirectional" ? Math.abs(value) : value,
             spec.unit,
+            { at: spec.at, compact: true },
           ),
       },
       splitLine: {

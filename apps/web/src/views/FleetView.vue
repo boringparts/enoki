@@ -55,27 +55,36 @@ const cardsByNode = computed(() =>
           :aria-label="node.title"
           class="group relative flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel px-4 py-4 transition-colors hover:border-action/60"
         >
-          <div class="grow space-y-3">
-            <RouterLink
-              :to="replayLink({ path: node.href })"
-              class="block rounded outline-none group-hover:text-action after:absolute after:inset-0 after:z-1 after:rounded-xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-action/50"
-            >
-              <div class="flex items-center gap-2">
-                <NodeIndicatorDot :indicator="node.nodeIndicator" />
-                <h2 class="min-w-0 font-semibold wrap-break-word">
-                  {{ node.title }}
-                </h2>
-              </div>
-              <p v-if="node.role" class="mt-1 text-sm text-muted">
-                {{ node.role }}
-              </p>
-            </RouterLink>
-            <FleetCardMetrics
-              :cards="cardsByNode.get(node.nodeId)"
-              :retrying="retrying"
-              @retry="retryOutcome"
-            />
-          </div>
+          <RouterLink
+            v-slot="{ href, navigate }"
+            :to="replayLink({ path: node.href })"
+            custom
+          >
+            <div class="grow space-y-3">
+              <a
+                :href="href"
+                class="block rounded outline-none group-hover:text-action after:absolute after:inset-0 after:z-1 after:rounded-xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-action/50"
+                @click="navigate"
+              >
+                <div class="flex items-center gap-2">
+                  <NodeIndicatorDot :indicator="node.nodeIndicator" />
+                  <h2 class="min-w-0 font-semibold wrap-break-word">
+                    {{ node.title }}
+                  </h2>
+                </div>
+                <p v-if="node.role" class="mt-1 text-sm text-muted">
+                  {{ node.role }}
+                </p>
+              </a>
+              <FleetCardMetrics
+                :cards="cardsByNode.get(node.nodeId)"
+                :observation-at="lensResults?.at"
+                :retrying="retrying"
+                @click="navigate"
+                @retry="retryOutcome"
+              />
+            </div>
+          </RouterLink>
         </article>
       </li>
     </ul>

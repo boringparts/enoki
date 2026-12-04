@@ -1,9 +1,17 @@
-import { lensUnits, type SeriesSurface, type ViewBlock } from "@enoki/core";
-import { expect, it } from "vitest";
+import {
+  lensUnits,
+  type CheckResultsCollection,
+  type LensResultsCollection,
+  type SeriesSurface,
+  type ViewBlock,
+} from "@enoki/core";
+import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 
 import SeriesBlock from "../src/blocks/SeriesBlock.vue";
+import GlobalView from "../src/views/GlobalView.vue";
+import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
@@ -21,6 +29,81 @@ function pointerPositionForTimestamp(
   const x = leftPad + ratio * Math.max(1, rect.width - leftPad - rightPad);
   return { x: Math.round(x), y: Math.round(rect.height * 0.45) };
 }
+
+it("draws compact countdown ticks and a single numeric limit, and hovers the detailed countdown", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(960, 640);
+  const drawText = vi.spyOn(CanvasRenderingContext2D.prototype, "fillText");
+  onTestFinished(() => drawText.mockRestore());
+  const at = 600_000;
+  const block: SeriesSurface = {
+    kind: "series",
+    blockId: "renewal-deadlines",
+    title: "续期时刻",
+    unit: lensUnits.countdown,
+    capacity: 16_800_000,
+    stale: false,
+    from: 0,
+    to: at,
+    lines: [
+      {
+        label: "期限",
+        nodeId: "n1",
+        metricKey: "deadline",
+        points: [
+          [0, 1_800_000],
+          [300_000, 12_600_000],
+          [at, 6_000_000],
+        ],
+      },
+    ],
+  };
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [
+        {
+          status: "available",
+          lensId: "renewal-deadlines",
+          blockId: block.blockId,
+          scope: "global",
+          kind: "series",
+          title: block.title,
+          block,
+          inputs: [],
+        },
+      ],
+    } satisfies LensResultsCollection,
+  });
+  const region = page.getByRole("region", { name: block.title });
+  await expect.element(region).toBeVisible();
+  const canvas = region.element().querySelector("canvas")!;
+  const context = canvas.getContext("2d");
+  const drawnText = () =>
+    drawText.mock.calls
+      .filter((_call, index) => drawText.mock.contexts[index] === context)
+      .map(([label]) => label);
+  await expect.poll(drawnText).toContain("剩余 1.5 小时");
+  expect(drawnText()).toContain("剩余 4 小时 30 分钟");
+  expect(drawnText()).not.toContain("剩余 1 小时 30 分钟");
+
+  await page.elementLocator(canvas).hover({
+    position: pointerPositionForTimestamp(canvas, 300_000, 0, at),
+  });
+  await expect
+    .element(region.getByText("剩余 3 小时 20 分钟", { exact: true }))
+    .toHaveAttribute("title", "1970-01-01 03:30:00 UTC");
+  await expect
+    .element(region.getByText("1970-01-01 03:30:00 UTC", { exact: true }))
+    .toBeVisible();
+});
 
 it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, and bounded UTC tooltip across gaps", async () => {
   await page.viewport(960, 640);
@@ -282,7 +365,7 @@ it("renders bidirectional mirror flows with non-negative physical readings, capa
     title: "双向网卡吞吐",
     unit: lensUnits.bitsPerSec,
     relation: "bidirectional",
-    capacity: { value: 100_000_000, label: "协商带宽" },
+    capacity: 100_000_000,
     stale: false,
     from: start,
     to: end,
@@ -454,7 +537,7 @@ it("keeps symmetric zero-centered axis on bidirectional charts when hiding inbou
     title: "双向容量对称图",
     unit: lensUnits.bitsPerSec,
     relation: "bidirectional",
-    capacity: { value: 100_000_000, label: "协商带宽" },
+    capacity: 100_000_000,
     stale: false,
     from: start,
     to: end,

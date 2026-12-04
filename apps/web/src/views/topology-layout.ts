@@ -226,7 +226,11 @@ export async function layoutTopology(
   }
   function tile(node: TopologyRenderNode, extraScope?: string): ElkNode {
     const id = tileId(node.nodeId, extraScope);
-    const compactRows = resolveNodeCompactTileRows(node, compactTilesByNode);
+    const compactRows = resolveNodeCompactTileRows(
+      node,
+      surface.at,
+      compactTilesByNode,
+    );
     tileNodes.set(id, { node, compactRows });
     return {
       id,

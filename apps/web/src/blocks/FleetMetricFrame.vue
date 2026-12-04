@@ -9,12 +9,18 @@ import { formatMeterReading } from "./unit-format.ts";
 
 const props = defineProps<{
   card: ScalarLensCard;
+  observationAt?: number | undefined;
   retrying: boolean;
 }>();
 const emit = defineEmits<{ retry: [] }>();
 
 const underlay = computed(
   () => props.card.state === "insufficient" || props.card.state === "failed",
+);
+const meterReading = computed(() =>
+  props.card.kind === "meter" && !underlay.value
+    ? formatMeterReading(props.card.content, props.observationAt)
+    : undefined,
 );
 </script>
 
@@ -48,10 +54,11 @@ const underlay = computed(
         >
       </span>
       <span
-        v-if="card.kind === 'meter' && !underlay"
+        v-if="meterReading"
+        :title="meterReading.title"
         class="text-muted tabular-nums"
         :class="card.stale ? 'saturate-[0.35] opacity-85' : ''"
-        >{{ formatMeterReading(card.content) }}</span
+        >{{ meterReading.text }}</span
       >
     </div>
     <div class="relative min-w-0 overflow-hidden rounded">
@@ -64,9 +71,15 @@ const underlay = computed(
           v-bind="card.content"
           :title="card.title"
           :stale="card.stale"
+          :observation-at="observationAt"
           :underlay="underlay"
         />
-        <StatBlock v-else v-bind="card.content" :underlay="underlay" />
+        <StatBlock
+          v-else
+          v-bind="card.content"
+          :observation-at="observationAt"
+          :underlay="underlay"
+        />
       </div>
       <BlockStateOverlay
         v-if="card.state === 'insufficient'"

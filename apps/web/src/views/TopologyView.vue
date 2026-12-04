@@ -49,7 +49,7 @@ const nodeQuery = screen.query(
 const node = nodeQuery.data;
 
 const compactTilesByNode = computed(() =>
-  groupNodeCompactTileRows(lensResults.value?.items),
+  groupNodeCompactTileRows(lensResults.value),
 );
 
 const selection = computed(() => {

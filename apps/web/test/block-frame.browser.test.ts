@@ -44,17 +44,23 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
         stale: true,
         columns: [
           { key: "service", label: "服务" },
-          { key: "qps", label: "吞吐", unit: "req/s" },
+          {
+            key: "qps",
+            label: "吞吐",
+            unit: lensUnits.custom({ suffix: "req/s" }),
+          },
           { key: "traffic", label: "流量", unit: lensUnits.bytes },
           { key: "uptime", label: "时长", unit: lensUnits.duration },
-          { key: "packets", label: "报文", unit: "count" },
-          { key: "rawLabel", label: "原样后缀", unit: "bytes" },
-          {
-            key: "loss",
-            label: "丢包",
-            unit: "%",
-            align: "left",
-          },
+          { key: "packets", label: "报文" },
+          { key: "loss", label: "丢包", unit: lensUnits.percent },
+          { key: "received", label: "接收", unit: lensUnits.bytesPerSec },
+          { key: "link", label: "带宽", unit: lensUnits.bitsPerSec },
+          { key: "recorded", label: "记录时间", unit: lensUnits.timestamp },
+          { key: "expiry", label: "截止时间", unit: lensUnits.countdown },
+          { key: "temperature", label: "温度", unit: lensUnits.celsius },
+          { key: "power", label: "功率", unit: lensUnits.watts },
+          { key: "voltage", label: "电压", unit: lensUnits.volts },
+          { key: "backupVoltage", label: "备用电压", unit: lensUnits.volts },
         ],
         rows: [
           {
@@ -63,8 +69,15 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
             traffic: 0,
             uptime: 0,
             packets: 0,
-            rawLabel: 0,
             loss: 0,
+            received: null,
+            link: null,
+            recorded: Date.UTC(2025, 0, 1),
+            expiry: null,
+            temperature: null,
+            power: null,
+            voltage: null,
+            backupVoltage: null,
           },
           {
             service: "edge-busy",
@@ -72,8 +85,15 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
             traffic: 1536,
             uptime: 90_000,
             packets: 12,
-            rawLabel: 12,
             loss: 2.5,
+            received: 2048,
+            link: 2_500_000,
+            recorded: at,
+            expiry: at + 12_000_000,
+            temperature: 23.5,
+            power: 1250,
+            voltage: 12,
+            backupVoltage: null,
           },
         ],
       },
@@ -131,13 +151,16 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
   const table = page.getByRole("table", { name: "量纲指标表" });
   await expect.element(table).toBeVisible();
 
-  // Unit-formatted columns without explicit align right-align automatically with tabular numerals.
-  const qpsHeader = table.getByRole("columnheader", { name: "吞吐" }).element();
-  const lossHeader = table
-    .getByRole("columnheader", { name: "丢包" })
+  for (const name of ["吞吐", "报文", "丢包", "备用电压"]) {
+    const header = table
+      .getByRole("columnheader", { name, exact: true })
+      .element();
+    expect(getComputedStyle(header).textAlign).toBe("right");
+  }
+  const serviceHeader = table
+    .getByRole("columnheader", { name: "服务" })
     .element();
-  expect(getComputedStyle(qpsHeader).textAlign).toBe("right");
-  expect(getComputedStyle(lossHeader).textAlign).toBe("left");
+  expect(getComputedStyle(serviceHeader).textAlign).toBe("left");
 
   const zeroRow = table.getByRole("row").filter({ hasText: "edge-zero" });
   await expect
@@ -150,10 +173,10 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .element(zeroRow.getByRole("cell", { name: "0 秒", exact: true }))
     .toBeVisible();
   await expect
-    .element(zeroRow.getByRole("cell", { name: "0 count", exact: true }))
+    .element(zeroRow.getByRole("cell", { name: "0", exact: true }))
     .toBeVisible();
   await expect
-    .element(zeroRow.getByRole("cell", { name: "0 bytes", exact: true }))
+    .element(zeroRow.getByRole("cell", { name: "2025年1月1日", exact: true }))
     .toBeVisible();
   await expect
     .element(zeroRow.getByRole("cell", { name: "0%", exact: true }))
@@ -175,15 +198,41 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
   await expect
     .element(busyRow.getByRole("cell", { name: "1 分钟 30 秒", exact: true }))
     .toBeVisible();
+  for (const name of [
+    "12",
+    "2.5%",
+    "2 KiB/s",
+    "2.5 Mbit/s",
+    "2025年1月1日 12:00 UTC",
+    "23.5 °C",
+    "1.25 kW",
+    "12 V",
+    "—",
+  ]) {
+    await expect
+      .element(busyRow.getByRole("cell", { name, exact: true }))
+      .toBeVisible();
+  }
+  for (const name of ["12", "—"]) {
+    const cell = busyRow.getByRole("cell", { name, exact: true }).element();
+    const style = getComputedStyle(cell);
+    expect(style.textAlign).toBe("right");
+    expect(style.fontVariantNumeric).toContain("tabular-nums");
+  }
+  const discreteCell = busyRow
+    .getByRole("cell", { name: "edge-busy" })
+    .element();
+  expect(getComputedStyle(discreteCell).textAlign).toBe("left");
+  const deadline = busyRow.getByRole("cell", {
+    name: "剩余 3 小时 20 分钟",
+    exact: true,
+  });
   await expect
-    .element(busyRow.getByRole("cell", { name: "12 count", exact: true }))
-    .toBeVisible();
-  await expect
-    .element(busyRow.getByRole("cell", { name: "12 bytes", exact: true }))
-    .toBeVisible();
-  await expect
-    .element(busyRow.getByRole("cell", { name: "2.5%", exact: true }))
-    .toBeVisible();
+    .element(deadline)
+    .toHaveAttribute("title", "2025-01-01 15:20:00 UTC");
+  const card = table.element().closest("[data-block-id]")!;
+  expect(card.querySelector("[data-block-overlay]")).toBeNull();
+  expect(card.textContent).not.toContain("数据不足");
 
   // Stale table exposes badge in header and applies low-saturation grayscale to content area.
   const staleBadge = page.getByText("数据过期", { exact: true });

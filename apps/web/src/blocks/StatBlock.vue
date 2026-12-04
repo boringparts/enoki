@@ -1,9 +1,20 @@
 <script setup lang="ts">
-defineProps<{
+import type { UnitFormat } from "@enoki/core";
+import { computed } from "vue";
+
+import { formatReading } from "./unit-format.ts";
+
+const props = defineProps<{
   value?: string | number | boolean | undefined;
+  unit?: UnitFormat | undefined;
+  observationAt?: number | undefined;
   subtitle?: string | undefined;
   underlay?: boolean | undefined;
 }>();
+
+const reading = computed(() =>
+  formatReading(props.value, props.unit, props.observationAt),
+);
 </script>
 
 <template>
@@ -16,7 +27,11 @@ defineProps<{
     <span class="h-3 w-8 rounded bg-line/55" />
   </div>
   <div v-else class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-    <strong class="font-semibold tabular-nums text-ink">{{ value }}</strong>
+    <strong
+      :title="reading.title"
+      class="font-semibold tabular-nums text-ink"
+      >{{ reading.text }}</strong
+    >
     <span v-if="subtitle" class="text-xs text-muted">{{ subtitle }}</span>
   </div>
 </template>

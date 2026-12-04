@@ -511,6 +511,7 @@ function linkStrokeClass(link: TopologyPath): string {
             >
               <span class="truncate">{{ row.title }}</span>
               <span
+                :title="row.readingTitle"
                 class="min-w-0 max-w-20 shrink-0 truncate font-medium"
                 :class="
                   row.status === 'failed'

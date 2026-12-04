@@ -10,6 +10,7 @@ const props = defineProps<{
   max?: number | undefined;
   ratio?: number | undefined;
   unit?: UnitFormat | undefined;
+  observationAt?: number | undefined;
   detail?: string | undefined;
   stale?: boolean | undefined;
   underlay?: boolean | undefined;
@@ -24,7 +25,7 @@ const effectiveRatio = computed(() => {
 });
 
 const valueText = computed(() => {
-  const summary = formatMeterReading(props);
+  const { text: summary } = formatMeterReading(props, props.observationAt);
   return props.stale ? `${summary}，数据过期` : summary;
 });
 </script>

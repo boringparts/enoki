@@ -1,7 +1,8 @@
-import type {
-  LensResultResponse,
-  LensResultsCollection,
-  ViewBlock,
+import {
+  lensUnits,
+  type LensResultResponse,
+  type LensResultsCollection,
+  type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -26,26 +27,28 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
     lensId: "load",
     blockId: "load:north-0",
     title: "负载",
-    value: "0.42",
+    value: 0.42,
     subtitle: "1 分钟",
     stale: false,
   };
   const uptimeBlock: ViewBlock = {
     kind: "stat",
-    lensId: "uptime",
-    blockId: "uptime:north-0",
-    title: "运行时长",
-    value: "12 天",
-    stale: false,
+    lensId: "expiry",
+    blockId: "expiry:north-0",
+    title: "实例到期",
+    value: surface.at + 12_000_000,
+    unit: lensUnits.countdown,
+    stale: true,
   };
   const meterBlock: ViewBlock = {
     kind: "meter",
-    lensId: "memory",
-    blockId: "memory:north-0",
-    title: "内存",
-    current: 512,
-    max: 1024,
+    lensId: "renewal",
+    blockId: "renewal:north-0",
+    title: "续期区间",
+    current: surface.at + 60_000,
+    max: surface.at + 3_600_005,
     ratio: 0.5,
+    unit: lensUnits.countdown,
     stale: false,
   };
   const lensResults: LensResultsCollection = {
@@ -66,7 +69,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
       },
       {
         status: "available",
-        lensId: "uptime",
+        lensId: "expiry",
         blockId: uptimeBlock.blockId,
         scope: "node",
         nodeId: "north-0",
@@ -77,7 +80,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
       },
       {
         status: "available",
-        lensId: "memory",
+        lensId: "renewal",
         blockId: meterBlock.blockId,
         scope: "node",
         nodeId: "north-0",
@@ -88,7 +91,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
       },
     ],
   };
-  await renderSurfaceView(FleetView, "/nodes", {
+  const router = await renderSurfaceView(FleetView, "/nodes", {
     "/api/nodes?include=status": directory,
     "/api/lens-results?scope=node&kinds=meter%2Cstat": lensResults,
   });
@@ -123,10 +126,24 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
   expect(colors.size).toBe(5);
   const firstCard = page.getByRole("article", { name: /\bnorth-0\b/u });
   await expect.element(firstCard.getByText("0.42")).toBeVisible();
-  await expect.element(firstCard.getByText("12 天")).toBeVisible();
-  const memory = firstCard.getByRole("progressbar", { name: "内存" });
-  await expect.element(memory).toBeVisible();
-  for (const title of ["负载", "运行时长", "内存"]) {
+  const expiry = firstCard.getByText("剩余 3 小时 20 分钟", { exact: true });
+  await expect
+    .element(expiry)
+    .toHaveAttribute("title", "2025-01-01 03:20:00 UTC");
+  const meterReading = firstCard.getByText("剩余 1 分钟 / 剩余 1 小时", {
+    exact: true,
+  });
+  await expect
+    .element(meterReading)
+    .toHaveAttribute(
+      "title",
+      "2025-01-01 00:01:00 UTC / 2025-01-01 01:00:00.005 UTC",
+    );
+  const renewal = firstCard.getByRole("progressbar", { name: "续期区间" });
+  await expect
+    .element(renewal)
+    .toHaveAttribute("aria-valuetext", "剩余 1 分钟 / 剩余 1 小时");
+  for (const title of ["负载", "实例到期", "续期区间"]) {
     await expect
       .element(firstCard.getByRole("button", { name: title, exact: true }))
       .not.toBeInTheDocument();
@@ -135,17 +152,28 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
   const loadTile = firstCard
     .element()
     .querySelector<HTMLElement>('[data-block-id="load:north-0"]')!;
-  const uptimeTile = firstCard
+  const expiryTile = firstCard
     .element()
-    .querySelector<HTMLElement>('[data-block-id="uptime:north-0"]')!;
+    .querySelector<HTMLElement>('[data-block-id="expiry:north-0"]')!;
   const loadRect = loadTile.getBoundingClientRect();
-  const uptimeRect = uptimeTile.getBoundingClientRect();
-  expect(memory.element().getBoundingClientRect().bottom).toBeLessThan(
+  const expiryRect = expiryTile.getBoundingClientRect();
+  expect(renewal.element().getBoundingClientRect().bottom).toBeLessThan(
     loadRect.top,
   );
-  expect(Math.abs(loadRect.top - uptimeRect.top)).toBeLessThanOrEqual(1);
-  expect(uptimeRect.left).toBeGreaterThanOrEqual(loadRect.right - 1);
-  expect(Math.abs(loadRect.width - uptimeRect.width)).toBeLessThanOrEqual(1);
+  expect(Math.abs(loadRect.top - expiryRect.top)).toBeLessThanOrEqual(1);
+  expect(expiryRect.left).toBeGreaterThanOrEqual(loadRect.right - 1);
+  expect(Math.abs(loadRect.width - expiryRect.width)).toBeLessThanOrEqual(1);
+  for (const reading of [expiry, meterReading]) {
+    const rect = reading.element().getBoundingClientRect();
+    expect(
+      document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      ),
+    ).toBe(reading.element());
+  }
+  await expiry.click();
+  expect(router.currentRoute.value.path).toBe(directory.nodes[0]!.href);
 });
 
 it.each([

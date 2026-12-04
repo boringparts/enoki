@@ -30,6 +30,7 @@ export type SeriesChartCapacity =
 export type SeriesChartInput = {
   readonly blockId: string;
   readonly title: string;
+  readonly at?: number | undefined;
   readonly unit?: UnitFormat | undefined;
   readonly stale: boolean;
   readonly windowSeconds?: number | undefined;
@@ -61,6 +62,7 @@ export type ComparisonChartItem =
 export type ComparisonChartInput = {
   readonly blockId: string;
   readonly title: string;
+  readonly at?: number | undefined;
   readonly unit?: UnitFormat | undefined;
   readonly stale: boolean;
   readonly partial?: boolean | undefined;
@@ -76,6 +78,7 @@ export type ChartLegendItem = {
   readonly color: string;
   readonly missing?: boolean | undefined;
   readonly detail?: string | undefined;
+  readonly detailTitle?: string | undefined;
 };
 
 export type ChartTimeWindow = {
