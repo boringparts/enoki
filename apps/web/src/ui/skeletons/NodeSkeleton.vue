@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import WhiteboardScalarsSkeleton from "./WhiteboardScalarsSkeleton.vue";
+
 defineProps<{
   /** Adapts check row and address density for narrower topology drawers. */
   compact?: boolean;
@@ -29,23 +31,6 @@ defineProps<{
     </div>
 
     <div class="space-y-5">
-      <div class="space-y-3">
-        <div class="space-y-1.5">
-          <div class="flex items-center justify-between gap-3">
-            <div class="h-3.5 w-20 animate-pulse rounded bg-line/60" />
-            <div class="h-3.5 w-24 animate-pulse rounded bg-line/50" />
-          </div>
-          <div class="h-1.5 w-full animate-pulse rounded-full bg-line/60" />
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <div
-            v-for="pill in 3"
-            :key="pill"
-            class="h-7 w-24 animate-pulse rounded-md border border-line bg-panel"
-          />
-        </div>
-      </div>
-
       <div
         class="divide-y divide-line rounded-xl border border-line bg-panel px-4 py-1 sm:px-5"
       >
@@ -64,6 +49,8 @@ defineProps<{
           />
         </div>
       </div>
+
+      <WhiteboardScalarsSkeleton />
 
       <div class="space-y-3 rounded-xl border border-line bg-panel p-4">
         <div class="h-5 w-32 animate-pulse rounded bg-line/60" />

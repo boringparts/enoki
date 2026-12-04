@@ -4,11 +4,12 @@ import { onUnmounted, ref, watch, type WatchSource } from "vue";
 import { dismissToast, upsertToast } from "../ui/toast.ts";
 import { describeSurfaceError, readLensResult } from "./api.ts";
 
-export type LensRetryOverride = {
-  item: LensCardOutcome;
-};
+type LensRetryTarget = Pick<
+  LensCardOutcome,
+  "blockId" | "lensId" | "title" | "nodeId"
+>;
 
-function retryToastKey(outcome: LensCardOutcome): string {
+function retryToastKey(outcome: LensRetryTarget): string {
   return `lens-retry:${outcome.nodeId ?? "global"}:${outcome.lensId}`;
 }
 
@@ -17,7 +18,7 @@ export function useLensCardRetries(
   resetSources: WatchSource<unknown>[],
   getObservationAt: () => number | undefined,
 ) {
-  const overrides = ref(new Map<string, LensRetryOverride>());
+  const overrides = ref(new Map<string, LensCardOutcome>());
   const retrying = ref(new Set<string>());
   const controllers = new Map<string, AbortController>();
   const activeToastKeys = new Set<string>();
@@ -42,7 +43,7 @@ export function useLensCardRetries(
   });
   onUnmounted(abortAll);
 
-  async function retryOutcome(outcome: LensCardOutcome): Promise<void> {
+  async function retryOutcome(outcome: LensRetryTarget): Promise<void> {
     const { blockId, lensId, nodeId } = outcome;
     const toastKey = retryToastKey(outcome);
     controllers.get(blockId)?.abort();
@@ -62,7 +63,7 @@ export function useLensCardRetries(
         dismissToast(toastKey);
         activeToastKeys.delete(toastKey);
         const next = new Map(overrides.value);
-        next.set(blockId, { item: result.item });
+        next.set(blockId, result.item);
         overrides.value = next;
       }
     } catch (error) {

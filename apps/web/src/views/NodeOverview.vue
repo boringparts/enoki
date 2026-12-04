@@ -4,16 +4,13 @@ import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
 import WhiteboardBlocks from "../blocks/WhiteboardBlocks.vue";
+import CheckUptime from "../checks/CheckUptime.vue";
 import { displayObservationTime } from "../state/observation-time.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
 
 const { node } = defineProps<{ node: NodeSurface }>();
 const checks = computed(() =>
-  node.uptime?.length
-    ? node.uptime
-    : node.checks.length
-      ? node.checks
-      : undefined,
+  node.uptime?.length ? node.uptime : node.checks,
 );
 const showKnowledge = computed(() =>
   Boolean(
@@ -220,9 +217,9 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
             </li>
           </ul>
         </section>
+        <CheckUptime :checks="checks" />
         <WhiteboardBlocks
           :outcomes="node.lensOutcomes"
-          :checks="checks"
           :observation-at="node.at"
         />
       </TabsContent>

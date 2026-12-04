@@ -1460,11 +1460,7 @@ export const queryHandleStatusConsumedRule: Rule = defineRule({
 });
 
 function isOutcomeRuleExemptFile(file: string): boolean {
-  return (
-    file.startsWith("src/ui/") ||
-    file.startsWith("src/blocks/") ||
-    file === "src/state/api.ts"
-  );
+  return file === "src/blocks/lens-card-model.ts";
 }
 
 function isLensCardOutcomeShape(
@@ -1671,7 +1667,7 @@ async function checkTsOutcomeBypass(ctx: RuleContext): Promise<void> {
 
     ctx.report({
       at: candidate.loc,
-      message: `${candidate.description} on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+      message: `${candidate.description} on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
       basis: [
         {
           kind: "type",
@@ -1866,7 +1862,7 @@ function reportNestedDestructuredPayloads(
     const loc = makeLocation(file, lineIndex, absStart, absEnd);
     ctx.report({
       at: loc,
-      message: `Destructuring '${ref.key}' from LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+      message: `Destructuring '${ref.key}' from LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
       basis: [
         {
           kind: "source",
@@ -1996,7 +1992,7 @@ function scanOutcomeReadsInAst(
         const loc = makeLocation(file, lineIndex, absStart, absEnd);
         ctx.report({
           at: loc,
-          message: `Direct read of '.${node.name.text}' on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+          message: `Direct read of '.${node.name.text}' on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
           basis: [
             {
               kind: "source",
@@ -2025,7 +2021,7 @@ function scanOutcomeReadsInAst(
           const loc = makeLocation(file, lineIndex, absStart, absEnd);
           ctx.report({
             at: loc,
-            message: `Direct read of '["${key}"]' on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+            message: `Direct read of '["${key}"]' on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
             basis: [
               {
                 kind: "source",
@@ -2102,7 +2098,7 @@ function scanOutcomeReadsInAst(
 export const outcomeViaBlockFrameRule: Rule = defineRule({
   id: "web/outcome-via-block-frame",
   description:
-    "Code outside src/ui/**, src/blocks/**, and src/state/api.ts must not read LensCardOutcome.block or .partial directly.",
+    "Only src/blocks/lens-card-model.ts may read LensCardOutcome.block or .partial directly.",
   async run(ctx) {
     const { outcomeSourceFunctions } = await discoverProjectFunctions(ctx);
     await checkTsOutcomeBypass(ctx);
@@ -2176,7 +2172,7 @@ export const outcomeViaBlockFrameRule: Rule = defineRule({
                 const loc = makeLocation(vueFile, lineIndex, absStart, absEnd);
                 ctx.report({
                   at: loc,
-                  message: `Destructuring '${ref.key}' in v-for on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+                  message: `Destructuring '${ref.key}' in v-for on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
                   basis: [
                     {
                       kind: "source",

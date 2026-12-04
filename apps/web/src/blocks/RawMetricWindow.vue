@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { LensCardOutcome } from "@enoki/core";
 import { computed } from "vue";
 
 import {
@@ -9,7 +8,7 @@ import {
 import { readMetricWindowSurface } from "../state/api.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
-import BlockFrame from "../ui/BlockFrame.vue";
+import BlockStateOverlay from "../ui/BlockStateOverlay.vue";
 import SeriesBlock from "./SeriesBlock.vue";
 
 const props = defineProps<{
@@ -38,72 +37,48 @@ const seriesInput = computed<SeriesChartInput | undefined>(() => {
 });
 
 const hasValues = computed(
-  () =>
-    seriesInput.value?.lines.some((line) => isSeriesLineAvailable(line)) ??
-    false,
+  () => seriesInput.value?.lines.some(isSeriesLineAvailable) ?? false,
 );
-
-const outcome = computed<LensCardOutcome | undefined>(() => {
-  const surface = windowQuery.data.value;
-  if (surface === undefined) return undefined;
-  if (surface.status === "available" && hasValues.value) {
-    return {
-      status: "available",
-      lensId: "",
-      blockId: surface.series.blockId,
-      scope: "node",
-      nodeId: props.nodeId,
-      kind: "series",
-      title: surface.series.title,
-      block: surface.series,
-      inputs: [],
-    };
-  }
-  return {
-    status: "insufficient",
-    lensId: "",
-    blockId: surface.series.blockId,
-    scope: "node",
-    nodeId: props.nodeId,
-    kind: "series",
-    title: surface.series.title,
-    stale: surface.series.stale,
-    partial: {
-      unit: surface.series.unit,
-      from: surface.from,
-      to: surface.to,
-      lines: surface.series.lines,
-    },
-    inputs: [],
-  };
-});
 </script>
 
 <template>
-  <AsyncRegion
-    :state="windowQuery"
-    size="panel"
-    :error-title="`${metricKey} 加载失败`"
-  >
-    <template #skeleton>
-      <div
-        class="h-52 w-full animate-pulse rounded-xl border border-line bg-paper"
-        aria-hidden="true"
-      />
-    </template>
-    <BlockFrame
-      v-if="outcome && seriesInput"
-      as="figure"
-      :outcome="outcome"
-      :has-partial-data="hasValues"
-      :inspectable="false"
-    >
-      <template #default>
-        <SeriesBlock :block="seriesInput" framed />
+  <figure :aria-label="metricKey">
+    <AsyncRegion :state="windowQuery" size="panel">
+      <template #skeleton>
+        <div
+          class="h-52 w-full animate-pulse rounded-lg bg-paper"
+          aria-hidden="true"
+        />
       </template>
-      <template #underlay>
-        <SeriesBlock underlay />
+      <template #error="{ retry, message }">
+        <div class="relative overflow-hidden rounded-lg">
+          <SeriesBlock underlay />
+          <BlockStateOverlay tone="failed" role="alert">
+            <span class="font-medium">加载失败</span>
+            <button
+              type="button"
+              class="pointer-events-auto cursor-pointer font-medium text-action underline underline-offset-4"
+              @click="retry()"
+            >
+              重试
+            </button>
+            <p v-if="message" class="w-full text-center">{{ message }}</p>
+          </BlockStateOverlay>
+        </div>
       </template>
-    </BlockFrame>
-  </AsyncRegion>
+      <div v-if="seriesInput" class="relative overflow-hidden rounded-lg">
+        <SeriesBlock v-if="hasValues" :block="seriesInput" />
+        <template v-else>
+          <SeriesBlock underlay />
+          <BlockStateOverlay tone="insufficient">数据不足</BlockStateOverlay>
+        </template>
+        <p
+          v-if="hasValues && windowQuery.data.value?.status === 'insufficient'"
+          class="px-4 pb-2 text-xs text-muted"
+        >
+          数据不足
+        </p>
+      </div>
+    </AsyncRegion>
+  </figure>
 </template>

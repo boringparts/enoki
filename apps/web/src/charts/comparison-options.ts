@@ -1,6 +1,7 @@
 import type { BarSeriesOption, PieSeriesOption } from "echarts/charts";
 
 import { formatBlockUnit } from "../blocks/unit-format.ts";
+import { isMultiMetricItem } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
   escapeChartHtml,
@@ -30,15 +31,6 @@ const percentFormat = new Intl.NumberFormat("zh-CN", {
 
 const unallocatedKey = "__unallocated__";
 
-function isMultiMetricItem(
-  item: ComparisonChartItem,
-): item is Extract<
-  ComparisonChartItem,
-  { values: Readonly<Record<string, number | null>> }
-> {
-  return "values" in item;
-}
-
 export function resolveComparisonMode(
   spec: ComparisonChartInput,
 ): ComparisonVisualMode {
@@ -51,23 +43,6 @@ export function resolveComparisonMode(
     return spec.items.length <= 8 ? "parts-donut" : "parts-bar";
   }
   return "rank-bar";
-}
-
-export function hasComparisonValues(spec: ComparisonChartInput): boolean {
-  for (const item of spec.items) {
-    if (isMultiMetricItem(item)) {
-      if (
-        Object.values(item.values).some(
-          (val) => val !== null && Number.isFinite(val),
-        )
-      ) {
-        return true;
-      }
-    } else if (item.value !== undefined && Number.isFinite(item.value)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function unallocatedColor(stale: boolean): string {
