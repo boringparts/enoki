@@ -11,6 +11,7 @@ import {
 const props = defineProps<{
   outcome: LensCardOutcome;
   variant: "meter" | "stat";
+  fill?: boolean | undefined;
   inspectable?: boolean | undefined;
   retrying?: boolean | undefined;
 }>();
@@ -47,7 +48,9 @@ const presentation = computed(() => resolveOutcomePresentation(props.outcome));
     :class="
       variant === 'meter'
         ? 'space-y-1.5 text-xs'
-        : 'inline-flex min-w-32 flex-col gap-1 rounded-md border border-line bg-panel px-2.5 py-1.5 text-xs'
+        : fill
+          ? 'flex min-w-0 flex-col gap-1 rounded-md border border-line bg-panel px-2.5 py-1.5 text-xs'
+          : 'inline-flex min-w-32 flex-col gap-1 rounded-md border border-line bg-panel px-2.5 py-1.5 text-xs'
     "
   >
     <div
@@ -146,7 +149,7 @@ const presentation = computed(() => resolveOutcomePresentation(props.outcome));
         <div
           data-block-overlay
           role="status"
-          class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 bg-rose-50/80 px-2 text-[11px] ring-1 ring-inset ring-rose-200/80 backdrop-blur-[2px]"
+          class="pointer-events-none absolute inset-0 z-10 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 bg-rose-50/80 px-1.5 text-[11px] ring-1 ring-inset ring-rose-200/80 backdrop-blur-[2px]"
         >
           <span class="font-medium text-rose-800">计算失败</span>
           <button

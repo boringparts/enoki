@@ -18,14 +18,24 @@ import {
 import { renderSurfaceView } from "./surface-view.ts";
 
 it("shows each node state as a labeled dot and pairs compact lens cards in parallel without check counts", async () => {
+  await page.viewport(1280, 900);
   const surface = networkSurface();
   const directory = directoryWithStatus(surface);
-  const statBlock: ViewBlock = {
+  const loadBlock: ViewBlock = {
     kind: "stat",
     lensId: "load",
     blockId: "load:north-0",
     title: "负载",
     value: "0.42",
+    subtitle: "1 分钟",
+    stale: false,
+  };
+  const uptimeBlock: ViewBlock = {
+    kind: "stat",
+    lensId: "uptime",
+    blockId: "uptime:north-0",
+    title: "运行时长",
+    value: "12 天",
     stale: false,
   };
   const meterBlock: ViewBlock = {
@@ -46,12 +56,23 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
       {
         status: "available",
         lensId: "load",
-        blockId: statBlock.blockId,
+        blockId: loadBlock.blockId,
         scope: "node",
         nodeId: "north-0",
         kind: "stat",
-        title: statBlock.title,
-        block: statBlock,
+        title: loadBlock.title,
+        block: loadBlock,
+        inputs: [],
+      },
+      {
+        status: "available",
+        lensId: "uptime",
+        blockId: uptimeBlock.blockId,
+        scope: "node",
+        nodeId: "north-0",
+        kind: "stat",
+        title: uptimeBlock.title,
+        block: uptimeBlock,
         inputs: [],
       },
       {
@@ -102,9 +123,22 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
   expect(colors.size).toBe(5);
   const firstCard = page.getByRole("article", { name: /\bnorth-0\b/u });
   await expect.element(firstCard.getByText("0.42")).toBeVisible();
+  await expect.element(firstCard.getByText("12 天")).toBeVisible();
   await expect
     .element(firstCard.getByRole("progressbar", { name: "内存" }))
     .toBeVisible();
+
+  const loadTile = firstCard
+    .element()
+    .querySelector<HTMLElement>('[data-block-id="load:north-0"]')!;
+  const uptimeTile = firstCard
+    .element()
+    .querySelector<HTMLElement>('[data-block-id="uptime:north-0"]')!;
+  const loadRect = loadTile.getBoundingClientRect();
+  const uptimeRect = uptimeTile.getBoundingClientRect();
+  expect(Math.abs(loadRect.top - uptimeRect.top)).toBeLessThanOrEqual(1);
+  expect(uptimeRect.left).toBeGreaterThanOrEqual(loadRect.right - 1);
+  expect(Math.abs(loadRect.width - uptimeRect.width)).toBeLessThanOrEqual(1);
 });
 
 it.each([

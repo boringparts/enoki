@@ -10,7 +10,7 @@ defineProps<{
   <div
     v-if="underlay"
     aria-hidden="true"
-    class="flex min-h-7 min-w-28 items-center gap-1.5 rounded bg-paper px-2"
+    class="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded bg-paper px-2"
   >
     <span class="h-3.5 w-10 rounded bg-line/80" />
     <span class="h-3 w-8 rounded bg-line/55" />

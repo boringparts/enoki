@@ -22,9 +22,12 @@
             </div>
             <div class="h-1.5 w-full animate-pulse rounded-full bg-line/60" />
           </div>
-          <div class="flex gap-2">
+          <div class="grid grid-cols-2 gap-2">
             <div
-              class="h-6 w-20 animate-pulse rounded-md border border-line bg-paper"
+              class="h-12 animate-pulse rounded-md border border-line bg-paper"
+            />
+            <div
+              class="h-12 animate-pulse rounded-md border border-line bg-paper"
             />
           </div>
         </div>

@@ -11,6 +11,7 @@ const props = defineProps<{
   outcomes?: readonly LensCardOutcome[] | undefined;
   inspectable?: boolean;
   retrying?: ReadonlySet<string> | undefined;
+  statLayout?: "wrap" | "grid";
 }>();
 const emit = defineEmits<{
   retry: [outcome: LensCardOutcome];
@@ -107,12 +108,20 @@ function meterSummary(
         </template>
       </CompactBlockFrame>
     </ul>
-    <ul v-if="stats.length" class="flex flex-wrap gap-2">
+    <ul
+      v-if="stats.length"
+      :class="
+        statLayout === 'grid'
+          ? 'grid grid-cols-2 gap-2'
+          : 'flex flex-wrap gap-2'
+      "
+    >
       <CompactBlockFrame
         v-for="item in stats"
         :key="item.blockId"
         :outcome="item"
         variant="stat"
+        :fill="statLayout === 'grid'"
         :inspectable="inspectable"
         :retrying="retrying?.has(item.blockId)"
         @retry="emit('retry', item)"

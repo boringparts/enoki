@@ -73,6 +73,7 @@ const cardsByNode = computed(() =>
             <CompactBlocks
               :outcomes="cardsByNode.get(node.nodeId)"
               :retrying="retrying"
+              stat-layout="grid"
               @retry="retryOutcome"
             />
           </div>
