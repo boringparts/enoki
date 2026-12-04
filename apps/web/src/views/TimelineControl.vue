@@ -8,8 +8,11 @@ import {
   DialogRoot,
   DialogTitle,
   DialogTrigger,
+  PaginationNext,
+  PaginationPrev,
+  PaginationRoot,
 } from "reka-ui";
-import { ref, watch } from "vue";
+import { computed, ref, shallowRef, useTemplateRef, watch } from "vue";
 import { RouterLink } from "vue-router";
 
 import { readTimeline } from "../state/api.ts";
@@ -29,25 +32,63 @@ const causeLabels = {
   standardChange: "检查修订",
   both: "现实与检查均变化",
 };
+const pageSize = 20;
+const pageButtonClass =
+  "h-9 rounded-md px-2 text-sm outline-none enabled:hover:bg-paper focus-visible:ring-2 focus-visible:ring-action/50 disabled:text-muted/60";
 const open = ref(false);
 const selection = ref("");
+const position = shallowRef<{ at: number; cursors: string[] }>();
+const page = computed(() => (position.value?.cursors.length ?? 0) + 1);
+const eventScroll = useTemplateRef<HTMLDivElement>("eventScroll");
 const { at, changeObservationTime, replayLink } = useObservationTime();
 const timelineQuery = useScreenQuery(
-  () => open.value || undefined,
-  (_open, at, signal) => readTimeline(at, signal),
-  { sourceKey: "dialog:timeline" },
+  () =>
+    open.value
+      ? { at: position.value?.at, cursor: position.value?.cursors.at(-1) }
+      : undefined,
+  (query, _screenAt, signal) =>
+    readTimeline({ ...query, limit: pageSize }, signal),
+  { sourceKey: "dialog:timeline", refreshOnObservationTimeChange: false },
 );
 const data = timelineQuery.data;
+// Reka uses a numeric total to bound Next. The cursor exposes one more page at a time.
+const reachableItems = computed(
+  () =>
+    (page.value + (data.value?.nextCursor === undefined ? 0 : 1)) * pageSize,
+);
+
+function changePage(next: number): void {
+  if (next === 1) {
+    position.value = undefined;
+  } else if (next < page.value && position.value !== undefined) {
+    position.value = {
+      at: position.value.at,
+      cursors: position.value.cursors.slice(0, next - 1),
+    };
+  } else if (data.value?.nextCursor !== undefined) {
+    position.value = {
+      at: position.value?.at ?? data.value.at,
+      cursors: [...(position.value?.cursors ?? []), data.value.nextCursor],
+    };
+  }
+  eventScroll.value?.scrollTo({ top: 0 });
+}
+
+function showLatestPage(): void {
+  if (page.value === 1) timelineQuery.reload();
+  changePage(1);
+}
 
 watch(
   [open, at, () => data.value?.at],
   ([isOpen, routeAt, dataAt], [wasOpen, prevRouteAt]) => {
     const candidate = routeAt ?? dataAt;
-    if (candidate === undefined) return;
     const justOpened = isOpen && !wasOpen;
     const routeChanged = routeAt !== prevRouteAt;
-    // Never overwrite a user-populated or route-seeded timestamp when async timeline data finishes loading.
-    if (justOpened || routeChanged || selection.value === "") {
+    if (justOpened || routeChanged) {
+      selection.value = candidate === undefined ? "" : dateTimeInput(candidate);
+    } else if (candidate !== undefined && selection.value === "") {
+      // A timeline response can seed the input without discarding an edited value.
       selection.value = dateTimeInput(candidate);
     }
   },
@@ -90,9 +131,9 @@ function apply(): void {
       <DialogOverlay class="fixed inset-0 z-10 bg-action/20 backdrop-blur-sm" />
       <DialogContent
         :aria-describedby="undefined"
-        class="fixed inset-y-0 right-0 z-20 w-full max-w-lg overflow-y-auto border-l border-line bg-panel p-5 shadow-xl shadow-action/15 outline-none sm:p-7"
+        class="fixed inset-y-0 right-0 z-20 flex w-full max-w-lg flex-col border-l border-line bg-panel p-5 shadow-xl shadow-action/15 outline-none sm:p-7"
       >
-        <div class="flex items-center justify-between gap-4">
+        <div class="flex shrink-0 items-center justify-between gap-4">
           <DialogTitle class="text-xl font-semibold tracking-tight"
             >观察时间线</DialogTitle
           >
@@ -101,7 +142,7 @@ function apply(): void {
           </DialogClose>
         </div>
         <form
-          class="mt-5 flex flex-wrap items-end gap-2 border-b border-line pb-5"
+          class="mt-5 flex shrink-0 flex-wrap items-end gap-2 border-b border-line pb-5"
           @submit.prevent="apply"
         >
           <label class="grid grow gap-1.5 text-sm text-muted">
@@ -131,104 +172,142 @@ function apply(): void {
             <FastForward :size="18" />
           </button>
         </form>
-        <AsyncRegion :state="timelineQuery" size="panel">
-          <template #skeleton>
-            <TimelineSkeleton />
-          </template>
-          <p v-if="data?.events.length === 0" class="py-6 text-sm text-muted">
-            这个时段暂无事件。
-          </p>
-          <ol v-else class="divide-y divide-line">
-            <li
-              v-for="event in data?.events"
-              :key="event.eventRef"
-              class="py-4"
-            >
-              <button
-                type="button"
-                class="block w-full rounded-md text-left outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50"
-                @click="show(event.observedAt)"
+        <PaginationRoot
+          :page="page"
+          :items-per-page="pageSize"
+          :total="reachableItems"
+          aria-label="事件分页"
+          class="flex shrink-0 flex-wrap items-center gap-1 border-b border-line py-2"
+          @update:page="changePage"
+        >
+          <PaginationPrev aria-label="上一页" :class="pageButtonClass">
+            上一页
+          </PaginationPrev>
+          <span
+            aria-live="polite"
+            aria-current="page"
+            class="px-1 text-sm whitespace-nowrap text-muted tabular-nums"
+          >
+            第 {{ page }} 页
+          </span>
+          <PaginationNext aria-label="下一页" :class="pageButtonClass">
+            下一页
+          </PaginationNext>
+          <button
+            type="button"
+            :class="pageButtonClass"
+            class="ml-auto font-medium"
+            @click="showLatestPage"
+          >
+            最新一页
+          </button>
+        </PaginationRoot>
+        <div
+          ref="eventScroll"
+          class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        >
+          <AsyncRegion :state="timelineQuery" size="panel">
+            <template #skeleton>
+              <TimelineSkeleton />
+            </template>
+            <p v-if="data?.events.length === 0" class="py-6 text-sm text-muted">
+              这个时段暂无事件。
+            </p>
+            <ol v-else class="divide-y divide-line">
+              <li
+                v-for="event in data?.events"
+                :key="event.eventRef"
+                class="py-4"
               >
-                <time
-                  :datetime="new Date(event.observedAt).toISOString()"
-                  class="text-xs tabular-nums text-muted"
+                <button
+                  type="button"
+                  class="block w-full rounded-md text-left outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50"
+                  @click="show(event.observedAt)"
                 >
-                  {{ displayObservationTime(event.observedAt) }}
-                </time>
-                <template v-if="event.kind === 'attributeRevision'">
-                  <span class="mt-1 block text-sm font-medium wrap-anywhere">{{
-                    event.key
-                  }}</span>
-                  <span class="block text-sm wrap-anywhere">
-                    <template v-if="event.revision.previousValue !== undefined"
-                      >{{
-                        event.revision.previousValue === null
+                  <time
+                    :datetime="new Date(event.observedAt).toISOString()"
+                    class="text-xs tabular-nums text-muted"
+                  >
+                    {{ displayObservationTime(event.observedAt) }}
+                  </time>
+                  <template v-if="event.kind === 'attributeRevision'">
+                    <span
+                      class="mt-1 block text-sm font-medium wrap-anywhere"
+                      >{{ event.key }}</span
+                    >
+                    <span class="block text-sm wrap-anywhere">
+                      <template
+                        v-if="event.revision.previousValue !== undefined"
+                        >{{
+                          event.revision.previousValue === null
+                            ? "空"
+                            : event.revision.previousValue
+                        }}
+                        →
+                      </template>
+                      {{
+                        event.revision.value === null
                           ? "空"
-                          : event.revision.previousValue
+                          : event.revision.value
                       }}
-                      →
-                    </template>
-                    {{
-                      event.revision.value === null
-                        ? "空"
-                        : event.revision.value
-                    }}
-                  </span>
-                </template>
-                <template v-else-if="event.kind === 'disconnectionRecord'">
-                  <span class="mt-1 block text-sm font-medium">断联恢复</span>
-                  <span class="block text-sm wrap-anywhere"
-                    >{{ event.observerId }} ·
-                    {{ displayObservationTime(event.startedAt) }} 起</span
-                  >
-                </template>
-                <template v-else-if="event.kind === 'transitionEvent'">
-                  <span class="mt-1 block text-sm font-medium wrap-anywhere">{{
-                    event.name
-                  }}</span>
-                  <span class="block text-sm"
-                    >{{ checkLabels[event.before.state] }} →
-                    {{ checkLabels[event.after.state] }} ·
-                    {{ causeLabels[event.transitionCause] }}</span
-                  >
-                </template>
-                <template v-else-if="event.kind === 'caseArchived'">
-                  <span class="mt-1 block text-sm font-medium wrap-anywhere"
-                    >{{ event.title }} · 已归档</span
-                  >
-                  <span class="block text-sm wrap-anywhere">{{
-                    event.verdict
-                  }}</span>
-                </template>
-                <template v-else-if="event.kind === 'nodeRetired'">
-                  <span class="mt-1 block text-sm font-medium wrap-anywhere"
-                    >{{ event.title }} · 已退役</span
-                  >
-                </template>
-              </button>
-              <RouterLink
-                v-if="event.kind === 'nodeRetired'"
-                :to="
-                  replayLink({
-                    path: `/nodes/${encodeURIComponent(event.nodeId)}`,
-                  })
-                "
-                class="mt-2 inline-block text-sm font-medium text-action hover:underline"
-                @click="open = false"
-                >打开白板</RouterLink
-              >
-              <details
-                v-if="event.kind === 'disconnectionRecord'"
-                class="mt-2 text-sm text-muted"
-              >
-                <summary class="cursor-pointer">冻存快照</summary>
-                <pre
-                  class="mt-2 overflow-x-auto rounded-md border border-line bg-paper p-3 text-xs text-ink"
-                  >{{ JSON.stringify(event.frozenSnapshot, null, 2) }}</pre>
-              </details>
-            </li>
-          </ol>
-        </AsyncRegion>
+                    </span>
+                  </template>
+                  <template v-else-if="event.kind === 'disconnectionRecord'">
+                    <span class="mt-1 block text-sm font-medium">断联恢复</span>
+                    <span class="block text-sm wrap-anywhere"
+                      >{{ event.observerId }} ·
+                      {{ displayObservationTime(event.startedAt) }} 起</span
+                    >
+                  </template>
+                  <template v-else-if="event.kind === 'transitionEvent'">
+                    <span
+                      class="mt-1 block text-sm font-medium wrap-anywhere"
+                      >{{ event.name }}</span
+                    >
+                    <span class="block text-sm"
+                      >{{ checkLabels[event.before.state] }} →
+                      {{ checkLabels[event.after.state] }} ·
+                      {{ causeLabels[event.transitionCause] }}</span
+                    >
+                  </template>
+                  <template v-else-if="event.kind === 'caseArchived'">
+                    <span class="mt-1 block text-sm font-medium wrap-anywhere"
+                      >{{ event.title }} · 已归档</span
+                    >
+                    <span class="block text-sm wrap-anywhere">{{
+                      event.verdict
+                    }}</span>
+                  </template>
+                  <template v-else-if="event.kind === 'nodeRetired'">
+                    <span class="mt-1 block text-sm font-medium wrap-anywhere"
+                      >{{ event.title }} · 已退役</span
+                    >
+                  </template>
+                </button>
+                <RouterLink
+                  v-if="event.kind === 'nodeRetired'"
+                  :to="
+                    replayLink({
+                      path: `/nodes/${encodeURIComponent(event.nodeId)}`,
+                    })
+                  "
+                  class="mt-2 inline-block text-sm font-medium text-action hover:underline"
+                  @click="open = false"
+                  >打开白板</RouterLink
+                >
+                <details
+                  v-if="event.kind === 'disconnectionRecord'"
+                  class="mt-2 text-sm text-muted"
+                >
+                  <summary class="cursor-pointer">冻存快照</summary>
+                  <pre
+                    class="mt-2 overflow-x-auto rounded-md border border-line bg-paper p-3 text-xs text-ink"
+                    >{{ JSON.stringify(event.frozenSnapshot, null, 2) }}</pre>
+                </details>
+              </li>
+            </ol>
+          </AsyncRegion>
+        </div>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>

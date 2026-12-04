@@ -1,4 +1,5 @@
 import {
+  encodeTimelineCursor,
   encodeTimelineEventRef,
   type TimelineEvent,
   type TimelineEventEntry,
@@ -37,8 +38,11 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
     ...baseEvent,
     eventRef: encodeTimelineEventRef(baseEvent),
   };
-  const reads: { at: string | null; signal: AbortSignal | null | undefined }[] =
-    [];
+  const reads: {
+    at: string | null;
+    limit: string | null;
+    signal: AbortSignal | null | undefined;
+  }[] = [];
   const originalFetch = window.fetch.bind(window);
   const timeline = vi
     .spyOn(window, "fetch")
@@ -48,7 +52,11 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
         location.href,
       );
       if (url.pathname !== "/api/timeline") return originalFetch(input, init);
-      reads.push({ at: url.searchParams.get("at"), signal: init?.signal });
+      reads.push({
+        at: url.searchParams.get("at"),
+        limit: url.searchParams.get("limit"),
+        signal: init?.signal,
+      });
       return Response.json(
         {
           at: Number(url.searchParams.get("at") ?? liveAt),
@@ -77,7 +85,7 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   expect(reads).toHaveLength(0);
   await trigger.click();
   await dialog.getByRole("button", { name: "重试" }).click();
-  expect(reads[0]?.at).toBe(String(liveAt));
+  expect(reads[0]).toMatchObject({ at: null, limit: "20" });
   await expect.element(input).toHaveValue("2025-05-12T12:00");
   await input.fill("2025-05-11T10:30:42.375");
   await dialog.getByRole("button", { name: "应用" }).click();
@@ -91,7 +99,8 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   await expect
     .element(dialog.getByRole("button", { name: /链路恢复 · 已归档/u }))
     .toBeVisible();
-  expect(reads.at(-1)?.at).toBe(String(Date.UTC(2025, 4, 11, 10, 30, 42, 375)));
+  expect(reads.at(-1)).toMatchObject({ at: null, limit: "20" });
+  await expect.element(input).toHaveValue("2025-05-11T10:30:42.375");
   await dialog.getByRole("button", { name: /链路恢复 · 已归档/u }).click();
   await expect.element(dialog).not.toBeInTheDocument();
   await expect.element(time).toHaveTextContent("2025-05-11 08:20:15Z");
@@ -105,7 +114,146 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   expect(reads.every(({ signal }) => signal?.aborted)).toBe(true);
 });
 
-it("refreshes open timeline on 30s and visibility return while retaining events and expanded details on failure", async ({
+it("browses cursor pages across same-millisecond events and reopens at the last page after replay", async ({
+  onTestFinished,
+}) => {
+  const centerAt = Date.UTC(2025, 4, 12, 12);
+  const linkedAt = centerAt - 60_000;
+  const tiedAt = centerAt - 20_000;
+  const events = Array.from({ length: 43 }, (_, index): TimelineEventEntry => {
+    const observedAt = index === 20 ? tiedAt : centerAt - (index + 1) * 1000;
+    const event: TimelineEvent = {
+      kind: "attributeRevision",
+      key:
+        index === 19
+          ? "sys.name"
+          : index === 20
+            ? "sys.hostname"
+            : `sys.tag.${index + 1}`,
+      observedAt,
+      nodeId: "router",
+      revision: {
+        value: `Value ${index + 1}`,
+        firstMs: observedAt,
+        lastConfirmedMs: observedAt,
+        claimAuthority: "self",
+        provenance: {
+          observerId: "router",
+          collectorId: "system",
+          collectorVersion: "v1",
+          observedAt,
+        },
+      },
+    };
+    return { ...event, eventRef: encodeTimelineEventRef(event) };
+  });
+  const firstBoundary = events[19]!;
+  const secondBoundary = events[39]!;
+  const firstCursor = encodeTimelineCursor(
+    firstBoundary.observedAt,
+    firstBoundary.eventRef,
+  );
+  const secondCursor = encodeTimelineCursor(
+    secondBoundary.observedAt,
+    secondBoundary.eventRef,
+  );
+  const pages = new Map([
+    [null, { events: events.slice(0, 20), nextCursor: firstCursor }],
+    [firstCursor, { events: events.slice(20, 40), nextCursor: secondCursor }],
+    [secondCursor, { events: events.slice(40), nextCursor: undefined }],
+  ]);
+  const reads: {
+    at: string | null;
+    cursor: string | null;
+    limit: string | null;
+  }[] = [];
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation(async (input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname !== "/api/timeline") return originalFetch(input, init);
+      const at = url.searchParams.get("at");
+      const cursor = url.searchParams.get("cursor");
+      reads.push({ at, cursor, limit: url.searchParams.get("limit") });
+      const result = pages.get(cursor);
+      if (result === undefined) return new Response(null, { status: 400 });
+      return Response.json({ at: Number(at ?? centerAt), ...result });
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    lockSession();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/nodes", component: TimelineControl }],
+  });
+  await router.push(`/nodes?at=${linkedAt}`);
+  await render(TimelineControl, { global: { plugins: [router] } });
+  const trigger = page.getByRole("button", { name: "时间线" });
+  const dialog = page.getByRole("dialog", { name: "观察时间线" });
+  const previous = dialog.getByRole("button", { name: "上一页" });
+  const next = dialog.getByRole("button", { name: "下一页" });
+  const latest = dialog.getByRole("button", { name: "最新一页" });
+  const input = dialog.getByLabelText("观察时刻（UTC）");
+
+  await trigger.click();
+  await expect.element(dialog.getByText("第 1 页")).toBeVisible();
+  await expect.element(input).toHaveValue("2025-05-12T11:59");
+  await expect.element(previous).toBeDisabled();
+  await expect.element(next).toBeEnabled();
+
+  const observedValues: string[] = [];
+  const entries = dialog.getByRole("listitem");
+  for (const [index, count] of [20, 20, 3].entries()) {
+    if (index > 0) await next.click();
+    await expect.element(dialog.getByText(`第 ${index + 1} 页`)).toBeVisible();
+    await vi.waitFor(() => expect(entries.elements()).toHaveLength(count));
+    observedValues.push(
+      ...entries
+        .elements()
+        .map((entry) => entry.textContent?.match(/Value \d+$/u)?.[0] ?? ""),
+    );
+  }
+  expect(observedValues).toEqual(
+    Array.from({ length: 43 }, (_, index) => `Value ${index + 1}`),
+  );
+  expect(reads.slice(0, 3)).toEqual([
+    { at: null, cursor: null, limit: "20" },
+    { at: String(centerAt), cursor: firstCursor, limit: "20" },
+    { at: String(centerAt), cursor: secondCursor, limit: "20" },
+  ]);
+  await expect.element(next).toBeDisabled();
+
+  await previous.click();
+  const hostname = dialog.getByRole("button", { name: /sys\.hostname/u });
+  await hostname.click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(router.currentRoute.value.query.at).toBe(String(tiedAt));
+
+  await trigger.click();
+  await expect.element(dialog.getByText("第 2 页")).toBeVisible();
+  await expect.element(input).toHaveValue("2025-05-12T11:59:40");
+  await expect.element(hostname).toBeVisible();
+  expect(reads.at(-1)).toEqual({
+    at: String(centerAt),
+    cursor: firstCursor,
+    limit: "20",
+  });
+
+  await latest.click();
+  await expect.element(dialog.getByText("第 1 页")).toBeVisible();
+  await dialog.getByRole("button", { name: /sys\.name/u }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(router.currentRoute.value.query.at).toBe(String(tiedAt));
+  expect(reads.at(-1)).toEqual({ at: null, cursor: null, limit: "20" });
+});
+
+it("refreshes older pages inside their original bounds and reads new arrivals on the latest page", async ({
   onTestFinished,
 }) => {
   const start = Date.UTC(2025, 4, 12, 12, 0, 0);
@@ -124,20 +272,38 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
     ...baseRecoveryEvent,
     eventRef: encodeTimelineEventRef(baseRecoveryEvent),
   };
-  const baseBackfilledEvent: TimelineEvent = {
-    kind: "caseArchived",
-    observedAt: start - 5_000,
-    caseId: "backfill",
-    title: "迟到补传事件",
-    verdict: "已归档",
-    nodeIds: [],
-  };
-  const backfilledEvent: TimelineEventEntry = {
-    ...baseBackfilledEvent,
-    eventRef: encodeTimelineEventRef(baseBackfilledEvent),
-  };
-  let phase: "initial" | "fail" | "backfill" = "initial";
-  const ats: (string | null)[] = [];
+  function archivedEvent(
+    title: string,
+    observedAt: number,
+  ): TimelineEventEntry {
+    const event: TimelineEvent = {
+      kind: "caseArchived",
+      observedAt,
+      caseId: String(observedAt),
+      title,
+      verdict: "已结案",
+      nodeIds: [],
+    };
+    return { ...event, eventRef: encodeTimelineEventRef(event) };
+  }
+  const firstPage = Array.from({ length: 20 }, (_, index) =>
+    archivedEvent(`近期案卷 ${index + 1}`, start - (index + 1) * 100),
+  );
+  const olderEvents = [
+    recoveryEvent,
+    ...Array.from({ length: 18 }, (_, index) =>
+      archivedEvent(`较早案卷 ${index + 1}`, start - (index + 11) * 1000),
+    ),
+  ];
+  const boundary = firstPage.at(-1)!;
+  const firstCursor = encodeTimelineCursor(
+    boundary.observedAt,
+    boundary.eventRef,
+  );
+  const newest = archivedEvent("新到达的事件", start + 29_000);
+  let latestEvents = firstPage;
+  let failOlder = false;
+  const reads: { at: string | null; cursor: string | null }[] = [];
   const originalFetch = window.fetch.bind(window);
   const transport = vi
     .spyOn(window, "fetch")
@@ -147,17 +313,22 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
         location.href,
       );
       if (url.pathname !== "/api/timeline") return originalFetch(input, init);
-      ats.push(url.searchParams.get("at"));
-      if (phase === "fail") {
-        return Promise.resolve(new Response(null, { status: 500 }));
+      const at = url.searchParams.get("at");
+      const cursor = url.searchParams.get("cursor");
+      reads.push({ at, cursor });
+      if (cursor !== null) {
+        return Promise.resolve(
+          failOlder
+            ? new Response(null, { status: 500 })
+            : Response.json({ at: Number(at), events: olderEvents }),
+        );
       }
+      const last = latestEvents.at(-1)!;
       return Promise.resolve(
         Response.json({
-          at: Number(url.searchParams.get("at") ?? start),
-          events:
-            phase === "backfill"
-              ? [backfilledEvent, recoveryEvent]
-              : [recoveryEvent],
+          at: Date.now(),
+          events: latestEvents,
+          nextCursor: encodeTimelineCursor(last.observedAt, last.eventRef),
         }),
       );
     });
@@ -178,50 +349,74 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
     history: createMemoryHistory(),
     routes: [{ path: "/nodes", component: Harness }],
   });
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.setSystemTime(start);
   await router.push("/nodes");
   await render(Harness, { global: { plugins: [router] } });
 
-  vi.setSystemTime(start);
   await page.getByRole("button", { name: "时间线" }).click();
   const dialog = page.getByRole("dialog", { name: "观察时间线" });
+  const latest = dialog.getByRole("button", { name: "最新一页" });
+  await dialog.getByRole("button", { name: "下一页" }).click();
   await dialog.getByText("冻存快照", { exact: true }).click();
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
-  const firstAt = Number(ats[0]);
-  expect(Number.isInteger(firstAt)).toBe(true);
+  const eventList = dialog
+    .element()
+    .querySelector<HTMLElement>(".overflow-y-auto")!;
+  eventList.scrollTop = 160;
+  expect(eventList.scrollTop).toBe(160);
+  const olderPageQuery = { at: String(start), cursor: firstCursor };
+  expect(reads.at(-1)).toEqual(olderPageQuery);
 
-  // Switch to fake timers to trigger 30s refresh failure without losing expanded details.
-  vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
-    shouldAdvanceTime: false,
-  });
-  vi.setSystemTime(firstAt);
-  // Re-open dialog or ensure foreground timer fires via visibility return + 30s tick.
-  phase = "fail";
-  vi.setSystemTime(firstAt + 30_000);
+  latestEvents = [newest, ...firstPage.slice(0, 19)];
+  failOlder = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+
+  const toastRegion = page.getByRole("region", { name: "通知" });
+  await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
+  await expect
+    .element(toastRegion.getByText(displayObservationTime(start)))
+    .toBeVisible();
+  expect(reads.at(-1)).toEqual(olderPageQuery);
+
+  failOlder = false;
+  olderEvents.push(archivedEvent("迟到补传事件", start - 60_000));
+  await toastRegion.getByRole("button", { name: "重试" }).click();
+  await expect.element(dialog.getByText(/迟到补传事件/u)).toBeVisible();
+  await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
+  await expect.element(dialog.getByText("第 2 页")).toBeVisible();
+  await expect
+    .element(dialog.getByText(/新到达的事件/u))
+    .not.toBeInTheDocument();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
+  expect(eventList.scrollTop).toBe(160);
+  expect(reads.at(-1)).toEqual(olderPageQuery);
+
+  await latest.click();
+  await expect.element(dialog.getByText(/新到达的事件/u)).toBeVisible();
+  expect(reads.at(-1)).toEqual({ at: null, cursor: null });
+
+  latestEvents = [
+    archivedEvent("定时刷新后出现的事件", start + 58_000),
+    ...latestEvents.slice(0, 19),
+  ];
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(dialog.getByText(/定时刷新后出现的事件/u)).toBeVisible();
+  expect(reads.at(-1)).toEqual({ at: null, cursor: null });
+
+  latestEvents = [
+    archivedEvent("恢复可见后出现的事件", start + 59_000),
+    ...latestEvents.slice(0, 19),
+  ];
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
   await nextTick();
-
-  const toastRegion = page.getByRole("region", { name: "通知" });
-  await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
-  await expect
-    .element(toastRegion.getByText(displayObservationTime(firstAt)))
-    .toBeVisible();
-  expect(ats[1]).toBe(String(firstAt + 30_000));
-
-  // Retry from the global toast succeeds and absorbs new event while keeping snapshot expanded without mutating shared live clock.
-  phase = "backfill";
-  vi.useRealTimers();
-  vi.setSystemTime(firstAt + 40_000);
-  await toastRegion.getByRole("button", { name: "重试" }).click();
-  await expect.element(dialog.getByText(/迟到补传事件/u)).toBeVisible();
-  await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
-  await expect
-    .element(toastRegion.getByRole("listitem"))
-    .not.toBeInTheDocument();
-  expect(ats[2]).toBe(String(firstAt + 30_000));
+  await expect.element(dialog.getByText(/恢复可见后出现的事件/u)).toBeVisible();
+  expect(reads.at(-1)).toEqual({ at: null, cursor: null });
 });
 
 it("does not overwrite liveRoundAt or re-fetch active main screen queries when CheckInspector or TimelineControl retries", async ({
@@ -231,7 +426,7 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
   vi.setSystemTime(start);
   const mainAts: number[] = [];
   const checkAts: (string | null)[] = [];
-  let checkCalls = 0;
+  const timelineAts: (string | null)[] = [];
   const originalFetch = window.fetch.bind(window);
   const transport = vi
     .spyOn(window, "fetch")
@@ -241,9 +436,8 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
         location.href,
       );
       if (url.pathname === "/api/checks/ping") {
-        checkCalls += 1;
         checkAts.push(url.searchParams.get("at"));
-        if (checkCalls === 1) {
+        if (checkAts.length === 1) {
           return Promise.resolve(new Response(null, { status: 500 }));
         }
         return Promise.resolve(
@@ -253,6 +447,14 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
               { revisionId: 1, activatedAt: 0, source: "check source" },
             ],
           }),
+        );
+      }
+      if (url.pathname === "/api/timeline") {
+        timelineAts.push(url.searchParams.get("at"));
+        return Promise.resolve(
+          timelineAts.length === 1
+            ? new Response(null, { status: 500 })
+            : Response.json({ at: Date.now(), events: [] }),
         );
       }
       return originalFetch(input, init);
@@ -277,6 +479,7 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
         h("div", [
           h("p", { "data-testid": "main-at" }, String(main.data.value ?? "")),
           h(CheckInspector, { checkId: "ping", name: "PingCheck" }),
+          h(TimelineControl),
         ]);
     },
   });
@@ -298,6 +501,13 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
   await dialog.getByRole("button", { name: "重试" }).click();
   await expect.element(dialog.getByText("check source")).toBeVisible();
 
+  await dialog.getByRole("button", { name: "关闭" }).click();
+  await page.getByRole("button", { name: "时间线" }).click();
+  const timeline = page.getByRole("dialog", { name: "观察时间线" });
+  await timeline.getByRole("button", { name: "重试" }).click();
+  await expect.element(timeline.getByText("这个时段暂无事件。")).toBeVisible();
+
   expect(checkAts).toEqual([String(start), String(start)]);
+  expect(timelineAts).toEqual([null, null]);
   expect(mainAts).toEqual([start]);
 });
