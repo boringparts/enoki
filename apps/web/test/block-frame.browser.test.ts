@@ -246,6 +246,9 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
   // Empty legitimate table renders headers and "暂无记录" without frosted overlay.
   const emptyTable = page.getByRole("table", { name: "空记录表" });
   await expect.element(emptyTable.getByText("暂无记录")).toBeVisible();
+  await expect
+    .element(emptyTable.getByRole("columnheader", { name: "字节" }))
+    .toBeVisible();
   expect(
     emptyTable
       .element()
@@ -262,16 +265,22 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .toBeVisible();
 });
 
-it("renders table underlays with frosted gray insufficient and rose failed overlays, preserves source inspection, and emits deduplicated transient toast on retry failure", async ({
+it("keeps table headers, alignment, and row spacing when a frosted table recovers", async ({
   onTestFinished,
 }) => {
-  await page.viewport(1280, 900);
+  await page.viewport(390, 900);
   const at = Date.UTC(2025, 0, 1, 13, 0);
   const failedTableBlockId = '["lenses/failed-table.ts",null,"failed-table"]';
   const failedSeriesBlockId =
     '["lenses/failed-series.ts",null,"failed-series"]';
   const insuffTableId = '["lenses/insuff-table.ts",null,"insuff-table"]';
   const partialTableId = '["lenses/partial-table.ts",null,"partial-table"]';
+  const columns = [
+    { key: "node", label: "节点" },
+    { key: "rate", label: "速率", unit: lensUnits.bitsPerSec },
+    { key: "exit", label: "出口" },
+  ];
+  const longExit = "edgegateway".repeat(6);
 
   const items: LensCardOutcome[] = [
     {
@@ -282,12 +291,7 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
       kind: "table",
       title: "缺数空表",
       stale: false,
-      partial: {
-        columns: [
-          { key: "node", label: "节点" },
-          { key: "rate", label: "速率", unit: lensUnits.bitsPerSec },
-        ],
-      },
+      partial: { columns, rows: [{ node: null, rate: null, exit: null }] },
       inputs: [],
     },
     {
@@ -390,8 +394,10 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
                 blockId: failedTableBlockId,
                 title: "故障表格",
                 stale: false,
-                columns: [{ key: "host", label: "主机" }],
-                rows: [{ host: "recovered-host" }],
+                columns,
+                rows: [
+                  { node: "recovered-host", rate: 2_500_000, exit: longExit },
+                ],
               },
               inputs: [],
             },
@@ -425,8 +431,19 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
     document.querySelector(`[data-block-id='${insuffTableId}']`)!,
   );
   await expect.element(insuffCard).toBeVisible();
-  const insuffUnderlayRows = insuffCard.element().querySelectorAll("tbody tr");
-  expect(insuffUnderlayRows.length).toBe(3);
+  const insuffUnderlayRows = insuffCard
+    .element()
+    .querySelectorAll<HTMLTableRowElement>("tbody tr");
+  expect(insuffUnderlayRows).toHaveLength(3);
+  const insuffHeaders = [...insuffCard.element().querySelectorAll("th")];
+  expect(insuffHeaders.map((header) => header.textContent?.trim())).toEqual([
+    "节点",
+    "速率",
+    "出口",
+  ]);
+  expect(insuffCard.element().querySelector("tbody")?.textContent?.trim()).toBe(
+    "",
+  );
   const insuffOverlay = insuffCard
     .element()
     .querySelector<HTMLElement>("[data-block-overlay]")!;
@@ -464,6 +481,26 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
     document.querySelector(`[data-block-id='${failedTableBlockId}']`)!,
   );
   await expect.element(failedTableCard.getByText("计算失败")).toBeVisible();
+  const genericTable = failedTableCard.element().querySelector("table")!;
+  expect(genericTable.tHead?.rows[0]?.cells).toHaveLength(3);
+  expect(genericTable.tHead?.textContent?.trim()).toBe("");
+  expect(genericTable.tBodies[0]?.rows).toHaveLength(3);
+  const failedOverlay = failedTableCard
+    .element()
+    .querySelector<HTMLElement>("[data-block-overlay]")!;
+  expect(getComputedStyle(failedOverlay).backgroundImage).not.toBe(
+    insuffStyle.backgroundImage,
+  );
+  for (const overlay of [insuffOverlay, failedOverlay]) {
+    const card = overlay.closest("[data-block-id]")!;
+    const bounds = card.getBoundingClientRect();
+    const header = card.querySelector("header")!.getBoundingClientRect();
+    const cover = overlay.getBoundingClientRect();
+    expect(cover.top).toBeCloseTo(header.bottom, 0);
+    expect(cover.bottom).toBeCloseTo(bounds.bottom - 1, 0);
+    expect(cover.left).toBeCloseTo(bounds.left + 1, 0);
+    expect(cover.right).toBeCloseTo(bounds.right - 1, 0);
+  }
   const retryButton = failedTableCard.getByRole("button", { name: "重试" });
   const toastRegion = page.getByRole("region", { name: "通知" });
 
@@ -476,12 +513,45 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
   await expect.element(toastRegion.getByText(/已连续失败 2 次/u)).toBeVisible();
   expect(toastRegion.getByRole("listitem").elements()).toHaveLength(1);
 
-  // Third retry succeeds -> recovers table in place and dismisses the transient toast.
+  // Compare single-line row spacing with room for the longest reading.
+  await page.viewport(900, 900);
   await retryButton.click();
   const recoveredTable = page.getByRole("table", { name: "故障表格" });
   await expect
     .element(recoveredTable.getByText("recovered-host"))
     .toBeVisible();
+  await expect.element(recoveredTable.getByText("2.5 Mbit/s")).toBeVisible();
+  const recovered = recoveredTable.element() as HTMLTableElement;
+  const recoveredHeaders = [...recovered.tHead!.rows[0]!.cells];
+  const recoveredRow = recovered.tBodies[0]!.rows[0]!;
+  expect(recoveredHeaders.map((header) => header.textContent?.trim())).toEqual([
+    "节点",
+    "速率",
+    "出口",
+  ]);
+  expect(getComputedStyle(insuffHeaders[1]!).textAlign).toBe("right");
+  expect(getComputedStyle(recoveredHeaders[1]!).textAlign).toBe("right");
+  for (const row of insuffUnderlayRows) {
+    expect(
+      Math.abs(
+        row.getBoundingClientRect().height -
+          recoveredRow.getBoundingClientRect().height,
+      ),
+    ).toBeLessThanOrEqual(1);
+    expect(getComputedStyle(row.cells[1]!).textAlign).toBe("right");
+  }
+  expect(getComputedStyle(recoveredRow.cells[1]!).textAlign).toBe("right");
+  expect(recoveredRow.cells[2]!.textContent?.trim()).toBe(longExit);
+  expect(recoveredHeaders[2]!.getBoundingClientRect().width).toBeGreaterThan(
+    insuffHeaders[2]!.getBoundingClientRect().width,
+  );
+  await page.viewport(390, 900);
+  const scroller = recovered.parentElement!;
+  expect(["auto", "scroll"]).toContain(getComputedStyle(scroller).overflowX);
+  expect(scroller.scrollWidth).toBeGreaterThan(scroller.clientWidth);
+  await expect
+    .element(failedTableCard.getByText("计算失败"))
+    .not.toBeInTheDocument();
   expect(
     recoveredTable
       .element()
