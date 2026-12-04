@@ -242,6 +242,9 @@ export function pushWorkspace(
                 blockKind: header.kind,
                 id,
                 title: header.title,
+                ...(header.description === undefined
+                  ? {}
+                  : { description: header.description }),
                 refs: { ...live.refs, ...previous?.binding.refs },
               },
             };
@@ -330,7 +333,7 @@ export function pushWorkspace(
         activated?.(path, revision);
       }
     }
-    return { result: { state: localState, changes } };
+    return { result: { state: localState, at, changes } };
   };
 
   if (request.dryRun === true) {

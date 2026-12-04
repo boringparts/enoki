@@ -469,11 +469,11 @@ void it("validates UnitFormat presets, rejects visual fields and invalid series 
     project(ctx) {
       let mutated = false;
       try {
-        ctx.units.bytes.base = 1000;
+        ctx.units.bytes.kind = "volts";
       } catch {
         mutated = false;
       }
-      if (ctx.units.bytes.base !== 1024) mutated = true;
+      if (ctx.units.bytes.kind !== "bytes") mutated = true;
       return ctx.meter({
         current: 512,
         max: 1024,
@@ -485,10 +485,7 @@ void it("validates UnitFormat presets, rejects visual fields and invalid series 
   const meterOut = unitsRunner.project(1000, nodeContext, () => undefined);
   assert.equal(meterOut.status, "available");
   if (meterOut.status === "available" && meterOut.block.kind === "meter") {
-    assert.deepEqual(meterOut.block.unit, {
-      base: 1024,
-      units: ["B", "KiB", "MiB", "GiB", "TiB"],
-    });
+    assert.deepEqual(meterOut.block.unit, { kind: "bytes" });
     assert.equal(meterOut.block.detail, "512 B free");
   }
 

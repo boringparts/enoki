@@ -12,7 +12,6 @@ import {
   type NodeSurface,
   type Provenance,
   type TopologySurface,
-  type UnitFormat,
   type ViewBlock,
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
@@ -44,6 +43,7 @@ export function lensMetadata(rule: LensActivation): LensCatalogEntry {
   let kind: LensBlockKind | undefined = binding.blockKind;
   let id: string | undefined = binding.id;
   let title: string | undefined = binding.title;
+  let description = binding.description;
   if (kind === undefined || id === undefined || title === undefined) {
     try {
       const header = createLensRunner(rule.javascript).header(0);
@@ -51,6 +51,7 @@ export function lensMetadata(rule: LensActivation): LensCatalogEntry {
       kind = header.kind;
       id = header.id ?? lensId;
       title = header.title;
+      description = header.description;
     } catch {
       kind ??= "stat";
       id ??= lensId;
@@ -64,6 +65,7 @@ export function lensMetadata(rule: LensActivation): LensCatalogEntry {
     kind,
     id,
     title,
+    ...(description === undefined ? {} : { description }),
     hash: rule.hash,
   };
 }
@@ -205,7 +207,7 @@ export function createLensProjection(
     outcome: Extract<LensCardOutcome, { status: "available" | "insufficient" }>,
     spec: {
       lines: SeriesSpec["lines"];
-      unit: UnitFormat;
+      unit?: SeriesSpec["unit"];
       windowSeconds?: number;
       bucketSeconds?: number;
       relation?: SeriesSpec["relation"];
@@ -321,7 +323,7 @@ export function createLensProjection(
 
     const inputs = [...inputMap.values()];
     const sharedMeta = {
-      unit: spec.unit,
+      ...(spec.unit === undefined ? {} : { unit: spec.unit }),
       from,
       to: at,
       ...(spec.windowSeconds === undefined
@@ -430,7 +432,7 @@ export function createLensProjection(
         outcome,
         {
           lines: outcome.partial.lines,
-          unit: outcome.partial.unit ?? "",
+          unit: outcome.partial.unit,
           ...(outcome.partial.windowSeconds === undefined
             ? {}
             : { windowSeconds: outcome.partial.windowSeconds }),
@@ -487,13 +489,17 @@ export function createLensProjection(
       onRead?: (request: LensRead) => void,
       runner = createLensRunner(rule.javascript),
     ): LensPreview {
+      const { description } = lensMetadata(rule);
+      const metadata = description === undefined ? {} : { description };
       if (rule.binding.scope === "global")
         return {
           scope: "global",
+          ...metadata,
           outcome: reconcileOutcome(project(runner, rule, undefined, onRead)),
         };
       return {
         scope: "node",
+        ...metadata,
         nodes: nodes.map(({ id, title }) => ({
           nodeId: id,
           title,
