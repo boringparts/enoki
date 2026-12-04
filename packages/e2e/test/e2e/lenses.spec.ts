@@ -151,9 +151,9 @@ export default {
     drawer.getByRole("progressbar", { name: "One-minute load" }),
   ).toBeVisible();
   await expect(drawer.getByRole("region", { name: "检查" })).toBeVisible();
-  await expect(
-    drawer.getByRole("figure", { name: "Load averages" }).locator("canvas"),
-  ).toBeVisible();
+  const drawerLoad = drawer.getByRole("figure", { name: "Load averages" });
+  await drawerLoad.scrollIntoViewIfNeeded();
+  await expect(drawerLoad.locator("canvas")).toBeVisible();
   await expect(
     drawer.getByRole("table", { name: "Host details" }).getByText("nas"),
   ).toBeVisible();
