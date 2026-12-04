@@ -1,55 +1,32 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed } from "vue";
 
 import {
   EChartsCanvas,
   getComparisonLegendItems,
   hasIncompleteParts,
-  observeThemeTokens,
-  resolveChartTheme,
+  useChartLegend,
   resolveComparisonMode,
   type ChartRenderSpec,
   type ComparisonChartInput,
 } from "../charts/index.ts";
 
-const props = withDefaults(
-  defineProps<{
-    block?: ComparisonChartInput | undefined;
-    underlay?: boolean | undefined;
-    underlayDonut?: boolean | undefined;
-    framed?: boolean | undefined;
-  }>(),
-  {
-    underlay: false,
-    underlayDonut: false,
-    framed: false,
-  },
-);
+const props = defineProps<{
+  block?: ComparisonChartInput | undefined;
+  underlay?: boolean | undefined;
+}>();
 
-const hiddenKeys = ref(new Set<string>());
-const themeTick = ref(0);
-
-const stopThemeObserver = observeThemeTokens(() => {
-  themeTick.value += 1;
-});
-onUnmounted(stopThemeObserver);
-
-watch(
+const { hiddenKeys, legendItems, toggleKey } = useChartLegend(
   () => props.block?.blockId,
-  () => {
-    hiddenKeys.value = new Set();
-  },
+  (theme) =>
+    props.block === undefined
+      ? []
+      : getComparisonLegendItems(props.block, theme),
 );
 
 const mode = computed(() =>
   props.block === undefined ? undefined : resolveComparisonMode(props.block),
 );
-
-const legendItems = computed(() => {
-  void themeTick.value;
-  if (props.block === undefined) return [];
-  return getComparisonLegendItems(props.block, resolveChartTheme());
-});
 
 const renderSpec = computed<ChartRenderSpec | undefined>(() =>
   props.block === undefined
@@ -69,13 +46,6 @@ const canvasHeightPx = computed<number | undefined>(() => {
   if (rows <= 6) return undefined;
   return Math.min(480, Math.max(208, rows * 30 + 36));
 });
-
-function toggleKey(key: string): void {
-  const next = new Set(hiddenKeys.value);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
-  hiddenKeys.value = next;
-}
 </script>
 
 <template>
@@ -85,7 +55,7 @@ function toggleKey(key: string): void {
     class="flex h-52 w-full items-center justify-center px-4 py-4"
   >
     <div
-      v-if="underlayDonut"
+      v-if="mode === 'parts-donut'"
       class="size-36 rounded-full border-[16px] border-line/60"
     />
     <div v-else class="flex h-full w-full flex-col justify-between py-2">
@@ -97,14 +67,16 @@ function toggleKey(key: string): void {
   </div>
   <div
     v-else-if="block && block.items.length === 0"
-    v-bind="framed ? {} : { role: 'region', 'aria-label': block.title }"
+    role="region"
+    :aria-label="block.title"
     class="px-4 py-8 text-center text-xs text-muted"
   >
     暂无记录
   </div>
   <div
     v-else-if="block && renderSpec"
-    v-bind="framed ? {} : { role: 'region', 'aria-label': block.title }"
+    role="region"
+    :aria-label="block.title"
     :data-comparison-mode="mode"
     class="min-w-0 space-y-2 px-2 pb-3 sm:px-4"
   >

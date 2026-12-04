@@ -1,66 +1,38 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed } from "vue";
 
 import {
   EChartsCanvas,
   getSeriesLegendItems,
-  observeThemeTokens,
-  resolveChartTheme,
+  useChartLegend,
   type ChartRenderSpec,
   type SeriesChartInput,
 } from "../charts/index.ts";
 
-const props = withDefaults(
-  defineProps<{
-    block?: SeriesChartInput | undefined;
-    underlay?: boolean | undefined;
-    framed?: boolean | undefined;
-  }>(),
-  {
-    underlay: false,
-    framed: false,
-  },
-);
+const props = defineProps<{
+  block?: SeriesChartInput | undefined;
+  underlay?: boolean | undefined;
+}>();
 
-const hiddenKeys = ref(new Set<string>());
-const themeTick = ref(0);
-
-const stopThemeObserver = observeThemeTokens(() => {
-  themeTick.value += 1;
-});
-onUnmounted(stopThemeObserver);
-
-watch(
+const { hiddenKeys, legendItems, toggleKey } = useChartLegend(
   () => props.block?.blockId,
-  () => {
-    hiddenKeys.value = new Set();
+  (theme) => {
+    if (props.block === undefined) return [];
+    const items = getSeriesLegendItems(props.block, theme);
+    if (
+      items.length === 1 &&
+      items[0]!.label === props.block.title &&
+      !items[0]!.missing
+    ) {
+      return [];
+    }
+    return items;
   },
 );
-
-const legendItems = computed(() => {
-  void themeTick.value;
-  if (props.block === undefined) return [];
-  const items = getSeriesLegendItems(props.block, resolveChartTheme());
-  if (
-    items.length === 1 &&
-    items[0]!.label === props.block.title &&
-    !items[0]!.missing
-  ) {
-    return [];
-  }
-  return items;
-});
 
 const renderSpec = computed<ChartRenderSpec | undefined>(() =>
   props.block === undefined ? undefined : { kind: "series", data: props.block },
 );
-
-function toggleSeries(key: string): void {
-  const next = new Set(hiddenKeys.value);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
-  hiddenKeys.value = next;
-}
 </script>
 
 <template>
@@ -85,7 +57,8 @@ function toggleSeries(key: string): void {
   </div>
   <div
     v-else-if="block && renderSpec"
-    v-bind="framed ? {} : { role: 'region', 'aria-label': block.title }"
+    role="region"
+    :aria-label="block.title"
     class="min-w-0 space-y-2 px-2 pb-3 sm:px-4"
   >
     <EChartsCanvas
@@ -111,7 +84,7 @@ function toggleSeries(key: string): void {
             ? 'border-line/70 bg-paper text-muted opacity-55'
             : 'border-line bg-panel text-ink hover:border-ink/30'
         "
-        @click="toggleSeries(item.key)"
+        @click="toggleKey(item.key)"
       >
         <span
           data-legend-swatch

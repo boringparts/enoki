@@ -610,7 +610,7 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   await expect.element(page.getByText("暂无近期读数")).toBeVisible();
   expect(windowCalls).toHaveLength(0);
 
-  // Expanding sys.cpu_temp fetches ?view=chart on demand, retries error Card, and renders ECharts canvas.
+  // The expanded window reports its load failure and retries in place.
   const tempToggle = page.getByRole("button", { name: /sys\.cpu_temp/u });
   await tempToggle.click();
   expect(
@@ -621,12 +621,18 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   await expect
     .element(page.getByRole("button", { name: "重试" }))
     .toBeVisible();
+  await expect
+    .element(page.getByRole("alert").getByText("加载失败", { exact: true }))
+    .toBeVisible();
   await page.getByRole("button", { name: "重试" }).click();
 
   const tempFigure = page.getByRole("figure", { name: "sys.cpu_temp" });
   await expect
     .element(tempFigure.element().querySelector("canvas")!)
     .toBeVisible();
+  expect(
+    page.getByText("sys.cpu_temp", { exact: true }).elements(),
+  ).toHaveLength(1);
   expect(tempToggle.element().getAttribute("aria-expanded")).toBe("true");
 
   // Expanding net.lan0.tx_bytes renders frosted insufficient overlay when no samples exist.
@@ -634,6 +640,9 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   await txToggle.click();
   const txFigure = page.getByRole("figure", { name: "net.lan0.tx_bytes" });
   await expect.element(txFigure.getByText("数据不足")).toBeVisible();
+  expect(
+    page.getByText("net.lan0.tx_bytes", { exact: true }).elements(),
+  ).toHaveLength(1);
   expect(txFigure.element().querySelector("canvas")).toBeNull();
 
   // Foreground 30s poll keeps expanded items open and surfaces deduplicated toast on chart refresh failure.

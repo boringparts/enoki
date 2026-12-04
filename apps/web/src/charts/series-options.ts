@@ -5,6 +5,7 @@ import type {
 } from "echarts/components";
 
 import { formatBlockUnit } from "../blocks/unit-format.ts";
+import { isSeriesLineAvailable } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
   escapeChartHtml,
@@ -26,14 +27,6 @@ import type {
 
 export function seriesLineKey(line: SeriesChartLine, index: number): string {
   return `${index}:${line.nodeId}:${line.metricKey}:${line.direction ?? ""}:${line.label}`;
-}
-
-export function isSeriesLineAvailable(line: SeriesChartLine): boolean {
-  if (line.status === "insufficient") return false;
-  return (
-    (line.points?.some(([, value]) => value !== null) ?? false) ||
-    (line.buckets?.some(([, , value]) => value !== null) ?? false)
-  );
 }
 
 export function isBucketedSeries(spec: SeriesChartInput): boolean {

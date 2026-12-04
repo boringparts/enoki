@@ -21,7 +21,7 @@ import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
-it("renders BlockFrame four-state overlays, underlays, partial badges, and in-place retry recovery for hydrated series and comparison blocks", async ({
+it("renders chart card overlays, underlays, partial badges, and in-place retry recovery for hydrated series and comparison blocks", async ({
   onTestFinished,
 }) => {
   await page.viewport(1280, 960);

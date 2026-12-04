@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { RouterLink } from "vue-router";
 
-import CompactBlocks from "../blocks/CompactBlocks.vue";
+import FleetCardMetrics from "../blocks/FleetCardMetrics.vue";
 import { groupNodeCompactCards } from "../blocks/node-compact-cards.ts";
 import { readFleet, readLensResults } from "../state/api.ts";
 import { useObservationTime } from "../state/observation-time.ts";
@@ -70,10 +70,9 @@ const cardsByNode = computed(() =>
                 {{ node.role }}
               </p>
             </RouterLink>
-            <CompactBlocks
-              :outcomes="cardsByNode.get(node.nodeId)"
+            <FleetCardMetrics
+              :cards="cardsByNode.get(node.nodeId)"
               :retrying="retrying"
-              stat-layout="grid"
               @retry="retryOutcome"
             />
           </div>

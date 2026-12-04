@@ -401,7 +401,7 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
     partialCard.element().querySelector("[data-block-overlay]"),
   ).toBeNull();
 
-  // Failed series card uses BlockFrame rose overlay with centered "计算失败" and retry.
+  // A failed series card shows an inline failure message and retry.
   const failedSeriesCard = page.getByRole("figure", { name: "故障时序图" });
   await expect.element(failedSeriesCard.getByText("计算失败")).toBeVisible();
   const seriesOverlay = failedSeriesCard
@@ -443,7 +443,7 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
     .not.toBeInTheDocument();
 });
 
-it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale grayscale, source triggers, and FleetView compact cards", async ({
+it("renders scalar card states and exposes whiteboard source while fleet metrics retry in place", async ({
   onTestFinished,
 }) => {
   await page.viewport(1280, 900);
@@ -618,7 +618,7 @@ it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale gray
     .getByRole("button", { name: "关闭" })
     .click();
 
-  // FleetView reuses CompactBlockFrame for insufficient and failed compact cards + retry toast.
+  // The fleet card shows its own insufficient and failed metrics and retries them in place.
   const surface = networkSurface();
   const directory = directoryWithStatus(surface);
   const fleetNode = directory.nodes[0]!;

@@ -85,6 +85,16 @@ function sampleOutcomes(
       ],
       rows: [{ proxy: "proxy-1", v4: "JP" }],
     },
+    {
+      kind: "comparison",
+      lensId: "cpu-ranking",
+      blockId: '["lenses/cpu-ranking.ts",null,"cpu-ranking"]',
+      title: "节点 CPU 排行",
+      unit: "%",
+      stale: false,
+      composition: "independent",
+      items: [{ label: "路由器", value: 25 }],
+    },
   ];
   return blocks.map((block) => ({
     status: "available",
@@ -193,7 +203,7 @@ it("loads current lens source on demand, retries invalid responses, and aborts w
   ]);
 });
 
-it("opens current lens source from stat, meter, table, and series titles on the global view", async () => {
+it("opens source from all five whiteboard cards and reflows scalar cards with the available width", async () => {
   await page.viewport(1280, 820);
   const items = sampleOutcomes("global");
   const defs: Record<string, LensDefinitionResponse> = {
@@ -221,6 +231,12 @@ it("opens current lens source from stat, meter, table, and series titles on the 
       "series",
       "// source for traffic-chart",
     ),
+    "/api/lenses/cpu-ranking": lensDefinition(
+      "cpu-ranking",
+      "节点 CPU 排行",
+      "comparison",
+      "// source for cpu-ranking",
+    ),
   };
 
   await renderSurfaceView(GlobalView, "/?at=1000", {
@@ -236,13 +252,41 @@ it("opens current lens source from stat, meter, table, and series titles on the 
     } satisfies LensResultsCollection,
     ...defs,
   });
+  const meterTitle = page.getByRole("button", { name: "家庭路由器闪存" });
+  const statTitle = page.getByRole("button", { name: "中继证书剩余天数" });
+  await expect.element(meterTitle).toBeVisible();
+  await expect.element(statTitle).toBeVisible();
+
+  const meterCard = meterTitle.element().closest("header")!.parentElement!;
+  const statCard = statTitle.element().closest("header")!.parentElement!;
+  expect(getComputedStyle(meterCard.parentElement!).display).toBe("grid");
+  expect(meterCard.getBoundingClientRect().top).toBe(
+    statCard.getBoundingClientRect().top,
+  );
+  expect(meterCard.getBoundingClientRect().width).toBe(
+    statCard.getBoundingClientRect().width,
+  );
+  await page.viewport(360, 820);
+  await expect
+    .poll(() => statCard.getBoundingClientRect().top)
+    .toBeGreaterThan(meterCard.getBoundingClientRect().top);
+  await page.viewport(1280, 820);
   for (const [title, sourceMarker] of [
     ["家庭路由器闪存", "// source for router-flash"],
     ["中继证书剩余天数", "// source for relay-certificate"],
     ["代理出口地区", "// source for proxy-regions"],
     ["灾备代理流量", "// source for traffic-chart"],
+    ["节点 CPU 排行", "// source for cpu-ranking"],
   ] as const) {
-    await page.getByRole("button", { name: title, exact: true }).click();
+    const trigger = page.getByRole("button", { name: title, exact: true });
+    const card = trigger
+      .element()
+      .closest("header, figcaption")!.parentElement!;
+    expect(getComputedStyle(card).borderTopWidth).toBe("1px");
+    expect(getComputedStyle(card).borderTopLeftRadius).toBe(
+      getComputedStyle(meterCard).borderTopLeftRadius,
+    );
+    await trigger.click();
     const dialog = page.getByRole("dialog", { name: title });
     await expect.element(dialog.getByText("当前透镜")).toBeVisible();
     await expect.element(dialog.getByText(sourceMarker)).toBeVisible();
@@ -321,6 +365,19 @@ it("opens current lens source from a block title inside the topology drawer with
   await expect
     .element(drawer.getByRole("heading", { name: node.title }))
     .toBeVisible();
+  const meterTitle = drawer.getByRole("button", { name: "家庭路由器闪存" });
+  const statTitle = drawer.getByRole("button", { name: "中继证书剩余天数" });
+  await expect.element(meterTitle).toBeVisible();
+  await expect.element(statTitle).toBeVisible();
+  const meterCard = meterTitle.element().closest("header")!.parentElement!;
+  const statCard = statTitle.element().closest("header")!.parentElement!;
+  expect(meterCard.getBoundingClientRect().top).toBe(
+    statCard.getBoundingClientRect().top,
+  );
+  await page.viewport(820, 820);
+  await expect
+    .poll(() => statCard.getBoundingClientRect().top)
+    .toBeGreaterThan(meterCard.getBoundingClientRect().top);
   await drawer
     .getByRole("button", { name: "代理出口地区", exact: true })
     .click();
