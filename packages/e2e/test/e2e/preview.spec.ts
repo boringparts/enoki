@@ -192,6 +192,74 @@ test("shows formatted memory, CPU percentages, and a missing NAS reading in the 
   }
 });
 
+test("reopens all-in-one history and selects a newer event after replaying an older one", async ({
+  page,
+  world,
+}) => {
+  const startAt = world.clock.now();
+  await loadScenarioHistory(world, "all-in-one");
+  const [hostSample] = readScenarioSamples(
+    "all-in-one",
+    { observerId: "hypervisor", collectorId: "builtin:system" },
+    startAt,
+  );
+  const [routerSample] = readScenarioSamples(
+    "all-in-one",
+    { observerId: "router", collectorId: "builtin:system" },
+    startAt,
+  );
+  if (!hostSample || !routerSample)
+    throw new Error("The archive is missing the opening system samples");
+  const hostTime = new Date(hostSample.observedAt).toISOString();
+  const routerTime = new Date(routerSample.observedAt).toISOString();
+  expect(routerSample.observedAt).toBeGreaterThan(hostSample.observedAt);
+
+  await page.goto(new URL("/nodes", world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  const trigger = page.getByRole("button", { name: "时间线" });
+  const timeline = page.getByRole("dialog", { name: "观察时间线" });
+  const hostName = timeline.getByRole("button", {
+    name: /sys\.hostname\s+hypervisor$/u,
+  });
+  const hostTitle = timeline.getByRole("button", {
+    name: /sys\.name\s+Virtualization host$/u,
+  });
+  const routerName = timeline.getByRole("button", {
+    name: /sys\.hostname\s+router$/u,
+  });
+
+  await trigger.click();
+  await expect(timeline.getByText("第 1 页", { exact: true })).toBeVisible();
+  await expect(hostName.locator("time")).toHaveAttribute("datetime", hostTime);
+  await expect(hostTitle.locator("time")).toHaveAttribute("datetime", hostTime);
+  await hostName.click();
+  await expect(timeline).toBeHidden();
+  await expect(page).toHaveURL(
+    new URL(`/nodes?at=${hostSample.observedAt}`, world.url).href,
+  );
+  await expect(trigger.locator("time")).toHaveAttribute("datetime", hostTime);
+
+  await trigger.click();
+  await expect(timeline.getByText("第 1 页", { exact: true })).toBeVisible();
+  await expect(timeline.getByLabel("观察时刻（UTC）")).toHaveValue(
+    hostTime.slice(0, -1),
+  );
+  await expect(hostTitle.locator("time")).toHaveAttribute("datetime", hostTime);
+  await expect(routerName.locator("time")).toHaveAttribute(
+    "datetime",
+    routerTime,
+  );
+  await routerName.click();
+  await expect(timeline).toBeHidden();
+  await expect(page).toHaveURL(
+    new URL(`/nodes?at=${routerSample.observedAt}`, world.url).href,
+  );
+  await expect(trigger.locator("time")).toHaveAttribute("datetime", routerTime);
+});
+
 test("inspects hybrid-home global checks, sources, lenses, raw metric isolation, and missing data across live and historical views", async ({
   page,
   world,
