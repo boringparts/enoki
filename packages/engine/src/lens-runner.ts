@@ -798,18 +798,19 @@ function runLens(
         if (typeof value === "number")
           return Number.isFinite(value) ? value : undefined;
         if (typeof value !== "string") return undefined;
-        const dateTime =
-          /^(\d{4}|[+-]\d{6})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/u.exec(
+        const date =
+          /^(\d{4}|[+-]\d{6})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:(T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/u.exec(
             value,
           );
-        if (dateTime === null) return undefined;
-        const [, year, month, day, offset] = dateTime;
+        if (date === null) return undefined;
+        const [, year, month, day, time, offset] = date;
         const endOfMonth = new Date(0);
         endOfMonth.setUTCFullYear(Number(year), Number(month), 0);
         if (Number(day) > endOfMonth.getUTCDate()) return undefined;
-        // Interpret an ISO local date-time as UTC to keep replay independent of the host timezone.
+        // Complete the ISO form so dates and times without offsets resolve to UTC.
+        const withTime = time === undefined ? `${value}T00:00:00` : value;
         const timestamp = Date.parse(
-          offset === undefined ? `${value}Z` : value,
+          offset === undefined ? `${withTime}Z` : withTime,
         );
         return Number.isFinite(timestamp) ? timestamp : undefined;
       },

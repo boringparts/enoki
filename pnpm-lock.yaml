@@ -218,6 +218,9 @@ catalogs:
     elkjs:
       specifier: ^0.11.1
       version: 0.11.1
+    fast-string-width:
+      specifier: 3.0.2
+      version: 3.0.2
     hono:
       specifier: ^4.13.19
       version: 4.13.23
@@ -439,6 +442,9 @@ importers:
       '@enoki/core':
         specifier: workspace:*
         version: link:../core
+      fast-string-width:
+        specifier: 'catalog:'
+        version: 3.0.2
       zod:
         specifier: 'catalog:'
         version: 4.6.7

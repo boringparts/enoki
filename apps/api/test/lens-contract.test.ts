@@ -173,6 +173,47 @@ export default {
       code: "typecheck_failed",
       diagnostics: [{ path }],
     });
+    for (const rows of [
+      '[{ reading: "unknown" }]',
+      "[{ reading: false }]",
+      '[{ reading: null }, { reading: 4 }, { reading: "unknown" }]',
+    ]) {
+      const invalid = await submit(
+        `return ctx.insufficient({ columns: [{ key: "reading", label: "Reading", unit: ctx.units.volts }], rows: ${rows} });`,
+      );
+      assert.equal(invalid.status, 422);
+      assert.partialDeepStrictEqual(await invalid.json(), {
+        code: "typecheck_failed",
+        diagnostics: [{ path }],
+      });
+    }
+    for (const [method, rows, status, payload] of [
+      ["table", [], "available", "block"],
+      ["insufficient", [], "insufficient", "partial"],
+      ["insufficient", undefined, "insufficient", "partial"],
+      ["insufficient", [{ reading: null }], "insufficient", "partial"],
+    ] as const) {
+      const empty = await submit(
+        `return ctx.${method}({ columns: [{ key: "reading", label: "Reading", unit: ctx.units.volts }]${rows === undefined ? "" : `, rows: ${JSON.stringify(rows)}`} });`,
+      );
+      assert.equal(empty.status, 200, await empty.clone().text());
+      assert.partialDeepStrictEqual((await empty.json()).changes, [
+        {
+          path,
+          after: {
+            outcome: {
+              status,
+              [payload]: {
+                columns: [
+                  { key: "reading", label: "Reading", unit: { kind: "volts" } },
+                ],
+                ...(rows === undefined ? {} : { rows }),
+              },
+            },
+          },
+        },
+      ]);
+    }
     for (const [unit, value, diagnostic] of [
       ['ctx.units.custom({ suffix: "  ".trim() })', "0", /suffix.*non-blank/u],
       [
@@ -208,9 +249,10 @@ void it("projects scalar lens values and records evidence for timestamp attribut
         ...sample.output,
         attributes: {
           ...sample.output.attributes,
-          "billing.expires_at": "2025-01-02T10:15:00+02:00",
+          "billing.expires_at": "2025-01-02",
+          "billing.recorded_at": "2025-01-02T10:15:00+02:00",
           "billing.started_at": 0,
-          "billing.invalid_at": "2025-02-30T00:00:00Z",
+          "billing.invalid_at": "2025-02-30",
         },
       },
     });
@@ -231,7 +273,7 @@ export default {
       files: {
         ...files,
         [path]: source(`
-          const date = ctx.self.timestamp("billing.expires_at");
+          const date = ctx.self.timestamp("billing.recorded_at");
           if (date === undefined) return ctx.insufficient();
           return ctx.stat({ value: date, unit: ctx.units.timestamp });`),
         "lenses/started-date.ts": source(`
@@ -255,35 +297,31 @@ export default {
       [sample.observedAt + 301_000, true],
     ] as const) {
       if (stale) world.clock.advance(301_000);
-      assert.partialDeepStrictEqual(await lensResult("observed-date", at), {
-        at,
-        item: {
-          status: "available",
-          block: { value: 1735805700000, unit: { kind: "timestamp" }, stale },
-          inputs: [
-            {
-              kind: "attr",
-              key: "billing.expires_at",
-              stale,
-              provenance: {
-                observerId: "split",
-                collectorId: "builtin:network",
-                observedAt: sample.observedAt,
+      for (const [id, key, value, kind] of [
+        ["billing-expiry", "billing.expires_at", 1735776000000, "countdown"],
+        ["observed-date", "billing.recorded_at", 1735805700000, "timestamp"],
+      ] as const) {
+        assert.partialDeepStrictEqual(await lensResult(id, at), {
+          at,
+          item: {
+            status: "available",
+            block: { value, unit: { kind }, stale },
+            inputs: [
+              {
+                kind: "attr",
+                key,
+                stale,
+                provenance: {
+                  observerId: "split",
+                  collectorId: "builtin:network",
+                  observedAt: sample.observedAt,
+                },
               },
-            },
-          ],
-        },
-      });
+            ],
+          },
+        });
+      }
     }
-    assert.partialDeepStrictEqual(
-      await lensResult("billing-expiry", sample.observedAt),
-      {
-        item: {
-          status: "available",
-          block: { value: 1735805700000, unit: { kind: "countdown" } },
-        },
-      },
-    );
     assert.partialDeepStrictEqual(
       await lensResult("started-date", sample.observedAt),
       {
@@ -555,6 +593,16 @@ export default {
         /suffix.*non-blank/u,
       ],
       [
+        'const suffix = " "; return ctx.stat({ value: 1, unit: ctx.units.custom({ suffix }) });',
+        "typecheck_failed",
+        /suffix.*non-blank/u,
+      ],
+      [
+        'const spec: { suffix: " " } = { suffix: " " }; return ctx.stat({ value: 1, unit: ctx.units.custom(spec) });',
+        "typecheck_failed",
+        /suffix.*non-blank/u,
+      ],
+      [
         'return ctx.stat({ value: 1, unit: ctx.units.custom({ suffix: "".trim() }) });',
         "preview_failed",
         /suffix.*non-blank/u,
@@ -588,6 +636,85 @@ export default {
         state,
         files,
       },
+    );
+  });
+});
+
+void it("rejects extra lens input properties in variables before any node projects them", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const path = "lenses/exact-input.ts";
+    for (const [kind, project, property] of [
+      [
+        "stat",
+        'const spec: { value: number; annotation: string } = { value: 1, annotation: "Reading" }; return ctx.stat(spec);',
+        "annotation",
+      ],
+      [
+        "stat",
+        'const argumentsForStat = [{ value: 1, annotation: "Reading" }] as const; return ctx.stat(...argumentsForStat);',
+        "annotation",
+      ],
+      [
+        "meter",
+        'const extras = { caption: "Reading" }; return ctx.meter({ current: 1, max: 2, ...extras });',
+        "caption",
+      ],
+      [
+        "table",
+        'const column = { key: "v" as const, label: "V", layout: "right" }; return ctx.table({ columns: [column], rows: [{ v: 3 }] });',
+        "layout",
+      ],
+      [
+        "series",
+        'const lines = [{ label: "Reading", node: ctx.self.id, metricKey: "test.count", decoration: true }]; return ctx.series({ lines });',
+        "decoration",
+      ],
+      [
+        "comparison",
+        'const items = [{ label: "Reading", value: 1, notes: "sample" }]; return ctx.comparison({ items });',
+        "notes",
+      ],
+      [
+        "stat",
+        'const partial = { value: 1, caption: "Reading" }; return ctx.insufficient(partial);',
+        "caption",
+      ],
+      [
+        "stat",
+        'const unit = { suffix: "rpm", decoration: true }; return ctx.stat({ value: 1, unit: ctx.units.custom(unit) });',
+        "decoration",
+      ],
+    ] as const) {
+      const invalid = await request("/api/workspace/push", "POST", {
+        state,
+        files: {
+          ...files,
+          [path]: `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "${kind}", title: "Reading",
+  project(ctx) { ${project} }
+} satisfies LensDefinition;`,
+        },
+        allowUnobserved: true,
+      });
+      assert.equal(invalid.status, 422, await invalid.clone().text());
+      const problem = await invalid.json();
+      assert.equal(problem.code, "typecheck_failed");
+      assert.equal(problem.diagnostics[0].path, path);
+      assert.ok(
+        problem.diagnostics[0].message.includes(property),
+        JSON.stringify(problem),
+      );
+    }
+    assert.partialDeepStrictEqual(
+      await (await request("/api/workspace/pull")).json(),
+      { state, files },
     );
   });
 });

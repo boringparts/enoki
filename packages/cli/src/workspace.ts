@@ -19,6 +19,7 @@ import {
   type UnitFormat,
   type WorkspacePushResult,
 } from "@enoki/core";
+import stringWidth from "fast-string-width";
 import { z } from "zod";
 
 import { centerErrorMessages, type CenterErrorCode } from "./center.ts";
@@ -83,17 +84,33 @@ function previewValue(
     : String(value);
 }
 
-function tableReadings({ columns, rows }: LensPartial, at: number): string[] {
-  if (columns === undefined || rows === undefined || rows.length === 0)
-    return [];
-  return [
-    columns.map(({ label }) => label).join(" | "),
-    ...rows.map((row) =>
-      columns
-        .map(({ key, unit }) => previewValue(row[key], unit, at))
-        .join(" | "),
-    ),
-  ];
+function tableReadings(
+  { columns, rows = [] }: LensPartial,
+  at: number,
+): string[] {
+  if (!columns?.length) return [];
+  const readings = columns.map(({ key, label, unit }, index) => {
+    const values = rows.map((row) => row[key]);
+    const cells = [
+      label,
+      ...values.map((value) => previewValue(value, unit, at)),
+    ];
+    const widths = cells.map((cell) => stringWidth(cell));
+    const width = widths.reduce(
+      (max, cellWidth) => Math.max(max, cellWidth),
+      0,
+    );
+    const rightAligned =
+      unit !== undefined || values.some((value) => typeof value === "number");
+    return cells.map((cell, row) => {
+      const padding = " ".repeat(width - widths[row]!);
+      if (rightAligned) return padding + cell;
+      return index === columns.length - 1 ? cell : cell + padding;
+    });
+  });
+  return Array.from({ length: rows.length + 1 }, (_, row) =>
+    readings.map((column) => column[row]).join(" | "),
+  );
 }
 
 function seriesReadings({ lines, unit }: LensPartial, at: number): string[] {
