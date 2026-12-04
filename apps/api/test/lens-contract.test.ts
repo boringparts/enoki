@@ -109,14 +109,12 @@ export default {
   scope: "global", kind: "stat", title: "first\\nsecond",
   project(ctx) { return ctx.stat({ value: "Observed" }); },
 }`;
-    for (const writeExport of [
-      "export default lens;",
-      "export { lens as default };",
+    for (const definition of [
+      `const lens: LensDefinition = ${literal}; export default lens;`,
+      `const lens: LensDefinition = ${literal}; export { lens as default };`,
+      `export default ${literal} as const satisfies LensDefinition;`,
     ]) {
-      const annotated = await submitSource(
-        `const lens: LensDefinition = ${literal}; ${writeExport}`,
-        true,
-      );
+      const annotated = await submitSource(definition, true);
       assert.equal(annotated.status, 422);
       assert.partialDeepStrictEqual(await annotated.json(), {
         code: "typecheck_failed",
@@ -411,6 +409,11 @@ export default {
         "length ? ctx.stat({ value: 10, unit: ctx.units.custom(custom) }) : ctx.notApplicable()",
         /suffix.*non-blank/u,
       ],
+      [
+        'const data = { value: "" };',
+        "ctx.at ? ctx.stat(data) : ctx.insufficient(data)",
+        /value.*non-blank/u,
+      ],
     ] as const) {
       const rejected = await preview(
         `${input} if (!ctx.nodes().length) return ctx.notApplicable(); return ${projection};`,
@@ -425,6 +428,7 @@ export default {
       'const spec = { suffix: " " }; spec.suffix = "V"; return ctx.stat({ value: 1, unit: ctx.units.custom(spec) });',
       'const spec = { value: "" }; const alias = spec; alias.value = "Observed"; return ctx.stat(spec);',
       'const spec = { value: "" }; [spec.value] = ["Observed"]; return ctx.stat(spec);',
+      'const spec = { value: "" }; const update = (input: { value: string }) => { input.value = "Observed"; }; update(spec); return ctx.stat(spec);',
       'const makeValue = (): string => "Observed"; const spec = { value: makeValue() }; return ctx.stat(spec);',
     ]) {
       const accepted = await preview(project);

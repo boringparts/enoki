@@ -226,12 +226,82 @@ function lensInputDiagnostic(
       : type.isStringLiteral() && type.value.trim() === "";
   }
 
+  function sdkInput(call: ts.CallExpression) {
+    const signature = checker.getResolvedSignature(call);
+    const declaration = signature?.getDeclaration();
+    if (
+      !signature ||
+      declaration?.getSourceFile().fileName !== sdkFile ||
+      !ts.findAncestor(
+        declaration,
+        (parent) =>
+          (ts.isInterfaceDeclaration(parent) &&
+            parent.name.text === "LensProjectContext") ||
+          (ts.isTypeAliasDeclaration(parent) &&
+            parent.name.text === "LensUnits"),
+      )
+    )
+      return undefined;
+    const name = ts.isPropertySignature(declaration.parent)
+      ? declaration.parent.name
+      : declaration.name;
+    return {
+      signature,
+      method: name && ts.isIdentifier(name) ? name.text : undefined,
+    };
+  }
+
+  function isReadOnlySdkInput(reference: ts.Identifier): boolean {
+    const argument = outsideTypeWrappers(reference);
+    const call = argument.parent;
+    if (
+      !ts.isCallExpression(call) ||
+      call.arguments[0] !== argument ||
+      !ts.isPropertyAccessExpression(call.expression)
+    )
+      return false;
+    const method = sdkInput(call)?.method;
+    if (method !== "stat" && method !== "insufficient" && method !== "custom")
+      return false;
+
+    // The projection's actual context supplies these methods. Typed copies can be user functions.
+    const receiver = call.expression.expression;
+    const context =
+      method === "custom"
+        ? ts.isPropertyAccessExpression(receiver) &&
+          receiver.name.text === "units" &&
+          receiver.expression
+        : receiver;
+    if (!context || !ts.isIdentifier(context)) return false;
+    const parameter = checker.getSymbolAtLocation(context)?.valueDeclaration;
+    if (
+      !parameter ||
+      !ts.isParameter(parameter) ||
+      !ts.isFunctionLike(parameter.parent) ||
+      parameter.parent.parameters[0] !== parameter
+    )
+      return false;
+    const project = ts.isMethodDeclaration(parameter.parent)
+      ? parameter.parent
+      : parameter.parent.parent;
+    return (
+      (ts.isMethodDeclaration(project) || ts.isPropertyAssignment(project)) &&
+      ts.isIdentifier(project.name) &&
+      project.name.text === "project"
+    );
+  }
+
   function inspectBlankProperty(
     argument: ts.Expression,
     field: "value" | "suffix",
     message: string,
   ): RuleDiagnostic | undefined {
-    const reading = staticObjectString(argument, field, checker);
+    const reading = staticObjectString(
+      argument,
+      field,
+      checker,
+      isReadOnlySdkInput,
+    );
     return reading?.value.trim() === ""
       ? diagnosticAt(reading.property, message)
       : undefined;
@@ -311,37 +381,21 @@ function lensInputDiagnostic(
 
   function visit(node: ts.Node): RuleDiagnostic | undefined {
     if (ts.isCallExpression(node) && node.arguments.length > 0) {
-      const signature = checker.getResolvedSignature(node);
-      const declaration = signature?.getDeclaration();
-      if (
-        declaration?.getSourceFile().fileName === sdkFile &&
-        ts.findAncestor(
-          declaration,
-          (parent) =>
-            (ts.isInterfaceDeclaration(parent) &&
-              parent.name.text === "LensProjectContext") ||
-            (ts.isTypeAliasDeclaration(parent) &&
-              parent.name.text === "LensUnits"),
-        )
-      ) {
+      const sdk = sdkInput(node);
+      if (sdk) {
         const argument = node.arguments[0]!;
-        const method = ts.isPropertySignature(declaration.parent)
-          ? declaration.parent.name
-          : declaration.name;
-        if (method && ts.isIdentifier(method)) {
-          const blank =
-            method.text === "custom"
-              ? inspectBlankProperty(argument, "suffix", blankSuffix)
-              : method.text === "stat" || method.text === "insufficient"
-                ? inspectBlankProperty(
-                    argument,
-                    "value",
-                    "A stat value must be a non-blank string.",
-                  )
-                : undefined;
-          if (blank) return blank;
-        }
-        const parameter = signature?.parameters[0];
+        const blank =
+          sdk.method === "custom"
+            ? inspectBlankProperty(argument, "suffix", blankSuffix)
+            : sdk.method === "stat" || sdk.method === "insufficient"
+              ? inspectBlankProperty(
+                  argument,
+                  "value",
+                  "A stat value must be a non-blank string.",
+                )
+              : undefined;
+        if (blank) return blank;
+        const parameter = sdk.signature.parameters[0];
         if (parameter) {
           const spread = ts.isSpreadElement(argument);
           const type = checker.getTypeAtLocation(
@@ -451,11 +505,15 @@ function staticObjectString(
   expression: ts.Expression,
   field: string,
   checker: ts.TypeChecker,
+  isReadOnlyReference?: (reference: ts.Identifier) => boolean,
 ): { value: string; property: ts.ObjectLiteralElementLike } | undefined {
   function unwrap(input: ts.Expression) {
     while (
-      ts.isParenthesizedExpression(input) ||
-      ts.isSatisfiesExpression(input)
+      isTypeWrapper(input) &&
+      !(
+        (ts.isAsExpression(input) || ts.isTypeAssertionExpression(input)) &&
+        input.type.kind === ts.SyntaxKind.NeverKeyword
+      )
     )
       input = input.expression;
     return input;
@@ -493,7 +551,8 @@ function staticObjectString(
         node !== reference &&
         node !== binding?.name &&
         valueSymbol(node, checker) === symbol &&
-        !isStringPropertyRead(node, field)
+        !isStringPropertyRead(node, field) &&
+        !isReadOnlyReference?.(node)
       )
         return true;
       return ts.forEachChild(node, hasWriteOrEscape);
@@ -528,15 +587,7 @@ function isStringPropertyRead(
     return false;
   }
 
-  let target: ts.Expression = access;
-  while (
-    ts.isParenthesizedExpression(target.parent) ||
-    ts.isAsExpression(target.parent) ||
-    ts.isSatisfiesExpression(target.parent) ||
-    ts.isTypeAssertionExpression(target.parent) ||
-    ts.isNonNullExpression(target.parent)
-  )
-    target = target.parent;
+  const target = outsideTypeWrappers(access);
   const { parent } = target;
   if (ts.isBinaryExpression(parent)) {
     return (
@@ -557,6 +608,32 @@ function isStringPropertyRead(
     !ts.isSpreadAssignment(parent) &&
     !ts.isSpreadElement(parent)
   );
+}
+
+function isTypeWrapper(
+  node: ts.Node,
+): node is
+  | ts.ParenthesizedExpression
+  | ts.AsExpression
+  | ts.SatisfiesExpression
+  | ts.TypeAssertion
+  | ts.NonNullExpression {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isNonNullExpression(node)
+  );
+}
+
+function outsideTypeWrappers(expression: ts.Expression): ts.Expression {
+  while (
+    isTypeWrapper(expression.parent) &&
+    expression.parent.expression === expression
+  )
+    expression = expression.parent;
+  return expression;
 }
 
 function diagnosticAt(node: ts.Node, message: string): RuleDiagnostic {
