@@ -198,7 +198,6 @@ it("spotlights direct paths and opens the selected node's whiteboard drawer", as
             stale: false,
           },
           inputs: [],
-          presentedMetrics: [],
         },
       ],
     },
@@ -643,7 +642,7 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await tile.click();
   const drawer = page.getByRole("dialog", { name: "west-0" });
   await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
-  await drawer.getByRole("tab", { name: "护栏与属性" }).click();
+  await drawer.getByRole("tab", { name: "护栏与观测" }).click();
   await drawer.getByText("历史修订", { exact: true }).click();
   await expect
     .element(drawer.getByText(/builtin:system/u).last())

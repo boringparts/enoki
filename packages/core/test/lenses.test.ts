@@ -4,7 +4,6 @@ import { it } from "node:test";
 import {
   buildEmptySeriesBuckets,
   createSeriesBucketAggregator,
-  fallbackSeriesResponseSchema,
   formatUnitValue,
   lensCardOutcomeSchema,
   lensResultsCollectionSchema,
@@ -21,7 +20,7 @@ import {
   type MetricWindow,
 } from "@enoki/core";
 
-void it("validates batch lens results, fallback series, input windows, and optional surface lens outcomes", () => {
+void it("validates batch lens results, input windows, and optional surface lens outcomes", () => {
   const availableOutcome: LensCardOutcome = {
     status: "available",
     lensId: "billing-traffic",
@@ -56,7 +55,6 @@ void it("validates batch lens results, fallback series, input windows, and optio
         },
       },
     ],
-    presentedMetrics: [{ nodeId: "n00000001", key: "net.lan0.rx_bytes" }],
   };
   const failedOutcome: LensCardOutcome = {
     status: "failed",
@@ -74,17 +72,10 @@ void it("validates batch lens results, fallback series, input windows, and optio
     scope: "node",
     versionScope: "current",
     items: [availableOutcome, failedOutcome],
-    series: [],
-    fallbackMetrics: [],
   });
   assert.equal(collection.items.length, 2);
-
-  const fallback = fallbackSeriesResponseSchema.parse({
-    at: 1000,
-    scope: "global",
-    fallbackMetrics: [],
-  });
-  assert.equal(fallback.scope, "global");
+  assert.equal("series" in collection, false);
+  assert.equal("fallbackMetrics" in collection, false);
 
   const node = projectNodeSurface(
     unobservedAddressNode("n00000001", {
@@ -97,6 +88,10 @@ void it("validates batch lens results, fallback series, input windows, and optio
     lensOutcomes: [availableOutcome, failedOutcome],
   });
   assert.equal(parsedNode.lensOutcomes?.length, 2);
+  assert.equal("blocks" in parsedNode, false);
+  assert.equal("series" in parsedNode, false);
+  assert.equal("fallbackMetrics" in parsedNode, false);
+  assert.equal("metricWindows" in parsedNode, false);
 
   const parsedGlobalCollection = lensResultsCollectionSchema.parse({
     at: 1000,
@@ -123,16 +118,13 @@ void it("validates batch lens results, fallback series, input windows, and optio
           ],
         },
         inputs: [],
-        presentedMetrics: [],
       },
     ],
-    series: [],
-    fallbackMetrics: [],
   });
   assert.equal(parsedGlobalCollection.items[0]?.status, "insufficient");
 });
 
-void it("keeps non-available lens outcomes on projected surfaces without marking unpresented metrics consumed", () => {
+void it("keeps non-available and global lens outcomes on single-track projected surfaces", () => {
   const baseNode = unobservedAddressNode("n00000001", {
     address: "192.0.2.1",
     scopeKey: "global",
@@ -160,22 +152,30 @@ void it("keeps non-available lens outcomes on projected surfaces without marking
         stale: false,
       },
     ],
-    presentedMetrics: [],
+  };
+  const globalOutcome: LensCardOutcome = {
+    status: "failed",
+    lensId: "global-health",
+    blockId: '["lenses/global-health.ts",null,"global-health"]',
+    scope: "global",
+    kind: "stat",
+    title: "Global",
+    errorCode: "lens_evaluation_failed",
+    error: "Boom",
   };
   const projected = projectLensSurface(topology, [
     {
       nodeId: "n00000001",
-      blocks: [],
       outcomes: [insufficientOutcome],
-      consumed: [],
+    },
+    {
+      outcomes: [globalOutcome],
     },
   ]);
-  assert.equal(projected.topology.nodes[0]?.blocks.length, 0);
+  assert.equal("blocks" in projected.topology.nodes[0]!, false);
   assert.equal(projected.topology.nodes[0]?.lensOutcomes?.length, 1);
-  assert.equal(
-    projected.consumed.get("n00000001")?.has("sys.disk_total_bytes") ?? false,
-    false,
-  );
+  assert.equal(projected.globalOutcomes?.length, 1);
+  assert.equal("consumed" in projected, false);
 });
 
 void it("validates and formats declarative UnitFormat rules and lensUnits presets", () => {
@@ -429,7 +429,6 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
         items: [{ label: "Active", value: 512 }],
       },
       inputs: [],
-      presentedMetrics: [],
     }).success,
     true,
   );

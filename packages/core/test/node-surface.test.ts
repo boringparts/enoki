@@ -170,10 +170,12 @@ void test("strict wire schemas accept explicit empty arrays and reject missing f
   const endpoint = projectNodeSurface(
     unobservedAddressNode("peer", { address: "192.0.2.3", scopeKey: "global" }),
   );
-  assert.deepEqual(nodeSurfaceSchema.parse(endpoint).blocks, []);
-  assert.deepEqual(nodeSurfaceSchema.parse(endpoint).checks, []);
-  const { blocks: _b, ...missingBlocks } = endpoint;
-  assert.equal(nodeSurfaceSchema.safeParse(missingBlocks).success, false);
+  const parsedEndpoint = nodeSurfaceSchema.parse(endpoint);
+  assert.deepEqual(parsedEndpoint.checks, []);
+  assert.equal("blocks" in parsedEndpoint, false);
+  assert.equal("series" in parsedEndpoint, false);
+  assert.equal("fallbackMetrics" in parsedEndpoint, false);
+  assert.equal("metricWindows" in parsedEndpoint, false);
   const { checks: _c, ...missingChecks } = endpoint;
   assert.equal(nodeSurfaceSchema.safeParse(missingChecks).success, false);
 
@@ -254,19 +256,11 @@ void test("directory, topology graph, retired detail, and brief projections enfo
     retiredAt: 150,
     snapshotAt: 140,
   });
-  const detail = projectNodeDetail(
-    retired,
-    140,
-    [],
-    [],
-    undefined,
-    [],
-    { series: [], fallbackMetrics: [] },
-    200,
-  );
+  const detail = projectNodeDetail(retired, 200, [], [], []);
   assert.equal(detail.at, 200);
   assert.equal(detail.retiredAt, 150);
   assert.equal(detail.snapshotAt, 140);
+  assert.equal("metricWindows" in detail, false);
 
   const brief = createBrief(
     surface,

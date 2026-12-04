@@ -1,8 +1,7 @@
 import type { CheckLink, CheckSurface, CheckUptime } from "./checks.ts";
 import type { CaseIndex, CaseNodeSummary, Guardrail } from "./knowledge.ts";
-import type { LensCardOutcome, ViewBlock } from "./lenses.ts";
-import { counterWindowStart, type MetricDescriptor } from "./metrics.ts";
-import type { projectCharts } from "./series-surface.ts";
+import type { LensCardOutcome } from "./lenses.ts";
+import type { MetricDescriptor } from "./metrics.ts";
 import {
   projectNodeSurface,
   withCheckIndicators,
@@ -37,43 +36,25 @@ export function projectCaseSurface<T extends CaseIndex>(
   };
 }
 
-/** Records only reads from successful projections, keeping equal keys on different nodes distinct. */
+/** Attaches evaluated single-track lens outcomes to node and global surfaces. */
 export function projectLensSurface(
   topology: TopologySurface,
   projections: readonly {
     nodeId?: string;
-    blocks: ViewBlock[];
-    outcomes?: LensCardOutcome[];
-    consumed: readonly { nodeId: string; key: string }[];
+    outcomes: LensCardOutcome[];
   }[],
 ) {
-  const consumed = new Map<string, Set<string>>();
-  const globalBlocks: ViewBlock[] = [];
   const globalOutcomes: LensCardOutcome[] = [];
   let hasGlobalOutcomes = false;
-  const byNode = new Map<string, ViewBlock[]>();
   const byNodeOutcomes = new Map<string, LensCardOutcome[]>();
   for (const projection of projections) {
-    for (const { nodeId, key } of projection.consumed) {
-      const used = consumed.get(nodeId) ?? new Set<string>();
-      used.add(key);
-      consumed.set(nodeId, used);
-    }
     if (projection.nodeId === undefined) {
-      globalBlocks.push(...projection.blocks);
-      if (projection.outcomes !== undefined) {
-        hasGlobalOutcomes = true;
-        globalOutcomes.push(...projection.outcomes);
-      }
+      hasGlobalOutcomes = true;
+      globalOutcomes.push(...projection.outcomes);
     } else {
-      const blocks = byNode.get(projection.nodeId) ?? [];
-      blocks.push(...projection.blocks);
-      byNode.set(projection.nodeId, blocks);
-      if (projection.outcomes !== undefined) {
-        const outcomes = byNodeOutcomes.get(projection.nodeId) ?? [];
-        outcomes.push(...projection.outcomes);
-        byNodeOutcomes.set(projection.nodeId, outcomes);
-      }
+      const outcomes = byNodeOutcomes.get(projection.nodeId) ?? [];
+      outcomes.push(...projection.outcomes);
+      byNodeOutcomes.set(projection.nodeId, outcomes);
     }
   }
   return {
@@ -83,14 +64,11 @@ export function projectLensSurface(
         const outcomes = byNodeOutcomes.get(node.nodeId);
         return {
           ...node,
-          blocks: byNode.get(node.nodeId) ?? [],
           ...(outcomes === undefined ? {} : { lensOutcomes: outcomes }),
         };
       }),
     },
-    globalBlocks,
     ...(hasGlobalOutcomes ? { globalOutcomes } : {}),
-    consumed,
   };
 }
 
@@ -191,28 +169,15 @@ export function projectTopologyGraphWithIncludes(
 
 export function projectNodeDetail(
   node: NodeSurface,
-  at: number,
+  detailAt: number,
   cases: readonly CaseIndex[],
   metrics: MetricDescriptor[],
-  consumed: ReadonlySet<string> | undefined,
   uptime: CheckUptime[],
-  charts: ReturnType<typeof projectCharts>,
-  detailAt = at,
 ) {
   return {
     ...node,
     at: detailAt,
     ...openCaseCount(cases, node.nodeId),
-    ...charts,
-    metricWindows: {
-      metrics: metrics.filter((metric) => !consumed?.has(metric.key)),
-      billingAvailable:
-        counterWindowStart(
-          at,
-          { monthlyResetDayAttr: "billing.reset_day" },
-          node.attributes["billing.reset_day"],
-        ) !== undefined,
-    },
     ...(metrics.length ? { metrics } : {}),
     ...(uptime.length ? { uptime } : {}),
   };

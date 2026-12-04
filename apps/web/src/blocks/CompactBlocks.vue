@@ -2,15 +2,13 @@
 import type { LensCardOutcome, LensPartial, ViewBlock } from "@enoki/core";
 import { computed } from "vue";
 
-import { toSyntheticAvailableOutcome } from "../ui/block-frame.ts";
 import CompactBlockFrame from "../ui/CompactBlockFrame.vue";
 import MeterBlock from "./MeterBlock.vue";
 import StatBlock from "./StatBlock.vue";
 import { formatMeterReading } from "./unit-format.ts";
 
 const props = defineProps<{
-  blocks: ViewBlock[];
-  outcomes?: LensCardOutcome[] | undefined;
+  outcomes?: readonly LensCardOutcome[] | undefined;
   inspectable?: boolean;
   retrying?: ReadonlySet<string> | undefined;
 }>();
@@ -18,21 +16,13 @@ const emit = defineEmits<{
   retry: [outcome: LensCardOutcome];
 }>();
 
-const items = computed(() => {
-  if (props.outcomes !== undefined) {
-    return props.outcomes.filter(
-      (outcome) =>
-        outcome.status !== "not_applicable" &&
-        (outcome.kind === "meter" || outcome.kind === "stat"),
-    );
-  }
-  return props.blocks
-    .filter(
-      (block): block is Extract<ViewBlock, { kind: "meter" | "stat" }> =>
-        block.kind === "meter" || block.kind === "stat",
-    )
-    .map((block) => toSyntheticAvailableOutcome(block));
-});
+const items = computed(() =>
+  (props.outcomes ?? []).filter(
+    (outcome) =>
+      outcome.status !== "not_applicable" &&
+      (outcome.kind === "meter" || outcome.kind === "stat"),
+  ),
+);
 const meters = computed(() =>
   items.value.filter((item) => item.kind === "meter"),
 );

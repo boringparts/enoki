@@ -56,13 +56,24 @@ export const metricWindowSchema = metricDescriptorSchema.extend({
 /** Raw coverage is inclusive and historical coverage includes only whole hours. */
 export type MetricWindow = z.infer<typeof metricWindowSchema>;
 
+export const metricCatalogEntrySchema = metricDescriptorSchema.extend({
+  latest: z
+    .object({
+      value: z.number(),
+      observedAt: z.number(),
+      provenance: provenanceSchema,
+    })
+    .optional(),
+});
+export type MetricCatalogEntry = z.infer<typeof metricCatalogEntrySchema>;
+
 export const nodeMetricsResponseSchema = z.object({
   at: z.number(),
   nodeId: z.string(),
   retiredAt: z.number().optional(),
   snapshotAt: z.number().optional(),
   billingAvailable: z.boolean(),
-  metrics: z.array(metricDescriptorSchema),
+  metrics: z.array(metricCatalogEntrySchema),
 });
 export type NodeMetricsResponse = z.infer<typeof nodeMetricsResponseSchema>;
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { NodeSurface } from "@enoki/core";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 
 import WhiteboardBlocks from "./blocks/WhiteboardBlocks.vue";
 import NodeKnowledge from "./NodeKnowledge.vue";
@@ -20,9 +20,16 @@ const showKnowledge = computed(() =>
     node.guardrail?.pointer.length ||
     node.guardrail?.taboo.length ||
     node.disconnectionRecords?.length ||
-    Object.keys(node.attributes).length,
+    Object.keys(node.attributes).length ||
+    node.metrics?.length,
   ),
 );
+const activeTab = ref<"overview" | "knowledge">("overview");
+watch([showKnowledge, () => node.nodeId], ([visible], [, previousNodeId]) => {
+  if (!visible || node.nodeId !== previousNodeId) {
+    activeTab.value = "overview";
+  }
+});
 const onlineStates = {
   up: {
     label: "在线",
@@ -153,7 +160,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         </li>
       </ul>
     </header>
-    <TabsRoot :key="node.nodeId" default-value="overview">
+    <TabsRoot :key="node.nodeId" v-model="activeTab">
       <TabsList
         v-if="showKnowledge"
         aria-label="白板"
@@ -167,7 +174,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         <TabsTrigger
           value="knowledge"
           class="border-b-2 border-transparent px-1.5 pb-2 text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-[state=active]:border-action data-[state=active]:font-semibold data-[state=active]:text-action"
-          >护栏与属性</TabsTrigger
+          >护栏与观测</TabsTrigger
         >
       </TabsList>
       <TabsContent value="overview" class="space-y-5">
@@ -214,11 +221,8 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           </ul>
         </section>
         <WhiteboardBlocks
-          :blocks="node.blocks"
           :outcomes="node.lensOutcomes"
           :checks="checks"
-          :series="node.series"
-          :fallback-metrics="node.fallbackMetrics"
           :observation-at="node.at"
         />
       </TabsContent>

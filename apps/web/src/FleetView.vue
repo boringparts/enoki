@@ -71,7 +71,6 @@ const cardsByNode = computed(() =>
               </p>
             </RouterLink>
             <CompactBlocks
-              :blocks="[]"
               :outcomes="cardsByNode.get(node.nodeId)"
               :retrying="retrying"
               @retry="retryOutcome"

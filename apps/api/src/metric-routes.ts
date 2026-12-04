@@ -96,6 +96,16 @@ export function metricRouter(
             { monthlyResetDayAttr: "billing.reset_day" },
             resetDay,
           ) !== undefined;
+        const descriptors = database.listMetricDescriptors(
+          nodeId,
+          effectiveAt,
+          now,
+        );
+        const latestByKey = new Map(
+          database
+            .readLatestMetricsWithProvenance(nodeId, effectiveAt, now)
+            .map((entry) => [entry.key, entry]),
+        );
         return context.json(
           {
             at,
@@ -107,7 +117,19 @@ export function metricRouter(
                   snapshotAt: retirement.snapshotAt,
                 }),
             billingAvailable,
-            metrics: database.listMetricDescriptors(nodeId, effectiveAt, now),
+            metrics: descriptors.map((descriptor) => {
+              const latest = latestByKey.get(descriptor.key);
+              return latest === undefined
+                ? descriptor
+                : {
+                    ...descriptor,
+                    latest: {
+                      value: latest.value,
+                      observedAt: latest.observedAt,
+                      provenance: latest.provenance,
+                    },
+                  };
+            }),
           },
           200,
         );

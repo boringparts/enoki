@@ -110,7 +110,7 @@ export default {
     const split = ctx.nodes().find((n) => n.title === "Bypass client");
     if (!split) return ctx.insufficient();
     return ctx.series({
-      unit: "count",
+      unit: "",
       lines: [
         { node: split.id, label: "载波", metricKey: "lan.stable_carrier" },
         {

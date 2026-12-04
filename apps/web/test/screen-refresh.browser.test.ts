@@ -235,11 +235,8 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
               title: block.title,
               block,
               inputs: [],
-              presentedMetrics: [],
             },
           ],
-          series: [],
-          fallbackMetrics: [],
         }),
       );
     });

@@ -1,11 +1,5 @@
 <script setup lang="ts">
-import {
-  observedAtSchema,
-  type FallbackMetricGroup,
-  type LensCardOutcome,
-  type SeriesSurface,
-  type ViewBlock,
-} from "@enoki/core";
+import { observedAtSchema, type LensCardOutcome } from "@enoki/core";
 import { computed, inject } from "vue";
 import { routeLocationKey } from "vue-router";
 
@@ -19,7 +13,6 @@ import {
 } from "../charts/index.ts";
 import type { CheckRowItem } from "../check-row.ts";
 import CheckUptime from "../CheckUptime.vue";
-import { toSyntheticAvailableOutcome } from "../ui/block-frame.ts";
 import BlockFrame from "../ui/BlockFrame.vue";
 import { useLensCardRetries } from "../use-lens-retries.ts";
 import CompactBlocks from "./CompactBlocks.vue";
@@ -28,11 +21,8 @@ import SeriesBlock from "./SeriesBlock.vue";
 import TableBlock from "./TableBlock.vue";
 
 const props = defineProps<{
-  blocks: ViewBlock[];
-  outcomes?: LensCardOutcome[] | undefined;
+  outcomes?: readonly LensCardOutcome[] | undefined;
   checks?: CheckRowItem[] | undefined;
-  series?: SeriesSurface[] | undefined;
-  fallbackMetrics?: FallbackMetricGroup[] | undefined;
   observationAt?: number | undefined;
 }>();
 
@@ -47,42 +37,19 @@ const replayAt = computed(() => {
 });
 
 const { overrides, retrying, retryOutcome } = useLensCardRetries(
-  [() => props.outcomes, () => props.blocks],
+  [() => props.outcomes],
   () => props.observationAt ?? replayAt.value,
 );
 
-const effectiveOutcomes = computed<LensCardOutcome[]>(() => {
-  const base: LensCardOutcome[] =
-    props.outcomes !== undefined
-      ? props.outcomes
-      : props.blocks.map((block) => toSyntheticAvailableOutcome(block));
-  return base
+const effectiveOutcomes = computed<LensCardOutcome[]>(() =>
+  (props.outcomes ?? [])
     .map((item) => overrides.value.get(item.blockId)?.item ?? item)
-    .filter((item) => item.status !== "not_applicable");
-});
-
-const effectiveBlocks = computed(() =>
-  effectiveOutcomes.value.flatMap((item) =>
-    item.status === "available" ? [item.block] : [],
-  ),
+    .filter((item) => item.status !== "not_applicable"),
 );
-
-const seriesByBlockId = computed(() => {
-  const map = new Map<string, SeriesSurface>();
-  for (const chart of props.series ?? []) map.set(chart.blockId, chart);
-  for (const [blockId, override] of overrides.value) {
-    if (override.series !== undefined) map.set(blockId, override.series);
-  }
-  return map;
-});
 
 const seriesOutcomes = computed(() =>
   effectiveOutcomes.value.filter((item) => item.kind === "series"),
 );
-const extraSeries = computed(() => {
-  const known = new Set(seriesOutcomes.value.map((item) => item.blockId));
-  return (props.series ?? []).filter((chart) => !known.has(chart.blockId));
-});
 const tableOutcomes = computed(() =>
   effectiveOutcomes.value.filter((item) => item.kind === "table"),
 );
@@ -118,7 +85,7 @@ function resolveSeriesInput(
     return {
       blockId: outcome.blockId,
       title: outcome.title,
-      unit: outcome.partial.unit ?? "count",
+      unit: outcome.partial.unit ?? "",
       stale: outcome.stale ?? false,
       windowSeconds: outcome.partial.windowSeconds,
       bucketSeconds: outcome.partial.bucketSeconds,
@@ -129,7 +96,7 @@ function resolveSeriesInput(
       lines: outcome.partial.lines,
     };
   }
-  return seriesByBlockId.value.get(outcome.blockId);
+  return undefined;
 }
 
 function seriesHasData(outcome: LensCardOutcome): boolean {
@@ -209,36 +176,10 @@ function isDonutComparisonUnderlay(outcome: LensCardOutcome): boolean {
   if (resolved === undefined) return false;
   return resolveComparisonMode(resolved) === "parts-donut";
 }
-
-const visibleFallbackMetrics = computed(() => {
-  const groups = props.fallbackMetrics ?? [];
-  if (groups.length === 0 || overrides.value.size === 0) return groups;
-  const coveredMetrics = new Set<string>();
-  for (const { item } of overrides.value.values()) {
-    if (item.status !== "available" && item.status !== "insufficient") continue;
-    for (const metric of item.presentedMetrics ?? []) {
-      coveredMetrics.add(JSON.stringify([metric.nodeId, metric.key]));
-    }
-  }
-  if (coveredMetrics.size === 0) return groups;
-  return groups.flatMap((group) => {
-    const series = group.series.filter(
-      (chart) =>
-        !(
-          chart.lines.length > 0 &&
-          chart.lines.every((line) =>
-            coveredMetrics.has(JSON.stringify([line.nodeId, line.metricKey])),
-          )
-        ),
-    );
-    return series.length > 0 ? [{ ...group, series }] : [];
-  });
-});
 </script>
 
 <template>
   <CompactBlocks
-    :blocks="effectiveBlocks"
     :outcomes="effectiveOutcomes"
     :retrying="retrying"
     inspectable
@@ -258,22 +199,6 @@ const visibleFallbackMetrics = computed(() => {
   >
     <template #default>
       <SeriesBlock :block="resolveSeriesInput(outcome)" framed />
-    </template>
-    <template #underlay>
-      <SeriesBlock underlay />
-    </template>
-  </BlockFrame>
-  <BlockFrame
-    v-for="chart in extraSeries"
-    :key="chart.blockId"
-    as="figure"
-    :outcome="toSyntheticAvailableOutcome(chart, 'global')"
-    :has-partial-data="chart.lines.some(isSeriesLineAvailable)"
-    :partial-detail="seriesPartialDetailFromInput(chart)"
-    :inspectable="Boolean(chart.lensId)"
-  >
-    <template #default>
-      <SeriesBlock :block="chart" framed />
     </template>
     <template #underlay>
       <SeriesBlock underlay />
@@ -321,29 +246,4 @@ const visibleFallbackMetrics = computed(() => {
       />
     </template>
   </BlockFrame>
-  <section
-    v-for="group in visibleFallbackMetrics"
-    :key="group.groupId"
-    class="space-y-2"
-  >
-    <h2 class="text-sm font-semibold">{{ group.title }}</h2>
-    <div class="grid min-w-0 gap-3 xl:grid-cols-2">
-      <BlockFrame
-        v-for="chart in group.series"
-        :key="chart.blockId"
-        as="figure"
-        :outcome="toSyntheticAvailableOutcome(chart, 'global')"
-        :has-partial-data="chart.lines.some(isSeriesLineAvailable)"
-        :partial-detail="seriesPartialDetailFromInput(chart)"
-        :inspectable="Boolean(chart.lensId)"
-      >
-        <template #default>
-          <SeriesBlock :block="chart" framed />
-        </template>
-        <template #underlay>
-          <SeriesBlock underlay />
-        </template>
-      </BlockFrame>
-    </div>
-  </section>
 </template>

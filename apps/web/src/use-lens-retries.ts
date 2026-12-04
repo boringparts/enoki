@@ -1,4 +1,4 @@
-import type { LensCardOutcome, SeriesSurface } from "@enoki/core";
+import type { LensCardOutcome } from "@enoki/core";
 import { onUnmounted, ref, watch, type WatchSource } from "vue";
 
 import { describeSurfaceError, readLensResult } from "./api.ts";
@@ -6,7 +6,6 @@ import { dismissToast, upsertToast } from "./ui/toast.ts";
 
 export type LensRetryOverride = {
   item: LensCardOutcome;
-  series?: SeriesSurface | undefined;
 };
 
 function retryToastKey(outcome: LensCardOutcome): string {
@@ -44,7 +43,7 @@ export function useLensCardRetries(
   onUnmounted(abortAll);
 
   async function retryOutcome(outcome: LensCardOutcome): Promise<void> {
-    const { blockId, lensId, nodeId, kind } = outcome;
+    const { blockId, lensId, nodeId } = outcome;
     const toastKey = retryToastKey(outcome);
     controllers.get(blockId)?.abort();
     const controller = new AbortController();
@@ -56,7 +55,6 @@ export function useLensCardRetries(
           lensId,
           nodeId,
           at: getObservationAt(),
-          include: kind === "series" ? "series" : undefined,
         },
         controller.signal,
       );
@@ -64,7 +62,7 @@ export function useLensCardRetries(
         dismissToast(toastKey);
         activeToastKeys.delete(toastKey);
         const next = new Map(overrides.value);
-        next.set(blockId, { item: result.item, series: result.series });
+        next.set(blockId, { item: result.item });
         overrides.value = next;
       }
     } catch (error) {

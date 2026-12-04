@@ -58,7 +58,6 @@ it("renders BlockFrame four-state overlays, underlays, partial badges, and in-pl
         ],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -96,7 +95,6 @@ it("renders BlockFrame four-state overlays, underlays, partial badges, and in-pl
         ],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -112,7 +110,6 @@ it("renders BlockFrame four-state overlays, underlays, partial badges, and in-pl
         items: [],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -128,7 +125,6 @@ it("renders BlockFrame four-state overlays, underlays, partial badges, and in-pl
         items: [{ label: "node-1" }],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -144,7 +140,6 @@ it("renders BlockFrame four-state overlays, underlays, partial badges, and in-pl
         items: [{ label: "primary", value: 18 }, { label: "standby" }],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "failed",
@@ -180,7 +175,6 @@ it("renders BlockFrame four-state overlays, underlays, partial badges, and in-pl
         items: [{ label: "eth0", value: 600 }],
       },
       inputs: [],
-      presentedMetrics: [],
     },
   };
 
@@ -214,13 +208,11 @@ it("renders BlockFrame four-state overlays, underlays, partial badges, and in-pl
       at,
       items: [],
     } satisfies CheckResultsCollection,
-    [`/api/lens-results?scope=global&at=${at}&include=series%2Cfallback`]: {
+    [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
       versionScope: "current",
       items,
-      series: [],
-      fallbackMetrics: [],
     } satisfies LensResultsCollection,
     "/api/lenses/empty-series": emptySeriesDef,
     "/api/lenses/empty-donut": emptyDonutDef,
@@ -361,7 +353,6 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
                   stale: false,
                 },
                 inputs: [],
-                presentedMetrics: [],
               },
               {
                 status: "available",
@@ -405,7 +396,6 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
                   ],
                 },
                 inputs: [],
-                presentedMetrics: [],
               },
               {
                 status: "available",
@@ -434,11 +424,8 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
                   ],
                 },
                 inputs: [],
-                presentedMetrics: [],
               },
             ],
-            series: [],
-            fallbackMetrics: [],
           } satisfies LensResultsCollection),
         );
       }

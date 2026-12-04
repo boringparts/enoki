@@ -20,7 +20,6 @@ import type {
   CheckUptimeDetail,
   EdgeTokenListResponse,
   EdgeTokenSummary,
-  FallbackSeriesResponse,
   Guardrail,
   LensCatalogResponse,
   LensDefinitionResponse,
@@ -29,6 +28,7 @@ import type {
   MetricPointResponse,
   MetricSampleResponse,
   MetricWindow,
+  MetricWindowSurface,
   NodeAddressesResponse,
   NodeAttributesCatalog,
   NodeAttributeValueResponse,
@@ -388,12 +388,17 @@ export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
 
   const result = await client.api.lenses[":lensId"].result.$get({
     param: { lensId: "router-flash" },
-    query: { at: "0", include: "series" },
+    query: { at: "0" },
   });
   expectTypeOf(result.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (result.status === 200) (await result.json()) satisfies LensResultResponse;
+  await client.api.lenses[":lensId"].result.$get({
+    param: { lensId: "router-flash" },
+    // @ts-expect-error Single-track lens results do not accept include.
+    query: { at: "0", include: "series" },
+  });
 
   const batch = await client.api["lens-results"].$get({
     query: {
@@ -401,28 +406,18 @@ export async function readLenses(client: ReturnType<typeof hc<WebAppType>>) {
       scope: "node",
       node: "n1",
       kinds: "meter,stat",
-      include: "series,fallback",
     },
   });
   expectTypeOf(batch.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
   if (batch.status === 200)
     (await batch.json()) satisfies LensResultsCollection;
   await client.api["lens-results"].$get({
+    // @ts-expect-error Single-track batch lens results reject include.
+    query: { scope: "global", include: "series,fallback" },
+  });
+  await client.api["lens-results"].$get({
     // @ts-expect-error Batch lens results reject unknown query fields.
     query: { scope: "global", typo: "1" },
-  });
-
-  const fallback = await client.api["fallback-series"].$get({
-    query: { at: "0", scope: "global" },
-  });
-  expectTypeOf(fallback.status).toEqualTypeOf<
-    200 | 400 | 401 | 404 | 500 | 503
-  >();
-  if (fallback.status === 200)
-    (await fallback.json()) satisfies FallbackSeriesResponse;
-  await client.api["fallback-series"].$get({
-    // @ts-expect-error Fallback series does not accept include.
-    query: { scope: "global", include: "series" },
   });
 }
 
@@ -444,7 +439,8 @@ export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
   expectTypeOf(window.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
-  if (window.status === 200) (await window.json()) satisfies MetricWindow;
+  if (window.status === 200)
+    (await window.json()) satisfies MetricWindow | MetricWindowSurface;
 
   const point = await client.api.nodes[":nodeId"].metrics[":key"].value.$get({
     param: { nodeId: "n1", key: "sys.load_1m" },

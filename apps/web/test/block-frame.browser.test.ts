@@ -72,7 +72,6 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
         ],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "available",
@@ -94,7 +93,6 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
         rows: [],
       },
       inputs: [],
-      presentedMetrics: [],
     },
   ];
 
@@ -115,13 +113,11 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
       at,
       items: [],
     } satisfies CheckResultsCollection,
-    [`/api/lens-results?scope=global&at=${at}&include=series%2Cfallback`]: {
+    [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
       versionScope: "current",
       items: tableOutcomes,
-      series: [],
-      fallbackMetrics: [],
     } satisfies LensResultsCollection,
     "/api/lenses/unit-metrics-table": lensDef,
   });
@@ -225,7 +221,6 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
         ],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -243,7 +238,6 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
         rows: [{ node: "nas-01", bytes: 2048 }],
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "failed",
@@ -288,8 +282,6 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
             scope: "global",
             versionScope: "current",
             items,
-            series: [],
-            fallbackMetrics: [],
           } satisfies LensResultsCollection),
         );
       }
@@ -334,7 +326,6 @@ it("renders table underlays with frosted gray insufficient and rose failed overl
                 rows: [{ host: "recovered-host" }],
               },
               inputs: [],
-              presentedMetrics: [],
             },
           } satisfies LensResultResponse),
         );
@@ -460,7 +451,6 @@ it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale gray
         stale: true,
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -472,7 +462,6 @@ it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale gray
       stale: false,
       partial: { max: 1024, unit: lensUnits.bytes },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "failed",
@@ -493,7 +482,6 @@ it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale gray
       title: "缺数单值槽",
       stale: false,
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "failed",
@@ -512,13 +500,11 @@ it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale gray
       at,
       items: [],
     } satisfies CheckResultsCollection,
-    [`/api/lens-results?scope=global&at=${at}&include=series%2Cfallback`]: {
+    [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
       versionScope: "current",
       items,
-      series: [],
-      fallbackMetrics: [],
     } satisfies LensResultsCollection,
     "/api/lenses/billing-meter": {
       versionScope: "current",
@@ -649,7 +635,6 @@ it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale gray
                 title: "根分区",
                 stale: false,
                 inputs: [],
-                presentedMetrics: [],
               },
               {
                 status: "failed",
@@ -692,7 +677,6 @@ it("renders CompactBlockFrame four-state overlays, UnitFormat meters, stale gray
                 stale: false,
               },
               inputs: [],
-              presentedMetrics: [],
             },
           } satisfies LensResultResponse),
         );
@@ -757,7 +741,6 @@ it("keeps non-available compact outcomes on topology micro-tiles with concise in
           title: "根分区",
           stale: false,
           inputs: [],
-          presentedMetrics: [],
         },
         {
           status: "failed",
@@ -787,7 +770,6 @@ it("keeps non-available compact outcomes on topology micro-tiles with concise in
             stale: false,
           },
           inputs: [],
-          presentedMetrics: [],
         },
         {
           status: "available",
@@ -809,7 +791,6 @@ it("keeps non-available compact outcomes on topology micro-tiles with concise in
             stale: true,
           },
           inputs: [],
-          presentedMetrics: [],
         },
         {
           status: "insufficient",
@@ -821,7 +802,6 @@ it("keeps non-available compact outcomes on topology micro-tiles with concise in
           title: "运行",
           stale: false,
           inputs: [],
-          presentedMetrics: [],
         },
       ],
     } satisfies LensResultsCollection,

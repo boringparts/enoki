@@ -984,7 +984,7 @@ void it(
       assert.equal(checkResultsCall.evaluations, catalog.checks.length);
 
       const globalLensCall = await measure(
-        `/api/lens-results?at=${at}&scope=global&include=series,fallback`,
+        `/api/lens-results?at=${at}&scope=global`,
       );
       const globalLenses = lensResultsCollectionSchema.parse(
         globalLensCall.body,

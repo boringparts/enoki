@@ -6,7 +6,9 @@ import {
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
+  metricWindowSurfaceSchema,
   nodeDirectoryWithStatusSchema,
+  nodeMetricsResponseSchema,
   nodeSurfaceSchema,
   type CaseIndexWithIncludes,
   observedAtSchema,
@@ -18,8 +20,11 @@ import {
   type LensResultResponse,
   type LensResultsCollection,
   type LensScope,
+  type MetricWindow,
+  type MetricWindowSurface,
   type NodeDirectoryList,
   type NodeDirectoryWithStatus,
+  type NodeMetricsResponse,
   type NodeSurface,
   type TopologyGraph,
   type TopologyWithCheckLinks,
@@ -225,6 +230,61 @@ export async function readNode(
   return nodeSurfaceSchema.parse(value);
 }
 
+export async function readNodeMetrics(
+  nodeId: string,
+  at: number | undefined,
+  signal: AbortSignal,
+) {
+  const response = await api.nodes[":nodeId"].metrics.$get(
+    {
+      param: { nodeId: encodeURIComponent(nodeId) },
+      query: at === undefined ? {} : { at: at.toString() },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new SurfaceRequestError("Node metrics catalog request failed", {
+      status: response.status,
+      kind: "http",
+    });
+  }
+  const value =
+    (await response.json()) satisfies RpcWireContract<NodeMetricsResponse>;
+  return nodeMetricsResponseSchema.parse(value);
+}
+
+export async function readMetricWindowSurface(
+  { nodeId, key }: { nodeId: string; key: string },
+  at: number | undefined,
+  signal: AbortSignal,
+) {
+  const response = await api.nodes[":nodeId"].metrics[":key"].$get(
+    {
+      param: {
+        nodeId: encodeURIComponent(nodeId),
+        key: encodeURIComponent(key),
+      },
+      query: {
+        ...(at === undefined ? {} : { at: at.toString() }),
+        view: "chart",
+      },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new SurfaceRequestError("Metric window request failed", {
+      status: response.status,
+      kind: "http",
+    });
+  }
+  const value = (await response.json()) satisfies
+    | RpcWireContract<MetricWindow>
+    | RpcWireContract<MetricWindowSurface>;
+  return metricWindowSurfaceSchema.parse(value);
+}
+
 export async function readCases(
   { node }: { node?: string | undefined },
   at: number | undefined,
@@ -362,12 +422,10 @@ export async function readLensResult(
     lensId,
     nodeId,
     at,
-    include,
   }: {
     lensId: string;
     nodeId?: string | undefined;
     at?: number | undefined;
-    include?: "series" | undefined;
   },
   signal: AbortSignal,
 ) {
@@ -377,7 +435,6 @@ export async function readLensResult(
       query: {
         ...(at === undefined ? {} : { at: at.toString() }),
         ...(nodeId === undefined ? {} : { node: nodeId }),
-        ...(include === undefined ? {} : { include }),
       },
     },
     { init: { signal } },
@@ -390,19 +447,7 @@ export async function readLensResult(
     });
   }
   const value = (await response.json()) satisfies LensResultResponse;
-  const parsed = lensResultResponseSchema.parse(value);
-  if (
-    include === "series" &&
-    parsed.item.status === "available" &&
-    parsed.item.block.kind === "series" &&
-    parsed.series === undefined
-  ) {
-    throw new SurfaceRequestError(
-      "Lens result response missing requested series field",
-      { kind: "invalid" },
-    );
-  }
-  return parsed;
+  return lensResultResponseSchema.parse(value);
 }
 
 export async function readLensResults(
@@ -411,13 +456,11 @@ export async function readLensResults(
     nodeId,
     at,
     kinds,
-    include,
   }: {
     scope: LensScope;
     nodeId?: string | undefined;
     at?: number | undefined;
     kinds?: readonly LensBlockKind[] | undefined;
-    include?: readonly ("series" | "fallback")[] | undefined;
   },
   signal: AbortSignal,
 ) {
@@ -430,9 +473,6 @@ export async function readLensResults(
         ...(kinds === undefined || kinds.length === 0
           ? {}
           : { kinds: kinds.join(",") }),
-        ...(include === undefined || include.length === 0
-          ? {}
-          : { include: include.join(",") }),
       },
     },
     { init: { signal } },
@@ -450,18 +490,6 @@ export async function readLensResults(
     throw new SurfaceRequestError("Lens results response scope mismatch", {
       kind: "invalid",
     });
-  }
-  if (include?.includes("series") && parsed.series === undefined) {
-    throw new SurfaceRequestError(
-      "Lens results response missing requested series field",
-      { kind: "invalid" },
-    );
-  }
-  if (include?.includes("fallback") && parsed.fallbackMetrics === undefined) {
-    throw new SurfaceRequestError(
-      "Lens results response missing requested fallback field",
-      { kind: "invalid" },
-    );
   }
   return parsed;
 }

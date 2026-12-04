@@ -53,7 +53,6 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
         title: statBlock.title,
         block: statBlock,
         inputs: [],
-        presentedMetrics: [],
       },
       {
         status: "available",
@@ -65,7 +64,6 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
         title: meterBlock.title,
         block: meterBlock,
         inputs: [],
-        presentedMetrics: [],
       },
     ],
   };
@@ -223,7 +221,6 @@ it("retries failed meter and stat compact cards in place using observationAt wit
               title: "内存",
               block: meterRecovered,
               inputs: [],
-              presentedMetrics: [],
             },
           } satisfies LensResultResponse),
         );
@@ -244,7 +241,6 @@ it("retries failed meter and stat compact cards in place using observationAt wit
               title: "负载",
               block: statRecovered,
               inputs: [],
-              presentedMetrics: [],
             },
           } satisfies LensResultResponse),
         );

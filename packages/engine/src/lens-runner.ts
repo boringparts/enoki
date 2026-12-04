@@ -642,7 +642,7 @@ function runLens(
             );
           }
           for (const key of valueKeys) {
-            const entry = (item.values as Record<string, unknown>)[key];
+            const entry = item.values[key];
             if (isPartial && entry === null) continue;
             if (typeof entry !== "number" || !Number.isFinite(entry)) {
               throw new Error(
@@ -685,13 +685,9 @@ function runLens(
     | { status: "not_applicable" };
   const created = new Map<object, CreatedOutcome>();
   const inputs = new Map<string, LensInputEvidence>();
-  const consumed = new Map<string, { nodeId: string; key: string }>();
   // Computed values cannot carry provenance through user code. Mark the result
   // stale if any data used by the projection has passed its freshness window.
   let stale = false;
-  function useMetric(nodeId: string, key: string): void {
-    consumed.set(JSON.stringify([nodeId, key]), { nodeId, key });
-  }
   function recordInput(
     nodeId: string,
     kind: LensInputEvidence["kind"],
@@ -731,7 +727,6 @@ function runLens(
         result.provenance,
         result.window,
       );
-      if (payload.kind === "metric") useMetric(payload.nodeId, payload.key);
     }
     return result;
   }
@@ -774,7 +769,6 @@ function runLens(
               get value() {
                 if (expired) stale = true;
                 recordInput(nodeId, "metric", key, expired, provenance);
-                useMetric(nodeId, key);
                 return value;
               },
             }),
@@ -796,7 +790,6 @@ function runLens(
           throw new Error("A lens counter requires at least one key.");
         let sum = 0;
         let available = true;
-        const readKeys: string[] = [];
         for (const key of new Set(list)) {
           const value = scalar({
             nodeId,
@@ -807,14 +800,9 @@ function runLens(
           })?.value;
           if (typeof value === "number") {
             sum += value;
-            readKeys.push(key);
           } else available = false;
         }
-        if (available && Number.isFinite(sum)) {
-          for (const key of readKeys) useMetric(nodeId, key);
-          return sum;
-        }
-        return undefined;
+        return available && Number.isFinite(sum) ? sum : undefined;
       },
       untilDays(key: string) {
         const value = attr(key);
@@ -977,7 +965,6 @@ function runLens(
     const partialLines = Array.isArray(partial?.lines)
       ? (partial.lines as Array<{ nodeId: string; metricKey: string }>)
       : [];
-    const presented = new Map<string, { nodeId: string; key: string }>();
     for (const line of partialLines) {
       scalar({
         nodeId: line.nodeId,
@@ -985,27 +972,6 @@ function runLens(
         key: line.metricKey,
         relative: false,
       });
-      presented.set(JSON.stringify([line.nodeId, line.metricKey]), {
-        nodeId: line.nodeId,
-        key: line.metricKey,
-      });
-    }
-    let presentedMetrics: Array<{ nodeId: string; key: string }> = [];
-    if (headerKind === "series") {
-      presentedMetrics = [...presented.values()];
-    } else if (partial !== undefined) {
-      const hasPresentedValue =
-        (headerKind === "stat" &&
-          (partial.value !== undefined || partial.subtitle !== undefined)) ||
-        (headerKind === "meter" &&
-          (partial.current !== undefined || partial.max !== undefined)) ||
-        (headerKind === "table" &&
-          Array.isArray(partial.rows) &&
-          partial.rows.length > 0) ||
-        (headerKind === "comparison" &&
-          ((Array.isArray(partial.items) && partial.items.length > 0) ||
-            partial.total !== undefined));
-      if (hasPresentedValue) presentedMetrics = [...consumed.values()];
     }
     return {
       ...base,
@@ -1013,33 +979,25 @@ function runLens(
       stale,
       ...(partial === undefined ? {} : { partial }),
       inputs: [...inputs.values()],
-      presentedMetrics,
     };
   }
 
   const block = outcome.block;
-  let presentedMetrics = [...consumed.values()];
   if (block.kind === "series") {
     const lines = block.lines as Array<{
       nodeId: string | null;
       metricKey: string;
     }>;
     const visible: Array<{ nodeId: string; metricKey: string }> = [];
-    const bound = new Map<string, { nodeId: string; key: string }>();
     for (const line of lines) {
       const { nodeId, metricKey } = line;
       if (nodeId === null) continue;
       visible.push({ ...line, nodeId });
       scalar({ nodeId, kind: "metric", key: metricKey, relative: false });
-      bound.set(JSON.stringify([nodeId, metricKey]), {
-        nodeId,
-        key: metricKey,
-      });
     }
     if (lines.length > 0 && visible.length === 0)
       return { ...base, status: "not_applicable" };
     block.lines = visible;
-    presentedMetrics = [...bound.values()];
   }
   block.stale = stale;
   return {
@@ -1047,7 +1005,6 @@ function runLens(
     status: "available",
     block,
     inputs: [...inputs.values()],
-    presentedMetrics,
   };
 }
 

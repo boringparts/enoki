@@ -5,7 +5,6 @@ import {
   type LensCardOutcome,
   type LensResultResponse,
   type LensResultsCollection,
-  type SeriesSurface,
   type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -97,7 +96,6 @@ function makeStatOutcome(
       stale: false,
     },
     inputs: [],
-    presentedMetrics: [],
   };
 }
 
@@ -133,7 +131,6 @@ it("retries truncated check or lens collections and renders explicitly empty glo
               at: 0,
               scope: "global",
               versionScope: "current",
-              items: [],
             }),
           );
         }
@@ -143,8 +140,6 @@ it("retries truncated check or lens collections and renders explicitly empty glo
             scope: "global",
             versionScope: "current",
             items: [],
-            series: [],
-            fallbackMetrics: [],
           } satisfies LensResultsCollection),
         );
       }
@@ -166,7 +161,7 @@ it("retries truncated check or lens collections and renders explicitly empty glo
   const retry = page.getByRole("button", { name: "重试" });
   await expect.element(retry).toBeVisible();
 
-  // Attempt 1: lens-results missing `series`/`fallbackMetrics` -> stays in retry state.
+  // Attempt 1: lens-results missing `items` -> stays in retry state.
   attempt = 1;
   await retry.click();
   await expect.element(retry).toBeVisible();
@@ -176,10 +171,12 @@ it("retries truncated check or lens collections and renders explicitly empty glo
   await retry.click();
   await expect.element(retry).toBeVisible();
 
-  // Attempt 3: both return explicit empty collections -> renders cleanly with no status banner.
+  // Attempt 3: both return explicit empty collections -> renders cleanly with zero fallback charts and no status banner.
   attempt = 3;
   await retry.click();
   await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  expect(document.querySelectorAll("figure")).toHaveLength(0);
 });
 
 it("passes the same observation time to both collections, commits out-of-order arrivals atomically, and retains the previous screen on refresh failure", async ({
@@ -246,7 +243,7 @@ it("passes the same observation time to both collections, commits out-of-order a
   expect(checkQueries[0]!.get("node")).toBeNull();
   expect(lensQueries[0]!.get("at")).toBe(String(t1));
   expect(lensQueries[0]!.get("scope")).toBe("global");
-  expect(lensQueries[0]!.get("include")).toBe("series,fallback");
+  expect(lensQueries[0]!.get("include")).toBeNull();
   expect(lensQueries[0]!.get("node")).toBeNull();
 
   // Check results arrive first -> screen waits in loading state until lenses also arrive.
@@ -273,8 +270,6 @@ it("passes the same observation time to both collections, commits out-of-order a
       scope: "global",
       versionScope: "current",
       items: [makeStatOutcome("relay-certificate", "中继证书剩余天数", "42")],
-      series: [],
-      fallbackMetrics: [],
     } satisfies LensResultsCollection),
   );
   await expect.element(page.getByText("42", { exact: true })).toBeVisible();
@@ -296,8 +291,6 @@ it("passes the same observation time to both collections, commits out-of-order a
       scope: "global",
       versionScope: "current",
       items: [makeStatOutcome("relay-certificate", "中继证书剩余天数", "43")],
-      series: [],
-      fallbackMetrics: [],
     } satisfies LensResultsCollection),
   );
   await Promise.resolve();
@@ -370,8 +363,6 @@ it("passes the same observation time to both collections, commits out-of-order a
       scope: "global",
       versionScope: "current",
       items: [makeStatOutcome("relay-certificate", "中继证书剩余天数", "44")],
-      series: [],
-      fallbackMetrics: [],
     } satisfies LensResultsCollection),
   );
   await expect.element(page.getByText("44", { exact: true })).toBeVisible();
@@ -420,7 +411,6 @@ it("isolates a single failed global card and recovers it in place while keeping 
         title: "家庭路由器闪存",
         stale: false,
         inputs: [],
-        presentedMetrics: [],
       },
       {
         status: "failed",
@@ -433,32 +423,6 @@ it("isolates a single failed global card and recovers it in place while keeping 
         error: "Series projection crashed",
       },
     ],
-    series: [],
-    fallbackMetrics: [],
-  };
-  const recoveredSeries: SeriesSurface = {
-    kind: "series",
-    lensId: "proxy-traffic",
-    blockId: chartBlockId,
-    title: "灾备代理流量",
-    unit: "bytes",
-    stale: false,
-    lines: [
-      {
-        ...rxLine,
-        points: [
-          [at - 60_000, 100],
-          [at, 220],
-        ],
-      },
-      {
-        ...txLine,
-        points: [
-          [at - 60_000, 50],
-          [at, 120],
-        ],
-      },
-    ],
   };
   const block: ViewBlock = {
     kind: "series",
@@ -467,7 +431,26 @@ it("isolates a single failed global card and recovers it in place while keeping 
     title: "灾备代理流量",
     unit: "bytes",
     stale: false,
-    lines: [rxLine, txLine],
+    from: at - 60_000,
+    to: at,
+    lines: [
+      {
+        ...rxLine,
+        status: "available",
+        points: [
+          [at - 60_000, 100],
+          [at, 220],
+        ],
+      },
+      {
+        ...txLine,
+        status: "available",
+        points: [
+          [at - 60_000, 50],
+          [at, 120],
+        ],
+      },
+    ],
   };
   const recovered: LensResultResponse = {
     at,
@@ -481,12 +464,7 @@ it("isolates a single failed global card and recovers it in place while keeping 
       title: "灾备代理流量",
       block,
       inputs: [],
-      presentedMetrics: [
-        { nodeId: "n00000002", key: "net.lan0.rx_bytes" },
-        { nodeId: "n00000002", key: "net.lan0.tx_bytes" },
-      ],
     },
-    series: recoveredSeries,
   };
 
   const originalFetch = window.fetch.bind(window);
@@ -502,13 +480,10 @@ it("isolates a single failed global card and recovers it in place while keeping 
       if (key === `/api/check-results?at=${at}&include=recent%2Cuptime`) {
         return Promise.resolve(Response.json(checkCollection));
       }
-      if (
-        key ===
-        `/api/lens-results?scope=global&at=${at}&include=series%2Cfallback`
-      ) {
+      if (key === `/api/lens-results?scope=global&at=${at}`) {
         return Promise.resolve(Response.json(lensCollection));
       }
-      if (key === `/api/lenses/proxy-traffic/result?at=${at}&include=series`) {
+      if (key === `/api/lenses/proxy-traffic/result?at=${at}`) {
         return Promise.resolve(Response.json(recovered));
       }
       return Promise.resolve(new Response(null, { status: 404 }));

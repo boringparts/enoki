@@ -7,13 +7,13 @@ import {
   type LensCardOutcome,
   type LensCatalogEntry,
   type LensInputEvidence,
-  type LensMetricRef,
   type LensPreview,
   type LensScope,
   type NodeSurface,
   type Provenance,
   type TopologySurface,
   type UnitFormat,
+  type ViewBlock,
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import {
@@ -25,7 +25,8 @@ import {
 
 import type { Observability } from "./observability.ts";
 import { createQueryContext, type ObservationFrame } from "./rule-data.ts";
-import type { SeriesSpec } from "./series-surface.ts";
+
+type SeriesSpec = Extract<ViewBlock, { kind: "series" }>;
 
 const freshnessMs = 300_000;
 
@@ -228,7 +229,6 @@ export function createLensProjection(
         entry,
       ]),
     );
-    const presented = new Map<string, LensMetricRef>();
     let stale = initialStale;
     let allAvailable = true;
     const hydratedLines: SeriesSpec["lines"] = [];
@@ -314,19 +314,12 @@ export function createLensProjection(
         });
       }
 
-      if (hasValues) {
-        presented.set(JSON.stringify([line.nodeId, line.metricKey]), {
-          nodeId: line.nodeId,
-          key: line.metricKey,
-        });
-      }
       if (!lineAvailable) {
         allAvailable = false;
       }
     }
 
     const inputs = [...inputMap.values()];
-    const presentedMetrics = [...presented.values()];
     const sharedMeta = {
       unit: spec.unit,
       from,
@@ -355,7 +348,6 @@ export function createLensProjection(
           stale,
         },
         inputs,
-        presentedMetrics,
       };
     }
     return {
@@ -369,7 +361,6 @@ export function createLensProjection(
       stale,
       partial: sharedMeta,
       inputs,
-      presentedMetrics,
     };
   }
 
@@ -439,7 +430,7 @@ export function createLensProjection(
         outcome,
         {
           lines: outcome.partial.lines,
-          unit: outcome.partial.unit ?? "count",
+          unit: outcome.partial.unit ?? "",
           ...(outcome.partial.windowSeconds === undefined
             ? {}
             : { windowSeconds: outcome.partial.windowSeconds }),
@@ -541,9 +532,7 @@ export function projectNodeLenses(
   );
   const results: Array<{
     nodeId?: string;
-    blocks: Extract<LensCardOutcome, { status: "available" }>["block"][];
     outcomes: LensCardOutcome[];
-    consumed: readonly { nodeId: string; key: string }[];
   }> = [];
   for (const rule of rules) {
     const runner = createLensRunner(rule.javascript);
@@ -553,21 +542,14 @@ export function projectNodeLenses(
         telemetry.internalError("lens_projection_failed", performance.now());
         results.push({
           ...(nodeId === undefined ? {} : { nodeId }),
-          blocks: [],
           outcomes: [outcome],
-          consumed: [],
         });
         return;
       }
       if (outcome.status === "not_applicable") return;
       results.push({
         ...(nodeId === undefined ? {} : { nodeId }),
-        blocks: outcome.status === "available" ? [outcome.block] : [],
         outcomes: [outcome],
-        consumed:
-          outcome.status === "available"
-            ? outcome.presentedMetrics
-            : (outcome.presentedMetrics ?? []),
       });
     };
     if (rule.binding.scope === "global") {

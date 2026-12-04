@@ -5,7 +5,6 @@ import { createTestWorld } from "@enoki/api/testing";
 import {
   caseIndexListSchema,
   caseSurfaceSchema,
-  fallbackSeriesResponseSchema,
   lensCatalogResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
@@ -56,11 +55,7 @@ void it("follows the gateway VIP and retains its investigation through failover 
           .at(-1);
         assert.ok(system);
         const dashboard = lensResultsCollectionSchema.parse(
-          await (
-            await request(
-              "/api/lens-results?scope=global&include=series,fallback",
-            )
-          ).json(),
+          await (await request("/api/lens-results?scope=global")).json(),
         );
         const blocks = dashboard.items.flatMap((item) =>
           item.status === "available" ? [item.block] : [],
@@ -178,9 +173,7 @@ void it("checks host memory and both guests and compares their observed resource
       );
     }
     const dashboard = lensResultsCollectionSchema.parse(
-      await (
-        await request("/api/lens-results?scope=global&include=series,fallback")
-      ).json(),
+      await (await request("/api/lens-results?scope=global")).json(),
     );
     const resources = dashboard.items
       .flatMap((item) => (item.status === "available" ? [item.block] : []))
@@ -269,9 +262,7 @@ void it("replays the proxy's region drift under both standards across a center r
     );
     const globalLenses = lensResultsCollectionSchema.parse(
       await (
-        await request(
-          `/api/lens-results?at=${drift}&scope=global&include=series,fallback`,
-        )
+        await request(`/api/lens-results?at=${drift}&scope=global`)
       ).json(),
     );
     const globalBlocks = globalLenses.items.flatMap((item) =>
@@ -304,56 +295,37 @@ void it("replays the proxy's region drift under both standards across a center r
     assert.equal(trafficDef.title, "灾备代理流量");
     const trafficResult = lensResultResponseSchema.parse(
       await (
-        await request(
-          `/api/lenses/proxy-traffic/result?at=${drift}&include=series`,
-        )
+        await request(`/api/lenses/proxy-traffic/result?at=${drift}`)
       ).json(),
     );
     assert.equal(trafficResult.item.status, "available");
-    assert.equal(trafficResult.series?.title, "灾备代理流量");
-    assert.deepEqual(
-      trafficResult.series?.lines.map((l) => l.label),
-      ["接收", "发送"],
-    );
-    assert.ok(
-      trafficResult.series?.lines.every((line) =>
-        line.points.some(([, value]) => value !== null),
-      ),
-    );
-    // Batch global lens-results returns identical proxy-traffic card, dual curves, and fallback exclusion.
+    assert.equal("series" in trafficResult, false);
+    assert.equal(trafficResult.item.block.kind, "series");
+    if (
+      trafficResult.item.status === "available" &&
+      trafficResult.item.block.kind === "series"
+    ) {
+      assert.equal(trafficResult.item.block.title, "灾备代理流量");
+      assert.deepEqual(
+        trafficResult.item.block.lines.map((l) => l.label),
+        ["接收", "发送"],
+      );
+      assert.ok(
+        trafficResult.item.block.lines.every((line) =>
+          line.points?.some(([, value]) => value !== null),
+        ),
+      );
+    }
+    // Batch global lens-results returns identical cohesive proxy-traffic card with no dual-track fields.
     const batchTraffic = globalLenses.items.find(
       (item) => item.lensId === "proxy-traffic",
     );
     assert.deepEqual(batchTraffic, trafficResult.item);
-    assert.deepEqual(
-      globalLenses.series?.find(
-        (series) => series.blockId === trafficResult.series?.blockId,
-      ),
-      trafficResult.series,
-    );
-    const topologyAtDrift = topologyWithStatusAndCheckLinksSchema.parse(
-      await (
-        await request(`/api/topology?at=${drift}&include=status,checkLinks`)
-      ).json(),
-    );
-    const proxy2 = topologyAtDrift.nodes.find((n) => n.title === "proxy-2");
-    assert.ok(proxy2);
-    const proxy2Fallback = globalLenses.fallbackMetrics!.flatMap((g) =>
-      g.series.flatMap((s) =>
-        s.lines.some((l) => l.nodeId === proxy2.nodeId) ? [s.title] : [],
-      ),
-    );
-    assert.ok(!proxy2Fallback.includes("net.lan0.rx_bytes"));
-    assert.ok(!proxy2Fallback.includes("net.lan0.tx_bytes"));
-    assert.ok(proxy2Fallback.includes("net.lan0.rx_packets"));
-    const standaloneGlobalFallback = fallbackSeriesResponseSchema.parse(
-      await (
-        await request(`/api/fallback-series?at=${drift}&scope=global`)
-      ).json(),
-    );
-    assert.deepEqual(
-      standaloneGlobalFallback.fallbackMetrics,
-      globalLenses.fallbackMetrics,
+    assert.equal("series" in globalLenses, false);
+    assert.equal("fallbackMetrics" in globalLenses, false);
+    assert.equal(
+      (await request(`/api/fallback-series?at=${drift}&scope=global`)).status,
+      404,
     );
     const timeline = timelineSurfaceSchema.parse(
       await (

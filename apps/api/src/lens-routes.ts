@@ -1,18 +1,12 @@
 import {
-  fallbackGroups,
   lensBlockKindSchema,
-  projectCharts,
   rulePathSchema,
-  type FallbackSeriesResponse,
   type LensBlockKind,
   type LensCardOutcome,
   type LensResultResponse,
   type LensResultsCollection,
   type LensScope,
-  type MetricReading,
-  type MetricWindow,
   type NodeSurface,
-  type SeriesSurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { createLensRunner, type LensNode } from "@enoki/engine";
@@ -29,10 +23,6 @@ import {
 import { createLensProjection, lensMetadata } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
 import { createQueryContext, observationFrame } from "./rule-data.ts";
-import {
-  seriesSurfaceFromOutcome,
-  seriesWindowFrom,
-} from "./series-surface.ts";
 import { readNodeAt } from "./surface-routes.ts";
 
 function parseCsvSet<T extends string>(
@@ -122,8 +112,6 @@ function resolveLensScopeContext(
         nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
       },
       targetNodes: scope === "global" ? ([] as NodeSurface[]) : topology.nodes,
-      fallbackNodes: topology.nodes,
-      fallbackGlobal: true,
       query,
       resolveCheckState: createLazyCheckStateResolver(checks, at, now, query),
     };
@@ -155,8 +143,6 @@ function resolveLensScopeContext(
       nodes: new Map(topology.nodes.map((entry) => [entry.nodeId, entry])),
     },
     targetNodes: [node],
-    fallbackNodes: [node],
-    fallbackGlobal: false,
     query,
     resolveCheckState: createLazyCheckStateResolver(
       checks,
@@ -172,18 +158,13 @@ function evaluateCollection(
   database: CenterDatabase,
   telemetry: Observability,
   scope: LensScope,
-  effectiveAt: number,
   now: number,
   frame: ReturnType<typeof observationFrame>,
   targetNodes: readonly NodeSurface[],
-  fallbackNodes: readonly NodeSurface[],
-  fallbackGlobal: boolean,
   query: ReturnType<typeof createQueryContext>,
   resolveCheckState: (nodeId: string) => LensNode["nodeCheckState"],
   kinds: ReadonlySet<LensBlockKind> | undefined,
-  includeSeries: boolean,
-  includeFallback: boolean,
-) {
+): LensCardOutcome[] {
   const projection = createLensProjection(
     database,
     frame,
@@ -202,20 +183,12 @@ function evaluateCollection(
   );
 
   const items: LensCardOutcome[] = [];
-  const consumed = new Map<string, Set<string>>();
   function recordOutcome(outcome: LensCardOutcome): void {
     if (outcome.status === "failed") {
       telemetry.internalError("lens_projection_failed", performance.now());
     }
     if (outcome.status === "not_applicable") return;
     items.push(outcome);
-    if (outcome.status === "available" || outcome.status === "insufficient") {
-      for (const { nodeId, key } of outcome.presentedMetrics ?? []) {
-        const used = consumed.get(nodeId) ?? new Set<string>();
-        used.add(key);
-        consumed.set(nodeId, used);
-      }
-    }
   }
 
   if (scope === "global") {
@@ -232,48 +205,10 @@ function evaluateCollection(
     }
   }
 
-  const series: SeriesSurface[] = [];
-  if (includeSeries) {
-    for (const item of items) {
-      const projected = seriesSurfaceFromOutcome(item);
-      if (projected !== undefined) series.push(projected);
-    }
-  }
-
-  let fallbackMetrics: FallbackSeriesResponse["fallbackMetrics"] | undefined;
-  if (includeFallback) {
-    const latest = new Map<string, readonly MetricReading[]>(
-      fallbackNodes.map((node) => [
-        node.nodeId,
-        query.readLatestMetrics(node.nodeId),
-      ]),
-    );
-    const groups = fallbackGroups(
-      fallbackNodes,
-      latest,
-      consumed,
-      effectiveAt,
-      fallbackGlobal,
-    );
-    const windows = new Map<string, MetricWindow | undefined>();
-    const from = seriesWindowFrom(effectiveAt);
-    for (const group of groups) {
-      for (const chart of group.series) {
-        for (const { nodeId, metricKey } of chart.lines) {
-          const key = JSON.stringify([nodeId, metricKey]);
-          if (!windows.has(key)) {
-            windows.set(key, query.readMetricWindow(nodeId, metricKey, from));
-          }
-        }
-      }
-    }
-    fallbackMetrics = projectCharts([], groups, windows).fallbackMetrics;
-  }
-
-  return { items, series, fallbackMetrics };
+  return items;
 }
 
-/** Exposes current lens definitions, single-card projections, batch collections, and fallback series. */
+/** Exposes current lens definitions, single-card projections, and single-track batch collections. */
 export function lensRouter(
   database: CenterDatabase | undefined,
   checks: CheckService | undefined,
@@ -314,87 +249,69 @@ export function lensRouter(
         );
       });
     })
-    .get(
-      "/lenses/:lensId/result",
-      scalarQuery("at", "node", "include"),
-      (context) => {
-        if (database === undefined || checks === undefined)
-          return failure(context, 503, "database_unavailable");
-        const now = telemetry.clock.now();
-        const {
-          at: time,
-          node: requestedNode,
-          include: rawInclude,
-        } = context.req.valid("query");
-        const at = time === undefined ? now : observedTime(time);
-        if (at === undefined)
-          return failure(context, 400, "invalid_observation_time");
-        const include = parseCsvSet(rawInclude, ["series"] as const);
-        if (!include.ok) return failure(context, 400, "invalid_query");
+    .get("/lenses/:lensId/result", scalarQuery("at", "node"), (context) => {
+      if (database === undefined || checks === undefined)
+        return failure(context, 503, "database_unavailable");
+      const now = telemetry.clock.now();
+      const { at: time, node: requestedNode } = context.req.valid("query");
+      const at = time === undefined ? now : observedTime(time);
+      if (at === undefined)
+        return failure(context, 400, "invalid_observation_time");
 
-        const path = `lenses/${context.req.param("lensId")}.ts`;
-        if (!rulePathSchema.safeParse(path).success)
-          return failure(context, 404, "lens_not_found");
-        return database.withReadSnapshot(() => {
-          const lens = database.readLens(path);
-          if (lens === undefined)
-            return failure(context, 404, "lens_not_found");
-          const meta = lensMetadata(lens);
+      const path = `lenses/${context.req.param("lensId")}.ts`;
+      if (!rulePathSchema.safeParse(path).success)
+        return failure(context, 404, "lens_not_found");
+      return database.withReadSnapshot(() => {
+        const lens = database.readLens(path);
+        if (lens === undefined) return failure(context, 404, "lens_not_found");
+        const meta = lensMetadata(lens);
 
-          if (meta.scope === "global" && requestedNode !== undefined)
-            return failure(context, 400, "invalid_lens_target");
-          if (
-            meta.scope === "node" &&
-            (requestedNode === undefined || requestedNode === "")
-          )
-            return failure(context, 400, "invalid_lens_target");
+        if (meta.scope === "global" && requestedNode !== undefined)
+          return failure(context, 400, "invalid_lens_target");
+        if (
+          meta.scope === "node" &&
+          (requestedNode === undefined || requestedNode === "")
+        )
+          return failure(context, 400, "invalid_lens_target");
 
-          const runner = createLensRunner(lens.javascript);
-          const resolved = resolveLensScopeContext(
-            context,
-            database,
-            checks,
-            now,
-            at,
-            meta.scope,
-            requestedNode,
-          );
-          if (resolved instanceof Response) return resolved;
+        const runner = createLensRunner(lens.javascript);
+        const resolved = resolveLensScopeContext(
+          context,
+          database,
+          checks,
+          now,
+          at,
+          meta.scope,
+          requestedNode,
+        );
+        if (resolved instanceof Response) return resolved;
 
-          const projection = createLensProjection(
-            database,
-            resolved.frame,
-            now,
-            resolved.query,
-            resolved.resolveCheckState,
-          );
-          const item = projection.projectOutcome(
-            runner,
-            lens,
-            resolved.targetNodes[0]?.nodeId,
-          );
-          if (item.status === "failed") {
-            telemetry.internalError(
-              "lens_projection_failed",
-              performance.now(),
-            );
-          }
-          const series = include.values.has("series")
-            ? seriesSurfaceFromOutcome(item)
-            : undefined;
-          const body: LensResultResponse = {
-            at,
-            versionScope: "current",
-            item,
-            ...(series === undefined ? {} : { series }),
-          };
-          return context.json(body, 200);
-        });
-      },
-    )
+        const projection = createLensProjection(
+          database,
+          resolved.frame,
+          now,
+          resolved.query,
+          resolved.resolveCheckState,
+        );
+        const item = projection.projectOutcome(
+          runner,
+          lens,
+          resolved.targetNodes[0]?.nodeId,
+        );
+        if (item.status === "failed") {
+          telemetry.internalError("lens_projection_failed", performance.now());
+        }
+        const body: LensResultResponse = {
+          at,
+          versionScope: "current",
+          item,
+        };
+        return context.json(body, 200);
+      });
+    })
     .get(
       "/lens-results",
-      scalarQuery("at", "scope", "node", "kinds", "include"),
+      scalarQuery("at", "scope", "node", "kinds"),
       (context) => {
         if (database === undefined || checks === undefined)
           return failure(context, 503, "database_unavailable");
@@ -404,7 +321,6 @@ export function lensRouter(
           scope,
           node: requestedNode,
           kinds: rawKinds,
-          include: rawInclude,
         } = context.req.valid("query");
         const at = time === undefined ? now : observedTime(time);
         if (at === undefined)
@@ -417,11 +333,6 @@ export function lensRouter(
           return failure(context, 400, "invalid_lens_target");
         const kinds = parseKinds(rawKinds);
         if (!kinds.ok) return failure(context, 400, "invalid_query");
-        const include = parseCsvSet(rawInclude, [
-          "series",
-          "fallback",
-        ] as const);
-        if (!include.ok) return failure(context, 400, "invalid_query");
 
         return database.withReadSnapshot(() => {
           const resolved = resolveLensScopeContext(
@@ -435,89 +346,25 @@ export function lensRouter(
           );
           if (resolved instanceof Response) return resolved;
 
-          const includeSeries = include.values.has("series");
-          const includeFallback = include.values.has("fallback");
-          const { items, series, fallbackMetrics } = evaluateCollection(
+          const items = evaluateCollection(
             database,
             telemetry,
             scope,
-            resolved.effectiveAt,
             now,
             resolved.frame,
             resolved.targetNodes,
-            resolved.fallbackNodes,
-            resolved.fallbackGlobal,
             resolved.query,
             resolved.resolveCheckState,
             kinds.kinds,
-            includeSeries,
-            includeFallback,
           );
           const body: LensResultsCollection = {
             at,
             scope,
             versionScope: "current",
             items,
-            ...(includeSeries ? { series } : {}),
-            ...(includeFallback ? { fallbackMetrics } : {}),
           };
           return context.json(body, 200);
         });
       },
-    )
-    .get("/fallback-series", scalarQuery("at", "scope", "node"), (context) => {
-      if (database === undefined || checks === undefined)
-        return failure(context, 503, "database_unavailable");
-      const now = telemetry.clock.now();
-      const {
-        at: time,
-        scope,
-        node: requestedNode,
-      } = context.req.valid("query");
-      const at = time === undefined ? now : observedTime(time);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      if (scope !== "node" && scope !== "global")
-        return failure(context, 400, "invalid_query");
-      if (scope === "global" && requestedNode !== undefined)
-        return failure(context, 400, "invalid_lens_target");
-      if (scope === "node" && requestedNode === "")
-        return failure(context, 400, "invalid_lens_target");
-
-      return database.withReadSnapshot(() => {
-        const resolved = resolveLensScopeContext(
-          context,
-          database,
-          checks,
-          now,
-          at,
-          scope,
-          requestedNode,
-        );
-        if (resolved instanceof Response) return resolved;
-
-        const { fallbackMetrics } = evaluateCollection(
-          database,
-          telemetry,
-          scope,
-          resolved.effectiveAt,
-          now,
-          resolved.frame,
-          resolved.targetNodes,
-          resolved.fallbackNodes,
-          resolved.fallbackGlobal,
-          resolved.query,
-          resolved.resolveCheckState,
-          undefined,
-          false,
-          true,
-        );
-        const body: FallbackSeriesResponse = {
-          at,
-          scope,
-          fallbackMetrics: fallbackMetrics ?? [],
-        };
-        return context.json(body, 200);
-      });
-    });
+    );
 }

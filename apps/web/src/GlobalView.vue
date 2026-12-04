@@ -16,11 +16,7 @@ const checks = screen.query(
 );
 const lenses = screen.query(
   () => true,
-  (_, at, signal) =>
-    readLensResults(
-      { scope: "global", at, include: ["series", "fallback"] },
-      signal,
-    ),
+  (_, at, signal) => readLensResults({ scope: "global", at }, signal),
 );
 </script>
 
@@ -31,11 +27,8 @@ const lenses = screen.query(
     </template>
     <div v-if="checks.data.value && lenses.data.value" class="space-y-5">
       <WhiteboardBlocks
-        :blocks="[]"
         :outcomes="lenses.data.value.items"
         :checks="checks.data.value.items"
-        :series="lenses.data.value.series"
-        :fallback-metrics="lenses.data.value.fallbackMetrics"
         :observation-at="lenses.data.value.at"
       />
     </div>

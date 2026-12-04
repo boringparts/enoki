@@ -9,7 +9,6 @@ import { startCenter } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
 import {
   checkResultsCollectionSchema,
-  fallbackSeriesResponseSchema,
   lensCatalogResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
@@ -37,19 +36,13 @@ void it("reads explicit empty global collections and fleet directory at a single
     assert.deepEqual(checkCollection, { at: 0, items: [] });
 
     const lensCollection = lensResultsCollectionSchema.parse(
-      await (
-        await request(
-          "/api/lens-results?at=0&scope=global&include=series,fallback",
-        )
-      ).json(),
+      await (await request("/api/lens-results?at=0&scope=global")).json(),
     );
     assert.deepEqual(lensCollection, {
       at: 0,
       scope: "global",
       versionScope: "current",
       items: [],
-      series: [],
-      fallbackMetrics: [],
     });
 
     const path = "/api/nodes";
@@ -156,8 +149,12 @@ export default {
     const previewRouter = await (
       await request(`/api/nodes/${fleet.nodes[0].nodeId}`)
     ).json();
+    assert.equal("blocks" in previewRouter, false);
+    assert.equal("series" in previewRouter, false);
+    assert.equal("fallbackMetrics" in previewRouter, false);
+    assert.equal("metricWindows" in previewRouter, false);
     assert.equal(
-      previewRouter.blocks.some(
+      (previewRouter.lensOutcomes ?? []).some(
         ({ title }: { title: string }) => title === "Limit",
       ),
       false,
@@ -177,24 +174,25 @@ export default {
         ),
       false,
     );
+    assert.equal("blocks" in router, false);
     const lensCards = lensResultsCollectionSchema.parse(
       await (
         await request(`/api/lens-results?scope=node&node=${routerId}`)
       ).json(),
     );
-    assert.partialDeepStrictEqual(router.blocks, [
-      { lensId: "limit", title: "Limit", value: "200", stale: false },
+    assert.partialDeepStrictEqual(router.lensOutcomes, [
+      {
+        status: "available",
+        lensId: "limit",
+        title: "Limit",
+        block: { value: "200", stale: false },
+      },
     ]);
-    assert.deepEqual(
-      lensCards.items
-        .filter((item) => item.status === "available")
-        .map((item) => item.block),
-      router.blocks,
-    );
+    assert.deepEqual(lensCards.items, router.lensOutcomes);
   });
 });
 
-void it("hydrates global series, hides consumed fallback metrics and replays stale inputs with current lens code", async () => {
+void it("hydrates single-track global series and replays stale inputs with current lens code", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -377,10 +375,10 @@ export default {
       200,
     );
     const collection = lensResultsCollectionSchema.parse(
-      await (
-        await request("/api/lens-results?scope=global&include=series,fallback")
-      ).json(),
+      await (await request("/api/lens-results?scope=global")).json(),
     );
+    assert.equal("series" in collection, false);
+    assert.equal("fallbackMetrics" in collection, false);
     const collectionBlocks = collection.items.map((item) =>
       item.status === "available" ? item.block : null,
     );
@@ -391,20 +389,15 @@ export default {
           c.after.outcome.block,
       ),
     );
-    assert.deepEqual(collection.series?.[0]?.lines[0]?.points, [
+    const seriesBlock = collectionBlocks[1];
+    assert.ok(seriesBlock?.kind === "series");
+    assert.deepEqual(seriesBlock.lines[0]?.points, [
       [start, metric(first, key)],
       [last.observedAt, metric(last, key)],
     ]);
-    const fallback = (collection.fallbackMetrics ?? []).flatMap((group) =>
-      group.series.map((s) => s.title),
-    );
-    assert.ok(!fallback.includes(key));
-    assert.ok(fallback.includes("sys.cpu_count"));
     world.clock.advance(300_001);
     const current = lensResultsCollectionSchema.parse(
-      await (
-        await request("/api/lens-results?scope=global&include=series,fallback")
-      ).json(),
+      await (await request("/api/lens-results?scope=global")).json(),
     );
     const currentMeter = current.items[0];
     assert.ok(currentMeter?.status === "available");
@@ -415,9 +408,7 @@ export default {
     });
     const past = lensResultsCollectionSchema.parse(
       await (
-        await request(
-          `/api/lens-results?at=${start}&scope=global&include=series,fallback`,
-        )
+        await request(`/api/lens-results?at=${start}&scope=global`)
       ).json(),
     );
     const pastMeter = past.items[0];
@@ -443,9 +434,7 @@ export default {
     assert.equal(renamed.status, 200, await renamed.clone().text());
     const replayedRenamed = lensResultsCollectionSchema.parse(
       await (
-        await request(
-          `/api/lens-results?at=${start}&scope=global&include=series,fallback`,
-        )
+        await request(`/api/lens-results?at=${start}&scope=global`)
       ).json(),
     );
     const replayedMeter = replayedRenamed.items[0];
@@ -554,17 +543,23 @@ export default {
     assert.equal((await request(`/api${guest.href}/retire`, {})).status, 200);
     const past = lensResultsCollectionSchema.parse(
       await (
-        await request(
-          `/api/lens-results?at=${before}&scope=global&include=series`,
-        )
+        await request(`/api/lens-results?at=${before}&scope=global`)
       ).json(),
     );
     const current = lensResultsCollectionSchema.parse(
-      await (
-        await request("/api/lens-results?scope=global&include=series")
-      ).json(),
+      await (await request("/api/lens-results?scope=global")).json(),
     );
-    assert.partialDeepStrictEqual(past.series, [
+    const pastSeries = past.items.flatMap((item) =>
+      item.status === "available" && item.block.kind === "series"
+        ? [item.block]
+        : [],
+    );
+    const currentSeries = current.items.flatMap((item) =>
+      item.status === "available" && item.block.kind === "series"
+        ? [item.block]
+        : [],
+    );
+    assert.partialDeepStrictEqual(pastSeries, [
       {
         title: "Mixed",
         lines: [{ nodeId: guest.nodeId }, { nodeId: router.nodeId }],
@@ -580,11 +575,11 @@ export default {
       },
     ]);
     assert.deepEqual(
-      (current.series ?? []).map((series) => series.title),
+      currentSeries.map((series) => series.title),
       ["Mixed"],
     );
     assert.deepEqual(
-      current.series?.[0]?.lines.map((line) => line.nodeId),
+      currentSeries[0]?.lines.map((line) => line.nodeId),
       [router.nodeId],
     );
     const retiredSingle = lensResultResponseSchema.parse(
@@ -648,7 +643,14 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       await fetch(new URL(`/api/nodes/${first.nodeId}`, world.url), {
         headers,
       })
-    ).json()) as { nodeId: string; blocks: unknown[] };
+    ).json()) as {
+      nodeId: string;
+      lensOutcomes: Array<{ status: string; block?: Record<string, unknown> }>;
+    };
+    assert.equal("blocks" in firstDetail, false);
+    assert.equal("metricWindows" in firstDetail, false);
+    assert.equal("series" in firstDetail, false);
+    assert.equal("fallbackMetrics" in firstDetail, false);
     const latest = readScenarioSamples(
       "all-in-one",
       { observerId: "nas", collectorId: "builtin:system" },
@@ -657,7 +659,10 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       .filter((s) => s.observedAt <= world.clock.now())
       .at(-1);
     assert.ok(latest);
-    assert.partialDeepStrictEqual(firstDetail.blocks, [
+    const firstBlocks = firstDetail.lensOutcomes.flatMap((item) =>
+      item.status === "available" && item.block ? [item.block] : [],
+    );
+    assert.partialDeepStrictEqual(firstBlocks, [
       { kind: "series", title: "网卡吞吐", relation: "bidirectional" },
       {
         kind: "meter",
@@ -717,9 +722,10 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       await fetch(new URL(`/api/nodes/${first.nodeId}`, world.url), {
         headers,
       })
-    ).json()) as { nodeId: string; blocks: { title: string }[] };
+    ).json()) as { nodeId: string; lensOutcomes: Array<{ title: string }> };
+    assert.equal("blocks" in restarted, false);
     assert.deepEqual(
-      restarted.blocks.map(({ title }) => title),
+      restarted.lensOutcomes.map(({ title }) => title),
       ["网卡吞吐"],
     );
     // Verify bidirectional throughput lens hydrates cohesive rate points and provenance.
@@ -767,6 +773,35 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
         ),
       );
     }
+
+    // Deleting all remaining lenses leaves global and node surfaces free of fallback series.
+    const nextFiles = { ...afterPull.files };
+    for (const path of Object.keys(nextFiles)) {
+      if (path.startsWith("lenses/")) delete nextFiles[path];
+    }
+    const cleared = await fetch(new URL("/api/workspace/push", world.url), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ state: afterPull.state, files: nextFiles }),
+    });
+    assert.equal(cleared.status, 200, await cleared.clone().text());
+    const clearedDetail = (await (
+      await fetch(new URL(`/api/nodes/${first.nodeId}`, world.url), {
+        headers,
+      })
+    ).json()) as Record<string, unknown>;
+    assert.equal(clearedDetail.lensOutcomes, undefined);
+    assert.equal("blocks" in clearedDetail, false);
+    assert.equal("series" in clearedDetail, false);
+    assert.equal("fallbackMetrics" in clearedDetail, false);
+    const clearedGlobal = lensResultsCollectionSchema.parse(
+      await (
+        await fetch(new URL("/api/lens-results?scope=global", world.url), {
+          headers,
+        })
+      ).json(),
+    );
+    assert.deepEqual(clearedGlobal.items, []);
   });
 });
 
@@ -1008,17 +1043,21 @@ export default {
       assert.match(failed.item.error, /Card calculation crashed/u);
     }
 
-    // Global series lens returns hydrated points when ?include=series is requested.
+    // Global series lens returns cohesive hydrated points without legacy include=series.
     const chart = lensResultResponseSchema.parse(
-      await (
-        await request("/api/lenses/uptime-chart/result?include=series")
-      ).json(),
+      await (await request("/api/lenses/uptime-chart/result")).json(),
     );
+    assert.equal("series" in chart, false);
     assert.equal(chart.item.status, "available");
-    assert.equal(chart.series?.title, "Split uptime");
-    assert.deepEqual(chart.series?.lines[0]?.points, [
-      [sample.observedAt, metric(sample, "sys.uptime_seconds")],
-    ]);
+    if (
+      chart.item.status === "available" &&
+      chart.item.block.kind === "series"
+    ) {
+      assert.equal(chart.item.block.title, "Split uptime");
+      assert.deepEqual(chart.item.block.lines[0]?.points, [
+        [sample.observedAt, metric(sample, "sys.uptime_seconds")],
+      ]);
+    }
   });
 });
 
@@ -1109,7 +1148,7 @@ export default {
   }
 });
 
-void it("validates batch lens results and fallback series queries after authentication", async () => {
+void it("validates single-track lens queries after removing fallback and include params", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -1123,25 +1162,11 @@ void it("validates batch lens results and fallback series queries after authenti
       ["/api/lens-results?scope=global&kinds=", 400, "invalid_query"],
       ["/api/lens-results?scope=global&kinds=bad", 400, "invalid_query"],
       ["/api/lens-results?scope=global&kinds=stat,stat", 400, "invalid_query"],
-      ["/api/lens-results?scope=global&include=", 400, "invalid_query"],
-      ["/api/lens-results?scope=global&include=bad", 400, "invalid_query"],
-      [
-        "/api/lens-results?scope=global&include=series,series",
-        400,
-        "invalid_query",
-      ],
+      ["/api/lens-results?scope=global&include=fallback", 400, "invalid_query"],
+      ["/api/lens-results?scope=global&include=series", 400, "invalid_query"],
+      ["/api/lenses/missing/result?include=series", 400, "invalid_query"],
       [
         "/api/lens-results?scope=global&at=bad",
-        400,
-        "invalid_observation_time",
-      ],
-      ["/api/fallback-series", 400, "invalid_query"],
-      ["/api/fallback-series?scope=bad", 400, "invalid_query"],
-      ["/api/fallback-series?scope=global&node=n1", 400, "invalid_lens_target"],
-      ["/api/fallback-series?scope=node&node=", 400, "invalid_lens_target"],
-      ["/api/fallback-series?scope=node&node=missing", 404, "node_not_found"],
-      [
-        "/api/fallback-series?scope=global&at=bad",
         400,
         "invalid_observation_time",
       ],
@@ -1151,10 +1176,14 @@ void it("validates batch lens results and fallback series queries after authenti
       assert.equal(response.status, status, path);
       assert.deepEqual(await response.json(), { code });
     }
+    assert.equal(
+      (await request("/api/fallback-series?scope=global")).status,
+      404,
+    );
   });
 });
 
-void it("keeps per-card freshness, provenance, and failures isolated while excluding only presented metrics from fallback", async () => {
+void it("keeps per-card freshness, provenance, partial series hydration, and failure isolation on single-track results", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -1305,7 +1334,7 @@ export default {
     const nodeBatch = lensResultsCollectionSchema.parse(
       await (
         await request(
-          `/api/lens-results?at=${at}&scope=node&node=${encodeURIComponent(splitId)}&kinds=stat&include=series,fallback`,
+          `/api/lens-results?at=${at}&scope=node&node=${encodeURIComponent(splitId)}&kinds=stat`,
         )
       ).json(),
     );
@@ -1344,7 +1373,7 @@ export default {
     );
     assert.deepEqual(singleCrash.item, crashCard);
 
-    // Fleet-wide scope=node (without node filter) and fallback-series?scope=node work consistently.
+    // Fleet-wide scope=node (without node filter) works consistently without fallback track.
     const fleetBatch = lensResultsCollectionSchema.parse(
       await (
         await request(`/api/lens-results?at=${at}&scope=node&kinds=stat,meter`)
@@ -1354,28 +1383,15 @@ export default {
     assert.ok(
       fleetBatch.items.every((i) => i.kind === "stat" || i.kind === "meter"),
     );
-    const nodeFallback = fallbackSeriesResponseSchema.parse(
-      await (
-        await request(
-          `/api/fallback-series?at=${at}&scope=node&node=${encodeURIComponent(splitId)}`,
-        )
-      ).json(),
-    );
-    assert.equal(nodeFallback.scope, "node");
-    const fleetFallback = fallbackSeriesResponseSchema.parse(
-      await (await request(`/api/fallback-series?at=${at}&scope=node`)).json(),
-    );
-    assert.equal(fleetFallback.scope, "node");
-    assert.ok(fleetFallback.fallbackMetrics.length > 0);
+    assert.equal("series" in fleetBatch, false);
+    assert.equal("fallbackMetrics" in fleetBatch, false);
 
     // Compact filter excludes tables/meters/series while global collection returns empty table, zero stat, and partial series.
     const globalBatch = lensResultsCollectionSchema.parse(
-      await (
-        await request(
-          `/api/lens-results?at=${at}&scope=global&include=series,fallback`,
-        )
-      ).json(),
+      await (await request(`/api/lens-results?at=${at}&scope=global`)).json(),
     );
+    assert.equal("series" in globalBatch, false);
+    assert.equal("fallbackMetrics" in globalBatch, false);
     const emptyTable = globalBatch.items.find(
       (i) => i.lensId === "empty-table",
     );
@@ -1395,50 +1411,16 @@ export default {
     );
     assert.equal(partialSeries?.status, "insufficient");
     if (partialSeries?.status === "insufficient") {
-      // Only the line with valid data is excluded; sys.cpu_count (filter read) and nonexistent.metric are NOT.
-      assert.deepEqual(partialSeries.presentedMetrics, [
-        { nodeId: splitId, key: "lan.upstream_connected" },
-      ]);
+      assert.equal("presentedMetrics" in partialSeries, false);
       assert.equal(partialSeries.partial?.lines?.[0]?.status, "available");
       assert.ok(
         partialSeries.partial?.lines?.[0]?.points?.some(([, v]) => v !== null),
       );
       assert.equal(partialSeries.partial?.lines?.[1]?.status, "insufficient");
       assert.deepEqual(partialSeries.partial?.lines?.[1]?.points, []);
-      const hydrated = globalBatch.series?.find(
-        (s) => s.blockId === partialSeries.blockId,
-      );
-      assert.ok(hydrated);
-      assert.equal(hydrated.lines.length, 2);
-      assert.ok(
-        hydrated.lines[0]!.points.some(([, v]) => v !== null),
-        "first line keeps available samples",
-      );
-      assert.ok(
-        hydrated.lines[1]!.points.every(([, v]) => v === null),
-        "missing line has no non-null points",
-      );
     }
 
-    // Fallback excludes ONLY presentedMetrics (lan.upstream_connected and sys.uptime_seconds); sys.cpu_count remains!
-    const fallbackTitles = globalBatch.fallbackMetrics!.flatMap((g) =>
-      g.series.map((s) => s.title),
-    );
-    assert.ok(!fallbackTitles.includes("lan.upstream_connected"));
-    assert.ok(!fallbackTitles.includes("sys.uptime_seconds"));
-    assert.ok(fallbackTitles.includes("sys.cpu_count"));
-
-    const standaloneFallback = fallbackSeriesResponseSchema.parse(
-      await (
-        await request(`/api/fallback-series?at=${at}&scope=global`)
-      ).json(),
-    );
-    assert.deepEqual(
-      standaloneFallback.fallbackMetrics,
-      globalBatch.fallbackMetrics,
-    );
-
-    // Metric catalog & window endpoints remain independently readable even for presented metrics.
+    // Metric catalog & window endpoints remain independently readable for raw inspection.
     assert.equal(
       (await request(`/api/nodes/${splitId}/metrics?at=${at}`)).status,
       200,
@@ -1516,7 +1498,7 @@ export default {
     const result = lensResultsCollectionSchema.parse(
       await (
         await request(
-          `/api/lens-results?scope=node&node=${encodeURIComponent(nodeId)}&at=${at}&include=series,fallback`,
+          `/api/lens-results?scope=node&node=${encodeURIComponent(nodeId)}&at=${at}`,
         )
       ).json(),
     );
@@ -1533,14 +1515,9 @@ export default {
         from: at - 86_400_000,
         to: at,
       });
-      assert.deepEqual(outB.presentedMetrics, [{ nodeId, key: "sys.load_1m" }]);
+      assert.equal("presentedMetrics" in outB, false);
     }
-    assert.equal(
-      (result.fallbackMetrics ?? []).some((group) =>
-        group.series.some((s) => s.title === "sys.load_1m"),
-      ),
-      false,
-    );
+    assert.equal("fallbackMetrics" in result, false);
   });
 });
 
@@ -1601,9 +1578,7 @@ export default {
 
     const lenses = lensResultsCollectionSchema.parse(
       await (
-        await request(
-          `/api/lens-results?at=${after}&scope=global&include=series,fallback`,
-        )
+        await request(`/api/lens-results?at=${after}&scope=global`)
       ).json(),
     );
     assert.equal(lenses.scope, "global");
@@ -1630,7 +1605,7 @@ export default {
   });
 });
 
-void it("defers check evaluation on lens-results and fallback-series unless a lens reads nodeCheckState", async () => {
+void it("defers check evaluation on lens-results unless a lens reads nodeCheckState", async () => {
   let checkEvals = 0;
   await (
     await createTestWorld({
@@ -1702,13 +1677,10 @@ export default {
     checkEvals = 0;
     for (const path of [
       `/api/lens-results?at=${at}&scope=global`,
-      `/api/lens-results?at=${at}&scope=global&include=series,fallback`,
       `/api/lenses/global-count/result?at=${at}`,
-      `/api/fallback-series?at=${at}&scope=global`,
       `/api/lens-results?at=${at}&scope=node&kinds=meter,stat`,
       `/api/lens-results?at=${at}&scope=node&node=${encodeURIComponent(routerNode.nodeId)}`,
       `/api/lenses/node-metric/result?at=${at}&node=${encodeURIComponent(routerNode.nodeId)}`,
-      `/api/fallback-series?at=${at}&scope=node&node=${encodeURIComponent(routerNode.nodeId)}`,
     ]) {
       const res = await request(path);
       assert.equal(res.status, 200, path);
@@ -1872,7 +1844,7 @@ export default {
   });
 });
 
-void it("keeps 1-sample raw counter series available, aligns workspace preview reconciliation, and excludes uncertain-plus-raw series from fallbackMetrics", async (t) => {
+void it("keeps 1-sample raw counter series available, aligns workspace preview reconciliation, and keeps single-track uncertain-plus-raw series insufficient", async (t) => {
   const [nasNet1, nasNet2] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:network",
@@ -1954,15 +1926,20 @@ export default {
     const rawResult = lensResultResponseSchema.parse(
       await (
         await request(
-          `/api/lenses/raw-counter/result?node=${encodeURIComponent(nas.nodeId)}&include=series`,
+          `/api/lenses/raw-counter/result?node=${encodeURIComponent(nas.nodeId)}`,
         )
       ).json(),
     );
     assert.equal(rawResult.item.status, "available");
-    assert.ok(rawResult.series?.lines[0]?.points.length === 1);
+    assert.equal("series" in rawResult, false);
+    assert.ok(
+      rawResult.item.status === "available" &&
+        rawResult.item.block.kind === "series" &&
+        rawResult.item.block.lines[0]?.points?.length === 1,
+    );
   });
 
-  // Part 2: legacy uncertain counter hour + recent raw samples records presentedMetrics and suppresses duplicate fallback.
+  // Part 2: legacy uncertain counter hour + recent raw samples yields insufficient outcome without fallback or legacy series fields.
   const dir = mkdtempSync(join(tmpdir(), "enoki-uncertain-series-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const databasePath = join(dir, "center.db");
@@ -2031,28 +2008,18 @@ export default {
 
     const collection = lensResultsCollectionSchema.parse(
       await (
-        await request(
-          `/api/lens-results?scope=node&node=n00000001&include=series,fallback&at=${at}`,
-        )
+        await request(`/api/lens-results?scope=node&node=n00000001&at=${at}`)
       ).json(),
     );
     const mixed = collection.items.find((i) => i.lensId === "mixed-delta");
     assert.equal(mixed?.status, "insufficient");
-    assert.deepEqual(mixed?.presentedMetrics, [
-      { nodeId: "n00000001", key: "net.lan0.rx_bytes" },
-    ]);
-    assert.ok(
-      collection.series?.some((s) => s.lensId === "mixed-delta"),
-      "expected mixed-delta series to be projected",
-    );
-    assert.equal(
-      collection.fallbackMetrics?.some((g) =>
-        g.series.some((s) =>
-          s.lines.some((l) => l.metricKey === "net.lan0.rx_bytes"),
-        ),
-      ) ?? false,
-      false,
-    );
+    assert.equal("presentedMetrics" in mixed, false);
+    assert.equal("series" in collection, false);
+    assert.equal("fallbackMetrics" in collection, false);
+    if (mixed?.status === "insufficient") {
+      assert.equal(mixed.partial?.lines?.[0]?.status, "insufficient");
+      assert.ok(mixed.partial?.lines?.[0]?.points?.length);
+    }
   } finally {
     await center.close();
   }
@@ -2239,14 +2206,15 @@ export default {
     const { nodes } = await (await request("/api/nodes")).json();
     const nasId = nodes[0]!.nodeId as string;
 
-    // Cohesive bucketed series directly in LensCardOutcome AND projected to top-level series without extra query.
+    // Cohesive bucketed series directly in LensCardOutcome without extra query or top-level series.
     const seriesRes = lensResultResponseSchema.parse(
       await (
         await request(
-          `/api/lenses/hourly-traffic/result?node=${encodeURIComponent(nasId)}&at=${at}&include=series`,
+          `/api/lenses/hourly-traffic/result?node=${encodeURIComponent(nasId)}&at=${at}`,
         )
       ).json(),
     );
+    assert.equal("series" in seriesRes, false);
     assert.equal(seriesRes.item.status, "available");
     if (
       seriesRes.item.status === "available" &&
@@ -2269,7 +2237,6 @@ export default {
         [start + hour, start + 2 * hour, null],
         [start + 2 * hour, start + 3 * hour, 7200],
       ]);
-      assert.equal(seriesRes.series?.lines[0]?.points[0]?.[1], 7200);
     }
 
     const globalFresh = lensResultsCollectionSchema.parse(

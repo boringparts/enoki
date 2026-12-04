@@ -71,9 +71,10 @@ void it("resolves a node at the requested time after checking its query", async 
     );
     const detail = await request(`/api${href}?at=${sample.observedAt}`);
     assert.equal(detail.status, 200);
-    assert.partialDeepStrictEqual(await detail.json(), {
+    const detailBody = await detail.json();
+    assert.equal("blocks" in detailBody, false);
+    assert.partialDeepStrictEqual(detailBody, {
       nodeId,
-      blocks: [],
       checks: [],
     });
     const missingPath = "/api/nodes/missing%2Fnode%3F%23%2B%25";
