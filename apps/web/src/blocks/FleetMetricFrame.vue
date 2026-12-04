@@ -18,8 +18,8 @@ const underlay = computed(
   () => props.card.state === "insufficient" || props.card.state === "failed",
 );
 const meterReading = computed(() =>
-  props.card.kind === "meter" && !underlay.value
-    ? formatMeterReading(props.card.content, props.observationAt)
+  props.card.kind === "meter" && props.card.state !== "failed"
+    ? formatMeterReading(props.card.content, props.observationAt, "数据不足")
     : undefined,
 );
 </script>
@@ -54,56 +54,70 @@ const meterReading = computed(() =>
         >
       </span>
       <span
-        v-if="meterReading"
+        v-if="card.kind === 'meter' && card.state === 'failed'"
+        role="status"
+        class="inline-flex flex-wrap items-baseline gap-x-2 text-rose-900"
+      >
+        <span>计算失败</span>
+        <button
+          type="button"
+          :disabled="retrying"
+          class="relative z-10 cursor-pointer font-medium underline underline-offset-2 disabled:opacity-50"
+          @click.prevent.stop="emit('retry')"
+        >
+          重试
+        </button>
+      </span>
+      <span
+        v-else-if="meterReading"
         :title="meterReading.title"
+        :role="underlay ? 'status' : undefined"
         class="text-muted tabular-nums"
         :class="card.stale ? 'saturate-[0.35] opacity-85' : ''"
         >{{ meterReading.text }}</span
       >
     </div>
-    <div class="relative min-w-0 overflow-hidden rounded">
-      <div
-        data-block-content
-        :class="{
-          'min-h-7 content-center': underlay,
-          'saturate-[0.35] opacity-85 text-muted': card.stale,
-        }"
-      >
-        <MeterBlock
-          v-if="card.kind === 'meter'"
-          v-bind="card.content"
-          :title="card.title"
-          :stale="card.stale"
-          :observation-at="observationAt"
-          :underlay="underlay"
-        />
-        <StatBlock
-          v-else
-          v-bind="card.content"
-          :observation-at="observationAt"
-          :underlay="underlay"
-        />
-      </div>
+    <div
+      data-block-content
+      :class="
+        card.kind === 'stat'
+          ? 'relative grid min-h-7 min-w-0 content-center overflow-hidden rounded'
+          : ''
+      "
+    >
+      <MeterBlock
+        v-if="card.kind === 'meter'"
+        v-bind="card.content"
+        :title="card.title"
+        :stale="card.stale"
+        :observation-at="observationAt"
+        :underlay="underlay"
+        :class="card.stale ? 'saturate-[0.35] opacity-85' : ''"
+      />
+      <StatBlock
+        v-else
+        v-bind="card.content"
+        :observation-at="observationAt"
+        :underlay="underlay"
+        :class="card.stale ? 'saturate-[0.35] opacity-85 text-muted' : ''"
+      />
       <BlockStateOverlay
-        v-if="card.state === 'insufficient'"
-        tone="insufficient"
+        v-if="card.kind === 'stat' && underlay"
+        :tone="card.state === 'failed' ? 'failed' : 'insufficient'"
+        compact
       >
-        数据不足
-      </BlockStateOverlay>
-      <BlockStateOverlay
-        v-else-if="card.state === 'failed'"
-        tone="failed"
-        role="status"
-      >
-        <span class="font-medium">计算失败</span>
-        <button
-          type="button"
-          :disabled="retrying"
-          class="pointer-events-auto relative z-10 cursor-pointer font-medium text-action underline underline-offset-2 disabled:opacity-50"
-          @click.prevent.stop="emit('retry')"
-        >
-          重试
-        </button>
+        <template v-if="card.state === 'failed'">
+          <span class="font-medium">计算失败</span>
+          <button
+            type="button"
+            :disabled="retrying"
+            class="pointer-events-auto relative z-10 cursor-pointer font-medium text-action underline underline-offset-2 disabled:opacity-50"
+            @click.prevent.stop="emit('retry')"
+          >
+            重试
+          </button>
+        </template>
+        <template v-else>数据不足</template>
       </BlockStateOverlay>
     </div>
   </li>

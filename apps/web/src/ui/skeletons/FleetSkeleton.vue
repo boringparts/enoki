@@ -1,8 +1,5 @@
 <template>
-  <ul
-    aria-hidden="true"
-    class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-  >
+  <ul aria-hidden="true">
     <li v-for="card in 8" :key="card">
       <div
         class="flex h-full min-h-35 flex-col justify-between rounded-xl border border-line bg-panel px-4 py-4"
