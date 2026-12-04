@@ -4,8 +4,8 @@ import type {
   SeriesChartLine,
 } from "./types.ts";
 
-export function isSeriesLineAvailable(line: SeriesChartLine): boolean {
-  if (line.status === "insufficient") return false;
+/** A line with incomplete coverage can still contain readings. */
+export function hasSeriesSamples(line: SeriesChartLine): boolean {
   return (
     (line.points?.some(([, value]) => value !== null) ?? false) ||
     (line.buckets?.some(([, , value]) => value !== null) ?? false)

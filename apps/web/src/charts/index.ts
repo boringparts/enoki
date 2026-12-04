@@ -1,5 +1,5 @@
 export { default as EChartsCanvas } from "./EChartsCanvas.vue";
-export { isSeriesLineAvailable } from "./chart-data.ts";
+export { hasSeriesSamples } from "./chart-data.ts";
 export { provideCursorSyncScope, useCursorSyncScope } from "./cursor-sync.ts";
 export {
   buildComparisonOption,

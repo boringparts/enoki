@@ -5,6 +5,7 @@ import {
   type LensDefinitionResponse,
   type LensResultResponse,
   type LensResultsCollection,
+  type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -440,6 +441,248 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   }
 });
 
+it("shows surviving series samples across a history gap and keeps the legend usable", async () => {
+  await page.viewport(1000, 700);
+  const from = Date.UTC(2025, 0, 1);
+  const hour = 3_600_000;
+  const at = from + 2 * hour;
+
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [
+        {
+          status: "insufficient",
+          lensId: "mixed-delta",
+          blockId: '["lenses/mixed-delta.ts",null,"mixed-delta"]',
+          scope: "global",
+          kind: "series",
+          title: "历史累计流量",
+          partial: {
+            from,
+            to: at,
+            unit: lensUnits.bytes,
+            lines: [
+              {
+                label: "接收",
+                nodeId: "n00000001",
+                metricKey: "net.lan0.rx_bytes",
+                transform: "cumulative_delta",
+                status: "insufficient",
+                points: [
+                  [from + hour + 10_000, 50],
+                  [at, 200],
+                ],
+              },
+            ],
+          },
+          inputs: [],
+        },
+      ],
+    } satisfies LensResultsCollection,
+  });
+
+  const figure = page.getByRole("figure", { name: "历史累计流量" });
+  await expect.element(figure.getByText("数据不足")).toBeVisible();
+  const legend = figure.getByRole("button", { name: "接收", exact: true });
+  await expect.element(legend).toBeEnabled();
+  const canvas = figure.element().querySelector("canvas")!;
+  await expect.element(canvas).toBeVisible();
+  await legend.click();
+  await expect.element(legend).toHaveAttribute("aria-pressed", "false");
+  await legend.click();
+  await expect.element(legend).toHaveAttribute("aria-pressed", "true");
+
+  for (const [ratio, value] of [
+    [0.53, "50 B"],
+    [0.95, "200 B"],
+  ] as const) {
+    await page.elementLocator(canvas).hover({
+      position: {
+        x: Math.round(canvas.clientWidth * ratio),
+        y: Math.round(canvas.clientHeight * 0.45),
+      },
+    });
+    await expect
+      .element(figure.getByText(value, { exact: true }))
+      .toBeVisible();
+  }
+});
+
+it("opens chart readings from the keyboard for time series, rankings, and rings", async () => {
+  await page.viewport(1000, 900);
+  const from = Date.UTC(2025, 0, 1);
+  const at = from + 120_000;
+  const blocks = [
+    {
+      kind: "series",
+      lensId: "series",
+      blockId: '["lenses/series.ts",null,"series"]',
+      title: "时序读数",
+      stale: false,
+      unit: lensUnits.bytes,
+      from,
+      to: at,
+      lines: [
+        {
+          label: "发送",
+          nodeId: "n1",
+          metricKey: "net.tx",
+          points: [
+            [from, 11],
+            [from + 60_000, null],
+            [at, 22],
+          ],
+        },
+      ],
+    },
+    {
+      kind: "comparison",
+      lensId: "ranking",
+      blockId: '["lenses/ranking.ts",null,"ranking"]',
+      title: "排行读数",
+      stale: false,
+      unit: lensUnits.bytes,
+      items: [
+        { label: "edge", value: 9 },
+        { label: "relay", value: 4 },
+      ],
+    },
+    {
+      kind: "comparison",
+      lensId: "ring",
+      blockId: '["lenses/ring.ts",null,"ring"]',
+      title: "圆环读数",
+      stale: false,
+      unit: lensUnits.bytes,
+      composition: "parts",
+      items: [
+        { label: "读取", value: 20 },
+        { label: "写入", value: 30 },
+      ],
+    },
+    {
+      kind: "series",
+      lensId: "dense",
+      blockId: '["lenses/dense.ts",null,"dense"]',
+      title: "密集时序读数",
+      stale: false,
+      unit: lensUnits.bytes,
+      from,
+      to: at,
+      lines: [
+        {
+          label: "采样",
+          nodeId: "n1",
+          metricKey: "net.rx",
+          points: Array.from({ length: 1600 }, (_, index) => [
+            from + index * 50,
+            index + 1,
+          ]),
+        },
+      ],
+    },
+  ] satisfies (ViewBlock & { lensId: string })[];
+  const items: LensCardOutcome[] = blocks.map((block) => ({
+    status: "available",
+    lensId: block.lensId,
+    blockId: block.blockId,
+    kind: block.kind,
+    title: block.title,
+    scope: "global",
+    block,
+    inputs: [],
+  }));
+  items.push({
+    status: "failed",
+    lensId: "offline",
+    blockId: '["lenses/offline.ts",null,"offline"]',
+    kind: "series",
+    title: "失败的图表",
+    scope: "global",
+    errorCode: "lens_evaluation_failed",
+    error: "fixture failure",
+  });
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items,
+    } satisfies LensResultsCollection,
+  });
+
+  for (const [title, first, next] of [
+    ["时序读数", "11 B", "22 B"],
+    ["排行读数", "9 B", "4 B"],
+    ["圆环读数", "20 B", "30 B"],
+  ] as const) {
+    const figure = page.getByRole("figure", { name: title });
+    const source = figure.getByRole("button", { name: title });
+    await expect.element(source).toBeVisible();
+    source.element().focus();
+    await userEvent.keyboard("{Tab}");
+
+    const readings = figure.getByRole("group", { name: "图表读数" });
+    await expect.element(readings).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    const tooltip = figure.getByRole("tooltip");
+    await expect
+      .element(tooltip.getByText(first, { exact: true }))
+      .toBeVisible();
+    await userEvent.keyboard("{ArrowRight}");
+    await expect
+      .element(tooltip.getByText(next, { exact: true }))
+      .toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(tooltip).not.toBeInTheDocument();
+  }
+
+  const ring = page.getByRole("figure", { name: "圆环读数" });
+  await ring.getByRole("button", { name: /读取/u }).click();
+  ring.getByRole("button", { name: "圆环读数" }).element().focus();
+  await userEvent.keyboard("{Tab}{Enter}");
+  await expect
+    .element(ring.getByRole("tooltip").getByText("30 B", { exact: true }))
+    .toBeVisible();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(ring.getByRole("tooltip")).not.toBeInTheDocument();
+
+  const failed = page.getByRole("figure", { name: "失败的图表" });
+  failed.getByRole("button", { name: "失败的图表" }).element().focus();
+  await userEvent.keyboard("{Tab}");
+  await expect
+    .element(failed.getByRole("button", { name: "重试" }))
+    .toHaveFocus();
+
+  const dense = page.getByRole("figure", { name: "密集时序读数" });
+  dense.getByRole("button", { name: "密集时序读数" }).element().focus();
+  await userEvent.keyboard("{Tab}{Enter}");
+  const denseTooltip = dense.getByRole("tooltip");
+  await expect
+    .element(denseTooltip.getByText("1 B", { exact: true }))
+    .toBeVisible();
+  const denseReading = denseTooltip.getByText(/^\d+ B$/u);
+  let previous = 1;
+  for (let index = 0; index < 4; index += 1) {
+    await userEvent.keyboard("{ArrowRight}");
+    await expect
+      .poll(() => Number(denseReading.query()?.textContent?.split(" ")[0]))
+      .toBeGreaterThan(previous);
+    previous = Number(denseReading.element().textContent?.split(" ")[0]);
+  }
+});
+
 it("preserves canvas instance, legend toggles, and desktop zoom range across 30s background poll updates", async ({
   onTestFinished,
 }) => {
@@ -634,6 +877,16 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
   await expect
     .element(seriesFig.getByRole("button", { name: "重置缩放" }))
     .toBeVisible();
+
+  seriesFig.getByRole("group", { name: "图表读数" }).element().focus();
+  await userEvent.keyboard("{Enter}");
+  const zoomedReading = seriesFig
+    .getByRole("tooltip")
+    .getByText("25 毫秒", { exact: true });
+  await expect.element(zoomedReading).toBeVisible();
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(zoomedReading).toBeVisible();
+  await userEvent.keyboard("{Escape}");
 
   // Trigger 30s background poll with updated round data.
   round = 2;

@@ -1,14 +1,8 @@
 <script setup lang="ts">
-import type { UnitFormat } from "@enoki/core";
 import { computed } from "vue";
 
+import type { TableColumn } from "./lens-card-model.ts";
 import { formatReading } from "./unit-format.ts";
-
-export type TableColumn = {
-  readonly key: string;
-  readonly label: string;
-  readonly unit?: UnitFormat | undefined;
-};
 
 export type TableRow = Readonly<
   Record<string, string | number | boolean | null>
@@ -45,7 +39,11 @@ const rows = computed(() =>
     ? placeholderSlots.map(() => undefined)
     : (props.rows ?? []).map((row) =>
         columns.value.map(({ key, unit }) =>
-          formatReading(row[key], unit, props.observationAt),
+          formatReading(
+            Object.hasOwn(row, key) ? row[key] : undefined,
+            unit,
+            props.observationAt,
+          ),
         ),
       ),
 );

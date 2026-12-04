@@ -6,7 +6,7 @@ import type {
 } from "echarts/components";
 
 import { formatReading } from "../blocks/unit-format.ts";
-import { isSeriesLineAvailable } from "./chart-data.ts";
+import { hasSeriesSamples } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
   escapeChartHtml,
@@ -82,7 +82,7 @@ export function getSeriesLegendItems(
     key: seriesLineKey(line, index),
     label: line.label,
     color: pickChartColor(index, spec.stale, theme),
-    missing: !isSeriesLineAvailable(line),
+    missing: !hasSeriesSamples(line),
   }));
 }
 
@@ -212,8 +212,7 @@ export function buildSeriesOption(
   const relation = spec.relation ?? "independent";
   const { capacity } = spec;
   const window = getSeriesTimeWindow(spec);
-  const hasScale =
-    (capacity ?? 0) > 0 || spec.lines.some(isSeriesLineAvailable);
+  const hasScale = (capacity ?? 0) > 0 || spec.lines.some(hasSeriesSamples);
 
   const visibleLookups: LineSampleLookup[] = [];
   const seriesOptions: Array<LineSeriesOption | BarSeriesOption> = [];
