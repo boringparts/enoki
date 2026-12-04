@@ -58,7 +58,15 @@ export function getSeriesTimeWindow(
       if (bTo > maxTs) maxTs = bTo;
     }
   }
-  if (!Number.isFinite(minTs) || !Number.isFinite(maxTs)) return undefined;
+  if (!Number.isFinite(minTs) || !Number.isFinite(maxTs)) {
+    const to = spec.to ?? spec.at;
+    if (to === undefined || spec.windowSeconds === undefined) return undefined;
+    const from = Math.max(
+      -8_640_000_000_000_000,
+      to - spec.windowSeconds * 1000,
+    );
+    return from < to ? { from, to } : undefined;
+  }
   if (minTs === maxTs) {
     const halfSpan = (spec.windowSeconds ?? 2) * 500;
     return { from: minTs - halfSpan, to: maxTs + halfSpan };
@@ -204,6 +212,8 @@ export function buildSeriesOption(
   const relation = spec.relation ?? "independent";
   const { capacity } = spec;
   const window = getSeriesTimeWindow(spec);
+  const hasScale =
+    (capacity ?? 0) > 0 || spec.lines.some(isSeriesLineAvailable);
 
   const visibleLookups: LineSampleLookup[] = [];
   const seriesOptions: Array<LineSeriesOption | BarSeriesOption> = [];
@@ -440,8 +450,12 @@ export function buildSeriesOption(
       type: "time",
       ...(window !== undefined ? { min: window.from, max: window.to } : {}),
       axisLine: { lineStyle: { color: theme.line } },
-      axisTick: { lineStyle: { color: theme.line } },
+      axisTick: {
+        show: window !== undefined,
+        lineStyle: { color: theme.line },
+      },
       axisLabel: {
+        show: window !== undefined,
         color: theme.muted,
         fontFamily: theme.fontFamily,
         fontSize: 11,
@@ -458,6 +472,7 @@ export function buildSeriesOption(
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
+        show: hasScale,
         color: theme.muted,
         fontFamily: theme.fontFamily,
         fontSize: 11,

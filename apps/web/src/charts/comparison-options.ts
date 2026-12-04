@@ -2,7 +2,7 @@ import { formatUnitValue } from "@enoki/core";
 import type { BarSeriesOption, PieSeriesOption } from "echarts/charts";
 
 import { formatReading } from "../blocks/unit-format.ts";
-import { isMultiMetricItem } from "./chart-data.ts";
+import { hasComparisonValues, isMultiMetricItem } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
   escapeChartHtml,
@@ -267,6 +267,8 @@ function buildSingleBarOption(
     : spec.total !== undefined && spec.total > sum
       ? spec.total
       : sum;
+  const hasValues = entries.some((entry) => entry.value !== undefined);
+  const knownMaximum = showPercentages ? (spec.total ?? 0) : 0;
   const barColor = pickChartColor(0, spec.stale, theme);
   const pctFor = (value: number | undefined): string | undefined => {
     if (value === undefined || denominator === undefined || denominator <= 0) {
@@ -328,9 +330,12 @@ function buildSingleBarOption(
     },
     xAxis: {
       type: "value",
+      // Give ECharts a grid extent for empty slots without labeling its fallback range.
+      ...(hasValues ? {} : { min: 0, max: knownMaximum || 1 }),
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
+        show: hasValues || knownMaximum > 0,
         color: theme.muted,
         fontFamily: theme.fontFamily,
         fontSize: 11,
@@ -415,6 +420,7 @@ function buildDonutOption(
     type: "pie",
     radius: ["52%", "78%"],
     center: ["50%", "50%"],
+    emptyCircleStyle: { color: theme.line },
     avoidLabelOverlap: true,
     itemStyle: {
       borderColor: theme.panel,
@@ -484,6 +490,13 @@ function buildMultiMetricOption(
   const canMirrorStack = hasBidirectional && inCount <= 1 && outCount <= 1;
 
   const multiItems = spec.items.filter(isMultiMetricItem);
+  const hasValues = hasComparisonValues(spec);
+  const knownMaximum = isParts
+    ? multiItems.reduce(
+        (max, item) => Math.max(max, item.total ?? 0),
+        spec.total ?? 0,
+      )
+    : 0;
   const categories = multiItems.map((item) => item.label);
   const series: BarSeriesOption[] = [];
 
@@ -620,10 +633,13 @@ function buildMultiMetricOption(
               return bound > 0 ? bound : 1;
             },
           }
-        : {}),
+        : hasValues
+          ? {}
+          : { min: 0, max: knownMaximum || 1 }),
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
+        show: hasValues || knownMaximum > 0,
         color: theme.muted,
         fontFamily: theme.fontFamily,
         fontSize: 11,

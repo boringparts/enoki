@@ -27,6 +27,8 @@ import { observeChartViewport } from "./viewport-pool.ts";
 const props = withDefaults(
   defineProps<{
     spec: ChartRenderSpec;
+    /** Decorative chart beneath a state overlay, excluded from cursor sync. */
+    underlay?: boolean | undefined;
     hiddenKeys?: ReadonlySet<string> | undefined;
     enableZoom?: boolean | undefined;
     heightClass?: string | undefined;
@@ -189,6 +191,7 @@ function renderSyncCursor(at: number | undefined): void {
   const instance = chart.value;
   if (
     at === undefined ||
+    props.underlay ||
     instance === undefined ||
     props.spec.kind !== "series"
   ) {
@@ -222,7 +225,8 @@ function syncOption(lazy = true): void {
   if (instance === undefined) return;
   instance.setOption(buildOption(), {
     notMerge: false,
-    replaceMerge: ["series"],
+    // Replay and retries can replace a Cartesian chart with a donut or change the axis bounds.
+    replaceMerge: ["series", "grid", "xAxis", "yAxis"],
     lazyUpdate: lazy,
   });
   cachedGridBounds = undefined;
@@ -334,6 +338,7 @@ watch(
   [
     () => props.spec,
     () => props.hiddenKeys,
+    () => props.underlay,
     () => props.enableZoom,
     themeVersion,
   ],
@@ -361,7 +366,7 @@ onMounted(() => {
 if (cursorScope !== undefined) {
   stopCursorScope = cursorScope.register({
     id: instanceId,
-    getWindow: () => timeWindow.value,
+    getWindow: () => (props.underlay ? undefined : timeWindow.value),
     onSyncTime: renderSyncCursor,
   });
 }
@@ -601,6 +606,16 @@ function handlePointerLeave(event: PointerEvent): void {
   cursorScope?.broadcast(instanceId, undefined);
 }
 
+watch(
+  () => props.underlay,
+  (underlay) => {
+    if (!underlay) return;
+    handleWindowPointerCancel();
+    clearTouchCursor();
+    renderSyncCursor(undefined);
+  },
+);
+
 onUnmounted(() => {
   cleanupWindowDrag();
   disarmTouchCursorDismiss();
@@ -611,7 +626,10 @@ onUnmounted(() => {
   <div
     ref="host"
     class="relative w-full min-w-0 select-none"
-    :class="heightPx === undefined ? heightClass : undefined"
+    :class="[
+      heightPx === undefined ? heightClass : undefined,
+      { '[--color-line:#94a3b8]': underlay },
+    ]"
     :style="heightPx !== undefined ? { height: `${heightPx}px` } : undefined"
     @pointermove="handleHostPointerMove"
     @pointerleave="handlePointerLeave"

@@ -84,7 +84,7 @@ function readCssVar(
   return value || fallback;
 }
 
-/** Reads `@theme` CSS tokens and typography from the root element for ECharts options. */
+/** Reads `@theme` CSS tokens and the chart host's line color and typography. */
 export function resolveChartTheme(
   element?: HTMLElement | null,
 ): ChartThemePalette {
@@ -108,7 +108,7 @@ export function resolveChartTheme(
   return {
     paper: readCssVar(rootStyles, "--color-paper", "#f7f7f7"),
     panel: readCssVar(rootStyles, "--color-panel", "#ffffff"),
-    line: readCssVar(rootStyles, "--color-line", "#dedede"),
+    line: readCssVar(hostStyles, "--color-line", "#dedede"),
     ink: readCssVar(rootStyles, "--color-ink", "#171717"),
     muted: readCssVar(rootStyles, "--color-muted", "#555555"),
     action: readCssVar(rootStyles, "--color-action", "#262626"),

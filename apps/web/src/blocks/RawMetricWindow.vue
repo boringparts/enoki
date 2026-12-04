@@ -51,7 +51,7 @@ const hasValues = computed(
         />
       </template>
       <template #error="{ retry, message }">
-        <div class="relative overflow-hidden rounded-lg">
+        <div class="relative isolate overflow-hidden rounded-lg bg-slate-50">
           <SeriesBlock underlay />
           <BlockStateOverlay tone="failed" role="alert">
             <span class="font-medium">加载失败</span>
@@ -66,13 +66,20 @@ const hasValues = computed(
           </BlockStateOverlay>
         </div>
       </template>
-      <div v-if="seriesInput" class="relative overflow-hidden rounded-lg">
-        <SeriesBlock v-if="hasValues" :block="seriesInput" />
-        <template v-else>
-          <SeriesBlock underlay />
-          <BlockStateOverlay tone="insufficient">数据不足</BlockStateOverlay>
-        </template>
-        <p v-if="seriesInput.stale" class="px-4 pb-2 text-xs text-muted">
+      <div v-if="seriesInput">
+        <div
+          class="relative isolate overflow-hidden rounded-lg"
+          :class="{ 'bg-slate-50': !hasValues }"
+        >
+          <SeriesBlock :block="seriesInput" :underlay="!hasValues" />
+          <BlockStateOverlay v-if="!hasValues" tone="insufficient">
+            数据不足
+          </BlockStateOverlay>
+        </div>
+        <p
+          v-if="hasValues && seriesInput.stale"
+          class="px-4 pb-2 text-xs text-muted"
+        >
           数据过期
         </p>
         <p
