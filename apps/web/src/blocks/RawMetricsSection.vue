@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  formatUnitValue,
   metricUnitFormat,
   metricUnitScale,
   type MetricUnit,
@@ -13,7 +14,6 @@ import { displayObservationTime } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import RawMetricWindow from "./RawMetricWindow.vue";
-import { formatBlockUnit } from "./unit-format.ts";
 
 const props = defineProps<{ nodeId: string }>();
 
@@ -137,7 +137,7 @@ const unitLabels: Record<MetricUnit, string> = {
                   class="font-medium text-ink tabular-nums"
                 >
                   {{
-                    formatBlockUnit(
+                    formatUnitValue(
                       entry.latest.value * metricUnitScale(entry.unit),
                       metricUnitFormat(entry.unit),
                     )

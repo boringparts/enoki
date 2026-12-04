@@ -19,6 +19,7 @@ import { displayObservationTime } from "../src/state/observation-time.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
 import GlobalView from "../src/views/GlobalView.vue";
+import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
@@ -99,6 +100,95 @@ function makeStatOutcome(
     inputs: [],
   };
 }
+
+it("renders a countdown against each settled replay time and exposes the full midnight deadline in UTC", async () => {
+  const due = Date.UTC(2025, 0, 2);
+  const lensId = "instance-expiry";
+  const title = "实例到期";
+  const blockId = '["lenses/instance-expiry.ts",null,"instance-expiry"]';
+  const meterBlockId = '["lenses/renewal-range.ts",null,"renewal-range"]';
+  const times = [
+    { at: due - 12_000_000, label: "剩余 3 小时 20 分钟" },
+    { at: due - 59_000, label: "即将到期" },
+    { at: due + 12_000_000, label: "已过期 3 小时 20 分钟" },
+  ];
+  const responses: Record<string, unknown> = {};
+  for (const { at } of times) {
+    responses[`/api/check-results?at=${at}&include=recent%2Cuptime`] = {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection;
+    responses[`/api/lens-results?scope=global&at=${at}`] = {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [
+        {
+          status: "available",
+          lensId: "renewal-range",
+          blockId: meterBlockId,
+          scope: "global",
+          kind: "meter",
+          title: "续期区间",
+          block: {
+            kind: "meter",
+            lensId: "renewal-range",
+            blockId: meterBlockId,
+            title: "续期区间",
+            current: due,
+            max: due + 3_600_000,
+            ratio: 0.5,
+            unit: lensUnits.countdown,
+            stale: false,
+          },
+          inputs: [],
+        },
+        {
+          status: "available",
+          lensId,
+          blockId,
+          scope: "global",
+          kind: "stat",
+          title,
+          block: {
+            kind: "stat",
+            lensId,
+            blockId,
+            title,
+            value: due,
+            unit: lensUnits.countdown,
+            stale: false,
+          },
+          inputs: [],
+        },
+      ],
+    } satisfies LensResultsCollection;
+  }
+
+  const router = await renderSurfaceView(
+    GlobalView,
+    `/?at=${times[0]!.at}`,
+    responses,
+  );
+  const meterReading = page.getByText(
+    "剩余 3 小时 20 分钟 / 剩余 4 小时 20 分钟",
+    { exact: true },
+  );
+  await expect
+    .element(meterReading)
+    .toHaveAttribute(
+      "title",
+      "2025-01-02 00:00:00 UTC / 2025-01-02 01:00:00 UTC",
+    );
+  for (const { at, label } of times) {
+    await router.push(`/?at=${at}`);
+    const reading = page.getByText(label, { exact: true });
+    await expect.element(reading).toBeVisible();
+    await expect
+      .element(reading)
+      .toHaveAttribute("title", "2025-01-02 00:00:00 UTC");
+  }
+});
 
 it("retries truncated check or lens collections and renders explicitly empty global collections", async ({
   onTestFinished,

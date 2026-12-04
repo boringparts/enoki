@@ -27,7 +27,7 @@ export type LensCardModel = CardMetadata &
   (
     | {
         kind: "stat";
-        content: Pick<LensPartial, "value" | "subtitle">;
+        content: Pick<LensPartial, "value" | "unit" | "subtitle">;
       }
     | {
         kind: "meter";
@@ -71,7 +71,10 @@ function comparisonMissingItems(input: ComparisonChartInput): string[] {
   });
 }
 
-function toLensCard(outcome: VisibleOutcome): LensCardModel {
+function toLensCard(
+  outcome: VisibleOutcome,
+  at: number | undefined,
+): LensCardModel {
   const block = outcome.status === "available" ? outcome.block : undefined;
   const partial =
     outcome.status === "insufficient" ? outcome.partial : undefined;
@@ -92,7 +95,11 @@ function toLensCard(outcome: VisibleOutcome): LensCardModel {
         ...metadata,
         kind,
         state: cardState(outcome.status, data?.value !== undefined),
-        content: { value: data?.value, subtitle: data?.subtitle },
+        content: {
+          value: data?.value,
+          unit: data?.unit,
+          subtitle: data?.subtitle,
+        },
       };
     }
     case "meter": {
@@ -134,6 +141,7 @@ function toLensCard(outcome: VisibleOutcome): LensCardModel {
           : {
               blockId: metadata.blockId,
               title: metadata.title,
+              at,
               stale: metadata.stale,
               unit: data.unit,
               windowSeconds: data.windowSeconds,
@@ -162,6 +170,7 @@ function toLensCard(outcome: VisibleOutcome): LensCardModel {
           : {
               blockId: metadata.blockId,
               title: metadata.title,
+              at,
               stale: metadata.stale,
               unit: data.unit,
               partial: outcome.status === "insufficient",
@@ -187,15 +196,17 @@ function toLensCard(outcome: VisibleOutcome): LensCardModel {
   }
 }
 
-/** Resolves card content and state in server order, applying any local retries. */
+/** Resolves cards in server order and gives each chart the observation time of its readings. */
 export function normalizeLensCards(
   outcomes: readonly LensCardOutcome[] = [],
   overrides?: ReadonlyMap<string, LensCardOutcome>,
+  at?: number,
 ): LensCardModel[] {
   const cards: LensCardModel[] = [];
   for (const original of outcomes) {
     const outcome = overrides?.get(original.blockId) ?? original;
-    if (outcome.status !== "not_applicable") cards.push(toLensCard(outcome));
+    if (outcome.status !== "not_applicable")
+      cards.push(toLensCard(outcome, at));
   }
   return cards;
 }

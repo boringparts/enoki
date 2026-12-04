@@ -255,6 +255,7 @@ export type TooltipCardRow = {
   readonly color?: string | undefined;
   readonly label: string;
   readonly valueText: string;
+  readonly valueTitle?: string | undefined;
 };
 
 /** Renders a bounded Tailwind HTML tooltip card consuming active `@theme` tokens. */
@@ -264,14 +265,18 @@ export function renderTooltipCardHtml(
   theme: ChartThemePalette,
 ): string {
   const rowsHtml = rows
-    .map(
-      (row) =>
-        `<div class="flex items-center justify-between gap-4"><span class="inline-flex min-w-0 items-center gap-1.5" style="color:${escapeChartHtml(theme.muted)}">${
-          row.color
-            ? `<span class="inline-block size-2 shrink-0 rounded-full" style="background-color:${escapeChartHtml(row.color)}"></span>`
-            : ""
-        }<span class="truncate">${escapeChartHtml(row.label)}</span></span><span class="shrink-0 font-medium tabular-nums" style="color:${escapeChartHtml(theme.ink)}">${escapeChartHtml(row.valueText)}</span></div>`,
-    )
+    .map((row) => {
+      const absoluteValue =
+        row.valueTitle === undefined ? "" : escapeChartHtml(row.valueTitle);
+      const title = absoluteValue ? ` title="${absoluteValue}"` : "";
+      const deadline = absoluteValue
+        ? `<span class="block text-[11px]" style="color:${escapeChartHtml(theme.muted)}">${absoluteValue}</span>`
+        : "";
+      const swatch = row.color
+        ? `<span class="inline-block size-2 shrink-0 rounded-full" style="background-color:${escapeChartHtml(row.color)}"></span>`
+        : "";
+      return `<div class="flex items-baseline justify-between gap-4"><span class="inline-flex min-w-0 items-center gap-1.5" style="color:${escapeChartHtml(theme.muted)}">${swatch}<span class="truncate">${escapeChartHtml(row.label)}</span></span><span class="shrink-0 text-right font-medium tabular-nums" style="color:${escapeChartHtml(theme.ink)}"><span${title}>${escapeChartHtml(row.valueText)}</span>${deadline}</span></div>`;
+    })
     .join("");
   return `<div data-chart-tooltip class="min-w-40 max-w-72 space-y-1.5 rounded-lg border px-2.5 py-2 text-xs shadow-md" style="background:${escapeChartHtml(theme.panel)};border-color:${escapeChartHtml(theme.line)};color:${escapeChartHtml(theme.ink)};font-family:${escapeChartHtml(theme.fontFamily)}">${headerHtml}<div class="space-y-1">${rowsHtml}</div></div>`;
 }

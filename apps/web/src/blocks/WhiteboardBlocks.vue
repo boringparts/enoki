@@ -33,7 +33,11 @@ const { overrides, retrying, retryOutcome } = useLensCardRetries(
 );
 
 const cards = computed(() => {
-  const normalized = normalizeLensCards(props.outcomes, overrides.value);
+  const normalized = normalizeLensCards(
+    props.outcomes,
+    overrides.value,
+    props.observationAt,
+  );
   return {
     scalars: partitionScalarLensCards(normalized).ordered,
     details: ["series", "table", "comparison"].flatMap((kind) =>
@@ -50,6 +54,7 @@ const cards = computed(() => {
         v-for="card in cards.scalars"
         :key="card.blockId"
         :card="card"
+        :observation-at="observationAt"
         :retrying="retrying.has(card.blockId)"
         @retry="retryOutcome(card)"
       />
@@ -58,6 +63,7 @@ const cards = computed(() => {
       v-for="card in cards.details"
       :key="card.blockId"
       :card="card"
+      :observation-at="observationAt"
       :retrying="retrying.has(card.blockId)"
       @retry="retryOutcome(card)"
     />

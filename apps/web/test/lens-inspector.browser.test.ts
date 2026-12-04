@@ -133,13 +133,16 @@ it("loads current lens source on demand, retries invalid responses, and aborts w
   onTestFinished,
 }) => {
   const lensId = "load/with?#";
-  const def = lensDefinition(
-    lensId,
-    "Router load",
-    "stat",
-    'export default { scope: "node", kind: "stat", title: "Router load", project: (ctx) => ctx.stat({ value: "1" }) };',
-    "lenses/router-load.ts",
-  );
+  const def = {
+    ...lensDefinition(
+      lensId,
+      "Router load",
+      "stat",
+      'export default { scope: "node", kind: "stat", title: "Router load", project: (ctx) => ctx.stat({ value: "1" }) };',
+      "lenses/router-load.ts",
+    ),
+    description: "过去 1 分钟平均系统负载",
+  };
   const originalFetch = window.fetch.bind(window);
   const pending = Promise.withResolvers<Response>();
   let pendingSignal: AbortSignal | null | undefined;
@@ -185,12 +188,21 @@ it("loads current lens source on demand, retries invalid responses, and aborts w
   await expect
     .element(dialog.getByText(/ctx\.stat\(\{ value: "1" \}\)/u))
     .toBeVisible();
+  await expect.element(dialog).toHaveAccessibleDescription(def.description);
+  const heading = dialog.getByRole("heading", { name: "Router load" });
+  const headerHeight = heading
+    .element()
+    .parentElement!.parentElement!.getBoundingClientRect().height;
 
   await dialog.getByRole("button", { name: "关闭" }).click();
   await page.getByRole("button", { name: "Router load" }).click();
   await expect
     .element(dialog.getByRole("status", { name: "内容加载中" }))
     .toBeVisible();
+  expect(
+    heading.element().parentElement!.parentElement!.getBoundingClientRect()
+      .height,
+  ).toBe(headerHeight);
   expect(dialog.getByText("正在加载…").query()).toBeNull();
   await dialog.getByRole("button", { name: "关闭" }).click();
   expect(pendingSignal?.aborted).toBe(true);
@@ -207,12 +219,15 @@ it("opens source from all five whiteboard cards and reflows scalar cards with th
   await page.viewport(1280, 820);
   const items = sampleOutcomes("global");
   const defs: Record<string, LensDefinitionResponse> = {
-    "/api/lenses/router-flash": lensDefinition(
-      "router-flash",
-      "家庭路由器闪存",
-      "meter",
-      "// source for router-flash",
-    ),
+    "/api/lenses/router-flash": {
+      ...lensDefinition(
+        "router-flash",
+        "家庭路由器闪存",
+        "meter",
+        "// source for router-flash",
+      ),
+      description: "根分区的已用和总容量",
+    },
     "/api/lenses/relay-certificate": lensDefinition(
       "relay-certificate",
       "中继证书剩余天数",
@@ -290,6 +305,17 @@ it("opens source from all five whiteboard cards and reflows scalar cards with th
     const dialog = page.getByRole("dialog", { name: title });
     await expect.element(dialog.getByText("当前透镜")).toBeVisible();
     await expect.element(dialog.getByText(sourceMarker)).toBeVisible();
+    const heading = dialog.getByRole("heading", { name: title }).element();
+    const header = heading.parentElement!.parentElement!;
+    if (title === "家庭路由器闪存") {
+      const description = dialog.getByText("根分区的已用和总容量");
+      await expect.element(description).toBeVisible();
+      expect(heading.parentElement!.nextElementSibling).toBe(
+        description.element(),
+      );
+    } else {
+      expect(header.querySelectorAll("p")).toHaveLength(1);
+    }
     await dialog.getByRole("button", { name: "关闭" }).click();
   }
 });
@@ -342,16 +368,37 @@ it("opens current lens source from a block title inside the topology drawer with
   await page.viewport(1280, 820);
   const topology = networkSurface();
   const baseNode = topology.nodes[0]!;
+  const deadline = Date.UTC(2025, 0, 1, 3, 20);
+  const outcomes = sampleOutcomes("node", baseNode.nodeId).map((outcome) =>
+    outcome.status === "available" && outcome.block.kind === "stat"
+      ? {
+          ...outcome,
+          title: "中继证书到期",
+          block: {
+            ...outcome.block,
+            title: "中继证书到期",
+            value: deadline,
+            unit: lensUnits.countdown,
+          },
+        }
+      : outcome,
+  );
   const node: NodeSurface = {
     ...baseNode,
-    lensOutcomes: sampleOutcomes("node", baseNode.nodeId),
+    at: topology.at,
+    lensOutcomes: outcomes,
   };
-  await renderSurfaceView(TopologyView, "/topology?at=1000", {
-    "/api/topology?at=1000&include=status%2CcheckLinks":
+  const at = topology.at;
+  await renderSurfaceView(TopologyView, `/topology?at=${at}`, {
+    [`/api/topology?at=${at}&include=status%2CcheckLinks`]:
       topologyWithStatus(topology),
-    "/api/lens-results?scope=node&at=1000&kinds=meter%2Cstat":
-      emptyNodeLensResults(1000),
-    [`/api${node.href}?at=1000`]: node,
+    [`/api/lens-results?scope=node&at=${at}&kinds=meter%2Cstat`]: {
+      ...emptyNodeLensResults(at),
+      items: outcomes.filter(
+        (outcome) => outcome.kind === "stat" || outcome.kind === "meter",
+      ),
+    } satisfies LensResultsCollection,
+    [`/api${node.href}?at=${at}`]: node,
     "/api/lenses/proxy-regions": lensDefinition(
       "proxy-regions",
       "代理出口地区",
@@ -360,15 +407,22 @@ it("opens current lens source from a block title inside the topology drawer with
     ),
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  await canvas.getByRole("link", { name: node.title, exact: true }).click();
+  const tile = canvas.getByRole("link", { name: node.title, exact: true });
+  await expect
+    .element(tile.getByText("剩余 3 小时 20 分钟"))
+    .toHaveAttribute("title", "2025-01-01 03:20:00 UTC");
+  await tile.click();
   const drawer = page.getByRole("dialog", { name: node.title });
   await expect
     .element(drawer.getByRole("heading", { name: node.title }))
     .toBeVisible();
   const meterTitle = drawer.getByRole("button", { name: "家庭路由器闪存" });
-  const statTitle = drawer.getByRole("button", { name: "中继证书剩余天数" });
+  const statTitle = drawer.getByRole("button", { name: "中继证书到期" });
   await expect.element(meterTitle).toBeVisible();
   await expect.element(statTitle).toBeVisible();
+  await expect
+    .element(drawer.getByText("剩余 3 小时 20 分钟"))
+    .toHaveAttribute("title", "2025-01-01 03:20:00 UTC");
   const meterCard = meterTitle.element().closest("header")!.parentElement!;
   const statCard = statTitle.element().closest("header")!.parentElement!;
   expect(meterCard.getBoundingClientRect().top).toBe(

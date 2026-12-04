@@ -117,9 +117,12 @@ const canvasHeightPx = computed<number | undefined>(() => {
           class="rounded bg-paper px-1 text-[10px] text-muted"
           >无样本</span
         >
-        <span v-else-if="item.detail" class="text-muted tabular-nums">{{
-          item.detail
-        }}</span>
+        <span
+          v-else-if="item.detail"
+          :title="item.detailTitle"
+          class="text-muted tabular-nums"
+          >{{ item.detail }}</span
+        >
       </button>
     </div>
   </div>

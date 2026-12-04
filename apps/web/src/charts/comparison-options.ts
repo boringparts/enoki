@@ -1,6 +1,7 @@
+import { formatUnitValue } from "@enoki/core";
 import type { BarSeriesOption, PieSeriesOption } from "echarts/charts";
 
-import { formatBlockUnit } from "../blocks/unit-format.ts";
+import { formatReading } from "../blocks/unit-format.ts";
 import { isMultiMetricItem } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
@@ -173,11 +174,11 @@ export function getComparisonLegendItems(
           missing: true,
         };
       }
-      const valueText = formatBlockUnit(entry.value, spec.unit);
+      const reading = formatReading(entry.value, spec.unit, spec.at);
       const detail =
         denominator !== undefined && denominator > 0
-          ? `${valueText} (${percentFormat.format((entry.value / denominator) * 100)}%)`
-          : valueText;
+          ? `${reading.text} (${percentFormat.format((entry.value / denominator) * 100)}%)`
+          : reading.text;
       return {
         key: entry.key,
         label: entry.label,
@@ -185,6 +186,7 @@ export function getComparisonLegendItems(
           ? unallocatedColor(spec.stale)
           : pickChartColor(index, spec.stale, theme),
         detail,
+        detailTitle: reading.title,
       };
     });
   }
@@ -299,14 +301,15 @@ function buildSingleBarOption(
           first?.dataIndex !== undefined ? entries[first.dataIndex] : undefined;
         if (!entry) return "";
         const pct = pctFor(entry.value);
+        const reading = formatReading(entry.value, spec.unit, spec.at);
         const valueText =
           entry.value === undefined
             ? showPercentages
               ? "无样本"
               : "—"
             : showPercentages && pct !== undefined
-              ? `${formatBlockUnit(entry.value, spec.unit)} (${pct})`
-              : formatBlockUnit(entry.value, spec.unit);
+              ? `${reading.text} (${pct})`
+              : reading.text;
         return buildTooltipCard(
           entry.label,
           [
@@ -316,6 +319,7 @@ function buildSingleBarOption(
                 : barColor,
               label: spec.title,
               valueText,
+              valueTitle: reading.title,
             },
           ],
           theme,
@@ -330,7 +334,8 @@ function buildSingleBarOption(
         color: theme.muted,
         fontFamily: theme.fontFamily,
         fontSize: 11,
-        formatter: (value: number) => formatBlockUnit(value, spec.unit),
+        formatter: (value: number) =>
+          formatUnitValue(value, spec.unit, { at: spec.at, compact: true }),
       },
       splitLine: { lineStyle: { color: theme.line, type: "dashed" } },
     },
@@ -373,9 +378,10 @@ function buildSingleBarOption(
                   const entry = entries[params.dataIndex];
                   if (entry?.value === undefined) return "无样本";
                   const pct = pctFor(entry.value);
-                  return pct !== undefined
-                    ? `${formatBlockUnit(entry.value, spec.unit)} (${pct})`
-                    : formatBlockUnit(entry.value, spec.unit);
+                  const value = formatUnitValue(entry.value, spec.unit, {
+                    at: spec.at,
+                  });
+                  return pct !== undefined ? `${value} (${pct})` : value;
                 },
               },
             }
@@ -445,13 +451,15 @@ function buildDonutOption(
           denominator !== undefined && denominator > 0
             ? `${percentFormat.format((val / denominator) * 100)}%`
             : spec.title;
+        const reading = formatReading(val, spec.unit, spec.at);
         return buildTooltipCard(
           param.name,
           [
             {
               color: typeof param.color === "string" ? param.color : undefined,
               label,
-              valueText: formatBlockUnit(val, spec.unit),
+              valueText: reading.text,
+              valueTitle: reading.title,
             },
           ],
           theme,
@@ -566,26 +574,27 @@ function buildMultiMetricOption(
         for (const [index, field] of fields.entries()) {
           if (hiddenKeys.has(field.key)) continue;
           const raw = item.values[field.key];
-          const valueText =
-            raw === null || raw === undefined || !Number.isFinite(raw)
-              ? "—"
-              : formatBlockUnit(
-                  hasBidirectional ? Math.abs(raw) : raw,
-                  spec.unit,
-                );
+          const reading = formatReading(
+            typeof raw === "number" && hasBidirectional ? Math.abs(raw) : raw,
+            spec.unit,
+            spec.at,
+          );
           rows.push({
             color: pickChartColor(index, spec.stale, theme),
             label: field.label,
-            valueText,
+            valueText: reading.text,
+            valueTitle: reading.title,
           });
         }
         if (showUnallocated && !hiddenKeys.has(unallocatedKey)) {
           const rem = computeMultiItemRemainder(item, fields);
           if (rem > 0) {
+            const reading = formatReading(rem, spec.unit, spec.at);
             rows.push({
               color: unallocatedColor(spec.stale),
               label: "未分配",
-              valueText: formatBlockUnit(rem, spec.unit),
+              valueText: reading.text,
+              valueTitle: reading.title,
             });
           }
         }
@@ -619,9 +628,10 @@ function buildMultiMetricOption(
         fontFamily: theme.fontFamily,
         fontSize: 11,
         formatter: (value: number) =>
-          formatBlockUnit(
+          formatUnitValue(
             hasBidirectional ? Math.abs(value) : value,
             spec.unit,
+            { at: spec.at, compact: true },
           ),
       },
       splitLine: { lineStyle: { color: theme.line, type: "dashed" } },

@@ -13,6 +13,7 @@ import { formatMeterReading } from "./unit-format.ts";
 
 const props = defineProps<{
   card: LensCardModel;
+  observationAt?: number | undefined;
   retrying: boolean;
 }>();
 const emit = defineEmits<{ retry: [] }>();
@@ -31,6 +32,11 @@ const element = computed(() => {
 });
 const underlay = computed(
   () => props.card.state === "insufficient" || props.card.state === "failed",
+);
+const meterReading = computed(() =>
+  props.card.kind === "meter" && !underlay.value
+    ? formatMeterReading(props.card.content, props.observationAt)
+    : undefined,
 );
 </script>
 
@@ -69,7 +75,11 @@ const underlay = computed(
         :class="card.stale ? 'saturate-[0.35] opacity-85 text-muted' : ''"
       >
         <div v-if="card.kind === 'stat'" class="px-4 pb-4 text-2xl">
-          <StatBlock v-bind="card.content" :underlay="underlay" />
+          <StatBlock
+            v-bind="card.content"
+            :observation-at="observationAt"
+            :underlay="underlay"
+          />
         </div>
         <div
           v-else-if="card.kind === 'meter'"
@@ -79,16 +89,22 @@ const underlay = computed(
             v-bind="card.content"
             :title="card.title"
             :stale="card.stale"
+            :observation-at="observationAt"
             :underlay="underlay"
           />
-          <p v-if="!underlay" class="text-muted tabular-nums">
-            {{ formatMeterReading(card.content) }}
+          <p
+            v-if="meterReading"
+            :title="meterReading.title"
+            class="text-muted tabular-nums"
+          >
+            {{ meterReading.text }}
           </p>
         </div>
         <TableBlock
           v-else-if="card.kind === 'table'"
           v-bind="card.content"
           :title="card.title"
+          :observation-at="observationAt"
           :underlay="underlay"
         />
         <SeriesBlock

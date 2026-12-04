@@ -1,11 +1,175 @@
-import { lensUnits, type ViewBlock } from "@enoki/core";
-import { expect, it } from "vitest";
+import {
+  lensUnits,
+  type CheckResultsCollection,
+  type LensResultsCollection,
+  type ViewBlock,
+} from "@enoki/core";
+import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 
 import ComparisonBlock from "../src/blocks/ComparisonBlock.vue";
+import GlobalView from "../src/views/GlobalView.vue";
+import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
+
+it("draws compact comparison ticks and hovers the full countdown at the selected observation time", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(960, 640);
+  const drawText = vi.spyOn(CanvasRenderingContext2D.prototype, "fillText");
+  onTestFinished(() => drawText.mockRestore());
+  const at = 600_000;
+  const block: Extract<ViewBlock, { kind: "comparison" }> = {
+    kind: "comparison",
+    blockId: "compare-deadlines",
+    title: "续期顺序",
+    unit: lensUnits.countdown,
+    stale: false,
+    items: [
+      { label: "网关", value: 1_800_000 },
+      { label: "中继", value: 12_600_000 },
+      { label: "代理", value: 6_000_000 },
+    ],
+  };
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [
+        {
+          status: "available",
+          lensId: "compare-deadlines",
+          blockId: block.blockId,
+          scope: "global",
+          kind: "comparison",
+          title: block.title,
+          block,
+          inputs: [],
+        },
+      ],
+    } satisfies LensResultsCollection,
+  });
+  const region = page.getByRole("region", { name: block.title });
+  await expect.element(region).toBeVisible();
+  const canvas = region.element().querySelector("canvas")!;
+  const context = canvas.getContext("2d");
+  await expect
+    .poll(() =>
+      drawText.mock.calls.some(
+        ([label], index) =>
+          drawText.mock.contexts[index] === context &&
+          /^剩余 \d+\.\d+ 小时$/u.test(label),
+      ),
+    )
+    .toBe(true);
+
+  const rect = canvas.getBoundingClientRect();
+  await page.elementLocator(canvas).hover({
+    position: {
+      x: Math.round(rect.width * 0.5),
+      y: Math.round(rect.height * 0.22),
+    },
+  });
+  await expect
+    .element(region.getByText("剩余 3 小时 20 分钟", { exact: true }))
+    .toHaveAttribute("title", "1970-01-01 03:30:00 UTC");
+});
+
+it("renders every semantic unit in scalar cards and chart hover details", async () => {
+  await page.viewport(960, 640);
+  const at = Date.UTC(2025, 0, 1, 12);
+  const readings = [
+    ["bytes", lensUnits.bytes, 1536, "1.5 KiB"],
+    ["byte rate", lensUnits.bytesPerSec, 2048, "2 KiB/s"],
+    ["bit rate", lensUnits.bitsPerSec, 2_500_000, "2.5 Mbit/s"],
+    ["duration", lensUnits.duration, 12_000_000, "3 小时 20 分钟"],
+    ["timestamp", lensUnits.timestamp, at, "2025年1月1日 12:00 UTC"],
+    ["countdown", lensUnits.countdown, at + 12_000_000, "剩余 3 小时 20 分钟"],
+    ["percentage", lensUnits.percent, 12.5, "12.5%"],
+    ["temperature", lensUnits.celsius, 23.5, "23.5 °C"],
+    ["power", lensUnits.watts, 1250, "1.25 kW"],
+    ["voltage", lensUnits.volts, 12, "12 V"],
+    ["custom", lensUnits.custom({ suffix: "req/s" }), 123.456, "123.46 req/s"],
+    ["unitless", undefined, 12.345, "12.35"],
+  ] as const;
+  const blocks = readings.flatMap<ViewBlock>(([name, unit, value]) => [
+    {
+      blockId: `stat-${name}`,
+      title: `Stat ${name}`,
+      kind: "stat",
+      unit,
+      value,
+      stale: false,
+    },
+    {
+      blockId: `comparison-${name}`,
+      title: `Comparison ${name}`,
+      kind: "comparison",
+      unit,
+      items: [{ label: "样本", value }],
+      stale: false,
+    },
+  ]);
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: blocks.map((block) => ({
+        status: "available",
+        lensId: block.blockId,
+        blockId: block.blockId,
+        scope: "global",
+        kind: block.kind,
+        title: block.title,
+        block,
+        inputs: [],
+      })),
+    } satisfies LensResultsCollection,
+  });
+
+  for (const [name, , , expected] of readings) {
+    const button = page.getByRole("button", {
+      name: `Stat ${name}`,
+      exact: true,
+    });
+    await expect.element(button).toBeVisible();
+    const card = button.element().closest("li")!;
+    await expect
+      .element(page.elementLocator(card).getByText(expected, { exact: true }))
+      .toBeVisible();
+  }
+  for (const [name, , , expected] of readings) {
+    const region = page.getByRole("region", {
+      name: `Comparison ${name}`,
+      exact: true,
+    });
+    region.element().scrollIntoView({ block: "center" });
+    const canvas = region.element().querySelector("canvas")!;
+    await expect.element(canvas).toBeVisible();
+    const rect = canvas.getBoundingClientRect();
+    await page.elementLocator(canvas).hover({
+      position: {
+        x: Math.round(rect.width * 0.5),
+        y: Math.round(rect.height * 0.45),
+      },
+    });
+    await expect
+      .element(region.getByText(expected, { exact: true }))
+      .toBeVisible();
+  }
+});
 
 it("renders single-metric independent ranking bars with UnitFormat and bounded tooltip", async () => {
   await page.viewport(960, 640);

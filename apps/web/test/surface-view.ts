@@ -51,4 +51,5 @@ export async function renderSurfaceView(
   });
   await router.push(path);
   await render(component, { global: { plugins: [router] } });
+  return router;
 }

@@ -1,49 +1,56 @@
 import { formatUnitValue, type UnitFormat } from "@enoki/core";
 
-/** Formats a numeric reading using `@enoki/core`'s declarative `UnitFormat` rules. */
-export function formatBlockUnit(value: number, unit?: UnitFormat): string {
-  return formatUnitValue(value, unit);
-}
-
-/** Formats a table cell value, applying `UnitFormat` scaling when the cell is numeric. */
-export function formatTableCell(
+/** Formats a reading and includes the absolute UTC deadline for a countdown. */
+export function formatReading(
   value: string | number | boolean | null | undefined,
   unit?: UnitFormat,
-): string {
-  if (value === null || value === undefined) return "—";
-  return typeof value === "number"
-    ? formatBlockUnit(value, unit)
-    : String(value);
+  at?: number,
+): { text: string; title?: string | undefined } {
+  if (value == null) return { text: "—" };
+  if (typeof value !== "number") return { text: String(value) };
+
+  const text = formatUnitValue(value, unit, { at });
+  if (
+    typeof unit !== "object" ||
+    !("kind" in unit) ||
+    unit.kind !== "countdown"
+  ) {
+    return { text };
+  }
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return { text };
+  return {
+    text,
+    title: date
+      .toISOString()
+      .replace("T", " ")
+      .replace(/(?:\.000)?Z$/u, " UTC"),
+  };
 }
 
-/** Formats the `"current / max · detail"` summary string shared by meter headers and ARIA text. */
-export function formatMeterReading({
-  current,
-  max,
-  unit,
-  detail,
-}: {
-  current?: number | undefined;
-  max?: number | undefined;
-  unit?: UnitFormat | undefined;
-  detail?: string | undefined;
-}): string {
-  const currentText =
-    current === undefined ? "—" : formatBlockUnit(current, unit);
-  const maxText = max === undefined ? "—" : formatBlockUnit(max, unit);
-  return detail
-    ? `${currentText} / ${maxText} · ${detail}`
-    : `${currentText} / ${maxText}`;
-}
-
-/**
- * Returns whether a table column should be right-aligned. Explicit `align`
- * takes precedence; otherwise columns declaring a `unit` auto-align right.
- */
-export function isTableColumnRightAligned(column: {
-  unit?: UnitFormat | undefined;
-  align?: "left" | "right" | undefined;
-}): boolean {
-  if (column.align !== undefined) return column.align === "right";
-  return column.unit !== undefined;
+/** Formats meter endpoints for the visible readout and its ARIA value text. */
+export function formatMeterReading(
+  {
+    current,
+    max,
+    unit,
+    detail,
+  }: {
+    current?: number | undefined;
+    max?: number | undefined;
+    unit?: UnitFormat | undefined;
+    detail?: string | undefined;
+  },
+  at?: number,
+): { text: string; title?: string | undefined } {
+  const start = formatReading(current, unit, at);
+  const end = formatReading(max, unit, at);
+  const endpoints = `${start.text} / ${end.text}`;
+  return {
+    text: detail ? `${endpoints} · ${detail}` : endpoints,
+    title:
+      start.title && end.title
+        ? `${start.title} / ${end.title}`
+        : (start.title ?? end.title),
+  };
 }

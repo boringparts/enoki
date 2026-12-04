@@ -163,7 +163,10 @@ function formatTimestamp(value: number): string {
   return `${day} ${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")} UTC`;
 }
 
-export type UnitFormatContext = { at?: number; compact?: boolean };
+export type UnitFormatContext = {
+  at?: number | undefined;
+  compact?: boolean | undefined;
+};
 
 /** Formats numeric readings. A countdown needs the query's observation time in milliseconds. */
 export function formatUnitValue(
@@ -202,8 +205,10 @@ export function formatUnitValue(
       case "countdown": {
         if (at === undefined || !Number.isFinite(value - at)) return "—";
         const delta = value - at;
-        if (delta < 0) return `已过期 ${formatDuration(-delta)}`;
-        return delta < 60_000 ? "即将到期" : `剩余 ${formatDuration(delta)}`;
+        if (delta < 0) return `已过期 ${formatDuration(-delta, compact)}`;
+        return delta < 60_000
+          ? "即将到期"
+          : `剩余 ${formatDuration(delta, compact)}`;
       }
       case "percent":
         return withUnitSuffix(formatNumber(value), "%");
