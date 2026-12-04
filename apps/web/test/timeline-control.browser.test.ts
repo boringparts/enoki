@@ -257,6 +257,7 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   onTestFinished,
 }) => {
   const start = Date.UTC(2025, 4, 12, 12, 0, 0);
+  const linkedAt = start - 120_000;
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
     .mockReturnValue("visible");
@@ -301,7 +302,8 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
     boundary.eventRef,
   );
   const newest = archivedEvent("新到达的事件", start + 29_000);
-  let latestEvents = firstPage;
+  // Browser locator retries can advance the fake browser clock.
+  let latestPage = { at: start, events: firstPage };
   let failOlder = false;
   const reads: { at: string | null; cursor: string | null }[] = [];
   const originalFetch = window.fetch.bind(window);
@@ -323,11 +325,10 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
             : Response.json({ at: Number(at), events: olderEvents }),
         );
       }
-      const last = latestEvents.at(-1)!;
+      const last = latestPage.events.at(-1)!;
       return Promise.resolve(
         Response.json({
-          at: Date.now(),
-          events: latestEvents,
+          ...latestPage,
           nextCursor: encodeTimelineCursor(last.observedAt, last.eventRef),
         }),
       );
@@ -350,8 +351,8 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
     routes: [{ path: "/nodes", component: Harness }],
   });
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-  vi.setSystemTime(start);
-  await router.push("/nodes");
+  vi.setSystemTime(start + 200);
+  await router.push(`/nodes?at=${linkedAt}`);
   await render(Harness, { global: { plugins: [router] } });
 
   await page.getByRole("button", { name: "时间线" }).click();
@@ -368,14 +369,17 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   const olderPageQuery = { at: String(start), cursor: firstCursor };
   expect(reads.at(-1)).toEqual(olderPageQuery);
 
-  latestEvents = [newest, ...firstPage.slice(0, 19)];
+  latestPage = {
+    at: start + 30_000,
+    events: [newest, ...firstPage.slice(0, 19)],
+  };
   failOlder = true;
   await vi.advanceTimersByTimeAsync(30_000);
 
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
   await expect
-    .element(toastRegion.getByText(displayObservationTime(start)))
+    .element(toastRegion.getByText(displayObservationTime(linkedAt)))
     .toBeVisible();
   expect(reads.at(-1)).toEqual(olderPageQuery);
 
@@ -398,18 +402,24 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   await expect.element(dialog.getByText(/新到达的事件/u)).toBeVisible();
   expect(reads.at(-1)).toEqual({ at: null, cursor: null });
 
-  latestEvents = [
-    archivedEvent("定时刷新后出现的事件", start + 58_000),
-    ...latestEvents.slice(0, 19),
-  ];
+  latestPage = {
+    at: start + 60_000,
+    events: [
+      archivedEvent("定时刷新后出现的事件", start + 58_000),
+      ...latestPage.events.slice(0, 19),
+    ],
+  };
   await vi.advanceTimersByTimeAsync(30_000);
   await expect.element(dialog.getByText(/定时刷新后出现的事件/u)).toBeVisible();
   expect(reads.at(-1)).toEqual({ at: null, cursor: null });
 
-  latestEvents = [
-    archivedEvent("恢复可见后出现的事件", start + 59_000),
-    ...latestEvents.slice(0, 19),
-  ];
+  latestPage = {
+    at: start + 61_000,
+    events: [
+      archivedEvent("恢复可见后出现的事件", start + 59_000),
+      ...latestPage.events.slice(0, 19),
+    ],
+  };
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
   visibility.mockReturnValue("visible");
