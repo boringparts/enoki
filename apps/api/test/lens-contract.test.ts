@@ -20,20 +20,24 @@ void it("validates single-line lens text and preserves it in previews and the ca
       await request("/api/workspace/pull")
     ).json();
     const path = "lenses/observation-description.ts";
-    const submit = (fields: string, dryRun: boolean, declarations = "") =>
+    const submitSource = (source: string, dryRun: boolean) =>
       request("/api/workspace/push", "POST", {
         state,
         files: {
           ...files,
-          [path]: `import type { LensDefinition } from "@enoki/sdk";
-${declarations}
+          [path]: `import type { LensDefinition } from "@enoki/sdk";\n${source}`,
+        },
+        dryRun,
+      });
+    const submit = (fields: string, dryRun: boolean, declarations = "") =>
+      submitSource(
+        `${declarations}
 export default {
   scope: "global", kind: "stat", ${fields},
   project(ctx) { return ctx.stat({ value: "Observed" }); },
 } satisfies LensDefinition;`,
-        },
         dryRun,
-      });
+      );
     const description = "Observations collected over the preceding minute. "
       .repeat(8)
       .trim();
@@ -101,6 +105,35 @@ export default {
         ],
       });
     }
+    const literal = `{
+  scope: "global", kind: "stat", title: "first\\nsecond",
+  project(ctx) { return ctx.stat({ value: "Observed" }); },
+}`;
+    for (const writeExport of [
+      "export default lens;",
+      "export { lens as default };",
+    ]) {
+      const annotated = await submitSource(
+        `const lens: LensDefinition = ${literal}; ${writeExport}`,
+        true,
+      );
+      assert.equal(annotated.status, 422);
+      assert.partialDeepStrictEqual(await annotated.json(), {
+        code: "typecheck_failed",
+        diagnostics: [
+          { path, message: "Lens title must be a non-blank single line." },
+        ],
+      });
+    }
+    const changedBeforeExport = await submitSource(
+      `const lens = ${literal} satisfies LensDefinition; lens.title = "Observation"; export default lens;`,
+      true,
+    );
+    assert.equal(
+      changedBeforeExport.status,
+      200,
+      await changedBeforeExport.clone().text(),
+    );
     const published = await submit(
       `title: "Observation", description: ${JSON.stringify(description)}`,
       false,
@@ -368,6 +401,16 @@ export default {
         "ctx.insufficient(data)",
         /value.*non-blank/u,
       ],
+      [
+        'const data = { value: "" }; const length = data.value.length;',
+        "length ? ctx.notApplicable() : ctx.stat(data)",
+        /value.*non-blank/u,
+      ],
+      [
+        'const custom = { suffix: " " }; const length = custom["suffix"].length;',
+        "length ? ctx.stat({ value: 10, unit: ctx.units.custom(custom) }) : ctx.notApplicable()",
+        /suffix.*non-blank/u,
+      ],
     ] as const) {
       const rejected = await preview(
         `${input} if (!ctx.nodes().length) return ctx.notApplicable(); return ${projection};`,
@@ -381,6 +424,7 @@ export default {
     for (const project of [
       'const spec = { suffix: " " }; spec.suffix = "V"; return ctx.stat({ value: 1, unit: ctx.units.custom(spec) });',
       'const spec = { value: "" }; const alias = spec; alias.value = "Observed"; return ctx.stat(spec);',
+      'const spec = { value: "" }; [spec.value] = ["Observed"]; return ctx.stat(spec);',
       'const makeValue = (): string => "Observed"; const spec = { value: makeValue() }; return ctx.stat(spec);',
     ]) {
       const accepted = await preview(project);
@@ -412,6 +456,7 @@ void it("projects scalar lens values and records evidence for timestamp attribut
         attributes: {
           ...sample.output.attributes,
           "billing.expires_at": "2025-01-02T24:00:00Z",
+          "billing.calendar_date": "2025-01-02",
           "billing.recorded_at": "2025-01-02T10:15:00+02:00",
           "billing.started_at": 0,
           "billing.invalid_date": "2025-02-30",
@@ -439,6 +484,10 @@ export default {
           const date = ctx.self.timestamp("billing.recorded_at");
           if (date === undefined) return ctx.insufficient();
           return ctx.stat({ value: date, unit: ctx.units.timestamp });`),
+        "lenses/calendar-date.ts": source(`
+          const date = ctx.self.timestamp("billing.calendar_date");
+          if (date === undefined) return ctx.insufficient();
+          return ctx.stat({ value: date, unit: ctx.units.timestamp });`),
         "lenses/started-date.ts": source(`
           const date = ctx.self.timestamp("billing.started_at");
           if (date === undefined) return ctx.insufficient();
@@ -462,6 +511,7 @@ export default {
       if (stale) world.clock.advance(301_000);
       for (const [id, key, value, kind] of [
         ["billing-expiry", "billing.expires_at", 1735862400000, "countdown"],
+        ["calendar-date", "billing.calendar_date", 1735776000000, "timestamp"],
         ["observed-date", "billing.recorded_at", 1735805700000, "timestamp"],
       ] as const) {
         assert.partialDeepStrictEqual(await lensResult(id, at), {

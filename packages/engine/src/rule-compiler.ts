@@ -188,19 +188,22 @@ function lensHeaderTextDiagnostic(
   checker: ts.TypeChecker,
 ): RuleDiagnostic | undefined {
   const module = checker.getSymbolAtLocation(file);
-  const definition =
+  const declaration =
     module &&
-    checker.getExportsOfModule(module).find((item) => item.name === "default");
-  if (definition === undefined) return undefined;
-  const type = checker.getTypeOfSymbol(definition);
+    checker.getExportsOfModule(module).find((item) => item.name === "default")
+      ?.declarations?.[0];
+  if (!declaration) return undefined;
+  const definition = ts.isExportAssignment(declaration)
+    ? declaration.expression
+    : ts.isExportSpecifier(declaration) && declaration.propertyName;
+  if (!definition) return undefined;
   for (const field of ["title", "description"] as const) {
-    const declaration = type.getProperty(field)?.valueDeclaration;
-    if (!declaration) continue;
-    const value = staticPropertyString(declaration, checker);
-    if (value === undefined) continue;
+    const reading = staticObjectString(definition, field, checker);
+    if (!reading) continue;
+    const { value, property } = reading;
     const parsed = lensHeaderSchema.shape[field].safeParse(value);
     if (!parsed.success)
-      return diagnosticAt(declaration, parsed.error.issues[0]!.message);
+      return diagnosticAt(property, parsed.error.issues[0]!.message);
   }
   return undefined;
 }
@@ -228,50 +231,10 @@ function lensInputDiagnostic(
     field: "value" | "suffix",
     message: string,
   ): RuleDiagnostic | undefined {
-    let input = argument;
-    while (ts.isParenthesizedExpression(input)) input = input.expression;
-    if (ts.isIdentifier(input)) {
-      const symbol = checker.getSymbolAtLocation(input);
-      const declaration = symbol?.valueDeclaration;
-      if (
-        !declaration ||
-        !ts.isVariableDeclaration(declaration) ||
-        !(declaration.parent.flags & ts.NodeFlags.Const) ||
-        !declaration.initializer
-      )
-        return undefined;
-      // Another use can write to the object or let it escape. Leave its value to the VM.
-      const reference = input;
-      const { name } = declaration;
-      function hasOtherUse(node: ts.Node): boolean | undefined {
-        if (
-          ts.isIdentifier(node) &&
-          node !== reference &&
-          node !== name &&
-          valueSymbol(node, checker) === symbol
-        )
-          return true;
-        return ts.forEachChild(node, hasOtherUse);
-      }
-      if (ts.forEachChild(file, hasOtherUse)) return undefined;
-      input = declaration.initializer;
-      while (ts.isParenthesizedExpression(input)) input = input.expression;
-    }
-    if (!ts.isObjectLiteralExpression(input)) return undefined;
-    // A later computed property or spread can replace a previously set field.
-    for (const property of input.properties.toReversed()) {
-      if (
-        !property.name ||
-        (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name))
-      )
-        return undefined;
-      if (property.name.text !== field) continue;
-      const value = staticPropertyString(property, checker);
-      return value !== undefined && value.trim() === ""
-        ? diagnosticAt(property, message)
-        : undefined;
-    }
-    return undefined;
+    const reading = staticObjectString(argument, field, checker);
+    return reading?.value.trim() === ""
+      ? diagnosticAt(reading.property, message)
+      : undefined;
   }
 
   // Use TypeScript's resolved SDK shape to check properties that ordinary
@@ -482,6 +445,118 @@ function staticPropertyString(
   if (ts.isShorthandPropertyAssignment(declaration))
     return staticStringValue(declaration.name, checker);
   return undefined;
+}
+
+function staticObjectString(
+  expression: ts.Expression,
+  field: string,
+  checker: ts.TypeChecker,
+): { value: string; property: ts.ObjectLiteralElementLike } | undefined {
+  function unwrap(input: ts.Expression) {
+    while (
+      ts.isParenthesizedExpression(input) ||
+      ts.isSatisfiesExpression(input)
+    )
+      input = input.expression;
+    return input;
+  }
+
+  const reference = unwrap(expression);
+  const symbol = ts.isIdentifier(reference)
+    ? checker.getSymbolAtLocation(reference)
+    : undefined;
+  const declaration = symbol?.valueDeclaration;
+  const binding =
+    declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    declaration.parent.flags & ts.NodeFlags.Const
+      ? declaration
+      : undefined;
+  const input = binding?.initializer ? unwrap(binding.initializer) : reference;
+  if (!ts.isObjectLiteralExpression(input)) return undefined;
+
+  // A later computed property or spread can replace a previously set field.
+  for (const property of input.properties.toReversed()) {
+    if (
+      !property.name ||
+      (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name))
+    )
+      return undefined;
+    if (property.name.text !== field) continue;
+    const value = staticPropertyString(property, checker);
+    if (value === undefined) return undefined;
+
+    // Plain reads expose only the string. A write or an alias can invalidate the initializer.
+    function hasWriteOrEscape(node: ts.Node): boolean | undefined {
+      if (
+        ts.isIdentifier(node) &&
+        node !== reference &&
+        node !== binding?.name &&
+        valueSymbol(node, checker) === symbol &&
+        !isStringPropertyRead(node, field)
+      )
+        return true;
+      return ts.forEachChild(node, hasWriteOrEscape);
+    }
+    if (binding && ts.forEachChild(reference.getSourceFile(), hasWriteOrEscape))
+      return undefined;
+    return { value, property };
+  }
+  return undefined;
+}
+
+function isStringPropertyRead(
+  reference: ts.Identifier,
+  field: string,
+): boolean {
+  const access = reference.parent;
+  if (
+    ts.isPropertyAccessExpression(access) &&
+    access.expression === reference
+  ) {
+    if (access.name.text !== field) return false;
+  } else if (
+    ts.isElementAccessExpression(access) &&
+    access.expression === reference
+  ) {
+    if (
+      !ts.isStringLiteralLike(access.argumentExpression) ||
+      access.argumentExpression.text !== field
+    )
+      return false;
+  } else {
+    return false;
+  }
+
+  let target: ts.Expression = access;
+  while (
+    ts.isParenthesizedExpression(target.parent) ||
+    ts.isAsExpression(target.parent) ||
+    ts.isSatisfiesExpression(target.parent) ||
+    ts.isTypeAssertionExpression(target.parent) ||
+    ts.isNonNullExpression(target.parent)
+  )
+    target = target.parent;
+  const { parent } = target;
+  if (ts.isBinaryExpression(parent)) {
+    return (
+      parent.left !== target ||
+      parent.operatorToken.kind < ts.SyntaxKind.FirstAssignment ||
+      parent.operatorToken.kind > ts.SyntaxKind.LastAssignment
+    );
+  }
+  // Array and object elements can be destructuring targets.
+  return (
+    !ts.isDeleteExpression(parent) &&
+    !ts.isPrefixUnaryExpression(parent) &&
+    !ts.isPostfixUnaryExpression(parent) &&
+    !ts.isForOfStatement(parent) &&
+    !ts.isForInStatement(parent) &&
+    !ts.isArrayLiteralExpression(parent) &&
+    !ts.isPropertyAssignment(parent) &&
+    !ts.isSpreadAssignment(parent) &&
+    !ts.isSpreadElement(parent)
+  );
 }
 
 function diagnosticAt(node: ts.Node, message: string): RuleDiagnostic {
