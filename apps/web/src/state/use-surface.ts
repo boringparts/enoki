@@ -46,6 +46,8 @@ export type ScreenGroupOptions = {
    * screen's `liveRoundAt`.
    */
   syncLiveClock?: boolean | undefined;
+  /** Disable route-driven reloads for queries with their own observation-time bounds. */
+  refreshOnObservationTimeChange?: boolean | undefined;
   /** Stable fault-source key for deduplicated refresh-failure toast notifications. */
   sourceKey?: string | undefined;
   /** Optional title shown in the persistent refresh-failure toast. */
@@ -188,6 +190,10 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     refreshRound,
     syncLiveObservationTime,
   } = useObservationTime();
+  const watchedRouteAt = () =>
+    options.refreshOnObservationTimeChange === false
+      ? undefined
+      : routeAt.value;
 
   const slots = shallowReactive<InternalSlot[]>([]);
   const detailHandles = shallowReactive<
@@ -500,7 +506,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     initialized = true;
 
     let firstRun = true;
-    let prevRouteAt: number | undefined = routeAt.value;
+    let prevRouteAt = watchedRouteAt();
     let prevRefreshRound = refreshRound.value;
     let prevGroupRetry = groupRetryTick.value;
     let prevKeys: (string | undefined)[] = slots.map(() => undefined);
@@ -513,7 +519,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
             const value = slot.select();
             return { value, key: normalizeSelectionKey(value) };
           }),
-        routeAt,
+        watchedRouteAt,
         refreshRound,
         groupRetryTick,
         () => slots.map((slot) => slot.retryTick.value),

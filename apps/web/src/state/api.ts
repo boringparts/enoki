@@ -495,11 +495,15 @@ export async function readLensResults(
 }
 
 export async function readTimeline(
-  at: number | undefined,
+  {
+    at,
+    cursor,
+    limit,
+  }: { at?: number | undefined; cursor?: string | undefined; limit: number },
   signal: AbortSignal,
 ) {
   const response = await api.timeline.$get(
-    { query: { at: at?.toString() } },
+    { query: { at: at?.toString(), cursor, limit: limit.toString() } },
     { init: { signal } },
   );
   if (response.status !== 200) {
