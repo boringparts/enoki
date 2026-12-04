@@ -15,7 +15,12 @@ import {
   loadNetworkScenario,
 } from "@enoki/test-scenarios";
 
-import { archivedObserver, centerRequest, metric } from "./center.ts";
+import {
+  archivedObserver,
+  centerRequest,
+  metric,
+  splitClientBackfillSamples,
+} from "./center.ts";
 
 const uptime = "sys.uptime_seconds";
 
@@ -953,23 +958,17 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
 });
 
 void it("keeps recorded unknown counts when a late normal observation makes historical re-evaluation pass", async () => {
-  const samples = readScenarioSamples("bypass-gateway", {
-    observerId: "split",
-    collectorId: "builtin:system",
-  }).sort((a, b) => a.observedAt - b.observedAt);
-  const s0 = samples[0];
-  const s15 = samples[15];
-  const s44 = samples[44];
-  assert.ok(s0 && s15 && s44);
+  const { initial, beforeSweep, backfill, sweepAt } =
+    splitClientBackfillSamples();
 
   await (
-    await createTestWorld({ now: s0.observedAt })
+    await createTestWorld({ now: initial.observedAt })
   ).run(async (world) => {
     const client = createScenarioClient(world);
-    const { edgeToken } = await client.issueEdgeToken(s0.observerId);
-    await client.ingest(edgeToken, s0);
-    world.clock.advance(s15.observedAt - world.clock.now());
-    await client.ingest(edgeToken, s15);
+    const { edgeToken } = await client.issueEdgeToken(initial.observerId);
+    await client.ingest(edgeToken, initial);
+    world.clock.advance(beforeSweep.observedAt - world.clock.now());
+    await client.ingest(edgeToken, beforeSweep);
     const request = centerRequest(world);
     const { state, files } = await (
       await request("/api/workspace/pull")
@@ -991,10 +990,8 @@ export default {
     });
     assert.equal(push.status, 200, await push.clone().text());
 
-    // Advance to 60s after s0: s15 (+14.001s) is 45.999s old (> 10s TTL), so sweep records unknown.
-    const sweepAt = world.clock.advance(
-      s0.observedAt + 60_000 - world.clock.now(),
-    );
+    // At the sweep, the last received reading is older than the check TTL.
+    world.clock.advance(sweepAt - world.clock.now());
     const beforeBackfill = await (
       await request(`/api/checks/fresh/result?at=${sweepAt}`)
     ).json();
@@ -1005,9 +1002,9 @@ export default {
     ).items[0]!.uptime!.counts;
     assert.equal(countsBefore.unknown, 1);
 
-    // Ten minutes later, late sample s44 (+59s, i.e., 1s before sweepAt) arrives.
+    // Ten minutes later, the reading observed one second before the sweep arrives.
     world.clock.advance(600_000);
-    await client.ingest(edgeToken, s44);
+    await client.ingest(edgeToken, backfill);
 
     // Re-evaluating at sweepAt now passes, while the recorded sweep heartbeat remains unknown.
     const afterBackfill = await (
