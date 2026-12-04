@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, shallowRef, useTemplateRef, watch } from "vue";
 import { RouterLink } from "vue-router";
 
 import FleetCardMetrics from "../blocks/FleetCardMetrics.vue";
@@ -36,24 +36,96 @@ const { overrides, retrying, retryOutcome } = useLensCardRetries(
 const cardsByNode = computed(() =>
   groupNodeCompactCards(lensResults.value?.items, overrides.value),
 );
+
+const directoryList = useTemplateRef<HTMLUListElement>("directoryList");
+const layout = shallowRef<{
+  columns: number;
+  height: number;
+  positions: { card: Element; column: number; top: number }[];
+}>();
+
+// Place the cards visually while leaving the list and its links in directory order.
+watch(
+  [directoryList, () => fleet.value?.nodes],
+  ([list], _previous, onCleanup) => {
+    if (list === null) {
+      layout.value = undefined;
+      return;
+    }
+    const cards = Array.from(list.children);
+    function placeCards(list: HTMLUListElement) {
+      const style = getComputedStyle(list);
+      const columns = Number(style.getPropertyValue("--fleet-columns"));
+      const gap = Number.parseFloat(style.rowGap);
+      const bottoms = Array<number>(columns).fill(0);
+      const previous = layout.value;
+      // Vue keeps the keyed card elements through refresh and retries. A change
+      // in columns or child order starts a fresh shortest-column placement.
+      const keepColumns =
+        previous?.columns === columns &&
+        previous.positions.length === cards.length &&
+        previous.positions.every(({ card }, index) => card === cards[index]);
+      const positions = cards.map((card, index) => {
+        const column = keepColumns
+          ? previous.positions[index]!.column
+          : bottoms.indexOf(Math.min(...bottoms));
+        const top = bottoms[column]!;
+        bottoms[column] = top + card.getBoundingClientRect().height + gap;
+        return { card, column, top };
+      });
+      layout.value = {
+        columns,
+        height: Math.max(0, Math.max(...bottoms) - gap),
+        positions,
+      };
+    }
+
+    placeCards(list);
+    let frame = 0;
+    const resize = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      // Updating the list's block size during resize delivery can defer its notification.
+      frame = requestAnimationFrame(() => placeCards(list));
+    });
+    resize.observe(list);
+    for (const card of cards) resize.observe(card, { box: "border-box" });
+    onCleanup(() => {
+      resize.disconnect();
+      cancelAnimationFrame(frame);
+    });
+  },
+  { flush: "post" },
+);
 </script>
 
 <template>
   <AsyncRegion :state="screen">
     <template #skeleton>
-      <FleetSkeleton />
+      <FleetSkeleton class="fleet-columns" />
     </template>
     <p v-if="fleet?.nodes.length === 0" class="text-sm text-muted">
       暂无节点。
     </p>
     <ul
       v-else
-      class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+      ref="directoryList"
+      class="fleet-columns relative"
+      :style="layout && { height: `${layout.height}px` }"
     >
-      <li v-for="node in fleet?.nodes" :key="node.nodeId">
+      <li
+        v-for="(node, index) in fleet?.nodes"
+        :key="node.nodeId"
+        :class="{ placed: layout?.positions[index] }"
+        :style="
+          layout?.positions[index] && {
+            '--fleet-column': layout.positions[index].column,
+            top: `${layout.positions[index].top}px`,
+          }
+        "
+      >
         <article
           :aria-label="node.title"
-          class="group relative flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel px-4 py-4 transition-colors hover:border-action/60"
+          class="group relative flex min-h-35 flex-col rounded-xl border border-line bg-panel px-4 py-4 transition-colors hover:border-action/60"
         >
           <RouterLink
             v-slot="{ href, navigate }"
@@ -90,3 +162,39 @@ const cardsByNode = computed(() =>
     </ul>
   </AsyncRegion>
 </template>
+
+<style scoped>
+.fleet-columns {
+  --fleet-columns: 1;
+  --fleet-gap: calc(var(--spacing) * 4);
+  display: grid;
+  grid-template-columns: repeat(var(--fleet-columns), minmax(0, 1fr));
+  align-items: start;
+  gap: var(--fleet-gap);
+}
+
+@media (width >= 640px) {
+  .fleet-columns {
+    --fleet-columns: 2;
+  }
+}
+
+@media (width >= 1024px) {
+  .fleet-columns {
+    --fleet-columns: 3;
+  }
+}
+
+@media (width >= 1280px) {
+  .fleet-columns {
+    --fleet-columns: 4;
+  }
+}
+
+.placed {
+  --fleet-step: calc((100% + var(--fleet-gap)) / var(--fleet-columns));
+  position: absolute;
+  left: calc(var(--fleet-column) * var(--fleet-step));
+  width: calc(var(--fleet-step) - var(--fleet-gap));
+}
+</style>
