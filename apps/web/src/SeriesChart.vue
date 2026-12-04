@@ -5,8 +5,9 @@ import uPlot from "uplot";
 import "uplot/dist/uPlot.min.css";
 import { computed, onUnmounted, useTemplateRef, watch } from "vue";
 
-import LensInspector from "./LensInspector.vue";
-import { metricValue } from "./view-blocks.ts";
+import { formatBlockUnit } from "./blocks/unit-format.ts";
+import { toSyntheticAvailableOutcome } from "./ui/block-frame.ts";
+import BlockFrame from "./ui/BlockFrame.vue";
 
 const props = defineProps<{
   block?: SeriesSurface | undefined;
@@ -15,16 +16,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ retry: [] }>();
 const target = useTemplateRef<HTMLDivElement>("target");
-const blockId = computed(
-  () => props.outcome?.blockId ?? props.block?.blockId ?? "",
-);
-const title = computed(() => props.outcome?.title ?? props.block?.title ?? "");
-const lensId = computed(
-  () =>
-    (props.outcome?.status === "available"
-      ? props.outcome.block.lensId
-      : props.outcome?.lensId) ?? props.block?.lensId,
-);
+
+const effectiveOutcome = computed<LensCardOutcome | undefined>(() => {
+  if (props.outcome !== undefined) return props.outcome;
+  if (props.block === undefined) return undefined;
+  return toSyntheticAvailableOutcome(props.block, "global");
+});
+
 const stale = computed(() => {
   if (props.outcome?.status === "available") return props.outcome.block.stale;
   if (props.outcome?.status === "insufficient")
@@ -44,12 +42,10 @@ const missingLines = computed(
       ({ points }) => !points.some(([, value]) => value !== null),
     ) ?? [],
 );
-const isInsufficient = computed(
-  () =>
-    !isFailed.value &&
-    (props.outcome?.status === "insufficient" ||
-      !hasData.value ||
-      missingLines.value.length > 0),
+const partialDetail = computed(() =>
+  hasData.value && missingLines.value.length > 0
+    ? `缺 ${missingLines.value.map((line) => line.label).join("、")}`
+    : undefined,
 );
 const colors = ["#26633f", "#245d91", "#9a4c33", "#76568d", "#705700"];
 const date = "{YYYY}-{MM}-{DD}";
@@ -111,7 +107,7 @@ function draw(): void {
           size: 64,
           grid: { stroke: "#e5e5e5" },
           values: (_plot, ticks) =>
-            ticks.map((tick) => metricValue(tick, unit)),
+            ticks.map((tick) => formatBlockUnit(tick, unit)),
         },
       ],
       series: [
@@ -128,7 +124,7 @@ function draw(): void {
               show: points.filter(([, value]) => value !== null).length < 3,
             },
             value: (_plot, value) =>
-              value == null ? "—" : metricValue(value, unit),
+              value == null ? "—" : formatBlockUnit(value, unit),
           };
         }),
       ],
@@ -159,65 +155,46 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <figure
-    :aria-label="title"
-    :data-block-id="blockId"
-    class="min-w-0 overflow-hidden rounded-xl border border-line bg-panel px-2 pt-3 pb-2 sm:px-4"
+  <BlockFrame
+    v-if="effectiveOutcome"
+    as="figure"
+    :outcome="effectiveOutcome"
+    :has-partial-data="hasData"
+    :partial-detail="partialDetail"
+    :retrying="retrying"
+    :inspectable="
+      Boolean(
+        effectiveOutcome.lensId &&
+        (props.outcome !== undefined || props.block?.lensId !== undefined),
+      )
+    "
+    @retry="emit('retry')"
   >
-    <figcaption
-      class="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 text-sm font-semibold"
-      :class="stale ? 'text-muted' : ''"
-    >
-      <LensInspector
-        v-if="lensId"
-        :lens-id="lensId"
-        :title="title"
-        trigger-class="text-left font-semibold hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
-      />
-      <template v-else>{{ title }}</template>
-      <span
-        v-if="stale"
-        class="rounded border border-line bg-paper px-1.5 py-0.5 text-xs font-normal text-muted"
-        >数据过期</span
-      >
-    </figcaption>
-    <div
-      v-if="isFailed"
-      role="status"
-      class="mx-2 mb-2 flex items-center justify-between gap-4 rounded-lg border border-rose-200 bg-rose-50/40 px-4 py-6 text-sm"
-    >
-      <p class="text-rose-800">暂时无法计算此图表。</p>
-      <button
-        type="button"
-        :disabled="retrying"
-        class="font-medium text-action underline underline-offset-4 disabled:opacity-50"
-        @click="emit('retry')"
-      >
-        重试
-      </button>
-    </div>
-    <div v-else class="relative min-h-48">
+    <div class="px-2 pb-2 sm:px-4">
       <div
-        v-if="hasData"
         ref="target"
         class="w-full min-w-0 overflow-x-auto text-xs text-muted"
       />
-      <div
-        v-if="isInsufficient"
-        class="pointer-events-none rounded-lg bg-slate-200/65 text-xs font-medium text-muted"
-        :class="
-          hasData
-            ? 'absolute inset-0 flex items-end justify-end p-3'
-            : 'flex min-h-48 items-center justify-center px-4'
-        "
-      >
-        <span class="rounded border border-line bg-panel/90 px-2.5 py-1">
-          <span>数据不足</span
-          ><span v-if="missingLines.length && hasData"
-            >（缺 {{ missingLines.map((l) => l.label).join("、") }}）</span
-          >
-        </span>
-      </div>
     </div>
-  </figure>
+    <template #underlay>
+      <div
+        aria-hidden="true"
+        class="flex h-48 w-full flex-col justify-between px-4 py-4"
+      >
+        <div
+          class="flex flex-1 flex-col justify-between border-b border-l border-line/80 pb-2 pl-2"
+        >
+          <div class="border-t border-dashed border-line/60" />
+          <div class="border-t border-dashed border-line/60" />
+          <div class="border-t border-dashed border-line/60" />
+          <div class="border-t border-dashed border-line/60" />
+        </div>
+        <div class="mt-2 flex justify-between px-2">
+          <span class="h-2.5 w-10 rounded bg-line/60" />
+          <span class="h-2.5 w-10 rounded bg-line/60" />
+          <span class="h-2.5 w-10 rounded bg-line/60" />
+        </div>
+      </div>
+    </template>
+  </BlockFrame>
 </template>

@@ -13,6 +13,7 @@ export type CheckRowItem = {
   checkId: string;
   revisionId?: number | undefined;
   name: string;
+  status?: "evaluated" | "failed" | "insufficient" | undefined;
   recent?: RecentCheckEvaluations | undefined;
   uptime?: CheckUptimeSummary | undefined;
   counts?: CheckCounts | undefined;
