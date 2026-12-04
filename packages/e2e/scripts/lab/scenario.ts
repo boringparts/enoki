@@ -189,6 +189,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         openwrt,
         [
           "--network=none",
+          "--cgroupns=private",
           "--cap-add=NET_ADMIN",
           "--device=/dev/net/tun",
           ...options,
@@ -261,7 +262,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     options: {
       title: string;
       config?: string;
-      collectors?: { id: string; allowExec?: string[] }[];
+      collectors?: { id: string; allowExec?: string[]; readRoots?: string[] }[];
       intervalMs?: number;
       attributes?: Record<string, string | number>;
     },
@@ -298,7 +299,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     );
     const dir = system === "volatile-init" ? "/boot/enoki" : "/etc/enoki";
     const collectorConfig: string[] = [];
-    for (const { id, allowExec = [] } of options.collectors ?? []) {
+    for (const { id, allowExec = [], readRoots } of options.collectors ?? []) {
       const path = fileURLToPath(
         import.meta.resolve(`@enoki/test-scenarios/collectors/${id}.js`),
       );
@@ -315,6 +316,8 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         `path = "${id}.js"`,
         `allow_exec = ${JSON.stringify(allowExec)}`,
       );
+      if (readRoots)
+        collectorConfig.push(`read_roots = ${JSON.stringify(readRoots)}`);
     }
     const config = [
       `observer_id = "${role}"`,

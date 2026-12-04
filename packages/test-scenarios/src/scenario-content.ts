@@ -135,6 +135,38 @@ export default {
     return ctx.meter({ current, max, unit: ctx.units.bytes });
   },
 } satisfies LensDefinition;`,
+  "lenses/gateway-packet-rates.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "comparison",
+  title: "主旁网关收发包速率",
+  description: "过去 30 秒的累计包数增量按秒换算",
+  project(ctx) {
+    const gateways = ctx.nodes().filter((node) =>
+      node.title === "Primary router" || node.title === "Bypass router",
+    );
+    const windowSeconds = 30;
+    const fields = [
+      { key: "rx", label: "接收", direction: "in" as const },
+      { key: "tx", label: "发送", direction: "out" as const },
+    ];
+    const items = [];
+    for (const gateway of gateways) {
+      const rx = gateway.counterDelta("net.lan0.rx_packets", { windowSeconds });
+      const tx = gateway.counterDelta("net.lan0.tx_packets", { windowSeconds });
+      items.push({ label: gateway.title, values: {
+        rx: rx === undefined ? null : rx / windowSeconds,
+        tx: tx === undefined ? null : tx / windowSeconds,
+      } });
+    }
+    const spec = { composition: "independent" as const, unit: ctx.units.custom({ suffix: "包/秒" }), fields };
+    const complete = items.flatMap(({ label, values: { rx, tx } }) =>
+      rx === null || tx === null ? [] : [{ label, values: { rx, tx } }],
+    );
+    if (complete.length !== 2) return ctx.insufficient({ ...spec, items });
+    return ctx.comparison({ ...spec, items: complete });
+  },
+} satisfies LensDefinition;`,
   "checks/gateway-vip.ts": `import type { CheckDefinition } from "@enoki/sdk";
 export default {
   name: "虚拟网关归属",
@@ -275,6 +307,34 @@ export default {
         node: n.id,
         label: n.title,
         metricKey: "sys.mem_avail_bytes",
+      })),
+    });
+  },
+} satisfies LensDefinition;`,
+  "lenses/guest-memory-used.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  title: "宿主与来宾已用内存",
+  project(ctx) {
+    const nodes = ctx.nodes();
+    const host = nodes.find((node) => node.title === "Virtualization host");
+    const capacity = host?.metric("sys.mem_total_bytes");
+    if (capacity === undefined) return ctx.insufficient();
+    const members = nodes.filter((node) =>
+      ["Virtualization host", "Virtual router", "Virtual NAS"].includes(node.title),
+    );
+    return ctx.series({
+      unit: ctx.units.bytes,
+      relation: "parts",
+      capacity,
+      windowSeconds: 120,
+      // The three collectors sample independently, so stack on shared intervals.
+      bucketSeconds: 10,
+      lines: members.map((node) => ({
+        node: node.id,
+        label: node.title,
+        metricKey: "lab.memory_used_bytes",
       })),
     });
   },

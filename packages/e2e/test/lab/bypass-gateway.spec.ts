@@ -1,3 +1,4 @@
+import { lensResultsCollectionSchema } from "@enoki/core";
 import { expect, test } from "@playwright/test";
 
 import { bypassGateway } from "../../scripts/lab/bypass.ts";
@@ -143,6 +144,61 @@ test("split gateways recover VIP conflicts and replay real offline observations 
               ]),
             );
         }
+
+        const latest = archive.phases.at(-1)!.batches.at(-1)!.receivedAt;
+        const packetResults = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            url.pathname === "/api/lens-results" &&
+            url.searchParams.get("scope") === "global" &&
+            url.searchParams.get("at") === String(latest)
+          );
+        });
+        await page.goto(lab.center.url + "/?at=" + latest);
+        const rates = page.getByRole("region", { name: "主旁网关收发包速率" });
+        await expect(rates).toHaveAttribute(
+          "data-comparison-mode",
+          "multi-independent",
+        );
+        await rates.scrollIntoViewIfNeeded();
+        const bars = rates.locator("canvas");
+        await expect(bars).toBeVisible();
+        const bounds = (await bars.boundingBox())!;
+        await bars.hover({
+          position: { x: bounds.width * 0.55, y: bounds.height * 0.3 },
+        });
+        await expect(rates.locator("[data-chart-tooltip]")).toContainText(
+          /\d+\s*包\/秒/u,
+        );
+
+        const response = await packetResults;
+        expect(response.status()).toBe(200);
+        const { items } = lensResultsCollectionSchema.parse(
+          await response.json(),
+        );
+        const comparison = items.find(
+          (item) => item.title === "主旁网关收发包速率",
+        );
+        expect(comparison).toMatchObject({
+          status: "available",
+          block: {
+            composition: "independent",
+            fields: [
+              { key: "rx", label: "接收", direction: "in" },
+              { key: "tx", label: "发送", direction: "out" },
+            ],
+            items: expect.arrayContaining([
+              {
+                label: "Primary router",
+                values: { rx: expect.any(Number), tx: expect.any(Number) },
+              },
+              {
+                label: "Bypass router",
+                values: { rx: expect.any(Number), tx: expect.any(Number) },
+              },
+            ]),
+          },
+        });
         await verifyArchive("bypass-gateway", archive);
       },
     );
