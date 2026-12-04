@@ -233,18 +233,22 @@ export type LensBlockKind = z.infer<typeof lensBlockKindSchema>;
 export const lensScopeSchema = z.enum(["node", "global"]);
 export type LensScope = z.infer<typeof lensScopeSchema>;
 
-export const lensDescriptionSchema = z
-  .string()
-  .refine((value) => !/[\r\n]/u.test(value) && value.trim().length > 0, {
-    message: "Lens description must be a non-blank single line.",
-  })
-  .trim();
+function lensHeaderText(field: "title" | "description") {
+  return z
+    .string()
+    .refine((value) => !/[\r\n]/u.test(value) && value.trim().length > 0, {
+      message: `Lens ${field} must be a non-blank single line.`,
+    })
+    .trim();
+}
+
+export const lensDescriptionSchema = lensHeaderText("description");
 
 export const lensHeaderSchema = z.strictObject({
   scope: lensScopeSchema,
   kind: lensBlockKindSchema,
   id: requiredText.optional(),
-  title: requiredText,
+  title: lensHeaderText("title"),
   description: lensDescriptionSchema.optional(),
 });
 export type LensHeader = z.infer<typeof lensHeaderSchema>;

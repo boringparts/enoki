@@ -137,6 +137,9 @@ test("draws nested guests and charts their separate memory readings below the ho
 
         const archive = await lab.capture();
         const batches = archive.phases.flatMap((phase) => phase.batches);
+        const samples = batches.flatMap(({ body }) =>
+          "envelopes" in body ? body.envelopes : [body],
+        );
         const at = batches.at(-1)!.receivedAt;
         const result = page.waitForResponse((response) => {
           const url = new URL(response.url());
@@ -165,12 +168,11 @@ test("draws nested guests and charts their separate memory readings below the ho
           "Virtual router",
           "Virtual NAS",
         ]) {
+          const row = resources.getByRole("row").filter({ hasText: title });
           await expect(
-            resources
-              .getByRole("row")
-              .filter({ hasText: title })
-              .getByRole("cell", { name: /\d\s*(?:KiB|MiB|GiB|TiB)$/u }),
+            row.getByRole("cell", { name: /\d\s*(?:KiB|MiB|GiB|TiB)$/u }),
           ).toBeVisible();
+          await expect(row.getByRole("cell", { name: /\d%$/u })).toBeVisible();
         }
 
         const response = await result;
@@ -187,10 +189,7 @@ test("draws nested guests and charts their separate memory readings below the ho
           );
         }
         const series = projected.block;
-        const physicalMemory = batches
-          .flatMap(({ body }) =>
-            "envelopes" in body ? body.envelopes : [body],
-          )
+        const physicalMemory = samples
           .filter(
             (sample) =>
               sample.observerId === "hypervisor" && sample.observedAt <= at,
@@ -231,6 +230,24 @@ test("draws nested guests and charts their separate memory readings below the ho
           commonBucket,
           "one interval contains three real readings below the physical capacity",
         ).toBe(true);
+
+        const firstNasSystem = samples.find(
+          (sample) =>
+            sample.observerId === "nas" &&
+            sample.collectorId === "builtin:system",
+        );
+        if (!firstNasSystem)
+          throw new Error("The lab captured no NAS system sample");
+        await page.goto(lab.center.url + "/?at=" + firstNasSystem.observedAt);
+        const nasRow = resources
+          .getByRole("row")
+          .filter({ hasText: "Virtual NAS" });
+        await expect(
+          nasRow.getByRole("cell", { name: /\d\s*(?:KiB|MiB|GiB|TiB)$/u }),
+        ).toBeVisible();
+        await expect(
+          nasRow.getByRole("cell", { name: "—", exact: true }),
+        ).toBeVisible();
         await verifyArchive("all-in-one", archive);
       },
     );

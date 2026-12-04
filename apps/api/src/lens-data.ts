@@ -385,6 +385,7 @@ export function createLensProjection(
       at,
       {
         path: rule.path,
+        header: lensMetadata(rule),
         self: nodeId === undefined ? undefined : readers.get(nodeId),
         nodes,
         refs,
@@ -489,9 +490,9 @@ export function createLensProjection(
       onRead?: (request: LensRead) => void,
       runner = createLensRunner(rule.javascript),
     ): LensPreview {
-      const { description } = lensMetadata(rule);
+      const { description, scope } = lensMetadata(rule);
       const metadata = description === undefined ? {} : { description };
-      if (rule.binding.scope === "global")
+      if (scope === "global")
         return {
           scope: "global",
           ...metadata,

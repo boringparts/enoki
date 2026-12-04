@@ -29,6 +29,8 @@ export type LensRead = (
 
 export type LensContext = {
   path: string;
+  /** The validated header captured when this lens was activated. */
+  header: LensHeader;
   self: LensNode | undefined;
   nodes: readonly LensNode[];
   /** A null binding is a known node outside this surface after retirement. */
@@ -85,45 +87,55 @@ function runLens(
   ) {
     throw new Error("A lens must default-export a definition object.");
   }
-  for (const key of Reflect.ownKeys(definition)) {
-    if (
-      typeof key !== "string" ||
-      !["scope", "kind", "id", "title", "description", "project"].includes(
-        key,
-      ) ||
-      !("value" in (Object.getOwnPropertyDescriptor(definition, key) ?? {}))
-    ) {
-      throw new Error(`Unexpected or non-static lens field: ${String(key)}.`);
-    }
-  }
-  const { project, ...header } = definition as Record<string, unknown>;
+  const project: unknown = Object.getOwnPropertyDescriptor(
+    definition,
+    "project",
+  )?.value;
   if (
     typeof project !== "function" ||
     Object.prototype.toString.call(project) !== "[object Function]"
   ) {
     throw new Error("A lens must have a synchronous project(ctx) method.");
   }
-  if (
-    (header.scope !== "node" && header.scope !== "global") ||
-    !["stat", "meter", "table", "series", "comparison"].includes(
-      String(header.kind),
-    ) ||
-    typeof header.title !== "string" ||
-    header.title.trim().length === 0 ||
-    (header.id !== undefined &&
-      (typeof header.id !== "string" || header.id.trim().length === 0))
-  ) {
-    throw new Error("Invalid lens header values.");
+  if (context === undefined) {
+    const header: Record<string, unknown> = {};
+    for (const key of Reflect.ownKeys(definition)) {
+      if (key === "project") continue;
+      const descriptor = Object.getOwnPropertyDescriptor(definition, key);
+      if (
+        typeof key !== "string" ||
+        !["scope", "kind", "id", "title", "description"].includes(key) ||
+        descriptor === undefined ||
+        !("value" in descriptor)
+      ) {
+        throw new Error(`Unexpected or non-static lens field: ${String(key)}.`);
+      }
+      header[key] = descriptor.value;
+    }
+    if (
+      (header.scope !== "node" && header.scope !== "global") ||
+      typeof header.kind !== "string" ||
+      !["stat", "meter", "table", "series", "comparison"].includes(
+        header.kind,
+      ) ||
+      (header.id !== undefined &&
+        (typeof header.id !== "string" || header.id.trim().length === 0))
+    ) {
+      throw new Error("Invalid lens header values.");
+    }
+    for (const field of ["title", "description"]) {
+      const value = header[field];
+      if (field === "description" && value === undefined) continue;
+      if (
+        typeof value !== "string" ||
+        /[\r\n]/u.test(value) ||
+        value.trim().length === 0
+      ) {
+        throw new Error(`Lens ${field} must be a non-blank single line.`);
+      }
+    }
+    return header;
   }
-  if (
-    header.description !== undefined &&
-    (typeof header.description !== "string" ||
-      /[\r\n]/u.test(header.description) ||
-      header.description.trim().length === 0)
-  ) {
-    throw new Error("Lens description must be a non-blank single line.");
-  }
-  if (context === undefined) return header;
 
   const maxWindowSeconds = 365 * 86_400;
   function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -660,13 +672,10 @@ function runLens(
     }
   }
 
-  const scope = header.scope;
-  const headerKind = header.kind as LensBlockKind;
-  const headerTitle = header.title.trim();
-  const { self, nodes, refs, path } = context;
+  const { header, self, nodes, refs, path } = context;
+  const { scope, kind: headerKind, title: headerTitle } = header;
   const lensId = path.replace(/^lenses\//u, "").replace(/\.ts$/u, "");
-  const headerId = typeof header.id === "string" ? header.id.trim() : lensId;
-  const blockId = JSON.stringify([path, self?.id ?? null, headerId]);
+  const blockId = JSON.stringify([path, self?.id ?? null, header.id ?? lensId]);
 
   type CreatedOutcome =
     | { status: "available"; block: Record<string, unknown> }
@@ -799,7 +808,7 @@ function runLens(
           return Number.isFinite(value) ? value : undefined;
         if (typeof value !== "string") return undefined;
         const date =
-          /^(\d{4}|[+-]\d{6})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:(T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?)(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/u.exec(
+          /^(\d{4}|[+-]\d{6})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(?:(T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?|24:00(?::00(?:\.0+)?)?))(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/u.exec(
             value,
           );
         if (date === null) return undefined;

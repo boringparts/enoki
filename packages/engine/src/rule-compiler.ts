@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { lensDescriptionSchema } from "@enoki/core";
+import { lensHeaderSchema } from "@enoki/core";
 import ts from "typescript";
 
 const workspaceDirectory = "/workspace";
@@ -132,7 +132,7 @@ export function compileRuleWorkspace(
     }
     if (sourcePath.startsWith("lenses/")) {
       const checker = program.getTypeChecker();
-      const diagnostic = lensDescriptionDiagnostic(file, checker);
+      const diagnostic = lensHeaderTextDiagnostic(file, checker);
       if (diagnostic !== undefined)
         return { ok: false, diagnostics: [diagnostic] };
     }
@@ -183,27 +183,29 @@ export function compileRuleWorkspace(
   return { ok: true, javascript };
 }
 
-function lensDescriptionDiagnostic(
+function lensHeaderTextDiagnostic(
   file: ts.SourceFile,
   checker: ts.TypeChecker,
 ): RuleDiagnostic | undefined {
   const module = checker.getSymbolAtLocation(file);
-  const definition =
+  const declaration =
     module &&
-    checker.getExportsOfModule(module).find((item) => item.name === "default");
-  if (definition === undefined) return undefined;
-  const description = checker
-    .getTypeOfSymbol(definition)
-    .getProperty("description");
-  const declaration = description?.valueDeclaration;
-  if (declaration === undefined || !ts.isPropertyAssignment(declaration))
-    return undefined;
-  const { initializer } = declaration;
-  const value = staticStringValue(initializer, checker);
-  if (value === undefined) return undefined;
-  const parsed = lensDescriptionSchema.safeParse(value);
-  if (parsed.success) return undefined;
-  return diagnosticAt(initializer, parsed.error.issues[0]!.message);
+    checker.getExportsOfModule(module).find((item) => item.name === "default")
+      ?.declarations?.[0];
+  if (!declaration) return undefined;
+  const definition = ts.isExportAssignment(declaration)
+    ? declaration.expression
+    : ts.isExportSpecifier(declaration) && declaration.propertyName;
+  if (!definition) return undefined;
+  for (const field of ["title", "description"] as const) {
+    const reading = staticObjectString(definition, field, checker);
+    if (!reading) continue;
+    const { value, property } = reading;
+    const parsed = lensHeaderSchema.shape[field].safeParse(value);
+    if (!parsed.success)
+      return diagnosticAt(property, parsed.error.issues[0]!.message);
+  }
+  return undefined;
 }
 
 function lensInputDiagnostic(
@@ -222,6 +224,87 @@ function lensInputDiagnostic(
     return type.isUnion()
       ? type.types.some(includesBlankString)
       : type.isStringLiteral() && type.value.trim() === "";
+  }
+
+  function sdkInput(call: ts.CallExpression) {
+    const signature = checker.getResolvedSignature(call);
+    const declaration = signature?.getDeclaration();
+    if (
+      !signature ||
+      declaration?.getSourceFile().fileName !== sdkFile ||
+      !ts.findAncestor(
+        declaration,
+        (parent) =>
+          (ts.isInterfaceDeclaration(parent) &&
+            parent.name.text === "LensProjectContext") ||
+          (ts.isTypeAliasDeclaration(parent) &&
+            parent.name.text === "LensUnits"),
+      )
+    )
+      return undefined;
+    const name = ts.isPropertySignature(declaration.parent)
+      ? declaration.parent.name
+      : declaration.name;
+    return {
+      signature,
+      method: name && ts.isIdentifier(name) ? name.text : undefined,
+    };
+  }
+
+  function isReadOnlySdkInput(reference: ts.Identifier): boolean {
+    const argument = outsideTypeWrappers(reference);
+    const call = argument.parent;
+    if (
+      !ts.isCallExpression(call) ||
+      call.arguments[0] !== argument ||
+      !ts.isPropertyAccessExpression(call.expression)
+    )
+      return false;
+    const method = sdkInput(call)?.method;
+    if (method !== "stat" && method !== "insufficient" && method !== "custom")
+      return false;
+
+    // The projection's actual context supplies these methods. Typed copies can be user functions.
+    const receiver = call.expression.expression;
+    const context =
+      method === "custom"
+        ? ts.isPropertyAccessExpression(receiver) &&
+          receiver.name.text === "units" &&
+          receiver.expression
+        : receiver;
+    if (!context || !ts.isIdentifier(context)) return false;
+    const parameter = checker.getSymbolAtLocation(context)?.valueDeclaration;
+    if (
+      !parameter ||
+      !ts.isParameter(parameter) ||
+      !ts.isFunctionLike(parameter.parent) ||
+      parameter.parent.parameters[0] !== parameter
+    )
+      return false;
+    const project = ts.isMethodDeclaration(parameter.parent)
+      ? parameter.parent
+      : parameter.parent.parent;
+    return (
+      (ts.isMethodDeclaration(project) || ts.isPropertyAssignment(project)) &&
+      ts.isIdentifier(project.name) &&
+      project.name.text === "project"
+    );
+  }
+
+  function inspectBlankProperty(
+    argument: ts.Expression,
+    field: "value" | "suffix",
+    message: string,
+  ): RuleDiagnostic | undefined {
+    const reading = staticObjectString(
+      argument,
+      field,
+      checker,
+      isReadOnlySdkInput,
+    );
+    return reading?.value.trim() === ""
+      ? diagnosticAt(reading.property, message)
+      : undefined;
   }
 
   // Use TypeScript's resolved SDK shape to check properties that ordinary
@@ -298,21 +381,21 @@ function lensInputDiagnostic(
 
   function visit(node: ts.Node): RuleDiagnostic | undefined {
     if (ts.isCallExpression(node) && node.arguments.length > 0) {
-      const signature = checker.getResolvedSignature(node);
-      const declaration = signature?.getDeclaration();
-      if (
-        declaration?.getSourceFile().fileName === sdkFile &&
-        ts.findAncestor(
-          declaration,
-          (parent) =>
-            (ts.isInterfaceDeclaration(parent) &&
-              parent.name.text === "LensProjectContext") ||
-            (ts.isTypeAliasDeclaration(parent) &&
-              parent.name.text === "LensUnits"),
-        )
-      ) {
+      const sdk = sdkInput(node);
+      if (sdk) {
         const argument = node.arguments[0]!;
-        const parameter = signature?.parameters[0];
+        const blank =
+          sdk.method === "custom"
+            ? inspectBlankProperty(argument, "suffix", blankSuffix)
+            : sdk.method === "stat" || sdk.method === "insufficient"
+              ? inspectBlankProperty(
+                  argument,
+                  "value",
+                  "A stat value must be a non-blank string.",
+                )
+              : undefined;
+        if (blank) return blank;
+        const parameter = sdk.signature.parameters[0];
         if (parameter) {
           const spread = ts.isSpreadElement(argument);
           const type = checker.getTypeAtLocation(
@@ -374,10 +457,183 @@ function lensInputDiagnostic(
 function staticStringValue(
   expression: ts.Expression,
   checker: ts.TypeChecker,
+  seen = new Set<ts.Symbol>(),
 ): string | undefined {
+  while (ts.isParenthesizedExpression(expression))
+    expression = expression.expression;
   if (ts.isStringLiteralLike(expression)) return expression.text;
-  const type = checker.getTypeAtLocation(expression);
-  return type.isStringLiteral() ? type.value : undefined;
+  const symbol = valueSymbol(expression, checker);
+  const type = symbol
+    ? checker.getTypeOfSymbolAtLocation(symbol, expression)
+    : checker.getTypeAtLocation(expression);
+  if (type.isStringLiteral()) return type.value;
+  // A const annotation may widen a literal initializer to string.
+  const declaration = symbol?.valueDeclaration;
+  if (
+    symbol &&
+    !seen.has(symbol) &&
+    declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    declaration.initializer &&
+    declaration.parent.flags & ts.NodeFlags.Const
+  ) {
+    seen.add(symbol);
+    return staticStringValue(declaration.initializer, checker, seen);
+  }
+  return undefined;
+}
+
+function valueSymbol(node: ts.Node, checker: ts.TypeChecker) {
+  return ts.isShorthandPropertyAssignment(node.parent) &&
+    node === node.parent.name
+    ? checker.getShorthandAssignmentValueSymbol(node.parent)
+    : checker.getSymbolAtLocation(node);
+}
+
+function staticPropertyString(
+  declaration: ts.Declaration,
+  checker: ts.TypeChecker,
+): string | undefined {
+  if (ts.isPropertyAssignment(declaration))
+    return staticStringValue(declaration.initializer, checker);
+  if (ts.isShorthandPropertyAssignment(declaration))
+    return staticStringValue(declaration.name, checker);
+  return undefined;
+}
+
+function staticObjectString(
+  expression: ts.Expression,
+  field: string,
+  checker: ts.TypeChecker,
+  isReadOnlyReference?: (reference: ts.Identifier) => boolean,
+): { value: string; property: ts.ObjectLiteralElementLike } | undefined {
+  function unwrap(input: ts.Expression) {
+    while (
+      isTypeWrapper(input) &&
+      !(
+        (ts.isAsExpression(input) || ts.isTypeAssertionExpression(input)) &&
+        input.type.kind === ts.SyntaxKind.NeverKeyword
+      )
+    )
+      input = input.expression;
+    return input;
+  }
+
+  const reference = unwrap(expression);
+  const symbol = ts.isIdentifier(reference)
+    ? checker.getSymbolAtLocation(reference)
+    : undefined;
+  const declaration = symbol?.valueDeclaration;
+  const binding =
+    declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    declaration.parent.flags & ts.NodeFlags.Const
+      ? declaration
+      : undefined;
+  const input = binding?.initializer ? unwrap(binding.initializer) : reference;
+  if (!ts.isObjectLiteralExpression(input)) return undefined;
+
+  // A later computed property or spread can replace a previously set field.
+  for (const property of input.properties.toReversed()) {
+    if (
+      !property.name ||
+      (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name))
+    )
+      return undefined;
+    if (property.name.text !== field) continue;
+    const value = staticPropertyString(property, checker);
+    if (value === undefined) return undefined;
+
+    // Plain reads expose only the string. A write or an alias can invalidate the initializer.
+    function hasWriteOrEscape(node: ts.Node): boolean | undefined {
+      if (
+        ts.isIdentifier(node) &&
+        node !== reference &&
+        node !== binding?.name &&
+        valueSymbol(node, checker) === symbol &&
+        !isStringPropertyRead(node, field) &&
+        !isReadOnlyReference?.(node)
+      )
+        return true;
+      return ts.forEachChild(node, hasWriteOrEscape);
+    }
+    if (binding && ts.forEachChild(reference.getSourceFile(), hasWriteOrEscape))
+      return undefined;
+    return { value, property };
+  }
+  return undefined;
+}
+
+function isStringPropertyRead(
+  reference: ts.Identifier,
+  field: string,
+): boolean {
+  const access = reference.parent;
+  if (
+    ts.isPropertyAccessExpression(access) &&
+    access.expression === reference
+  ) {
+    if (access.name.text !== field) return false;
+  } else if (
+    ts.isElementAccessExpression(access) &&
+    access.expression === reference
+  ) {
+    if (
+      !ts.isStringLiteralLike(access.argumentExpression) ||
+      access.argumentExpression.text !== field
+    )
+      return false;
+  } else {
+    return false;
+  }
+
+  const target = outsideTypeWrappers(access);
+  const { parent } = target;
+  if (ts.isBinaryExpression(parent)) {
+    return (
+      parent.left !== target ||
+      parent.operatorToken.kind < ts.SyntaxKind.FirstAssignment ||
+      parent.operatorToken.kind > ts.SyntaxKind.LastAssignment
+    );
+  }
+  // Array and object elements can be destructuring targets.
+  return (
+    !ts.isDeleteExpression(parent) &&
+    !ts.isPrefixUnaryExpression(parent) &&
+    !ts.isPostfixUnaryExpression(parent) &&
+    !ts.isForOfStatement(parent) &&
+    !ts.isForInStatement(parent) &&
+    !ts.isArrayLiteralExpression(parent) &&
+    !ts.isPropertyAssignment(parent) &&
+    !ts.isSpreadAssignment(parent) &&
+    !ts.isSpreadElement(parent)
+  );
+}
+
+function isTypeWrapper(
+  node: ts.Node,
+): node is
+  | ts.ParenthesizedExpression
+  | ts.AsExpression
+  | ts.SatisfiesExpression
+  | ts.TypeAssertion
+  | ts.NonNullExpression {
+  return (
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isTypeAssertionExpression(node) ||
+    ts.isNonNullExpression(node)
+  );
+}
+
+function outsideTypeWrappers(expression: ts.Expression): ts.Expression {
+  while (
+    isTypeWrapper(expression.parent) &&
+    expression.parent.expression === expression
+  )
+    expression = expression.parent;
+  return expression;
 }
 
 function diagnosticAt(node: ts.Node, message: string): RuleDiagnostic {

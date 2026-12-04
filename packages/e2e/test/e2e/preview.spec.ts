@@ -1,6 +1,8 @@
+import { metricWindowSurfaceSchema } from "@enoki/core";
 import {
   loadScenarioHistory,
   readScenarioArchive,
+  readScenarioSamples,
 } from "@enoki/test-scenarios";
 
 import { proxyIpv6GapAt } from "../lab/archive.ts";
@@ -119,6 +121,76 @@ for (const [scenario, title, caseTitle, figure] of [
     ).toBeVisible();
   });
 }
+
+test("marks a drawable raw metric window stale after the observations expire", async ({
+  page,
+  world,
+}) => {
+  await loadScenarioHistory(world, "all-in-one");
+  const at = world.clock.advance(360_000);
+  await page.goto(new URL(`/nodes/hypervisor?at=${at}`, world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+  await page.getByRole("tab", { name: "护栏与观测" }).click();
+  const metric = page.getByRole("button", { name: /\bsys\.load_5m\b/u });
+  const response = page.waitForResponse((candidate) => {
+    const url = new URL(candidate.url());
+    return (
+      url.pathname.endsWith("/metrics/sys.load_5m") &&
+      url.searchParams.get("view") === "chart"
+    );
+  });
+  await metric.click();
+  const window = await response;
+  expect(window.status()).toBe(200);
+  const surface = metricWindowSurfaceSchema.parse(await window.json());
+  expect(surface).toMatchObject({
+    status: "available",
+    series: { stale: true },
+  });
+  expect(surface.series.lines[0]?.points.length).toBeGreaterThanOrEqual(3);
+
+  const row = page.getByRole("listitem").filter({ has: metric });
+  const chart = row.getByRole("figure", { name: "sys.load_5m", exact: true });
+  await expect(chart.locator("canvas")).toBeVisible();
+  await expect(chart.getByText("数据过期", { exact: true })).toBeVisible();
+  await expect(row.getByText("sys.load_5m", { exact: true })).toHaveCount(1);
+});
+
+test("shows formatted memory, CPU percentages, and a missing NAS reading in the same resource table", async ({
+  page,
+  world,
+}) => {
+  const startAt = world.clock.now();
+  await loadScenarioHistory(world, "all-in-one");
+  const [firstNasSample] = readScenarioSamples(
+    "all-in-one",
+    {
+      observerId: "nas",
+      collectorId: "builtin:system",
+    },
+    startAt,
+  );
+  if (!firstNasSample) throw new Error("The archive has no NAS system sample");
+  await page.goto(new URL(`/?at=${firstNasSample.observedAt}`, world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  const table = page.getByRole("table", { name: "宿主与来宾资源" });
+  for (const name of ["Virtualization host", "Virtual router", "Virtual NAS"]) {
+    const row = table.getByRole("row").filter({ hasText: name });
+    await expect(
+      row.getByRole("cell", { name: /\d\s*(?:KiB|MiB|GiB|TiB)$/u }),
+    ).toBeVisible();
+    await expect(
+      row.getByRole("cell", {
+        name: name === "Virtual NAS" ? /^—$/u : /\d%$/u,
+      }),
+    ).toBeVisible();
+  }
+});
 
 test("inspects hybrid-home global checks, sources, lenses, raw metric isolation, and missing data across live and historical views", async ({
   page,
