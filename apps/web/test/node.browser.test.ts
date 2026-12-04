@@ -496,7 +496,7 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
             kind: "series",
             blockId: JSON.stringify([nodeId, "sys.cpu_temp", "window"]),
             title: "sys.cpu_temp",
-            unit: "°C",
+            unit: lensUnits.celsius,
             stale: at - (t0 - 10_000) > 300_000,
             lines: [
               {

@@ -156,33 +156,27 @@ function runLens(
         }
         if (key === "displayCurrent" || key === "displayMax") {
           throw new Error(
-            `Meter field "${key}" is not supported; use "unit" and optional "detail" instead.`,
+            `Meter field "${key}" is not supported; use "unit" for numeric readings.`,
           );
         }
         throw new Error(`Unexpected ${label} field: ${key}.`);
       }
     }
   }
-  function validateUnit(
-    unit: unknown,
-    label: string,
-    allowLegacy = true,
-  ): void {
-    if (allowLegacy && typeof unit === "string") return;
+  function validateUnit(unit: unknown, label: string): void {
     if (!isPlainObject(unit)) {
       throw new Error(`Invalid UnitFormat in ${label}.`);
     }
-    if (unitKinds.some((kind) => kind === unit.kind)) {
+    const kind = Object.getOwnPropertyDescriptor(unit, "kind")?.value;
+    if (unitKinds.some((preset) => preset === kind)) {
       assertOwnKeys(unit, ["kind"], `${label} unit`);
       return;
     }
-    const custom = unit.kind === "custom";
-    if (!custom && (!allowLegacy || "kind" in unit)) {
+    if (kind !== "custom") {
       throw new Error(`Invalid UnitFormat kind in ${label}.`);
     }
-    const tag = custom ? ["kind"] : [];
-    if (custom && "suffix" in unit) {
-      assertOwnKeys(unit, [...tag, "suffix"], `${label} unit`);
+    if ("suffix" in unit) {
+      assertOwnKeys(unit, ["kind", "suffix"], `${label} unit`);
       if (typeof unit.suffix !== "string" || unit.suffix.trim().length === 0) {
         throw new Error(
           `UnitFormat suffix in ${label} must be a non-blank string.`,
@@ -191,7 +185,7 @@ function runLens(
       return;
     }
     if ("base" in unit || "units" in unit) {
-      assertOwnKeys(unit, [...tag, "base", "units"], `${label} unit`);
+      assertOwnKeys(unit, ["kind", "base", "units"], `${label} unit`);
       if (
         typeof unit.base !== "number" ||
         !Number.isFinite(unit.base) ||
@@ -213,7 +207,7 @@ function runLens(
       return;
     }
     if ("steps" in unit) {
-      assertOwnKeys(unit, [...tag, "steps"], `${label} unit`);
+      assertOwnKeys(unit, ["kind", "steps"], `${label} unit`);
       if (!Array.isArray(unit.steps) || unit.steps.length === 0) {
         throw new Error(
           `UnitFormat steps in ${label} must be a non-empty array.`,
@@ -244,16 +238,10 @@ function runLens(
     spec: Record<string, unknown>,
     isPartial: boolean,
   ): void {
-    assertOwnKeys(
-      spec,
-      isPartial
-        ? ["value", "unit", "subtitle"]
-        : ["id", "title", "value", "unit", "subtitle"],
-      "stat",
-    );
+    assertOwnKeys(spec, ["value", "unit"], "stat");
     const { value, unit } = spec;
     if (typeof value === "number" && Number.isFinite(value)) {
-      if (unit !== undefined) validateUnit(unit, "stat", false);
+      if (unit !== undefined) validateUnit(unit, "stat");
     } else {
       if (unit !== undefined)
         throw new Error("A stat unit requires a numeric value.");
@@ -267,21 +255,12 @@ function runLens(
         );
       }
     }
-    if (spec.subtitle !== undefined && typeof spec.subtitle !== "string") {
-      throw new Error("Stat subtitle must be a string.");
-    }
   }
   function validateMeterSpec(
     spec: Record<string, unknown>,
     isPartial: boolean,
   ): Record<string, unknown> {
-    assertOwnKeys(
-      spec,
-      isPartial
-        ? ["current", "max", "unit", "detail", "ratio"]
-        : ["id", "title", "current", "max", "unit", "detail"],
-      "meter",
-    );
+    assertOwnKeys(spec, ["current", "max", "unit"], "meter");
     if (!isPartial) {
       if (
         typeof spec.current !== "number" ||
@@ -314,9 +293,6 @@ function runLens(
       }
     }
     if (spec.unit !== undefined) validateUnit(spec.unit, "meter");
-    if (spec.detail !== undefined && typeof spec.detail !== "string") {
-      throw new Error("Meter detail must be a string.");
-    }
     const normalized = { ...spec };
     if (
       typeof normalized.current === "number" &&
@@ -334,11 +310,7 @@ function runLens(
     isPartial: boolean,
   ): void {
     const numericKeys = new Set<string>();
-    assertOwnKeys(
-      spec,
-      isPartial ? ["columns", "rows"] : ["id", "title", "columns", "rows"],
-      "table",
-    );
+    assertOwnKeys(spec, ["columns", "rows"], "table");
     if (!isPartial && !Array.isArray(spec.columns)) {
       throw new Error("A lens table requires columns.");
     }
@@ -354,7 +326,7 @@ function runLens(
         if (!isPlainObject(col)) {
           throw new Error("A table column must be an object.");
         }
-        assertOwnKeys(col, ["key", "label", "unit", "align"], "table column");
+        assertOwnKeys(col, ["key", "label", "unit"], "table column");
         if (
           typeof col.key !== "string" ||
           col.key.trim().length === 0 ||
@@ -372,13 +344,6 @@ function runLens(
         if (col.unit !== undefined) {
           validateUnit(col.unit, "table column");
           numericKeys.add(col.key);
-        }
-        if (
-          col.align !== undefined &&
-          col.align !== "left" &&
-          col.align !== "right"
-        ) {
-          throw new Error("Table column align must be 'left' or 'right'.");
         }
       }
     }
@@ -416,25 +381,14 @@ function runLens(
   ): Record<string, unknown> {
     assertOwnKeys(
       spec,
-      isPartial
-        ? [
-            "unit",
-            "windowSeconds",
-            "bucketSeconds",
-            "relation",
-            "capacity",
-            "lines",
-          ]
-        : [
-            "id",
-            "title",
-            "unit",
-            "windowSeconds",
-            "bucketSeconds",
-            "relation",
-            "capacity",
-            "lines",
-          ],
+      [
+        "unit",
+        "windowSeconds",
+        "bucketSeconds",
+        "relation",
+        "capacity",
+        "lines",
+      ],
       "series",
     );
     if (spec.unit !== undefined) validateUnit(spec.unit, "series");
@@ -475,25 +429,7 @@ function runLens(
       );
     }
     const isBidirectional = spec.relation === "bidirectional";
-    if (isPlainObject(spec.capacity)) {
-      assertOwnKeys(spec.capacity, ["value", "label"], "series capacity");
-      if (
-        typeof spec.capacity.value !== "number" ||
-        !Number.isFinite(spec.capacity.value) ||
-        spec.capacity.value < 0
-      ) {
-        throw new Error(
-          "Series capacity value must be a finite non-negative number.",
-        );
-      }
-      if (
-        spec.capacity.label !== undefined &&
-        (typeof spec.capacity.label !== "string" ||
-          spec.capacity.label.trim().length === 0)
-      ) {
-        throw new Error("Series capacity label must be a non-empty string.");
-      }
-    } else if (
+    if (
       spec.capacity !== undefined &&
       (typeof spec.capacity !== "number" ||
         !Number.isFinite(spec.capacity) ||
@@ -585,9 +521,7 @@ function runLens(
   ): void {
     assertOwnKeys(
       spec,
-      isPartial
-        ? ["unit", "composition", "total", "fields", "items"]
-        : ["id", "title", "unit", "composition", "total", "fields", "items"],
+      ["unit", "composition", "total", "fields", "items"],
       "comparison",
     );
     if (spec.unit !== undefined) validateUnit(spec.unit, "comparison");
@@ -879,36 +813,15 @@ function runLens(
         );
         return Number.isFinite(timestamp) ? timestamp : undefined;
       },
-      untilDays(key: string) {
-        const value = attr(key);
-        const expiresAt = typeof value === "string" ? Date.parse(value) : NaN;
-        return Number.isFinite(expiresAt)
-          ? (expiresAt - at) / 86_400_000
-          : undefined;
-      },
     });
   }
-  function make(
-    kind: LensBlockKind,
-    spec: { id?: string; title?: string },
-    fields: Record<string, unknown> = {},
-  ) {
+  function make(kind: LensBlockKind, fields: Record<string, unknown>) {
     if (kind !== headerKind)
       throw new Error(`Lens kind is ${headerKind}, not ${kind}.`);
-    if (spec.id !== undefined) {
-      if (typeof spec.id !== "string" || spec.id.trim() !== headerId)
-        throw new Error("Lens block id must match the lens header id.");
-    }
-    if (spec.title !== undefined) {
-      if (typeof spec.title !== "string" || spec.title.trim() !== headerTitle)
-        throw new Error("Lens block title must match the lens header title.");
-    }
-    const { id: _id, title: _title, ...rest } = spec;
     const token = Object.freeze(Object.create(null) as object);
     created.set(token, {
       status: "available",
       block: {
-        ...rest,
         ...fields,
         kind,
         lensId,
@@ -964,51 +877,59 @@ function runLens(
       }
       if (!isPlainObject(partial))
         throw new Error("Lens insufficient partial value must be an object.");
-      let normalized: Record<string, unknown> = { ...partial };
-      if (headerKind === "stat") validateStatSpec(normalized, true);
-      else if (headerKind === "meter")
-        normalized = validateMeterSpec(normalized, true);
-      else if (headerKind === "table") validateTableSpec(normalized, true);
-      else if (headerKind === "series")
-        normalized = validateSeriesSpec(normalized, true);
-      else if (headerKind === "comparison")
-        validateComparisonSpec(normalized, true);
-      created.set(token, { status: "insufficient", partial: normalized });
+      let normalized: Record<string, unknown> | undefined;
+      switch (headerKind) {
+        case "stat":
+          validateStatSpec(partial, true);
+          break;
+        case "meter":
+          normalized = validateMeterSpec(partial, true);
+          break;
+        case "table":
+          validateTableSpec(partial, true);
+          break;
+        case "series":
+          normalized = validateSeriesSpec(partial, true);
+          break;
+        case "comparison":
+          validateComparisonSpec(partial, true);
+          break;
+      }
+      created.set(token, {
+        status: "insufficient",
+        partial: normalized ?? { ...partial },
+      });
       return token;
     },
     stat(spec: Record<string, unknown>) {
       if (!isPlainObject(spec))
         throw new Error("A stat specification must be an object.");
       validateStatSpec(spec, false);
-      return make("stat", spec as { id?: string; title?: string });
+      return make("stat", spec);
     },
     meter(spec: Record<string, unknown>) {
       if (!isPlainObject(spec))
         throw new Error("A meter specification must be an object.");
       const normalized = validateMeterSpec(spec, false);
-      return make("meter", spec as { id?: string; title?: string }, {
-        ratio: normalized.ratio,
-      });
+      return make("meter", normalized);
     },
     table(spec: Record<string, unknown>) {
       if (!isPlainObject(spec))
         throw new Error("A table specification must be an object.");
       validateTableSpec(spec, false);
-      return make("table", spec as { id?: string; title?: string });
+      return make("table", spec);
     },
     series(spec: Record<string, unknown>) {
       if (!isPlainObject(spec))
         throw new Error("A series specification must be an object.");
       const normalized = validateSeriesSpec(spec, false);
-      return make("series", spec as { id?: string; title?: string }, {
-        lines: normalized.lines,
-      });
+      return make("series", normalized);
     },
     comparison(spec: Record<string, unknown>) {
       if (!isPlainObject(spec))
         throw new Error("A comparison specification must be an object.");
       validateComparisonSpec(spec, false);
-      return make("comparison", spec as { id?: string; title?: string });
+      return make("comparison", spec);
     },
   });
 

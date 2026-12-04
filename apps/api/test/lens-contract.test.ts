@@ -174,7 +174,7 @@ export default {
       diagnostics: [{ path }],
     });
     for (const [unit, value, diagnostic] of [
-      ['ctx.units.custom({ suffix: "  " })', "0", /suffix.*non-blank/u],
+      ['ctx.units.custom({ suffix: "  ".trim() })', "0", /suffix.*non-blank/u],
       [
         "ctx.units.volts",
         '"unknown" as never',
@@ -276,6 +276,15 @@ export default {
       });
     }
     assert.partialDeepStrictEqual(
+      await lensResult("billing-expiry", sample.observedAt),
+      {
+        item: {
+          status: "available",
+          block: { value: 1735805700000, unit: { kind: "countdown" } },
+        },
+      },
+    );
+    assert.partialDeepStrictEqual(
       await lensResult("started-date", sample.observedAt),
       {
         item: {
@@ -310,7 +319,7 @@ export default {
       [
         'return ctx.stat({ value: 1, unit: "V" });',
         "typecheck_failed",
-        /SemanticUnit/u,
+        /UnitFormat/u,
       ],
       ['return ctx.stat({ value: "" });', "typecheck_failed", /value|string/u],
       [
@@ -444,6 +453,141 @@ export default {
     assert.equal(Object.hasOwn(count.series, "unit"), false);
     assert.ok(
       count.series.lines[0].points.some((point: unknown[]) => point[1] === 2),
+    );
+  });
+});
+
+void it("rejects invalid block specifications during workspace typecheck and preview", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const path = "lenses/invalid-block.ts";
+    const submit = (kind: string, project: string) =>
+      request("/api/workspace/push", "POST", {
+        state,
+        files: {
+          ...files,
+          [path]: `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "${kind}", id: "reading", title: "Reading",
+  project(ctx) { ${project} }
+} satisfies LensDefinition;`,
+        },
+      });
+
+    for (const [kind, method, spec, diagnostic] of [
+      ["stat", "stat", '{ value: 1, id: "reading" }', /\bid\b/u],
+      ["stat", "stat", '{ value: 1, subtitle: "Reading" }', /subtitle/u],
+      [
+        "meter",
+        "meter",
+        '{ current: 1, max: 2, detail: "Reading" }',
+        /detail/u,
+      ],
+      [
+        "meter",
+        "meter",
+        '{ current: 1, max: 2, unit: "%" }',
+        /unit|UnitFormat/u,
+      ],
+      [
+        "meter",
+        "meter",
+        '{ current: 1, max: 2, unit: { base: 1000, units: ["W", "kW"] } }',
+        /unit|UnitFormat/u,
+      ],
+      [
+        "table",
+        "table",
+        '{ columns: [{ key: "reading", label: "Reading", align: "right" }], rows: [{ reading: 1 }] }',
+        /align/u,
+      ],
+      [
+        "series",
+        "series",
+        '{ capacity: { value: 2, label: "Limit" }, lines: [{ label: "Reading", node: ctx.self.id, metricKey: "test.count" }] }',
+        /capacity|number/u,
+      ],
+      [
+        "comparison",
+        "comparison",
+        '{ title: "Reading", items: [{ label: "Count", value: 1 }] }',
+        /title/u,
+      ],
+      [
+        "comparison",
+        "comparison",
+        '{ unit: "", items: [{ label: "Count", value: 1 }] }',
+        /unit|UnitFormat/u,
+      ],
+      ["stat", "insufficient", '{ value: 1, title: "Reading" }', /title/u],
+      ["meter", "insufficient", '{ max: 2, unit: "" }', /unit|UnitFormat/u],
+    ] as const) {
+      for (const [assertion, code] of [
+        ["", "typecheck_failed"],
+        [" as never", "preview_failed"],
+      ] as const) {
+        const invalid = await submit(
+          kind,
+          `return ctx.${method}(${spec}${assertion});`,
+        );
+        assert.equal(invalid.status, 422, spec);
+        const problem = await invalid.json();
+        assert.equal(problem.code, code, JSON.stringify(problem));
+        assert.equal(problem.diagnostics[0].path, path);
+        assert.match(problem.diagnostics[0].message, diagnostic);
+      }
+    }
+
+    for (const [project, code, diagnostic] of [
+      [
+        'return ctx.stat({ value: 1, unit: ctx.units.custom({ suffix: "" }) });',
+        "typecheck_failed",
+        /suffix.*non-blank/u,
+      ],
+      [
+        'return ctx.stat({ value: 1, unit: { kind: "custom", suffix: " " } });',
+        "typecheck_failed",
+        /suffix.*non-blank/u,
+      ],
+      [
+        'return ctx.stat({ value: 1, unit: ctx.units.custom({ suffix: "".trim() }) });',
+        "preview_failed",
+        /suffix.*non-blank/u,
+      ],
+      [
+        'return ctx.stat({ value: ctx.self.untilDays("test.time") ?? 0 });',
+        "typecheck_failed",
+        /untilDays/u,
+      ],
+      [
+        'return ctx.stat({ value: ctx.self["untilDays" as "timestamp"]("test.time") ?? 0 });',
+        "preview_failed",
+        /untilDays|not a function/u,
+      ],
+      [
+        'const partial = Object.defineProperty({ value: 1 }, "id", { value: "reading" }); return ctx.insufficient(partial);',
+        "preview_failed",
+        /\bid\b/u,
+      ],
+    ] as const) {
+      const invalid = await submit("stat", project);
+      assert.equal(invalid.status, 422, project);
+      const problem = await invalid.json();
+      assert.equal(problem.code, code, JSON.stringify(problem));
+      assert.equal(problem.diagnostics[0].path, path);
+      assert.match(problem.diagnostics[0].message, diagnostic);
+    }
+    assert.partialDeepStrictEqual(
+      await (await request("/api/workspace/pull")).json(),
+      {
+        state,
+        files,
+      },
     );
   });
 });

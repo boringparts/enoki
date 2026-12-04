@@ -1,12 +1,8 @@
-import {
-  lensUnits,
-  type SeriesTransform,
-  type SemanticUnitFormat,
-} from "./lenses.ts";
+import { lensUnits, type SeriesTransform, type UnitFormat } from "./lenses.ts";
 import type { MetricWindow } from "./metrics.ts";
 import type { MetricUnit } from "./observation-envelope.ts";
 
-const metricUnitFormats: Record<MetricUnit, SemanticUnitFormat | undefined> = {
+const metricUnitFormats: Record<MetricUnit, UnitFormat | undefined> = {
   bytes: lensUnits.bytes,
   bps: lensUnits.bitsPerSec,
   s: lensUnits.duration,
@@ -19,9 +15,7 @@ const metricUnitFormats: Record<MetricUnit, SemanticUnitFormat | undefined> = {
 };
 
 /** Maps a raw metric's physical unit to its display unit. */
-export function metricUnitFormat(
-  unit: MetricUnit,
-): SemanticUnitFormat | undefined {
+export function metricUnitFormat(unit: MetricUnit): UnitFormat | undefined {
   return metricUnitFormats[unit];
 }
 

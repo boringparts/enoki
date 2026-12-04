@@ -67,7 +67,7 @@ export default {
   project(ctx) {
     const nas = ctx.nodes().find((n) => n.title === "nas");
     if (!nas) return ctx.insufficient();
-    return ctx.meter({ current: 512, max: 1024, unit: ctx.units.bytes, detail: "50% free" });
+    return ctx.meter({ current: 512, max: 1024, unit: ctx.units.bytes });
   }
 } satisfies LensDefinition;
 `,
@@ -84,7 +84,7 @@ export default {
     return ctx.table({
       columns: [
         { key: "node", label: "Node" },
-        { key: "rate", label: "Rate", unit: ctx.units.bitsPerSec, align: "right" },
+        { key: "rate", label: "Rate", unit: ctx.units.bitsPerSec },
       ],
       rows: [{ node: "nas", rate: 1000 }],
     });
@@ -147,7 +147,7 @@ export default {
       new Date(world.clock.now()).toISOString(),
     ]);
     assert.equal(previewText.exitCode, 0, previewText.stderr);
-    assert.match(previewText.stdout, /Disk Meter 512 B\/1 KiB \(50% free\)/u);
+    assert.match(previewText.stdout, /Disk Meter 512 B\/1 KiB/u);
     assert.match(previewText.stdout, /Table Rates \(1 rows\)/u);
     assert.match(
       previewText.stdout,

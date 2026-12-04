@@ -46,8 +46,9 @@ function sampleOutcomes(
       kind: "stat",
       lensId: "relay-certificate",
       blockId: '["lenses/relay-certificate.ts",null,"certificate-days"]',
-      title: "中继证书剩余天数",
-      value: "42",
+      title: "中继证书到期",
+      value: Date.UTC(2025, 0, 2),
+      unit: lensUnits.countdown,
       stale: false,
     },
     {
@@ -90,7 +91,7 @@ function sampleOutcomes(
       lensId: "cpu-ranking",
       blockId: '["lenses/cpu-ranking.ts",null,"cpu-ranking"]',
       title: "节点 CPU 排行",
-      unit: "%",
+      unit: lensUnits.percent,
       stale: false,
       composition: "independent",
       items: [{ label: "路由器", value: 25 }],
@@ -230,7 +231,7 @@ it("opens source from all five whiteboard cards and reflows scalar cards with th
     },
     "/api/lenses/relay-certificate": lensDefinition(
       "relay-certificate",
-      "中继证书剩余天数",
+      "中继证书到期",
       "stat",
       "// source for relay-certificate",
     ),
@@ -268,7 +269,7 @@ it("opens source from all five whiteboard cards and reflows scalar cards with th
     ...defs,
   });
   const meterTitle = page.getByRole("button", { name: "家庭路由器闪存" });
-  const statTitle = page.getByRole("button", { name: "中继证书剩余天数" });
+  const statTitle = page.getByRole("button", { name: "中继证书到期" });
   await expect.element(meterTitle).toBeVisible();
   await expect.element(statTitle).toBeVisible();
 
@@ -288,7 +289,7 @@ it("opens source from all five whiteboard cards and reflows scalar cards with th
   await page.viewport(1280, 820);
   for (const [title, sourceMarker] of [
     ["家庭路由器闪存", "// source for router-flash"],
-    ["中继证书剩余天数", "// source for relay-certificate"],
+    ["中继证书到期", "// source for relay-certificate"],
     ["代理出口地区", "// source for proxy-regions"],
     ["灾备代理流量", "// source for traffic-chart"],
     ["节点 CPU 排行", "// source for cpu-ranking"],
@@ -324,38 +325,42 @@ it("shows the renamed current title with historical readings and opens current s
   await page.viewport(1280, 820);
   const topology = networkSurface();
   const baseNode = topology.nodes[0]!;
+  const at = Date.UTC(2025, 0, 1);
   const outcomes = sampleOutcomes("node", baseNode.nodeId).map((outcome) =>
     outcome.lensId === "relay-certificate" && outcome.status === "available"
       ? {
           ...outcome,
-          title: "中继证书有效天数（新标题）",
-          block: { ...outcome.block, title: "中继证书有效天数（新标题）" },
+          title: "中继 TLS 证书到期（新标题）",
+          block: { ...outcome.block, title: "中继 TLS 证书到期（新标题）" },
         }
       : outcome,
   );
   const node: NodeSurface = {
     ...baseNode,
+    at,
     lensOutcomes: outcomes,
   };
   await renderSurfaceView(
     { render: () => h(NodeView, { nodeId: node.nodeId }) },
-    `${node.href}?at=1000`,
+    `${node.href}?at=${at}`,
     {
-      [`/api${node.href}?at=1000`]: node,
+      [`/api${node.href}?at=${at}`]: node,
       "/api/lenses/relay-certificate": lensDefinition(
         "relay-certificate",
-        "中继证书有效天数（新标题）",
+        "中继 TLS 证书到期（新标题）",
         "stat",
         "// renamed source for relay-certificate",
       ),
     },
   );
-  await expect.element(page.getByText("42")).toBeVisible();
+  await expect
+    .element(page.getByText("剩余 1 天", { exact: true }))
+    .toBeVisible();
   await page
-    .getByRole("button", { name: "中继证书有效天数（新标题）", exact: true })
+    .getByRole("button", { name: "中继 TLS 证书到期（新标题）", exact: true })
     .click();
   const renamedDialog = page.getByRole("dialog", {
-    name: "中继证书有效天数（新标题）",
+    name: "中继 TLS 证书到期（新标题）",
   });
   await expect.element(renamedDialog.getByText("当前透镜")).toBeVisible();
   await expect
@@ -373,13 +378,7 @@ it("opens current lens source from a block title inside the topology drawer with
     outcome.status === "available" && outcome.block.kind === "stat"
       ? {
           ...outcome,
-          title: "中继证书到期",
-          block: {
-            ...outcome.block,
-            title: "中继证书到期",
-            value: deadline,
-            unit: lensUnits.countdown,
-          },
+          block: { ...outcome.block, value: deadline },
         }
       : outcome,
   );

@@ -4,6 +4,8 @@ import type { LensBlockKind, LensScope } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import { compileRuleWorkspace, createRuleSdk } from "@enoki/engine";
 
+const loadDescription = "过去 1 分钟平均系统负载";
+
 const sources = new Map(
   Object.entries({
     "lenses/system-disk.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -17,28 +19,15 @@ export default {
     const { self } = ctx;
     const diskTotal = self.metric("sys.disk_total_bytes");
     const diskUsed = self.metric("sys.disk_used_bytes");
-    const diskAvailable = self.metric("sys.disk_avail_bytes");
-    if (
-      diskTotal === undefined ||
-      diskUsed === undefined ||
-      diskAvailable === undefined
-    ) {
+    if (diskTotal === undefined || diskUsed === undefined) {
       if (self.onlineState === "unmanaged" && self.listMetrics("sys.").length === 0)
         return ctx.notApplicable();
-      return ctx.insufficient(
-        diskUsed !== undefined && diskTotal !== undefined
-          ? { current: diskUsed, max: diskTotal, unit: ctx.units.bytes }
-          : undefined,
-      );
+      return ctx.insufficient();
     }
-    // Filesystem blocks reserved for the system are neither used nor available to normal users.
     return ctx.meter({
       current: diskUsed,
       max: diskTotal,
       unit: ctx.units.bytes,
-      ...(diskTotal > 0
-        ? { detail: Math.round((diskAvailable / diskTotal) * 100) + "% 可用" }
-        : {}),
     });
   },
 } satisfies LensDefinition;
@@ -75,6 +64,7 @@ export default {
   kind: "stat",
   id: "load",
   title: "负载",
+  description: ${JSON.stringify(loadDescription)},
   project(ctx) {
     const { self } = ctx;
     const load = self.metric("sys.load_1m");
@@ -83,7 +73,7 @@ export default {
         return ctx.notApplicable();
       return ctx.insufficient();
     }
-    return ctx.stat({ value: load.toFixed(2), subtitle: "1 分钟" });
+    return ctx.stat({ value: load });
   },
 } satisfies LensDefinition;
 `,
@@ -102,13 +92,7 @@ export default {
         return ctx.notApplicable();
       return ctx.insufficient();
     }
-    const value =
-      uptime >= 86_400
-        ? Math.floor(uptime / 86_400) + " 天"
-        : uptime >= 3600
-          ? Math.floor(uptime / 3600) + " 小时"
-          : Math.floor(uptime / 60) + " 分钟";
-    return ctx.stat({ value });
+    return ctx.stat({ value: uptime * 1000, unit: ctx.units.duration });
   },
 } satisfies LensDefinition;
 `,
@@ -232,13 +216,12 @@ export default {
   id: "expiry",
   title: "实例到期",
   project(ctx) {
-    if (ctx.self.attr("billing.expires_at") === undefined)
+    const { self } = ctx;
+    if (self.attr("billing.expires_at") === undefined)
       return ctx.notApplicable();
-    const days = ctx.self.untilDays("billing.expires_at");
-    if (days === undefined) return ctx.insufficient();
-    return ctx.stat({
-      value: days < 0 ? "已到期" : Math.ceil(days) + " 天",
-    });
+    const expiresAt = self.timestamp("billing.expires_at");
+    if (expiresAt === undefined) return ctx.insufficient();
+    return ctx.stat({ value: expiresAt, unit: ctx.units.countdown });
   },
 } satisfies LensDefinition;
 `,
@@ -249,7 +232,13 @@ let compiledDefaults: ReadonlyMap<string, LensActivation> | undefined;
 
 const defaultMeta: Record<
   string,
-  { scope: LensScope; blockKind: LensBlockKind; id: string; title: string }
+  {
+    scope: LensScope;
+    blockKind: LensBlockKind;
+    id: string;
+    title: string;
+    description?: string;
+  }
 > = {
   "lenses/system-disk.ts": {
     scope: "node",
@@ -268,6 +257,7 @@ const defaultMeta: Record<
     blockKind: "stat",
     id: "load",
     title: "负载",
+    description: loadDescription,
   },
   "lenses/system-uptime.ts": {
     scope: "node",
@@ -319,10 +309,7 @@ function buildDefaultActivations(): ReadonlyMap<string, LensActivation> {
       hash: createHash("sha256").update(source).digest("hex"),
       binding: {
         kind: "lens",
-        scope: meta.scope,
-        blockKind: meta.blockKind,
-        id: meta.id,
-        title: meta.title,
+        ...meta,
         refs: {},
       },
     });

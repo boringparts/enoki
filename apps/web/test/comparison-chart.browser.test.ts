@@ -177,7 +177,7 @@ it("renders single-metric independent ranking bars with UnitFormat and bounded t
     kind: "comparison",
     blockId: "cmp-rank",
     title: "节点延迟排行",
-    unit: "ms",
+    unit: lensUnits.duration,
     composition: "independent",
     stale: false,
     items: [
@@ -192,7 +192,7 @@ it("renders single-metric independent ranking bars with UnitFormat and bounded t
   const canvas = region.element().querySelector("canvas")!;
   await expect.element(canvas).toBeVisible();
 
-  // Hover top bar row (highest value after ranking sort: proxy-jp = 84 ms).
+  // Hover top bar row (highest value after ranking sort: proxy-jp = 84 毫秒).
   const rect = canvas.getBoundingClientRect();
   await page.elementLocator(canvas).hover({
     position: {
@@ -204,7 +204,7 @@ it("renders single-metric independent ranking bars with UnitFormat and bounded t
     .element(region.getByText("proxy-jp", { exact: true }))
     .toBeVisible();
   await expect
-    .element(region.getByText("84 ms", { exact: true }))
+    .element(region.getByText("84 毫秒", { exact: true }))
     .toBeVisible();
 
   const tooltip = region
@@ -262,7 +262,7 @@ it("renders single-metric parts <= 8 as donut with unallocated remainder and deg
       kind: "comparison",
       blockId: "cmp-many",
       title: "十服务占比",
-      unit: "MB",
+      unit: lensUnits.custom({ suffix: "MB" }),
       composition: "parts",
       stale: false,
       items: manyItems,
@@ -397,7 +397,7 @@ it("renders multi-metric grouped, bidirectional symmetric, stacked parts, stale 
       kind: "comparison",
       blockId: "cmp-empty",
       title: "空对比",
-      unit: "ms",
+      unit: lensUnits.duration,
       composition: "independent",
       stale: false,
       items: [],

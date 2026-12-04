@@ -113,7 +113,7 @@ it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, 
     kind: "series",
     blockId: "gateway-latency",
     title: "网关延迟",
-    unit: "ms",
+    unit: lensUnits.duration,
     stale: false,
     from: start,
     to: end,
@@ -189,7 +189,7 @@ it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, 
     .element(region.getByText("2025-01-02 00:00:00", { exact: true }))
     .toBeVisible();
   await expect
-    .element(region.getByText("24 ms", { exact: true }))
+    .element(region.getByText("24 毫秒", { exact: true }))
     .toBeVisible();
   await expect.element(region.getByText("—", { exact: true })).toBeVisible();
 
@@ -501,12 +501,12 @@ it("renders bidirectional mirror flows with non-negative physical readings, capa
       kind: "series",
       blockId: "dense-lttb",
       title: "密集延迟采样",
-      unit: {
+      unit: lensUnits.custom({
         steps: [
           [1, "ms"],
           [1000, "s"],
         ],
-      },
+      }),
       stale: false,
       from: start,
       to: start + 359_000,
@@ -680,7 +680,7 @@ it("keeps symmetric zero-centered axis on bidirectional charts when hiding inbou
     kind: "series",
     blockId: "close-positive-bars",
     title: "相近正值分桶图",
-    unit: "ms",
+    unit: lensUnits.duration,
     bucketSeconds: 3600,
     stale: false,
     from: bucketStart,

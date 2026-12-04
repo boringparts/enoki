@@ -1,3 +1,4 @@
+import { lensUnits } from "@enoki/core";
 import type {
   CheckResultsCollection,
   LensCardOutcome,
@@ -28,7 +29,7 @@ function makeSeries(
   return {
     blockId: id,
     title,
-    unit: "ms",
+    unit: lensUnits.duration,
     stale: false,
     from,
     to,

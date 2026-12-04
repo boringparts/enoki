@@ -76,12 +76,13 @@ function makeCheckItem(
   };
 }
 
-function makeStatOutcome(
-  lensId: string,
-  title: string,
-  value: string,
+function certificateOutcome(
+  at: number,
+  daysRemaining: number,
 ): LensCardOutcome {
-  const blockId = JSON.stringify([`lenses/${lensId}.ts`, null, lensId]);
+  const lensId = "relay-certificate";
+  const title = "中继证书到期";
+  const blockId = '["lenses/relay-certificate.ts",null,"certificate-days"]';
   return {
     status: "available",
     lensId,
@@ -94,7 +95,8 @@ function makeStatOutcome(
       lensId,
       blockId,
       title,
-      value,
+      value: at + daysRemaining * 86_400_000,
+      unit: lensUnits.countdown,
       stale: false,
     },
     inputs: [],
@@ -360,10 +362,12 @@ it("passes the same observation time to both collections, commits out-of-order a
       at: t1,
       scope: "global",
       versionScope: "current",
-      items: [makeStatOutcome("relay-certificate", "中继证书剩余天数", "42")],
+      items: [certificateOutcome(t1, 42)],
     } satisfies LensResultsCollection),
   );
-  await expect.element(page.getByText("42", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("剩余 42 天", { exact: true }))
+    .toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 100%" }))
     .toBeVisible();
@@ -381,13 +385,15 @@ it("passes the same observation time to both collections, commits out-of-order a
       at: t2,
       scope: "global",
       versionScope: "current",
-      items: [makeStatOutcome("relay-certificate", "中继证书剩余天数", "43")],
+      items: [certificateOutcome(t2, 43)],
     } satisfies LensResultsCollection),
   );
   await Promise.resolve();
-  await expect.element(page.getByText("42", { exact: true })).toBeVisible();
   await expect
-    .element(page.getByText("43", { exact: true }))
+    .element(page.getByText("剩余 42 天", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("剩余 43 天", { exact: true }))
     .not.toBeInTheDocument();
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 100%" }))
@@ -401,7 +407,9 @@ it("passes the same observation time to both collections, commits out-of-order a
       ],
     } satisfies CheckResultsCollection),
   );
-  await expect.element(page.getByText("43", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("剩余 43 天", { exact: true }))
+    .toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 90%" }))
     .toBeVisible();
@@ -430,7 +438,9 @@ it("passes the same observation time to both collections, commits out-of-order a
   await expect
     .element(toastRegion.getByText(displayObservationTime(t2)))
     .toBeVisible();
-  await expect.element(page.getByText("43", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("剩余 43 天", { exact: true }))
+    .toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 90%" }))
     .toBeVisible();
@@ -453,10 +463,12 @@ it("passes the same observation time to both collections, commits out-of-order a
       at: t2,
       scope: "global",
       versionScope: "current",
-      items: [makeStatOutcome("relay-certificate", "中继证书剩余天数", "44")],
+      items: [certificateOutcome(t2, 44)],
     } satisfies LensResultsCollection),
   );
-  await expect.element(page.getByText("44", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("剩余 44 天", { exact: true }))
+    .toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 100%" }))
     .toBeVisible();
@@ -492,7 +504,7 @@ it("isolates a single failed global card and recovers it in place while keeping 
     scope: "global",
     versionScope: "current",
     items: [
-      makeStatOutcome("relay-certificate", "中继证书剩余天数", "42"),
+      certificateOutcome(at, 42),
       {
         status: "insufficient",
         lensId: "router-flash",
@@ -591,13 +603,15 @@ it("isolates a single failed global card and recovers it in place while keeping 
   await router.push(`/?at=${at}`);
   await render(GlobalView, { global: { plugins: [router] } });
 
-  await expect.element(page.getByText("42", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("剩余 42 天", { exact: true }))
+    .toBeVisible();
   await expect.element(page.getByText("数据不足")).toBeVisible();
   const checksRegion = page.getByRole("region", { name: "检查" });
   await expect
     .element(checksRegion.getByRole("button", { name: "交换机管理页" }))
     .toBeVisible();
-  const statTitle = page.getByRole("button", { name: "中继证书剩余天数" });
+  const statTitle = page.getByRole("button", { name: "中继证书到期" });
   expect(checksRegion.element().getBoundingClientRect().bottom).toBeLessThan(
     statTitle.element().getBoundingClientRect().top,
   );

@@ -84,7 +84,10 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
           .getByRole("link", { name: "主页" })
           .click();
         await expect(
-          page.getByText("中继证书剩余天数", { exact: true }),
+          page
+            .getByRole("listitem")
+            .filter({ hasText: "中继证书到期" })
+            .getByText(/^剩余 /u),
         ).toBeVisible();
         await expect(
           page.getByRole("progressbar", { name: "家庭路由器闪存" }),

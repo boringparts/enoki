@@ -11,7 +11,6 @@ const props = defineProps<{
   ratio?: number | undefined;
   unit?: UnitFormat | undefined;
   observationAt?: number | undefined;
-  detail?: string | undefined;
   stale?: boolean | undefined;
   underlay?: boolean | undefined;
 }>();

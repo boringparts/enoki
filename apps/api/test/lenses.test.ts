@@ -236,7 +236,6 @@ export default {
     const value = ctx.nodes().find(n=>n.title==="Bypass client")?.metric("sys.uptime_seconds");
     if (value === undefined) return ctx.insufficient();
     return ctx.series({
-      unit: "count",
       lines: [{ label: "Working", node: "Bypass client", metricKey: "sys.uptime_seconds" }],
     });
   }
@@ -497,7 +496,7 @@ export default {
   title: "Uptime",
   project(ctx) {
     const guest = {label: "Guest", node: "${guest.nodeId}", metricKey: "sys.uptime_seconds"} as const;
-    return ctx.series({ unit: "s", lines: [guest] });
+    return ctx.series({ lines: [guest] });
   }
 } satisfies LensDefinition;`;
     const mixedSource = `import type { LensDefinition } from "@enoki/sdk";
@@ -509,7 +508,7 @@ export default {
   project(ctx) {
     const guest = {label: "Guest", node: "${guest.nodeId}", metricKey: "sys.uptime_seconds"} as const;
     const router = {label: "Router", node: "${router.nodeId}", metricKey: "sys.uptime_seconds"} as const;
-    return ctx.series({ unit: "s", lines: [guest, router] });
+    return ctx.series({ lines: [guest, router] });
   }
 } satisfies LensDefinition;`;
     const pushed = await request("/api/workspace/push", {
@@ -590,17 +589,22 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     const fleet = async () =>
       (await fetch(new URL("/api/nodes", world.url), { headers })).json();
     const { files, state } = await pull();
-    assert.match(files["lenses/system-disk.ts"], /ctx\.units\.bytes/u);
-    assert.match(files["lenses/system-memory.ts"], /ctx\.units\.bytes/u);
-    assert.match(files["lenses/system-load.ts"], /satisfies LensDefinition/u);
-    assert.match(files["lenses/system-uptime.ts"], /satisfies LensDefinition/u);
-    assert.match(files["lenses/network.ts"], /ctx\.series/u);
-    assert.match(files["lenses/network.ts"], /ctx\.units\.bitsPerSec/u);
-    assert.match(files["lenses/network.ts"], /bidirectional/u);
-    assert.match(files["lenses/network.ts"], /scale:\s*8/u);
-    assert.match(files["lenses/billing-traffic.ts"], /monthlyResetDayAttr/u);
-    assert.match(files["lenses/billing-traffic.ts"], /ctx\.units\.bytes/u);
-    assert.match(files["lenses/billing-expiry.ts"], /untilDays/u);
+    const request = centerRequest(world);
+    const description = "过去 1 分钟平均系统负载";
+    const catalog = lensCatalogResponseSchema.parse(
+      await (await request("/api/lenses")).json(),
+    );
+    assert.partialDeepStrictEqual(
+      catalog.lenses.find(({ lensId }) => lensId === "system-load"),
+      { description },
+    );
+    const load = lensDefinitionResponseSchema.parse(
+      await (await request("/api/lenses/system-load")).json(),
+    );
+    assert.partialDeepStrictEqual(load, {
+      description,
+      source: files["lenses/system-load.ts"],
+    });
     const first = (await fleet()).nodes.find(
       (n: { title: string }) => n.title === "Virtual NAS",
     );
@@ -636,7 +640,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       {
         kind: "stat",
         title: "负载",
-        value: metric(latest, "sys.load_1m").toFixed(2),
+        value: metric(latest, "sys.load_1m"),
       },
       {
         kind: "meter",
@@ -650,6 +654,8 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       {
         kind: "stat",
         title: "运行时长",
+        value: metric(latest, "sys.uptime_seconds") * 1000,
+        unit: lensUnits.duration,
       },
     ]);
     for (const path of [
@@ -932,7 +938,6 @@ export default {
     const split = ctx.nodes().find((n) => n.title === "Bypass client");
     if (!split) return ctx.insufficient();
     return ctx.series({
-      unit: "s",
       lines: [{ label: "Uptime", node: split.id, metricKey: "sys.uptime_seconds" }],
     });
   }
@@ -1227,7 +1232,6 @@ export default {
     const cpus = target.metric("sys.cpu_count");
     if (cpus === undefined) return ctx.notApplicable();
     return ctx.series({
-      unit: "count",
       lines: [
         { label: "Upstream", node: target.id, metricKey: "lan.upstream_connected" },
         { label: "Missing", node: target.id, metricKey: "nonexistent.metric" },
@@ -1427,7 +1431,6 @@ export default {
   project(ctx) {
     ctx.self.metric("sys.load_1m");
     return ctx.series({
-      unit: "count",
       lines: [{ label: "Load", node: ctx.self.id, metricKey: "sys.load_1m" }],
     });
   }
@@ -1811,7 +1814,7 @@ export default {
   title: "Raw counter",
   project(ctx) {
     return ctx.series({
-      unit: "bytes",
+      unit: ctx.units.bytes,
       lines: [{ label: "rx", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "raw" }],
     });
   }
@@ -1824,7 +1827,7 @@ export default {
   title: "Delta counter",
   project(ctx) {
     return ctx.series({
-      unit: "bytes",
+      unit: ctx.units.bytes,
       lines: [{ label: "rx", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" }],
     });
   }
@@ -1939,7 +1942,7 @@ export default {
   title: "Mixed delta",
   project(ctx) {
     return ctx.series({
-      unit: "bytes",
+      unit: ctx.units.bytes,
       lines: [{ label: "rx", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" }],
     });
   }
@@ -2033,7 +2036,7 @@ void it("hydrates cohesive bucketed series and evaluates comparison lenses with 
 export default {
   scope: "node", kind: "series", title: "Bad mode",
   project(ctx) {
-    return ctx.series({ unit: "count", mode: "area" as never, lines: [{ label: "x", node: ctx.self.id, metricKey: "sys.mem_avail_bytes" }] });
+    return ctx.series({ mode: "area" as never, lines: [{ label: "x", node: ctx.self.id, metricKey: "sys.mem_avail_bytes" }] });
   }
 } satisfies LensDefinition;`,
       ],
@@ -2043,7 +2046,7 @@ export default {
 export default {
   scope: "node", kind: "series", title: "Bad bucket",
   project(ctx) {
-    return ctx.series({ unit: "count", windowSeconds: 60, bucketSeconds: 120, lines: [{ label: "x", node: ctx.self.id, metricKey: "sys.mem_avail_bytes" }] });
+    return ctx.series({ windowSeconds: 60, bucketSeconds: 120, lines: [{ label: "x", node: ctx.self.id, metricKey: "sys.mem_avail_bytes" }] });
   }
 } satisfies LensDefinition;`,
       ],
@@ -2081,7 +2084,7 @@ export default {
       windowSeconds: 3 * 3600,
       bucketSeconds: 3600,
       relation: "bidirectional",
-      capacity: { value: 1000, label: "1 kbps" },
+      capacity: 1000,
       lines: [
         { label: "RX", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "delta", scale: 8, direction: "in" },
         { label: "TX", node: ctx.self.id, metricKey: "net.lan0.tx_bytes", transform: "delta", scale: 8, direction: "out" },
@@ -2161,10 +2164,7 @@ export default {
       assert.equal(seriesRes.item.block.from, at - 3 * hour);
       assert.equal(seriesRes.item.block.to, at);
       assert.equal(seriesRes.item.block.bucketSeconds, 3600);
-      assert.deepEqual(seriesRes.item.block.capacity, {
-        value: 1000,
-        label: "1 kbps",
-      });
+      assert.equal(seriesRes.item.block.capacity, 1000);
       assert.deepEqual(seriesRes.item.block.lines[0]?.buckets, [
         [start, start + hour, 7200],
         [start + hour, start + 2 * hour, null],

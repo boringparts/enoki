@@ -139,8 +139,8 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
   await expect(
     main
       .getByRole("listitem")
-      .filter({ hasText: "中继证书剩余天数" })
-      .getByText("1", { exact: true }),
+      .filter({ hasText: "中继证书到期" })
+      .getByText(/^剩余 /u),
   ).toBeVisible();
   const regionTable = main.getByRole("table", { name: /代理出口地区/u });
   await expect(
@@ -261,7 +261,7 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
   ).toBeVisible();
   const certItem = main
     .getByRole("listitem")
-    .filter({ hasText: "中继证书剩余天数" });
+    .filter({ hasText: "中继证书到期" });
   await expect(certItem.getByText("数据不足")).toBeVisible();
   const trafficFigure = main.getByRole("figure", { name: "灾备代理流量" });
   const trafficOverlay = trafficFigure.locator("[data-block-overlay]");

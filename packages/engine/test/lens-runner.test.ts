@@ -127,7 +127,7 @@ void it("supports multi-row tables and multi-line series inside a single card", 
     title: "Proxy traffic",
     project(ctx) {
       return ctx.series({
-        unit: "bytes",
+        unit: ctx.units.bytes,
         lines: [
           { label: "RX", node: "proxy-2", metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" },
           { label: "TX", node: "proxy-2", metricKey: "net.lan0.tx_bytes", transform: "cumulative_delta" },
@@ -154,7 +154,6 @@ void it("supports multi-row tables and multi-line series inside a single card", 
     title: "Retired series",
     project(ctx) {
       return ctx.series({
-        unit: "s",
         lines: [{ label: "Old", node: "retired", metricKey: "sys.uptime_seconds" }],
       });
     }
@@ -175,7 +174,7 @@ void it("supports multi-row tables and multi-line series inside a single card", 
   );
 });
 
-void it("rejects dynamic multi-card arrays, forged returns, and header mismatches in the sandbox", () => {
+void it("rejects dynamic multi-card arrays, forged returns, and a mismatched block kind in the sandbox", () => {
   const multiCard = lens(`{
     scope: "node",
     kind: "stat",
@@ -214,19 +213,6 @@ void it("rejects dynamic multi-card arrays, forged returns, and header mismatche
     () => wrongKind.project(1000, nodeContext, () => undefined),
     /Lens kind is stat, not meter/u,
   );
-
-  const wrongTitle = lens(`{
-    scope: "node",
-    kind: "stat",
-    title: "Expected",
-    project(ctx) {
-      return ctx.stat({ title: "Different", value: "1" });
-    }
-  }`);
-  assert.throws(
-    () => wrongTitle.project(1000, nodeContext, () => undefined),
-    /title must match/u,
-  );
 });
 
 void it("interrupts a runaway lens projection at the 50ms sandbox limit", () => {
@@ -260,7 +246,7 @@ void it("tracks per-read provenance and windows across metric, counter, and list
       const total = ctx.self.metric("sys.disk_total_bytes");
       const used = ctx.self.metric("sys.disk_used_bytes");
       if (total === undefined || used === undefined) return ctx.insufficient();
-      return ctx.meter({ current: used, max: total, unit: "bytes" });
+      return ctx.meter({ current: used, max: total, unit: ctx.units.bytes });
     }
   }`);
   const missingPartner = diskRunner.project(1000, nodeContext, (req) =>
@@ -297,10 +283,10 @@ void it("tracks per-read provenance and windows across metric, counter, and list
       const total = ctx.self.metric("sys.disk_total_bytes");
       const used = ctx.self.metric("sys.disk_used_bytes");
       if (total !== undefined && used === undefined) {
-        return ctx.insufficient({ max: total, unit: "bytes" });
+        return ctx.insufficient({ max: total, unit: ctx.units.bytes });
       }
       if (total === undefined || used === undefined) return ctx.insufficient();
-      return ctx.meter({ current: used, max: total, unit: "bytes" });
+      return ctx.meter({ current: used, max: total, unit: ctx.units.bytes });
     }
   }`);
   const partialWithMax = partialMeterRunner.project(1000, nodeContext, (req) =>
@@ -467,18 +453,15 @@ void it("validates UnitFormat presets, rejects visual fields and invalid series 
     id: "disk",
     title: "Disk",
     project(ctx) {
-      let mutated = false;
       try {
         ctx.units.bytes.kind = "volts";
       } catch {
-        mutated = false;
+        // Strict mode throws when assigning to a frozen preset.
       }
-      if (ctx.units.bytes.kind !== "bytes") mutated = true;
       return ctx.meter({
         current: 512,
         max: 1024,
         unit: ctx.units.bytes,
-        detail: mutated ? "mutated" : "512 B free",
       });
     }
   }`);
@@ -486,13 +469,12 @@ void it("validates UnitFormat presets, rejects visual fields and invalid series 
   assert.equal(meterOut.status, "available");
   if (meterOut.status === "available" && meterOut.block.kind === "meter") {
     assert.deepEqual(meterOut.block.unit, { kind: "bytes" });
-    assert.equal(meterOut.block.detail, "512 B free");
   }
 
   for (const [label, body, pattern] of [
     [
       "mode field",
-      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", mode: "area", lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ mode: "area", lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
       /mode/u,
     ],
     [
@@ -502,37 +484,37 @@ void it("validates UnitFormat presets, rejects visual fields and invalid series 
     ],
     [
       "non-integer bucketSeconds",
-      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", bucketSeconds: 1.5, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ bucketSeconds: 1.5, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
       /bucketSeconds/u,
     ],
     [
       "bucketSeconds > windowSeconds",
-      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", windowSeconds: 60, bucketSeconds: 120, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ windowSeconds: 60, bucketSeconds: 120, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
       /bucketSeconds/u,
     ],
     [
       "windowSeconds > 365 days",
-      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", windowSeconds: 366 * 86400, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ windowSeconds: 366 * 86400, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
       /windowSeconds/u,
     ],
     [
       "non-positive scale",
-      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", lines: [{ label: "A", node: ctx.self.id, metricKey: "k", scale: 0 }] }); } }`,
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ lines: [{ label: "A", node: ctx.self.id, metricKey: "k", scale: 0 }] }); } }`,
       /scale/u,
     ],
     [
       "bidirectional missing direction",
-      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", relation: "bidirectional", lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ relation: "bidirectional", lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
       /direction/u,
     ],
     [
       "independent with direction",
-      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", relation: "independent", lines: [{ label: "A", node: ctx.self.id, metricKey: "k", direction: "in" }] }); } }`,
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ relation: "independent", lines: [{ label: "A", node: ctx.self.id, metricKey: "k", direction: "in" }] }); } }`,
       /direction/u,
     ],
     [
       "invalid UnitFormat steps",
-      `{ scope: "node", kind: "meter", title: "M", project(ctx) { return ctx.meter({ current: 1, max: 2, unit: { steps: [[10, "a"], [5, "b"]] } }); } }`,
+      `{ scope: "node", kind: "meter", title: "M", project(ctx) { return ctx.meter({ current: 1, max: 2, unit: { kind: "custom", steps: [[10, "a"], [5, "b"]] } }); } }`,
       /steps/u,
     ],
   ] as const) {

@@ -131,10 +131,10 @@ export function compileRuleWorkspace(
       };
     }
     if (sourcePath.startsWith("lenses/")) {
-      const diagnostic = lensDescriptionDiagnostic(
-        file,
-        program.getTypeChecker(),
-      );
+      const checker = program.getTypeChecker();
+      const diagnostic =
+        lensDescriptionDiagnostic(file, checker) ??
+        blankUnitSuffixDiagnostic(file, checker);
       if (diagnostic !== undefined)
         return { ok: false, diagnostics: [diagnostic] };
     }
@@ -192,24 +192,75 @@ function lensDescriptionDiagnostic(
   if (declaration === undefined || !ts.isPropertyAssignment(declaration))
     return undefined;
   const { initializer } = declaration;
-  const inferred = checker.getTypeAtLocation(initializer);
-  const value = ts.isStringLiteralLike(initializer)
-    ? initializer.text
-    : inferred.isStringLiteral()
-      ? inferred.value
-      : undefined;
+  const value = staticStringValue(initializer, checker);
   if (value === undefined) return undefined;
   const parsed = lensDescriptionSchema.safeParse(value);
   if (parsed.success) return undefined;
-  const source = declaration.getSourceFile();
+  return diagnosticAt(initializer, parsed.error.issues[0]!.message);
+}
+
+function blankUnitSuffixDiagnostic(
+  file: ts.SourceFile,
+  checker: ts.TypeChecker,
+): RuleDiagnostic | undefined {
+  function visit(node: ts.Node): RuleDiagnostic | undefined {
+    if (
+      ts.isPropertyAssignment(node) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+      node.name.text === "suffix" &&
+      ts.isObjectLiteralExpression(node.parent)
+    ) {
+      const { initializer } = node;
+      if (staticStringValue(initializer, checker)?.trim() === "") {
+        const contextualType = checker.getContextualType(node.parent);
+        const candidates = contextualType?.isUnion()
+          ? contextualType.types
+          : contextualType === undefined
+            ? []
+            : [contextualType];
+        // A lens can use its own objects with a suffix property.
+        if (
+          candidates.some((type) =>
+            type
+              .getProperty("suffix")
+              ?.declarations?.some(
+                (declaration) =>
+                  declaration.getSourceFile().fileName ===
+                  workspacePath(sdkPath),
+              ),
+          )
+        ) {
+          return diagnosticAt(
+            initializer,
+            "UnitFormat suffix must be a non-blank string.",
+          );
+        }
+      }
+    }
+    return ts.forEachChild(node, visit);
+  }
+  return visit(file);
+}
+
+function staticStringValue(
+  expression: ts.Expression,
+  checker: ts.TypeChecker,
+): string | undefined {
+  if (ts.isStringLiteralLike(expression)) return expression.text;
+  const type = checker.getTypeAtLocation(expression);
+  return type.isStringLiteral() ? type.value : undefined;
+}
+
+function diagnosticAt(node: ts.Node, message: string): RuleDiagnostic {
+  const source = node.getSourceFile();
   const { line, character } = source.getLineAndCharacterOfPosition(
-    initializer.getStart(source),
+    node.getStart(source),
   );
   return {
     path: relativeWorkspacePath(source.fileName),
     line: line + 1,
     column: character + 1,
-    message: parsed.error.issues[0]!.message,
+    message,
   };
 }
 

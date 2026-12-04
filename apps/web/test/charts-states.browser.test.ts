@@ -124,7 +124,7 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
       title: "整块缺数排行图",
       stale: false,
       partial: {
-        unit: "ms",
+        unit: lensUnits.duration,
         composition: "independent",
         items: [{ label: "node-1" }],
       },
@@ -139,7 +139,7 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
       title: "部分缺数对比",
       stale: false,
       partial: {
-        unit: "ms",
+        unit: lensUnits.duration,
         composition: "independent",
         items: [{ label: "primary", value: 18 }, { label: "standby" }],
       },
@@ -370,7 +370,7 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
                   lensId: "poll-series",
                   blockId: '["lenses/poll-series.ts",null,"poll-series"]',
                   title: "轮询时序图",
-                  unit: "ms",
+                  unit: lensUnits.duration,
                   stale: false,
                   from: baseAt - 300_000 + delta,
                   to: baseAt + delta,
@@ -413,7 +413,7 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
                   lensId: "poll-cmp",
                   blockId: '["lenses/poll-cmp.ts",null,"poll-cmp"]',
                   title: "轮询对比图",
-                  unit: "ms",
+                  unit: lensUnits.duration,
                   composition: "independent",
                   stale: false,
                   fields: [

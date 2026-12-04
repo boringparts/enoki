@@ -92,7 +92,7 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
         current: 512,
         max: 1024,
         ratio: 0.5,
-        unit: { base: 1024, units: ["B", "KiB", "MiB", "GiB", "TiB"] },
+        unit: lensUnits.bytes,
       },
       inputs: [],
     },
@@ -114,7 +114,7 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       kind: "stat",
       title: "部分缺数单值",
       stale: false,
-      partial: { value: "42", subtitle: "已上报节点" },
+      partial: { value: 42 },
       inputs: [],
     },
     {
@@ -347,8 +347,9 @@ it("recovers a failed global series card with cohesive single-track payload whil
     kind: "stat",
     lensId: "relay-certificate",
     blockId: '["lenses/relay-certificate.ts",null,"certificate-days"]',
-    title: "中继证书剩余天数",
-    value: "42",
+    title: "中继证书到期",
+    value: start + 86_400_000,
+    unit: lensUnits.countdown,
     stale: false,
   };
   const lensCollection: LensResultsCollection = {
@@ -362,7 +363,7 @@ it("recovers a failed global series card with cohesive single-track payload whil
         blockId: statBlock.blockId,
         scope: "global",
         kind: "stat",
-        title: "中继证书剩余天数",
+        title: "中继证书到期",
         block: statBlock,
         inputs: [],
       },
@@ -436,8 +437,10 @@ it("recovers a failed global series card with cohesive single-track payload whil
   };
   await renderSurfaceView(GlobalView, `/?at=${start + 60_000}`, responses);
 
-  await expect.element(page.getByText("中继证书剩余天数")).toBeVisible();
-  await expect.element(page.getByText("42", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("中继证书到期")).toBeVisible();
+  await expect
+    .element(page.getByText("剩余 23 小时 59 分钟", { exact: true }))
+    .toBeVisible();
   const chartFigure = page.getByRole("figure", { name: "灾备代理流量" });
   await expect
     .poll(() => chartFigure.element().getAttribute("data-block-id"))
