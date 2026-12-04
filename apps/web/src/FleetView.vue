@@ -10,26 +10,22 @@ import {
 } from "./node-compact-cards.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
-import SurfaceStatus from "./SurfaceStatus.vue";
+import AsyncRegion from "./ui/AsyncRegion.vue";
+import FleetSkeleton from "./ui/skeletons/FleetSkeleton.vue";
 import { useLensCardRetries } from "./use-lens-retries.ts";
 import { useScreenGroup } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
 
-const screen = useScreenGroup({ syncLiveClock: true });
-const {
-  data: fleet,
-  loading: fleetLoading,
-  failed: fleetFailed,
-} = screen.query(
+const screen = useScreenGroup({
+  syncLiveClock: true,
+  sourceKey: "group:fleet",
+});
+const { data: fleet } = screen.query(
   () => true,
   (_sel, at, signal) => readFleet(at, signal),
 );
-const {
-  data: lensResults,
-  loading: lensesLoading,
-  failed: lensesFailed,
-} = screen.query(
+const { data: lensResults } = screen.query(
   () => true,
   (_sel, at, signal) =>
     readLensResults({ scope: "node", kinds: ["meter", "stat"], at }, signal),
@@ -58,17 +54,10 @@ const cardsByNode = computed(() => {
 </script>
 
 <template>
-  <SurfaceStatus
-    :failed="screen.failed.value || fleetFailed || lensesFailed"
-    :loading="
-      fleetLoading ||
-      lensesLoading ||
-      fleet === undefined ||
-      lensResults === undefined
-    "
-    :last-success-at="screen.lastSuccessAt.value"
-    @retry="screen.reload()"
-  >
+  <AsyncRegion :state="screen">
+    <template #skeleton>
+      <FleetSkeleton />
+    </template>
     <p v-if="fleet?.nodes.length === 0" class="text-sm text-muted">
       暂无节点。
     </p>
@@ -106,5 +95,5 @@ const cardsByNode = computed(() => {
         </article>
       </li>
     </ul>
-  </SurfaceStatus>
+  </AsyncRegion>
 </template>

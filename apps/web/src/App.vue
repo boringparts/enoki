@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LockKeyhole } from "@lucide/vue";
+import { AlertCircle, LockKeyhole } from "@lucide/vue";
 import {
   NavigationMenuItem,
   NavigationMenuLink,
@@ -18,6 +18,8 @@ import {
 import { useObservationTime } from "./observation-time.ts";
 import { views } from "./router.ts";
 import TimelineControl from "./TimelineControl.vue";
+import SessionSkeleton from "./ui/skeletons/SessionSkeleton.vue";
+import ToastHost from "./ui/ToastHost.vue";
 import UnlockDialog from "./UnlockDialog.vue";
 
 const pending = ref(false);
@@ -108,23 +110,45 @@ async function unlock(token: string): Promise<void> {
       :class="
         fullCanvas
           ? 'relative min-h-0 flex-1 overflow-hidden'
-          : 'mx-auto w-full max-w-7xl px-4 py-6 sm:px-8 sm:py-8'
+          : 'mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-8 sm:py-8'
       "
     >
       <RouterView v-if="sessionStatus === 'unlocked'" />
       <div
-        v-else-if="sessionStatus === 'unavailable'"
-        class="flex flex-wrap items-center gap-4 text-sm"
+        v-else-if="sessionStatus === 'checking'"
         role="status"
+        aria-busy="true"
+        aria-label="正在检查会话"
+        class="w-full min-w-0"
       >
-        <p>暂时无法连接中心。</p>
-        <button
-          type="button"
-          class="font-medium text-action underline underline-offset-4"
-          @click="checkSession"
+        <SessionSkeleton />
+      </div>
+      <div
+        v-else-if="sessionStatus === 'unavailable'"
+        role="alert"
+        class="flex min-h-[50dvh] w-full flex-1 items-center justify-center p-4"
+      >
+        <div
+          class="w-full max-w-md rounded-xl border border-line bg-panel p-6 text-center shadow-sm"
         >
-          重试
-        </button>
+          <div
+            class="mx-auto mb-3 inline-grid size-10 place-items-center rounded-full border border-line bg-paper text-muted"
+            aria-hidden="true"
+          >
+            <AlertCircle :size="18" />
+          </div>
+          <h2 class="text-base font-semibold text-ink">暂时无法连接中心</h2>
+          <p class="mt-1.5 text-sm text-muted">
+            中心服务当前不可达，请确认服务已启动或网络连接正常后重试。
+          </p>
+          <button
+            type="button"
+            class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+            @click="checkSession"
+          >
+            重试
+          </button>
+        </div>
       </div>
     </main>
     <UnlockDialog
@@ -133,5 +157,6 @@ async function unlock(token: string): Promise<void> {
       :error="unlockError"
       @submit="unlock"
     />
+    <ToastHost />
   </div>
 </template>

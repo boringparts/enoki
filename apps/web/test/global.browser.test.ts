@@ -11,11 +11,16 @@ import {
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
+import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/api.ts";
 import GlobalView from "../src/GlobalView.vue";
 import { displayObservationTime } from "../src/observation-time.ts";
+import { clearToasts } from "../src/ui/toast.ts";
+import ToastHost from "../src/ui/ToastHost.vue";
+
+import "../src/style.css";
 
 const dayMs = 86_400_000;
 
@@ -214,18 +219,24 @@ it("passes the same observation time to both collections, commits out-of-order a
       return Promise.resolve(new Response(null, { status: 404 }));
     });
   onTestFinished(() => {
+    clearToasts();
     transport.mockRestore();
     visibility.mockRestore();
     lockSession();
     vi.useRealTimers();
   });
 
+  const Harness = defineComponent({
+    setup() {
+      return () => h("div", [h(GlobalView), h(ToastHost)]);
+    },
+  });
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: "/", component: GlobalView }],
+    routes: [{ path: "/", component: Harness }],
   });
   await router.push("/");
-  await render(GlobalView, { global: { plugins: [router] } });
+  await render(Harness, { global: { plugins: [router] } });
 
   // Round 1: both collections receive identical `at=t1` and required parameters.
   expect(checkQueries).toHaveLength(1);
@@ -248,7 +259,10 @@ it("passes the same observation time to both collections, commits out-of-order a
     } satisfies CheckResultsCollection),
   );
   await Promise.resolve();
-  await expect.element(page.getByText("正在加载…")).toBeVisible();
+  await expect
+    .element(page.getByRole("status", { name: "内容加载中" }))
+    .toBeVisible();
+  expect(page.getByText("正在加载…").query()).toBeNull();
   await expect
     .element(page.getByRole("button", { name: "交换机管理页" }))
     .not.toBeInTheDocument();
@@ -328,18 +342,19 @@ it("passes the same observation time to both collections, commits out-of-order a
     } satisfies CheckResultsCollection),
   );
   lensDeferred.resolve(new Response(null, { status: 500 }));
+  const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(page.getByRole("status").getByText(displayObservationTime(t2)))
+    .element(toastRegion.getByText(displayObservationTime(t2)))
     .toBeVisible();
   await expect.element(page.getByText("43", { exact: true })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 90%" }))
     .toBeVisible();
 
-  // Retry succeeds with round 4 data and clears the failure banner.
+  // Retry succeeds with round 4 data and closes the failure toast.
   checkDeferred = Promise.withResolvers<Response>();
   lensDeferred = Promise.withResolvers<Response>();
-  await page.getByRole("button", { name: "重试" }).click();
+  await toastRegion.getByRole("button", { name: "重试" }).click();
   expect(checkQueries[3]!.get("at")).toBe(lensQueries[3]!.get("at"));
   checkDeferred.resolve(
     Response.json({
@@ -363,7 +378,9 @@ it("passes the same observation time to both collections, commits out-of-order a
   await expect
     .element(page.getByRole("button", { name: "90 天通过率 100%" }))
     .toBeVisible();
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
 });
 
 it("isolates a single failed global card and recovers it in place while keeping sibling cards and check rows visible", async ({
