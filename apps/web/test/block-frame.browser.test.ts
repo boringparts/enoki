@@ -70,7 +70,7 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
             service: "edge-busy",
             qps: 12.345,
             traffic: 1536,
-            uptime: 90,
+            uptime: 90_000,
             packets: 12,
             rawLabel: 12,
             loss: 2.5,
@@ -147,7 +147,7 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .element(zeroRow.getByRole("cell", { name: "0 B", exact: true }))
     .toBeVisible();
   await expect
-    .element(zeroRow.getByRole("cell", { name: "0 s", exact: true }))
+    .element(zeroRow.getByRole("cell", { name: "0 秒", exact: true }))
     .toBeVisible();
   await expect
     .element(zeroRow.getByRole("cell", { name: "0 count", exact: true }))
@@ -173,7 +173,7 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .element(busyRow.getByRole("cell", { name: "12.35 req/s", exact: true }))
     .toBeVisible();
   await expect
-    .element(busyRow.getByRole("cell", { name: "1.5 min", exact: true }))
+    .element(busyRow.getByRole("cell", { name: "1 分钟 30 秒", exact: true }))
     .toBeVisible();
   await expect
     .element(busyRow.getByRole("cell", { name: "12 count", exact: true }))
@@ -461,8 +461,8 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
         lensId: "duration-meter",
         blockId: '["lenses/duration-meter.ts",null,"duration-meter"]',
         title: "窗口时长计量",
-        current: 90,
-        max: 3600,
+        current: 90_000,
+        max: 3_600_000,
         ratio: 0.025,
         unit: lensUnits.duration,
         detail: "目标 1 h",
@@ -548,10 +548,10 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
     } satisfies LensDefinitionResponse,
   });
 
-  // Stale meter preserves progressbar role, formats UnitFormat steps, and desaturates content.
+  // Stale meter keeps its progressbar and formatted duration while desaturating its content.
   const durationBar = page.getByRole("progressbar", { name: "窗口时长计量" });
   await expect.element(durationBar).toBeVisible();
-  await expect.element(page.getByText(/1\.5 min \/ 1 h/u)).toBeVisible();
+  await expect.element(page.getByText(/1 分钟 30 秒 \/ 1 小时/u)).toBeVisible();
   const durationItem = page
     .getByRole("listitem")
     .filter({ hasText: "窗口时长计量" });
