@@ -18,6 +18,7 @@ import {
   observeChartResize,
   observeThemeTokens,
   resolveChartTheme,
+  type ChartReadingTarget,
   type EnokiChartInstance,
   type EnokiChartOption,
 } from "./echarts-runtime.ts";
@@ -64,8 +65,8 @@ let stopCursorScope: (() => void) | undefined;
 let lastSyncedTime: number | undefined;
 let lastPointerType: string | undefined;
 let pinnedTouchCursor = false;
-let readingTargets: ReturnType<typeof getChartReadingTargets> | undefined;
-let readingIndex: number | undefined;
+let readingTargets: ChartReadingTarget[] | undefined;
+let readingPosition: Pick<ChartReadingTarget, "key" | "order"> | undefined;
 
 function disarmTouchCursorDismiss(): void {
   window.removeEventListener(
@@ -227,12 +228,13 @@ function renderSyncCursor(at: number | undefined): void {
 function syncOption(lazy = true): void {
   const instance = chart.value;
   if (instance === undefined) return;
-  clearKeyboardReading();
-  instance.setOption(buildOption(), {
-    notMerge: false,
-    // Replay and retries can replace a Cartesian chart with a donut or change the axis bounds.
-    replaceMerge: ["series", "grid", "xAxis", "yAxis"],
-    lazyUpdate: lazy,
+  updateChartReadings(instance, () => {
+    instance.setOption(buildOption(), {
+      notMerge: false,
+      // Replay and retries can replace a Cartesian chart with a donut or change the axis bounds.
+      replaceMerge: ["series", "grid", "xAxis", "yAxis"],
+      lazyUpdate: lazy && readingPosition === undefined,
+    });
   });
   cachedGridBounds = undefined;
   if (lastSyncedTime !== undefined) {
@@ -290,9 +292,7 @@ function mountChart(): void {
   });
 
   stopResizeObserver = observeChartResize(target, () => {
-    if (chart.value === undefined) return;
-    clearKeyboardReading();
-    chart.value.resize();
+    updateChartReadings(instance, () => instance.resize());
     cachedGridBounds = undefined;
     if (lastSyncedTime !== undefined) renderSyncCursor(lastSyncedTime);
   });
@@ -323,6 +323,7 @@ watch(
   () => props.spec.data.blockId,
   () => {
     zoomRange.value = undefined;
+    clearKeyboardReading();
   },
   { flush: "sync" },
 );
@@ -420,10 +421,7 @@ function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
-function clearKeyboardReading(): void {
-  readingTargets = undefined;
-  if (readingIndex === undefined) return;
-  readingIndex = undefined;
+function hideKeyboardTooltip(): void {
   chart.value?.dispatchAction({
     type: "updateAxisPointer",
     currTrigger: "leave",
@@ -432,9 +430,52 @@ function clearKeyboardReading(): void {
   cursorScope?.broadcast(instanceId, undefined);
 }
 
+function clearKeyboardReading(): void {
+  readingTargets = undefined;
+  if (readingPosition === undefined) return;
+  readingPosition = undefined;
+  hideKeyboardTooltip();
+}
+
+function keyboardReadingTargets(
+  instance: EnokiChartInstance,
+): ChartReadingTarget[] {
+  const zoom = zoomRange.value;
+  const range =
+    zoom === undefined
+      ? timeWindow.value
+      : { from: zoom.startValue, to: zoom.endValue };
+  return (readingTargets ??= getChartReadingTargets(instance, range));
+}
+
+function showKeyboardReading(
+  instance: EnokiChartInstance,
+  { key, order, seriesIndex, dataIndex }: ChartReadingTarget,
+): void {
+  readingPosition = { key, order };
+  instance.dispatchAction({ type: "showTip", seriesIndex, dataIndex });
+}
+
+function updateChartReadings(
+  instance: EnokiChartInstance,
+  update: () => void,
+): void {
+  readingTargets = undefined;
+  const position = readingPosition;
+  if (position !== undefined) hideKeyboardTooltip();
+  update();
+  if (position === undefined) return;
+
+  // Resizing and new data can change the rendered indices for the same reading.
+  const target = keyboardReadingTargets(instance).find(
+    ({ key }) => key === position.key,
+  );
+  if (target !== undefined) showKeyboardReading(instance, target);
+}
+
 function handleChartKeydown(event: KeyboardEvent): void {
   if (props.underlay || event.altKey || event.ctrlKey || event.metaKey) return;
-  if (event.key === "Escape" && readingIndex !== undefined) {
+  if (event.key === "Escape" && readingPosition !== undefined) {
     event.preventDefault();
     event.stopPropagation();
     clearKeyboardReading();
@@ -452,22 +493,25 @@ function handleChartKeydown(event: KeyboardEvent): void {
   if (!Object.hasOwn(steps, event.key) || instance === undefined) return;
   const step = steps[event.key]!;
 
-  const zoom = zoomRange.value;
-  const range =
-    zoom === undefined
-      ? timeWindow.value
-      : { from: zoom.startValue, to: zoom.endValue };
-  readingTargets ??= getChartReadingTargets(instance, range);
-  if (readingTargets.length === 0) return;
+  const targets = keyboardReadingTargets(instance);
+  if (targets.length === 0) return;
 
   event.preventDefault();
-  const lastIndex = readingTargets.length - 1;
-  const firstReadIndex = step < 0 ? lastIndex : 0;
-  readingIndex =
-    readingIndex === undefined
-      ? firstReadIndex
-      : clamp(readingIndex + step, 0, lastIndex);
-  instance.dispatchAction({ type: "showTip", ...readingTargets[readingIndex] });
+  const lastIndex = targets.length - 1;
+  let index = step < 0 ? lastIndex : 0;
+  const position = readingPosition;
+  if (position !== undefined) {
+    const current = targets.findIndex(({ key }) => key === position.key);
+    if (current >= 0) {
+      index = current + step;
+    } else {
+      // When the old reading is no longer drawn, continue from its position.
+      const next = targets.findIndex(({ order }) => order >= position.order);
+      const insertionIndex = next >= 0 ? next : targets.length;
+      index = step < 0 ? insertionIndex - 1 : insertionIndex;
+    }
+  }
+  showKeyboardReading(instance, targets[clamp(index, 0, lastIndex)]!);
 }
 
 function handlePointerDown(event: PointerEvent): void {
@@ -668,6 +712,7 @@ watch(
   (underlay) => {
     if (!underlay) return;
     handleWindowPointerCancel();
+    clearKeyboardReading();
     clearTouchCursor();
     renderSyncCursor(undefined);
   },

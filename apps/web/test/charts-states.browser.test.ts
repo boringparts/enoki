@@ -523,6 +523,8 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
   await page.viewport(1000, 900);
   const from = Date.UTC(2025, 0, 1);
   const at = from + 120_000;
+  const replayAt = from - 1_000;
+  const denseId = '["lenses/dense.ts",null,"dense"]';
   const blocks = [
     {
       kind: "series",
@@ -574,7 +576,7 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
     {
       kind: "series",
       lensId: "dense",
-      blockId: '["lenses/dense.ts",null,"dense"]',
+      blockId: denseId,
       title: "密集时序读数",
       stale: false,
       unit: lensUnits.bytes,
@@ -613,7 +615,7 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
     errorCode: "lens_evaluation_failed",
     error: "fixture failure",
   });
-  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+  const router = await renderSurfaceView(GlobalView, `/?at=${at}`, {
     [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
       at,
       items: [],
@@ -623,6 +625,26 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
       scope: "global",
       versionScope: "current",
       items,
+    } satisfies LensResultsCollection,
+    [`/api/check-results?at=${replayAt}&include=recent%2Cuptime`]: {
+      at: replayAt,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${replayAt}`]: {
+      at: replayAt,
+      scope: "global",
+      versionScope: "current",
+      items: [
+        {
+          status: "insufficient",
+          lensId: "dense",
+          blockId: denseId,
+          kind: "series",
+          scope: "global",
+          title: "密集时序读数",
+          inputs: [],
+        },
+      ],
     } satisfies LensResultsCollection,
   });
 
@@ -644,6 +666,15 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
     await expect
       .element(tooltip.getByText(first, { exact: true }))
       .toBeVisible();
+    if (title === "时序读数") {
+      const canvas = figure.element().querySelector("canvas")!;
+      const width = canvas.clientWidth;
+      await page.viewport(920, 900);
+      await expect.poll(() => canvas.clientWidth).toBeLessThan(width);
+      await expect
+        .element(tooltip.getByText(first, { exact: true }))
+        .toBeVisible();
+    }
     await userEvent.keyboard("{ArrowRight}");
     await expect
       .element(tooltip.getByText(next, { exact: true }))
@@ -685,6 +716,22 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
       .toBeGreaterThan(previous);
     previous = Number(denseReading.element().textContent?.split(" ")[0]);
   }
+
+  await router.push(`/?at=${replayAt}`);
+  await expect.element(dense.getByText("数据不足")).toBeVisible();
+  await expect.element(denseTooltip).not.toBeInTheDocument();
+  await expect
+    .element(dense.getByRole("group", { name: "图表读数" }))
+    .not.toBeInTheDocument();
+  await router.push(`/?at=${at}`);
+  await expect
+    .element(dense.getByRole("group", { name: "图表读数" }))
+    .toBeVisible();
+  dense.getByRole("button", { name: "密集时序读数" }).element().focus();
+  await userEvent.keyboard("{Tab}{Enter}");
+  await expect
+    .element(denseTooltip.getByText("1 B", { exact: true }))
+    .toBeVisible();
 });
 
 it("preserves canvas instance, legend toggles, and desktop zoom range across 30s background poll updates", async ({
@@ -768,7 +815,7 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
                       status: "available",
                       points: [
                         [baseAt - 300_000 + delta, 10],
-                        [baseAt - 150_000 + delta, 25],
+                        [baseAt - 150_000, round === 1 ? 25 : 35],
                         [baseAt + delta, round === 1 ? 15 : 42],
                       ],
                     },
@@ -890,7 +937,6 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
   await expect.element(zoomedReading).toBeVisible();
   await userEvent.keyboard("{ArrowRight}");
   await expect.element(zoomedReading).toBeVisible();
-  await userEvent.keyboard("{Escape}");
 
   // Trigger 30s background poll with updated round data.
   round = 2;
@@ -905,6 +951,12 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
   await expect
     .element(seriesFig.getByRole("button", { name: "重置缩放" }))
     .toBeVisible();
+  const refreshedTooltip = seriesFig.getByRole("tooltip");
+  await expect
+    .element(refreshedTooltip.getByText("35 毫秒", { exact: true }))
+    .toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(refreshedTooltip).not.toBeInTheDocument();
 });
 
 it("never fabricates unallocated remainder on partial parts comparisons and keeps missing entries labeled", async ({

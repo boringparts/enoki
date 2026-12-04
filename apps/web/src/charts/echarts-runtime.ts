@@ -63,7 +63,12 @@ use([
   CanvasRenderer,
 ]);
 
-type ChartReadingTarget = { seriesIndex: number; dataIndex: number };
+export type ChartReadingTarget = {
+  key: number | string;
+  order: number;
+  seriesIndex: number;
+  dataIndex: number;
+};
 type ReadChartTargets = {
   range?: ChartTimeWindow | undefined;
   receive: (targets: ChartReadingTarget[]) => void;
@@ -89,12 +94,16 @@ registerAction({ type: readChartTargets, update: "none" }, (action, model) => {
         : [dataIndex, reading];
       if (typeof position !== "number" || !Number.isFinite(value)) continue;
       if (range && (position < range.from || position > range.to)) continue;
-      if (!targets.has(position)) {
-        targets.set(position, { seriesIndex: series.seriesIndex, dataIndex });
-      }
+      if (targets.has(position)) continue;
+      targets.set(position, {
+        key: Array.isArray(reading) ? position : data.getId(index),
+        order: position,
+        seriesIndex: series.seriesIndex,
+        dataIndex,
+      });
     }
   });
-  receive([...targets].sort(([a], [b]) => a - b).map(([, target]) => target));
+  receive([...targets.values()].sort((a, b) => a.order - b.order));
 });
 
 /** Returns one tooltip anchor per displayed time or category in reading order. */
