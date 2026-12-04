@@ -19,12 +19,10 @@ import { RouterLink } from "vue-router";
 import { readLensResults, readNode, readTopology } from "./api.ts";
 import { groupNodeCompactCards } from "./node-compact-cards.ts";
 import NodeOverview from "./NodeOverview.vue";
-import {
-  displayObservationTime,
-  useObservationTime,
-} from "./observation-time.ts";
-import SurfaceStatus from "./SurfaceStatus.vue";
+import { useObservationTime } from "./observation-time.ts";
 import TopologyCanvas from "./TopologyCanvas.vue";
+import AsyncRegion from "./ui/AsyncRegion.vue";
+import NodeSkeleton from "./ui/skeletons/NodeSkeleton.vue";
 import { useScreenGroup } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
@@ -34,34 +32,25 @@ const fallbackSelection = shallowRef<TopologyNodeWithStatus | NodeSurface>();
 // The open drawer can switch nodes, so restore focus to the latest trigger.
 let selectionTrigger: HTMLAnchorElement | undefined;
 
-const screen = useScreenGroup({ syncLiveClock: true });
-const {
-  data: topology,
-  loading: topologyLoading,
-  failed: topologyFailed,
-} = screen.query(
+const screen = useScreenGroup({
+  syncLiveClock: true,
+  sourceKey: "group:topology",
+});
+const { data: topology } = screen.query(
   () => true,
   (_sel, at, signal) => readTopology(at, signal),
 );
-const {
-  data: lensResults,
-  loading: lensesLoading,
-  failed: lensesFailed,
-} = screen.query(
+const { data: lensResults } = screen.query(
   () => true,
   (_sel, at, signal) =>
     readLensResults({ scope: "node", kinds: ["meter", "stat"], at }, signal),
 );
-const {
-  data: node,
-  loading: nodeLoading,
-  failed: nodeFailed,
-  reload: reloadNode,
-} = screen.query(
+const nodeQuery = screen.query(
   () => selectedNodeId.value,
   (nodeId, at, signal) => readNode(nodeId, at, signal),
-  { role: "detail" },
+  { role: "detail", sourceKey: "topology:node-drawer" },
 );
+const node = nodeQuery.data;
 
 const compactBlocksByNode = computed(() => {
   const blocks = new Map<string, ViewBlock[]>();
@@ -156,100 +145,69 @@ onUnmounted(() => layoutObserver?.disconnect());
 
 <template>
   <div ref="root" class="absolute inset-0 overflow-hidden px-4 sm:px-8">
-    <SurfaceStatus
-      :failed="(topologyFailed || lensesFailed) && topology === undefined"
-      :loading="
-        topologyLoading ||
-        lensesLoading ||
-        topology === undefined ||
-        lensResults === undefined
-      "
-      @retry="screen.reload()"
-    >
-      <DialogRoot
-        :open="selection !== undefined"
-        :modal="false"
-        @update:open="
-          (open) => {
-            if (!open) {
-              selectedNodeId = undefined;
-              fallbackSelection = undefined;
-            }
+    <DialogRoot
+      :open="selection !== undefined"
+      :modal="false"
+      @update:open="
+        (open) => {
+          if (!open) {
+            selectedNodeId = undefined;
+            fallbackSelection = undefined;
           }
+        }
+      "
+    >
+      <TopologyCanvas
+        :topology="topology"
+        :compact-blocks="compactBlocksByNode"
+        :network-loading="screen.initialLoading.value"
+        :network-error="
+          screen.blockingError.value
+            ? (screen.errorMessage.value ?? '暂时无法加载拓扑，请重试。')
+            : undefined
         "
+        :slow-time-switch="screen.slowTimeSwitch.value"
+        :selected="selection?.nodeId"
+        :exposed-inset="exposedInset"
+        @select="selectNode"
+        @retry-network="screen.reload()"
+      />
+      <!-- Leave the upper canvas available for touch selection. -->
+      <DialogContent
+        v-if="selection"
+        :aria-describedby="undefined"
+        class="absolute top-1/2 right-3 bottom-3 z-2 flex w-[min(22rem,calc(100%-3.5rem))] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-xl shadow-ink/15 outline-none motion-safe:animate-drawer-in sm:top-3 sm:w-[min(33rem,48%)]"
+        @interact-outside.prevent
+        @close-auto-focus.prevent="restoreSelectionFocus"
       >
-        <TopologyCanvas
-          v-if="topology?.nodes.length"
-          :topology="topology"
-          :compact-blocks="compactBlocksByNode"
-          :selected="selection?.nodeId"
-          :exposed-inset="exposedInset"
-          @select="selectNode"
-        />
-        <p v-else class="py-8 text-sm text-muted">暂无节点。</p>
-        <div
-          v-if="
-            screen.failed.value &&
-            topology !== undefined &&
-            screen.lastSuccessAt.value !== undefined
-          "
-          role="status"
-          class="pointer-events-auto absolute top-15 left-3 z-2 flex flex-wrap items-center gap-3 rounded-lg border border-line bg-panel/95 px-3 py-1.5 text-xs text-muted shadow-sm"
-        >
-          <span
-            >刷新失败，当前显示上次成功更新于
-            <time
-              :datetime="new Date(screen.lastSuccessAt.value).toISOString()"
-              class="tabular-nums"
-              >{{ displayObservationTime(screen.lastSuccessAt.value) }}</time
-            ></span
+        <DialogTitle as="span" class="sr-only">{{
+          selection.title
+        }}</DialogTitle>
+        <div class="flex shrink-0 items-center justify-end gap-2 px-3 pt-3">
+          <RouterLink
+            :to="replayLink({ path: selection.href })"
+            aria-label="打开完整白板"
+            title="打开完整白板"
+            class="icon-button"
           >
-          <button
-            type="button"
-            class="font-medium text-action underline underline-offset-4"
-            @click="screen.reload()"
-          >
-            重试
-          </button>
+            <Maximize2 :size="18" />
+          </RouterLink>
+          <DialogClose aria-label="关闭" title="关闭" class="icon-button">
+            <X :size="18" />
+          </DialogClose>
         </div>
-        <!-- Leave the upper canvas available for touch selection. -->
-        <DialogContent
-          v-if="selection"
-          :aria-describedby="undefined"
-          class="absolute top-1/2 right-3 bottom-3 z-2 flex w-[min(22rem,calc(100%-3.5rem))] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-xl shadow-ink/15 outline-none motion-safe:animate-drawer-in sm:top-3 sm:w-[min(33rem,48%)]"
-          @interact-outside.prevent
-          @close-auto-focus.prevent="restoreSelectionFocus"
+        <div
+          :key="selection.nodeId"
+          class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-4 sm:px-5 sm:pb-5"
         >
-          <DialogTitle as="span" class="sr-only">{{
-            selection.title
-          }}</DialogTitle>
-          <div class="flex shrink-0 items-center justify-end gap-2 px-3 pt-3">
-            <RouterLink
-              :to="replayLink({ path: selection.href })"
-              aria-label="打开完整白板"
-              title="打开完整白板"
-              class="icon-button"
-            >
-              <Maximize2 :size="18" />
-            </RouterLink>
-            <DialogClose aria-label="关闭" title="关闭" class="icon-button">
-              <X :size="18" />
-            </DialogClose>
-          </div>
-          <div
-            :key="selection.nodeId"
-            class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-4 sm:px-5 sm:pb-5"
-          >
-            <SurfaceStatus
-              :failed="nodeFailed && node === undefined"
-              :loading="nodeLoading || node === undefined"
-              @retry="reloadNode"
-            >
-              <NodeOverview v-if="node" :node="node" />
-            </SurfaceStatus>
-          </div>
-        </DialogContent>
-      </DialogRoot>
-    </SurfaceStatus>
+          <AsyncRegion :state="nodeQuery" size="panel">
+            <template #skeleton>
+              <NodeSkeleton compact />
+            </template>
+            <NodeOverview v-if="node" :node="node" />
+          </AsyncRegion>
+        </div>
+      </DialogContent>
+    </DialogRoot>
   </div>
 </template>

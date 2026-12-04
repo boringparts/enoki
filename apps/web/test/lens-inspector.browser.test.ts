@@ -197,7 +197,10 @@ it("loads current lens source on demand, retries invalid responses, and aborts w
 
   await dialog.getByRole("button", { name: "关闭" }).click();
   await page.getByRole("button", { name: "Router load" }).click();
-  await expect.element(dialog.getByText("正在加载…")).toBeVisible();
+  await expect
+    .element(dialog.getByRole("status", { name: "内容加载中" }))
+    .toBeVisible();
+  expect(dialog.getByText("正在加载…").query()).toBeNull();
   await dialog.getByRole("button", { name: "关闭" }).click();
   expect(pendingSignal?.aborted).toBe(true);
   pending.resolve(Response.json(def));

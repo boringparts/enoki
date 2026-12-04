@@ -20,7 +20,8 @@ import {
   parseDateTimeInput,
   useObservationTime,
 } from "./observation-time.ts";
-import SurfaceStatus from "./SurfaceStatus.vue";
+import AsyncRegion from "./ui/AsyncRegion.vue";
+import TimelineSkeleton from "./ui/skeletons/TimelineSkeleton.vue";
 import { useScreenQuery } from "./use-surface.ts";
 
 const causeLabels = {
@@ -31,10 +32,12 @@ const causeLabels = {
 const open = ref(false);
 const selection = ref("");
 const { at, changeObservationTime, replayLink } = useObservationTime();
-const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
+const timelineQuery = useScreenQuery(
   () => open.value || undefined,
   (_open, at, signal) => readTimeline(at, signal),
+  { sourceKey: "dialog:timeline" },
 );
+const data = timelineQuery.data;
 
 watch(
   [open, at, () => data.value?.at],
@@ -128,12 +131,10 @@ function apply(): void {
             <FastForward :size="18" />
           </button>
         </form>
-        <SurfaceStatus
-          :failed="failed"
-          :loading="loading || data === undefined"
-          :last-success-at="lastSuccessAt"
-          @retry="reload"
-        >
+        <AsyncRegion :state="timelineQuery" size="panel">
+          <template #skeleton>
+            <TimelineSkeleton />
+          </template>
           <p v-if="data?.events.length === 0" class="py-6 text-sm text-muted">
             这个时段暂无事件。
           </p>
@@ -227,7 +228,7 @@ function apply(): void {
               </details>
             </li>
           </ol>
-        </SurfaceStatus>
+        </AsyncRegion>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>

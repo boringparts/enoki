@@ -12,7 +12,8 @@ import {
 import { ref } from "vue";
 
 import { readLensDefinition } from "./api.ts";
-import SurfaceStatus from "./SurfaceStatus.vue";
+import AsyncRegion from "./ui/AsyncRegion.vue";
+import CodeInspectorSkeleton from "./ui/skeletons/CodeInspectorSkeleton.vue";
 import { useScreenQuery } from "./use-surface.ts";
 
 const { lensId, title, triggerClass } = defineProps<{
@@ -21,10 +22,11 @@ const { lensId, title, triggerClass } = defineProps<{
   triggerClass?: string;
 }>();
 const open = ref(false);
-const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
+const lensQuery = useScreenQuery(
   () => (open.value ? lensId : undefined),
   (id, _at, signal) => readLensDefinition(id, signal),
 );
+const data = lensQuery.data;
 </script>
 
 <template>
@@ -62,17 +64,15 @@ const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
             <X :size="18" />
           </DialogClose>
         </div>
-        <SurfaceStatus
-          :failed="failed"
-          :loading="loading || data === undefined"
-          :last-success-at="lastSuccessAt"
-          @retry="reload"
-        >
+        <AsyncRegion :state="lensQuery" size="panel">
+          <template #skeleton>
+            <CodeInspectorSkeleton />
+          </template>
           <pre
             v-if="data"
             class="mt-4 max-h-[60dvh] overflow-auto rounded-md border border-line bg-paper p-3 text-xs"
           ><code>{{ data.source }}</code></pre>
-        </SurfaceStatus>
+        </AsyncRegion>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>

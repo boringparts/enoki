@@ -1,19 +1,43 @@
 import {
   computed,
   onScopeDispose,
+  readonly,
   ref,
+  shallowReactive,
   shallowRef,
   watch,
+  watchEffect,
   type ComputedRef,
   type Ref,
 } from "vue";
 import { useRoute } from "vue-router";
 
-import { currentCenterNow } from "./api.ts";
+import { currentCenterNow, describeSurfaceError } from "./api.ts";
 import {
   subscribeScreenRefresh,
   useObservationTime,
 } from "./observation-time.ts";
+import { dismissToast, upsertToast } from "./ui/toast.ts";
+
+const slowTimeSwitchThresholdMs = 150;
+let surfaceSequence = 0;
+
+/**
+ * Explicit coordination handle exposed by `useScreenGroup` and `useScreenQuery`
+ * so `AsyncRegion` and view shells consume loading, transition, and failure
+ * states uniformly without dropping errors.
+ */
+export interface AsyncSurfaceHandle {
+  readonly sourceKey: string;
+  readonly hasData: ComputedRef<boolean>;
+  readonly initialLoading: ComputedRef<boolean>;
+  readonly slowTimeSwitch: Readonly<Ref<boolean>>;
+  readonly blockingError: ComputedRef<boolean>;
+  readonly refreshError: ComputedRef<boolean>;
+  readonly errorMessage: ComputedRef<string | undefined>;
+  readonly settledAt: Readonly<Ref<number | undefined>>;
+  reload(): void;
+}
 
 export type ScreenGroupOptions = {
   /**
@@ -21,7 +45,11 @@ export type ScreenGroupOptions = {
    * Standalone dialogs and inspectors leave `false` so retrying them never overwrites the
    * screen's `liveRoundAt`.
    */
-  syncLiveClock?: boolean;
+  syncLiveClock?: boolean | undefined;
+  /** Stable fault-source key for deduplicated refresh-failure toast notifications. */
+  sourceKey?: string | undefined;
+  /** Optional title shown in the persistent refresh-failure toast. */
+  refreshErrorTitle?: string | undefined;
 };
 
 export type ScreenQueryRole = "primary" | "detail";
@@ -32,38 +60,42 @@ export type ScreenQueryOptions = {
    * Detail slots (such as a node drawer) load independently when opened or switched
    * while still joining screen refresh rounds atomically.
    */
-  role?: ScreenQueryRole;
+  role?: ScreenQueryRole | undefined;
+  /** Stable fault-source key for isolated detail-slot toast notifications. */
+  sourceKey?: string | undefined;
+  /** Optional title shown in persistent toast notifications for this slot. */
+  refreshErrorTitle?: string | undefined;
 };
 
-export type ScreenQueryHandle<T> = {
-  data: Ref<T | undefined>;
+export interface ScreenQueryHandle<T> extends AsyncSurfaceHandle {
+  readonly data: Ref<T | undefined>;
   /** True only while waiting on a new selection or time before any success arrives. */
-  loading: Ref<boolean>;
-  /** True while a same-selection background or manual refresh is in flight. */
-  refreshing: Ref<boolean>;
+  readonly loading: Ref<boolean>;
+  /** True while a same-selection background, manual, or historical refresh is in flight. */
+  readonly refreshing: Ref<boolean>;
   /** True when the latest attempt failed (paired with retained `data` on refresh failure). */
-  failed: Ref<boolean>;
+  readonly failed: Ref<boolean>;
   /** Center UTC timestamp (ms) of the last successful load for the active selection. */
-  lastSuccessAt: Ref<number | undefined>;
+  readonly lastSuccessAt: Ref<number | undefined>;
   /** Explicit observation timestamp `at` (ms) used for the current `data`. */
-  observationAt: Ref<number | undefined>;
-  reload: () => void;
-};
+  readonly observationAt: Ref<number | undefined>;
+}
 
-export type ScreenGroup = {
+export interface ScreenGroup extends AsyncSurfaceHandle {
   query: <Selection, T>(
     select: () => Selection | undefined,
     load: (selection: Selection, at: number, signal: AbortSignal) => Promise<T>,
     options?: ScreenQueryOptions,
   ) => ScreenQueryHandle<T>;
   /** True when the latest coordinated refresh round failed while retaining previous data. */
-  failed: ComputedRef<boolean>;
-  lastSuccessAt: ComputedRef<number | undefined>;
-  reload: () => void;
-};
+  readonly failed: ComputedRef<boolean>;
+  readonly lastSuccessAt: ComputedRef<number | undefined>;
+}
 
 type InternalSlot = {
   role: ScreenQueryRole;
+  sourceKey: string;
+  refreshErrorTitle: string;
   select: () => unknown;
   load: (
     selection: unknown,
@@ -74,19 +106,24 @@ type InternalSlot = {
   loading: Ref<boolean>;
   refreshing: Ref<boolean>;
   failed: Ref<boolean>;
+  errorMessage: Ref<string | undefined>;
   lastSuccessAt: Ref<number | undefined>;
   observationAt: Ref<number | undefined>;
+  slowTimeSwitch: Ref<boolean>;
+  switchTimer: ReturnType<typeof setTimeout> | undefined;
+  failureSeq: Ref<number>;
   retryTick: Ref<number>;
   controller: AbortController | undefined;
   generation: number;
   roundId: number | undefined;
-  activeKey: string | undefined;
+  activeKey: Ref<string | undefined>;
   causedFailure: boolean;
 };
 
 type PendingRound = {
   id: number;
   at: number;
+  isTimeSwitch: boolean;
   pending: Set<InternalSlot>;
   staged: Map<InternalSlot, unknown>;
   failed: boolean;
@@ -106,11 +143,29 @@ function abortSlot(slot: InternalSlot): void {
   slot.controller = undefined;
 }
 
+function clearSlotSwitchTimer(slot: InternalSlot): void {
+  if (slot.switchTimer !== undefined) {
+    clearTimeout(slot.switchTimer);
+    slot.switchTimer = undefined;
+  }
+  slot.slowTimeSwitch.value = false;
+}
+
+function startSlotSwitchTimer(slot: InternalSlot): void {
+  clearSlotSwitchTimer(slot);
+  slot.switchTimer = setTimeout(() => {
+    slot.switchTimer = undefined;
+    slot.slowTimeSwitch.value = true;
+  }, slowTimeSwitchThresholdMs);
+}
+
 function resetSlotData(slot: InternalSlot): void {
+  clearSlotSwitchTimer(slot);
   slot.data.value = undefined;
   slot.lastSuccessAt.value = undefined;
   slot.observationAt.value = undefined;
   slot.failed.value = false;
+  slot.errorMessage.value = undefined;
   slot.refreshing.value = false;
   slot.causedFailure = false;
 }
@@ -118,10 +173,14 @@ function resetSlotData(slot: InternalSlot): void {
 /**
  * Coordinates one or more queries on the same screen so parallel requests share
  * an explicit observation timestamp, wait for every member of a refresh round
- * before committing together, and preserve previous data when a refresh fails.
+ * before committing together, preserve existing content across historical time
+ * switches, and synchronize refresh errors with the deduplicated toast store.
  */
 export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   const syncLiveClock = options.syncLiveClock ?? false;
+  const groupSourceKey =
+    options.sourceKey ?? `surface:${String(++surfaceSequence)}`;
+  const groupRefreshErrorTitle = options.refreshErrorTitle ?? "刷新失败";
   const route = useRoute();
   const {
     at: routeAt,
@@ -130,28 +189,59 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     syncLiveObservationTime,
   } = useObservationTime();
 
-  const slots: InternalSlot[] = [];
+  const slots = shallowReactive<InternalSlot[]>([]);
+  const detailHandles = shallowReactive<
+    {
+      slot: InternalSlot;
+      handle: ScreenQueryHandle<unknown>;
+    }[]
+  >([]);
   const groupRetryTick = ref(0);
   const roundFailed = ref(false);
+  const groupErrorMessage = ref<string | undefined>(undefined);
+  const groupFailureSeq = ref(0);
   const groupLastSuccessAt = ref<number>();
+  const groupSettledAt = ref<number>();
+  const groupSlowTimeSwitch = ref(false);
   const activeRounds = new Map<number, PendingRound>();
 
+  let groupSwitchTimer: ReturnType<typeof setTimeout> | undefined;
   let roundSequence = 0;
   let releaseRefresh: (() => void) | undefined;
   let stopWatch: (() => void) | undefined;
   let initialized = false;
   let disposed = false;
 
+  function clearGroupSwitchTimer(): void {
+    if (groupSwitchTimer !== undefined) {
+      clearTimeout(groupSwitchTimer);
+      groupSwitchTimer = undefined;
+    }
+    groupSlowTimeSwitch.value = false;
+  }
+
+  function startGroupSwitchTimer(): void {
+    clearGroupSwitchTimer();
+    groupSwitchTimer = setTimeout(() => {
+      groupSwitchTimer = undefined;
+      groupSlowTimeSwitch.value = true;
+    }, slowTimeSwitchThresholdMs);
+  }
+
   function reconcileGroupFailure(): void {
     if (
-      slots.some((slot) => slot.activeKey !== undefined && slot.causedFailure)
+      slots.some(
+        (slot) => slot.activeKey.value !== undefined && slot.causedFailure,
+      )
     ) {
       return;
     }
     roundFailed.value = false;
+    groupErrorMessage.value = undefined;
     for (const slot of slots) {
       if (slot.data.value !== undefined) {
         slot.failed.value = false;
+        slot.errorMessage.value = undefined;
       }
     }
   }
@@ -170,7 +260,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   }
 
   function updateRefreshSubscription(): void {
-    const anyActive = slots.some((slot) => slot.activeKey !== undefined);
+    const anyActive = slots.some((slot) => slot.activeKey.value !== undefined);
     if (anyActive && releaseRefresh === undefined) {
       releaseRefresh = subscribeScreenRefresh(route.path);
     } else if (!anyActive && releaseRefresh !== undefined) {
@@ -193,42 +283,59 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     if (round.failed) return;
     if (round.pending.size === 0) {
       activeRounds.delete(round.id);
+      clearGroupSwitchTimer();
       return;
     }
     if (round.staged.size < round.pending.size) return;
 
     activeRounds.delete(round.id);
+    clearGroupSwitchTimer();
     const committedAt = currentCenterNow();
     for (const [slot, value] of round.staged) {
       slot.roundId = undefined;
+      clearSlotSwitchTimer(slot);
       slot.data.value = value;
       slot.loading.value = false;
       slot.refreshing.value = false;
       slot.failed.value = false;
+      slot.errorMessage.value = undefined;
       slot.causedFailure = false;
       slot.lastSuccessAt.value = committedAt;
       slot.observationAt.value = round.at;
     }
     roundFailed.value = false;
+    groupErrorMessage.value = undefined;
     groupLastSuccessAt.value = committedAt;
+    groupSettledAt.value = round.at;
   }
 
-  function failRound(round: PendingRound, causeSlot?: InternalSlot): void {
+  function failRound(
+    round: PendingRound,
+    causeSlot?: InternalSlot,
+    error?: unknown,
+  ): void {
     if (round.failed) return;
     round.failed = true;
     activeRounds.delete(round.id);
     round.staged.clear();
+    clearGroupSwitchTimer();
     if (causeSlot !== undefined) causeSlot.causedFailure = true;
+    const message = describeSurfaceError(error);
     let hasRetainedData = false;
     for (const slot of round.pending) {
       slot.roundId = undefined;
       abortSlot(slot);
+      clearSlotSwitchTimer(slot);
       slot.loading.value = false;
       slot.refreshing.value = false;
       slot.failed.value = true;
+      slot.errorMessage.value = message;
+      slot.failureSeq.value += 1;
       if (slot.data.value !== undefined) hasRetainedData = true;
     }
     round.pending.clear();
+    groupErrorMessage.value = message;
+    groupFailureSeq.value += 1;
     if (hasRetainedData) roundFailed.value = true;
   }
 
@@ -239,12 +346,17 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   ): void {
     detachFromRound(slot);
     abortSlot(slot);
+    clearSlotSwitchTimer(slot);
     const controller = new AbortController();
     slot.controller = controller;
     const generation = slot.generation;
-    if (slot.data.value === undefined) slot.loading.value = true;
-    else slot.refreshing.value = true;
-    slot.failed.value = false;
+    if (slot.data.value === undefined) {
+      slot.loading.value = true;
+      slot.failed.value = false;
+      slot.errorMessage.value = undefined;
+    } else {
+      slot.refreshing.value = true;
+    }
     slot.causedFailure = false;
 
     void slot.load(selection, at, controller.signal).then(
@@ -255,31 +367,41 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           generation !== slot.generation
         )
           return;
+        clearSlotSwitchTimer(slot);
         const committedAt = currentCenterNow();
         slot.data.value = value;
         slot.loading.value = false;
         slot.refreshing.value = false;
         slot.failed.value = false;
+        slot.errorMessage.value = undefined;
         slot.causedFailure = false;
         slot.lastSuccessAt.value = committedAt;
         slot.observationAt.value = at;
         if (slot.role === "primary") {
           roundFailed.value = false;
+          groupErrorMessage.value = undefined;
           groupLastSuccessAt.value = committedAt;
+          groupSettledAt.value = at;
         }
       },
-      () => {
+      (error) => {
         if (
           disposed ||
           controller.signal.aborted ||
           generation !== slot.generation
         )
           return;
+        clearSlotSwitchTimer(slot);
+        const message = describeSurfaceError(error);
         slot.loading.value = false;
         slot.refreshing.value = false;
         slot.failed.value = true;
+        slot.errorMessage.value = message;
+        slot.failureSeq.value += 1;
         if (slot.role === "primary" && slot.data.value !== undefined) {
           roundFailed.value = true;
+          groupErrorMessage.value = message;
+          groupFailureSeq.value += 1;
         }
       },
     );
@@ -288,12 +410,14 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   function runRound(
     roundSlots: { slot: InternalSlot; selection: unknown }[],
     at: number,
+    isTimeSwitch: boolean,
   ): void {
     if (roundSlots.length === 0) return;
     const id = ++roundSequence;
     const round: PendingRound = {
       id,
       at,
+      isTimeSwitch,
       pending: new Set(roundSlots.map(({ slot }) => slot)),
       staged: new Map(),
       failed: false,
@@ -307,9 +431,17 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
       const controller = new AbortController();
       slot.controller = controller;
       const generation = slot.generation;
-      if (slot.data.value === undefined) slot.loading.value = true;
-      else slot.refreshing.value = true;
-      slot.failed.value = false;
+      if (slot.data.value === undefined) {
+        slot.loading.value = true;
+        slot.failed.value = false;
+        slot.errorMessage.value = undefined;
+      } else {
+        slot.refreshing.value = true;
+        if (isTimeSwitch) {
+          slot.failed.value = false;
+          slot.errorMessage.value = undefined;
+        }
+      }
       slot.causedFailure = false;
 
       void slot.load(selection, at, controller.signal).then(
@@ -326,7 +458,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           round.staged.set(slot, value);
           tryFinalizeRound(round);
         },
-        () => {
+        (error) => {
           if (
             disposed ||
             round.failed ||
@@ -339,22 +471,25 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           const hasPrimary = [...round.pending].some(
             (entry) => entry.role === "primary",
           );
-          // When switching time with an open drawer whose new timestamp fails (e.g. 404), keep primary canvas visible.
+          // Isolate an open drawer that fails on initial open or historical time switch so the primary canvas commits cleanly.
           if (
             slot.role === "detail" &&
-            slot.data.value === undefined &&
-            hasPrimary
+            hasPrimary &&
+            (slot.data.value === undefined || round.isTimeSwitch)
           ) {
             slot.roundId = undefined;
+            clearSlotSwitchTimer(slot);
             slot.loading.value = false;
             slot.refreshing.value = false;
             slot.failed.value = true;
+            slot.errorMessage.value = describeSurfaceError(error);
+            slot.failureSeq.value += 1;
             round.pending.delete(slot);
             round.staged.delete(slot);
             tryFinalizeRound(round);
             return;
           }
-          failRound(round, slot);
+          failRound(round, slot, error);
         },
       );
     }
@@ -393,7 +528,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
         if (disposed) return;
 
         for (let i = 0; i < slots.length; i++) {
-          slots[i]!.activeKey = selections[i]!.key;
+          slots[i]!.activeKey.value = selections[i]!.key;
         }
         updateRefreshSubscription();
 
@@ -410,30 +545,57 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
         const targetAt = effectiveAt.value;
 
         if (timeChanged) {
+          clearGroupSwitchTimer();
           for (const round of activeRounds.values()) {
             round.failed = true;
             activeRounds.delete(round.id);
           }
           roundFailed.value = false;
-          groupLastSuccessAt.value = undefined;
+          groupErrorMessage.value = undefined;
 
           const atomicBatch: { slot: InternalSlot; selection: unknown }[] = [];
+          let anyPrimaryCleared = false;
+          let anyPrimaryRetained = false;
+
           for (let i = 0; i < slots.length; i++) {
             const slot = slots[i]!;
             const { value, key } = selections[i]!;
+            const selectionChanged = key !== prevKeys[i];
             detachFromRound(slot);
             abortSlot(slot);
-            resetSlotData(slot);
+            clearSlotSwitchTimer(slot);
+
             if (key === undefined) {
+              resetSlotData(slot);
               slot.loading.value = false;
-            } else {
+              if (slot.role === "primary") anyPrimaryCleared = true;
+            } else if (selectionChanged || slot.data.value === undefined) {
+              resetSlotData(slot);
               slot.loading.value = true;
               atomicBatch.push({ slot, selection: value });
+              if (slot.role === "primary") anyPrimaryCleared = true;
+            } else {
+              // Keep existing DOM/data intact across historical time switches; apply slow indicator only past 150ms.
+              slot.failed.value = false;
+              slot.errorMessage.value = undefined;
+              slot.causedFailure = false;
+              slot.loading.value = false;
+              slot.refreshing.value = true;
+              startSlotSwitchTimer(slot);
+              atomicBatch.push({ slot, selection: value });
+              if (slot.role === "primary") anyPrimaryRetained = true;
             }
           }
-          runRound(atomicBatch, targetAt);
+
+          if (anyPrimaryRetained && !anyPrimaryCleared) {
+            startGroupSwitchTimer();
+          } else {
+            groupLastSuccessAt.value = undefined;
+            if (!anyPrimaryRetained) groupSettledAt.value = undefined;
+          }
+
+          runRound(atomicBatch, targetAt, true);
         } else if (roundChanged) {
-          roundFailed.value = false;
           const refreshBatch: { slot: InternalSlot; selection: unknown }[] = [];
           for (let i = 0; i < slots.length; i++) {
             const slot = slots[i]!;
@@ -454,7 +616,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
               refreshBatch.push({ slot, selection: value });
             }
           }
-          runRound(refreshBatch, targetAt);
+          runRound(refreshBatch, targetAt, false);
         } else {
           for (let i = 0; i < slots.length; i++) {
             const slot = slots[i]!;
@@ -470,7 +632,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
               runSingleSlot(slot, value, targetAt);
             } else {
               const singleActive =
-                slots.filter((entry) => entry.activeKey !== undefined)
+                slots.filter((entry) => entry.activeKey.value !== undefined)
                   .length === 1;
               if (curRouteAt === undefined && singleActive && syncLiveClock) {
                 syncLiveObservationTime();
@@ -493,17 +655,108 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
 
   queueMicrotask(startWatching);
 
+  const activePrimarySlots = computed(() =>
+    slots.filter(
+      (slot) => slot.role === "primary" && slot.activeKey.value !== undefined,
+    ),
+  );
+  const groupHasData = computed(
+    () =>
+      activePrimarySlots.value.length > 0 &&
+      activePrimarySlots.value.every((slot) => slot.data.value !== undefined),
+  );
+  const groupBlockingError = computed(
+    () =>
+      !groupHasData.value &&
+      activePrimarySlots.value.some((slot) => slot.failed.value),
+  );
+  const groupInitialLoading = computed(
+    () =>
+      !groupHasData.value &&
+      !groupBlockingError.value &&
+      activePrimarySlots.value.some((slot) => slot.loading.value),
+  );
+  const groupRefreshError = computed(
+    () =>
+      groupHasData.value &&
+      (roundFailed.value ||
+        activePrimarySlots.value.some((slot) => slot.failed.value)),
+  );
+  const resolvedGroupErrorMessage = computed(() => {
+    if (groupErrorMessage.value !== undefined) return groupErrorMessage.value;
+    return activePrimarySlots.value.find((slot) => slot.failed.value)
+      ?.errorMessage.value;
+  });
+
+  function reloadGroup(): void {
+    groupRetryTick.value += 1;
+  }
+
+  const groupHandle: ScreenGroup = {
+    sourceKey: groupSourceKey,
+    hasData: groupHasData,
+    initialLoading: groupInitialLoading,
+    slowTimeSwitch: readonly(groupSlowTimeSwitch),
+    blockingError: groupBlockingError,
+    refreshError: groupRefreshError,
+    errorMessage: resolvedGroupErrorMessage,
+    settledAt: readonly(groupSettledAt),
+    query,
+    failed: computed(() => roundFailed.value),
+    lastSuccessAt: computed(() => groupLastSuccessAt.value),
+    reload: reloadGroup,
+  };
+
+  watchEffect(() => {
+    if (disposed) return;
+    if (groupRefreshError.value) {
+      const seq = groupFailureSeq.value;
+      void seq;
+      upsertToast({
+        sourceKey: groupSourceKey,
+        kind: "persistent",
+        title: groupRefreshErrorTitle,
+        message: resolvedGroupErrorMessage.value,
+        settledAt: groupSettledAt.value,
+        onRetry: reloadGroup,
+      });
+    } else {
+      dismissToast(groupSourceKey);
+    }
+
+    for (const { slot, handle } of detailHandles) {
+      if (handle.refreshError.value && !groupRefreshError.value) {
+        const seq = slot.failureSeq.value;
+        void seq;
+        upsertToast({
+          sourceKey: slot.sourceKey,
+          kind: "persistent",
+          title: slot.refreshErrorTitle,
+          message: handle.errorMessage.value,
+          settledAt: handle.settledAt.value,
+          onRetry: () => handle.reload(),
+        });
+      } else {
+        dismissToast(slot.sourceKey);
+      }
+    }
+  });
+
   onScopeDispose(() => {
     disposed = true;
+    clearGroupSwitchTimer();
     stopWatch?.();
     stopWatch = undefined;
     for (const round of activeRounds.values()) {
       round.failed = true;
     }
     activeRounds.clear();
+    dismissToast(groupSourceKey);
     for (const slot of slots) {
       slot.roundId = undefined;
+      clearSlotSwitchTimer(slot);
       abortSlot(slot);
+      dismissToast(slot.sourceKey);
     }
     releaseRefresh?.();
     releaseRefresh = undefined;
@@ -512,57 +765,95 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   function query<Selection, T>(
     select: () => Selection | undefined,
     load: (selection: Selection, at: number, signal: AbortSignal) => Promise<T>,
-    options: ScreenQueryOptions = {},
+    queryOptions: ScreenQueryOptions = {},
   ): ScreenQueryHandle<T> {
+    const initialKey = normalizeSelectionKey(select());
     const data = shallowRef<T>();
-    const loading = ref(false);
+    const loading = ref(initialKey !== undefined);
     const refreshing = ref(false);
     const failed = ref(false);
+    const errorMessage = ref<string | undefined>(undefined);
     const lastSuccessAt = ref<number>();
     const observationAt = ref<number>();
+    const slowTimeSwitch = ref(false);
+    const failureSeq = ref(0);
     const retryTick = ref(0);
+    const role = queryOptions.role ?? "primary";
+    const slotSourceKey =
+      queryOptions.sourceKey ??
+      (role === "primary"
+        ? groupSourceKey
+        : `${groupSourceKey}:detail:${String(slots.length)}`);
 
     const slot: InternalSlot = {
-      role: options.role ?? "primary",
+      role,
+      sourceKey: slotSourceKey,
+      refreshErrorTitle: queryOptions.refreshErrorTitle ?? "刷新失败",
       select,
       load: load as InternalSlot["load"],
       data,
       loading,
       refreshing,
       failed,
+      errorMessage,
       lastSuccessAt,
       observationAt,
+      slowTimeSwitch,
+      switchTimer: undefined,
+      failureSeq,
       retryTick,
       controller: undefined,
       generation: 0,
       roundId: undefined,
-      activeKey: undefined,
+      activeKey: ref(initialKey),
       causedFailure: false,
     };
     slots.push(slot);
 
-    return {
+    const hasData = computed(() => data.value !== undefined);
+    const initialLoading = computed(
+      () => data.value === undefined && loading.value,
+    );
+    const blockingError = computed(
+      () => data.value === undefined && failed.value,
+    );
+    const refreshError = computed(
+      () => data.value !== undefined && failed.value,
+    );
+
+    const handle: ScreenQueryHandle<T> = {
+      sourceKey: slotSourceKey,
       data,
       loading,
       refreshing,
       failed,
       lastSuccessAt,
       observationAt,
+      hasData,
+      initialLoading,
+      slowTimeSwitch: readonly(slowTimeSwitch),
+      blockingError,
+      refreshError,
+      errorMessage: computed(() => errorMessage.value),
+      settledAt: readonly(observationAt),
       reload: () => {
         if (data.value === undefined) retryTick.value += 1;
+        else if (role === "detail") retryTick.value += 1;
         else groupRetryTick.value += 1;
       },
     };
+
+    if (role === "detail") {
+      detailHandles.push({
+        slot,
+        handle: handle as ScreenQueryHandle<unknown>,
+      });
+    }
+
+    return handle;
   }
 
-  return {
-    query,
-    failed: computed(() => roundFailed.value),
-    lastSuccessAt: computed(() => groupLastSuccessAt.value),
-    reload: () => {
-      groupRetryTick.value += 1;
-    },
-  };
+  return groupHandle;
 }
 
 /**
@@ -574,5 +865,8 @@ export function useScreenQuery<Selection, T>(
   load: (selection: Selection, at: number, signal: AbortSignal) => Promise<T>,
   options?: ScreenGroupOptions,
 ): ScreenQueryHandle<T> {
-  return useScreenGroup(options).query(select, load);
+  return useScreenGroup(options).query(select, load, {
+    sourceKey: options?.sourceKey,
+    refreshErrorTitle: options?.refreshErrorTitle,
+  });
 }

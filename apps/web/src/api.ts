@@ -34,6 +34,53 @@ const storageKey = "enoki.adminToken";
 type SessionStatus = "checking" | "locked" | "unlocked" | "unavailable";
 const status = ref<SessionStatus>("checking");
 
+/** Typed request error carrying HTTP status or schema classification for UI error states. */
+export class SurfaceRequestError extends Error {
+  readonly status: number | undefined;
+  readonly kind: "http" | "invalid";
+
+  constructor(
+    message: string,
+    options: { status?: number | undefined; kind: "http" | "invalid" },
+  ) {
+    super(message);
+    this.name = "SurfaceRequestError";
+    this.status = options.status;
+    this.kind = options.kind;
+  }
+}
+
+/** Converts transport, HTTP, and schema failures into concise user-facing reasons without exposing internals. */
+export function describeSurfaceError(error: unknown): string {
+  if (error instanceof SurfaceRequestError) {
+    if (error.kind === "invalid") {
+      return "中心返回的数据结构不完整，请重试。";
+    }
+    if (error.status === 404) {
+      return "请求的对象不存在或在该观察时刻尚未记录。";
+    }
+    if (error.status === 401 || error.status === 403) {
+      return "访问凭据无效或已过期，请重新解锁。";
+    }
+    if (error.status !== undefined && error.status >= 500) {
+      return "中心服务返回异常，请稍后重试。";
+    }
+    return "请求未成功完成，请重试。";
+  }
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "ZodError"
+  ) {
+    return "中心返回的数据格式异常，请重试。";
+  }
+  if (error instanceof TypeError) {
+    return "暂时无法连接中心，请检查网络或服务状态。";
+  }
+  return "暂时无法读取数据，请稍后重试。";
+}
+
 function storedToken(): string | undefined {
   try {
     return localStorage.getItem(storageKey) ?? undefined;
@@ -124,7 +171,10 @@ export async function readTopology(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Topology request failed");
+    throw new SurfaceRequestError("Topology request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies
     | TopologyGraph
@@ -141,7 +191,10 @@ export async function readFleet(at: number | undefined, signal: AbortSignal) {
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Fleet request failed");
+    throw new SurfaceRequestError("Fleet request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies
     | NodeDirectoryList
@@ -163,7 +216,10 @@ export async function readNode(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Node detail request failed");
+    throw new SurfaceRequestError("Node detail request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies RpcWireContract<NodeSurface>;
   return nodeSurfaceSchema.parse(value);
@@ -186,7 +242,10 @@ export async function readCases(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Case request failed");
+    throw new SurfaceRequestError("Case request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies CaseIndexWithIncludes;
   return caseSurfaceSchema.parse(value);
@@ -217,7 +276,10 @@ export async function readCheckHistory(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Check history request failed");
+    throw new SurfaceRequestError("Check history request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies ReturnType<
     typeof checkHistorySchema.parse
@@ -248,7 +310,10 @@ export async function readCheckResults(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Check results request failed");
+    throw new SurfaceRequestError("Check results request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies CheckResultsCollection;
   const parsed = checkResultsCollectionSchema.parse(value);
@@ -256,13 +321,19 @@ export async function readCheckResults(
     include?.includes("recent") &&
     parsed.items.some((item) => item.recent === undefined)
   ) {
-    throw new Error("Check results response missing requested recent field");
+    throw new SurfaceRequestError(
+      "Check results response missing requested recent field",
+      { kind: "invalid" },
+    );
   }
   if (
     include?.includes("uptime") &&
     parsed.items.some((item) => item.uptime === undefined)
   ) {
-    throw new Error("Check results response missing requested uptime field");
+    throw new SurfaceRequestError(
+      "Check results response missing requested uptime field",
+      { kind: "invalid" },
+    );
   }
   return parsed;
 }
@@ -277,7 +348,10 @@ export async function readLensDefinition(lensId: string, signal: AbortSignal) {
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Lens definition request failed");
+    throw new SurfaceRequestError("Lens definition request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies LensDefinitionResponse;
   return lensDefinitionResponseSchema.parse(value);
@@ -310,7 +384,10 @@ export async function readLensResult(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Lens result request failed");
+    throw new SurfaceRequestError("Lens result request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies LensResultResponse;
   const parsed = lensResultResponseSchema.parse(value);
@@ -320,7 +397,10 @@ export async function readLensResult(
     parsed.item.block.kind === "series" &&
     parsed.series === undefined
   ) {
-    throw new Error("Lens result response missing requested series field");
+    throw new SurfaceRequestError(
+      "Lens result response missing requested series field",
+      { kind: "invalid" },
+    );
   }
   return parsed;
 }
@@ -359,18 +439,29 @@ export async function readLensResults(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Lens results request failed");
+    throw new SurfaceRequestError("Lens results request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies LensResultsCollection;
   const parsed = lensResultsCollectionSchema.parse(value);
   if (parsed.scope !== scope) {
-    throw new Error("Lens results response scope mismatch");
+    throw new SurfaceRequestError("Lens results response scope mismatch", {
+      kind: "invalid",
+    });
   }
   if (include?.includes("series") && parsed.series === undefined) {
-    throw new Error("Lens results response missing requested series field");
+    throw new SurfaceRequestError(
+      "Lens results response missing requested series field",
+      { kind: "invalid" },
+    );
   }
   if (include?.includes("fallback") && parsed.fallbackMetrics === undefined) {
-    throw new Error("Lens results response missing requested fallback field");
+    throw new SurfaceRequestError(
+      "Lens results response missing requested fallback field",
+      { kind: "invalid" },
+    );
   }
   return parsed;
 }
@@ -385,7 +476,10 @@ export async function readTimeline(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new Error("Timeline request failed");
+    throw new SurfaceRequestError("Timeline request failed", {
+      status: response.status,
+      kind: "http",
+    });
   }
   const value = (await response.json()) satisfies RpcWireContract<
     ReturnType<typeof timelineSurfaceSchema.parse>

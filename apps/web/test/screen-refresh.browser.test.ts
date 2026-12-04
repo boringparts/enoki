@@ -11,6 +11,8 @@ import {
   displayObservationTime,
   refreshObservationRound,
 } from "../src/observation-time.ts";
+import { clearToasts } from "../src/ui/toast.ts";
+import ToastHost from "../src/ui/ToastHost.vue";
 import { useScreenGroup } from "../src/use-surface.ts";
 
 function setVisibility(state: DocumentVisibilityState) {
@@ -242,31 +244,40 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
       );
     });
   onTestFinished(() => {
+    clearToasts();
     transport.mockRestore();
     visibility.mockRestore();
     lockSession();
     vi.useRealTimers();
   });
 
+  const Harness = defineComponent({
+    setup() {
+      return () => h("div", [h(GlobalView), h(ToastHost)]);
+    },
+  });
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: "/", component: GlobalView }],
+    routes: [{ path: "/", component: Harness }],
   });
   await router.push("/");
-  await render(GlobalView, { global: { plugins: [router] } });
+  await render(Harness, { global: { plugins: [router] } });
   await expect.element(page.getByText("24", { exact: true })).toBeVisible();
 
   mode = "fail";
   await vi.advanceTimersByTimeAsync(30_000);
   await expect.element(page.getByText("24", { exact: true })).toBeVisible();
+  const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(page.getByRole("status").getByText(displayObservationTime(start)))
+    .element(toastRegion.getByText(displayObservationTime(start)))
     .toBeVisible();
 
   mode = "recovered";
-  await page.getByRole("button", { name: "重试" }).click();
+  await toastRegion.getByRole("button", { name: "重试" }).click();
   await expect.element(page.getByText("25", { exact: true })).toBeVisible();
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
 });
 
 it("rereads fixed historical at on visibility return to absorb backfills while keeping details open", async ({

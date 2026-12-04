@@ -13,7 +13,8 @@ import { computed, ref, watch } from "vue";
 
 import { readCheckHistory } from "./api.ts";
 import { displayObservationTime } from "./observation-time.ts";
-import SurfaceStatus from "./SurfaceStatus.vue";
+import AsyncRegion from "./ui/AsyncRegion.vue";
+import CodeInspectorSkeleton from "./ui/skeletons/CodeInspectorSkeleton.vue";
 import { useScreenQuery } from "./use-surface.ts";
 
 const { checkId, name, revisionId } = defineProps<{
@@ -24,10 +25,11 @@ const { checkId, name, revisionId } = defineProps<{
 const open = ref(false);
 const mode = ref<"source" | "diff">("source");
 const selected = ref<number>();
-const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
+const historyQuery = useScreenQuery(
   () => (open.value ? checkId : undefined),
   readCheckHistory,
 );
+const data = historyQuery.data;
 watch(open, (isOpen) => {
   if (!isOpen) {
     selected.value = undefined;
@@ -112,12 +114,10 @@ const difference = computed(() => {
             <X :size="18" />
           </DialogClose>
         </div>
-        <SurfaceStatus
-          :failed="failed"
-          :loading="loading || data === undefined"
-          :last-success-at="lastSuccessAt"
-          @retry="reload"
-        >
+        <AsyncRegion :state="historyQuery" size="panel">
+          <template #skeleton>
+            <CodeInspectorSkeleton with-toolbar />
+          </template>
           <template v-if="revision">
             <div class="my-4 flex flex-wrap items-center gap-2 text-sm">
               <label class="flex items-center gap-2 text-muted">
@@ -166,7 +166,7 @@ const difference = computed(() => {
               :class="{ 'bg-emerald-50 text-emerald-800': entry.kind === 'added', 'bg-rose-50 text-rose-800': entry.kind === 'removed' }"
             >{{ entry.line }}</span></code></pre>
           </template>
-        </SurfaceStatus>
+        </AsyncRegion>
       </DialogContent>
     </DialogPortal>
   </DialogRoot>
