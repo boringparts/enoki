@@ -57,7 +57,6 @@ export function networkSurface(): TopologySurface {
         attributes: {},
         attributeRevisions: {},
         topologyConflicts: [],
-        blocks: [],
         checks: state === undefined ? [] : [check],
       });
       if (sourceId !== nodeId)

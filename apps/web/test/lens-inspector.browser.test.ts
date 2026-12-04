@@ -4,7 +4,6 @@ import type {
   LensDefinitionResponse,
   LensResultsCollection,
   NodeSurface,
-  SeriesSurface,
   ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -26,38 +25,10 @@ import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
-function sampleBlocks(): {
-  blocks: ViewBlock[];
-  series: SeriesSurface[];
-  fallbackMetrics: NonNullable<NodeSurface["fallbackMetrics"]>;
-} {
-  const lineBinding = {
-    label: "接收",
-    nodeId: "n00000001",
-    metricKey: "net.lan0.rx_bytes",
-    transform: "cumulative_delta" as const,
-  };
-  const seriesBlock: ViewBlock = {
-    kind: "series",
-    lensId: "traffic-chart",
-    blockId: '["lenses/traffic-chart.ts",null,"traffic"]',
-    title: "灾备代理流量",
-    unit: "bytes",
-    stale: false,
-    lines: [lineBinding],
-  };
-  const hydratedSeries: SeriesSurface = {
-    ...seriesBlock,
-    lines: [
-      {
-        ...lineBinding,
-        points: [
-          [Date.UTC(2025, 0, 1, 0, 0), 100],
-          [Date.UTC(2025, 0, 1, 0, 1), 240],
-        ],
-      },
-    ],
-  };
+function sampleOutcomes(
+  scope: "global" | "node" = "global",
+  nodeId?: string,
+): LensCardOutcome[] {
   const blocks: ViewBlock[] = [
     {
       kind: "meter",
@@ -78,7 +49,29 @@ function sampleBlocks(): {
       value: "42",
       stale: false,
     },
-    seriesBlock,
+    {
+      kind: "series",
+      lensId: "traffic-chart",
+      blockId: '["lenses/traffic-chart.ts",null,"traffic"]',
+      title: "灾备代理流量",
+      unit: "bytes",
+      stale: false,
+      from: Date.UTC(2025, 0, 1, 0, 0),
+      to: Date.UTC(2025, 0, 1, 0, 1),
+      lines: [
+        {
+          label: "接收",
+          nodeId: "n00000001",
+          metricKey: "net.lan0.rx_bytes",
+          transform: "cumulative_delta",
+          status: "available",
+          points: [
+            [Date.UTC(2025, 0, 1, 0, 0), 100],
+            [Date.UTC(2025, 0, 1, 0, 1), 240],
+          ],
+        },
+      ],
+    },
     {
       kind: "table",
       lensId: "proxy-regions",
@@ -92,30 +85,17 @@ function sampleBlocks(): {
       rows: [{ proxy: "proxy-1", v4: "JP" }],
     },
   ];
-  const fallbackMetrics: NonNullable<NodeSurface["fallbackMetrics"]> = [
-    {
-      groupId: "fallback-1",
-      title: "router · sys",
-      series: [
-        {
-          kind: "series",
-          blockId: '["n00000001","sys.cpu_count"]',
-          title: "sys.cpu_count",
-          unit: "count",
-          stale: false,
-          lines: [
-            {
-              label: "sys.cpu_count",
-              nodeId: "n00000001",
-              metricKey: "sys.cpu_count",
-              points: [[Date.UTC(2025, 0, 1, 0, 0), 4]],
-            },
-          ],
-        },
-      ],
-    },
-  ];
-  return { blocks, series: [hydratedSeries], fallbackMetrics };
+  return blocks.map((block) => ({
+    status: "available",
+    lensId: block.lensId!,
+    blockId: block.blockId,
+    scope,
+    ...(nodeId === undefined ? {} : { nodeId }),
+    kind: block.kind,
+    title: block.title,
+    block,
+    inputs: [],
+  }));
 }
 
 function lensDefinition(
@@ -214,7 +194,7 @@ it("loads current lens source on demand, retries invalid responses, and aborts w
 
 it("opens current lens source from stat, meter, table, and series titles on the global view", async () => {
   await page.viewport(1280, 820);
-  const { blocks, series, fallbackMetrics } = sampleBlocks();
+  const items = sampleOutcomes("global");
   const defs: Record<string, LensDefinitionResponse> = {
     "/api/lenses/router-flash": lensDefinition(
       "router-flash",
@@ -242,29 +222,16 @@ it("opens current lens source from stat, meter, table, and series titles on the 
     ),
   };
 
-  const items: LensCardOutcome[] = blocks.map((block) => ({
-    status: "available",
-    lensId: block.lensId!,
-    blockId: block.blockId,
-    scope: "global",
-    kind: block.kind,
-    title: block.title,
-    block,
-    inputs: [],
-    presentedMetrics: [],
-  }));
   await renderSurfaceView(GlobalView, "/?at=1000", {
     "/api/check-results?at=1000&include=recent%2Cuptime": {
       at: 1000,
       items: [],
     } satisfies CheckResultsCollection,
-    "/api/lens-results?scope=global&at=1000&include=series%2Cfallback": {
+    "/api/lens-results?scope=global&at=1000": {
       at: 1000,
       scope: "global",
       versionScope: "current",
       items,
-      series,
-      fallbackMetrics,
     } satisfies LensResultsCollection,
     ...defs,
   });
@@ -280,25 +247,24 @@ it("opens current lens source from stat, meter, table, and series titles on the 
     await expect.element(dialog.getByText(sourceMarker)).toBeVisible();
     await dialog.getByRole("button", { name: "关闭" }).click();
   }
-  await expect
-    .element(page.getByRole("button", { name: "sys.cpu_count" }))
-    .not.toBeInTheDocument();
 });
 
 it("shows the renamed current title with historical readings and opens current source on standalone node view", async () => {
   await page.viewport(1280, 820);
-  const { blocks, series, fallbackMetrics } = sampleBlocks();
   const topology = networkSurface();
-  const renamedBlocks: ViewBlock[] = blocks.map((block) =>
-    block.lensId === "relay-certificate"
-      ? { ...block, title: "中继证书有效天数（新标题）" }
-      : block,
+  const baseNode = topology.nodes[0]!;
+  const outcomes = sampleOutcomes("node", baseNode.nodeId).map((outcome) =>
+    outcome.lensId === "relay-certificate" && outcome.status === "available"
+      ? {
+          ...outcome,
+          title: "中继证书有效天数（新标题）",
+          block: { ...outcome.block, title: "中继证书有效天数（新标题）" },
+        }
+      : outcome,
   );
   const node: NodeSurface = {
-    ...topology.nodes[0]!,
-    blocks: renamedBlocks,
-    series,
-    fallbackMetrics,
+    ...baseNode,
+    lensOutcomes: outcomes,
   };
   await renderSurfaceView(
     { render: () => h(NodeView, { nodeId: node.nodeId }) },
@@ -329,13 +295,11 @@ it("shows the renamed current title with historical readings and opens current s
 
 it("opens current lens source from a block title inside the topology drawer without closing the drawer", async () => {
   await page.viewport(1280, 820);
-  const { blocks, series, fallbackMetrics } = sampleBlocks();
   const topology = networkSurface();
+  const baseNode = topology.nodes[0]!;
   const node: NodeSurface = {
-    ...topology.nodes[0]!,
-    blocks,
-    series,
-    fallbackMetrics,
+    ...baseNode,
+    lensOutcomes: sampleOutcomes("node", baseNode.nodeId),
   };
   await renderSurfaceView(TopologyView, "/topology?at=1000", {
     "/api/topology?at=1000&include=status%2CcheckLinks":

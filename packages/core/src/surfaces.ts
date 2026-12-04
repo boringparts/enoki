@@ -20,12 +20,7 @@ import {
   guardrailSchema,
   type Guardrail,
 } from "./knowledge.ts";
-import {
-  fallbackMetricGroupSchema,
-  lensCardOutcomeSchema,
-  seriesSurfaceSchema,
-  viewBlockSchema,
-} from "./lenses.ts";
+import { lensCardOutcomeSchema } from "./lenses.ts";
 import { metricDescriptorSchema } from "./metrics.ts";
 import {
   attributeValueSchema,
@@ -130,16 +125,7 @@ export const nodeSurfaceSchema = z.object({
   lastSelfAt: z.number().optional(),
   lastSeenAt: z.number().optional(),
   metrics: z.array(metricDescriptorSchema).optional(),
-  metricWindows: z
-    .object({
-      metrics: z.array(metricDescriptorSchema),
-      billingAvailable: z.boolean(),
-    })
-    .optional(),
-  blocks: z.array(viewBlockSchema),
   lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
-  series: z.array(seriesSurfaceSchema).optional(),
-  fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
   checks: z.array(checkSurfaceSchema),
   uptime: z.array(checkUptimeSchema).optional(),
 });
@@ -357,7 +343,6 @@ export function projectNodeSurface(
     nodeCheckState: "unchecked",
     nodeIndicator: nodeIndicator(onlineState, topologyConflicts, "unchecked"),
     checks: [],
-    blocks: [],
     attributes,
     ...collectorErrors(attributes),
   };

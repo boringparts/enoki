@@ -4,8 +4,6 @@ import {
   projectNodeDirectory,
   projectNodeDirectoryWithStatus,
   projectTopologyGraphWithIncludes,
-  type LensCardOutcome,
-  type SeriesSurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { Hono, type Context } from "hono";
@@ -21,16 +19,6 @@ import {
 import { projectNodeLenses } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
 import { createQueryContext } from "./rule-data.ts";
-import { readCharts, seriesSurfaceFromOutcome } from "./series-surface.ts";
-
-function collectSeriesSurfaces(
-  outcomes: readonly LensCardOutcome[] | undefined,
-): SeriesSurface[] {
-  if (outcomes === undefined) return [];
-  return outcomes
-    .map(seriesSurfaceFromOutcome)
-    .filter((surface): surface is SeriesSurface => surface !== undefined);
-}
 
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */
 export function readNodeAt(
@@ -111,21 +99,7 @@ export function surfaceRouter(
         const projected = lenses.topology.nodes.find(
           ({ nodeId }) => nodeId === node.nodeId,
         )!;
-        const fallback = readCharts(
-          database,
-          [projected],
-          [],
-          lenses.consumed,
-          at,
-          now,
-          false,
-          query,
-        );
-        const charts = {
-          ...fallback,
-          series: collectSeriesSurfaces(projected.lensOutcomes),
-        };
-        const metrics = database.listMetricDescriptors(node.nodeId, at);
+        const metrics = database.listMetricDescriptors(node.nodeId, at, now);
         const uptime = node.checks.map((check) => {
           const path = `checks/${check.checkId}.ts`;
           const uptimeSummary = database.readCheckUptime(path, at, now);
@@ -144,16 +118,13 @@ export function surfaceRouter(
         return context.json(
           projectNodeDetail(
             { ...projected, ...blame },
-            at,
+            requestedAt,
             database.readCasesAt(requestedAt, {
               includeEntries: false,
               includeResolution: false,
             }),
             metrics,
-            lenses.consumed.get(node.nodeId),
             uptime,
-            charts,
-            requestedAt,
           ),
           200,
         );

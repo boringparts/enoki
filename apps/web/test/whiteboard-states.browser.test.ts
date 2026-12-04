@@ -4,7 +4,6 @@ import type {
   LensResultResponse,
   LensResultsCollection,
   NodeSurface,
-  SeriesSurface,
   ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -79,7 +78,6 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       title: "零值计量条",
       block: zeroMeterBlock,
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -96,7 +94,6 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
         unit: { base: 1024, units: ["B", "KiB", "MiB", "GiB", "TiB"] },
       },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "available",
@@ -107,7 +104,6 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       title: "过期单值",
       block: staleStatBlock,
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -119,7 +115,6 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       stale: false,
       partial: { value: "42", subtitle: "已上报节点" },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -129,9 +124,23 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       kind: "series",
       title: "灾备代理流量",
       stale: false,
-      partial: { unit: "bytes", lines: [rxLine, txLine] },
+      partial: {
+        unit: "bytes",
+        from: start,
+        to: start + 60_000,
+        lines: [
+          {
+            ...rxLine,
+            status: "available",
+            points: [
+              [start, 100],
+              [start + 60_000, 200],
+            ],
+          },
+          { ...txLine, status: "insufficient", points: [] },
+        ],
+      },
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -142,7 +151,6 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       title: "无样本序列",
       stale: false,
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "available",
@@ -153,7 +161,6 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       title: "空表记录",
       block: emptyTableBlock,
       inputs: [],
-      presentedMetrics: [],
     },
     {
       status: "insufficient",
@@ -171,43 +178,20 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
         rows: [{ proxy: "proxy-1", v4: "JP" }],
       },
       inputs: [],
-      presentedMetrics: [],
     },
   ];
-
-  const partialSeries: SeriesSurface = {
-    kind: "series",
-    lensId: "proxy-traffic",
-    blockId: partialSeriesBlockId,
-    title: "灾备代理流量",
-    unit: "bytes",
-    stale: false,
-    lines: [
-      {
-        ...rxLine,
-        points: [
-          [start, 100],
-          [start + 60_000, 200],
-        ],
-      },
-      { ...txLine, points: [] },
-    ],
-  };
 
   await renderSurfaceView(GlobalView, `/?at=${start + 60_000}`, {
     [`/api/check-results?at=${start + 60_000}&include=recent%2Cuptime`]: {
       at: start + 60_000,
       items: [],
     } satisfies CheckResultsCollection,
-    [`/api/lens-results?scope=global&at=${start + 60_000}&include=series%2Cfallback`]:
-      {
-        at: start + 60_000,
-        scope: "global",
-        versionScope: "current",
-        items: lensOutcomes,
-        series: [partialSeries],
-        fallbackMetrics: [],
-      } satisfies LensResultsCollection,
+    [`/api/lens-results?scope=global&at=${start + 60_000}`]: {
+      at: start + 60_000,
+      scope: "global",
+      versionScope: "current",
+      items: lensOutcomes,
+    } satisfies LensResultsCollection,
   });
 
   // Real zero values and stale badge render visibly.
@@ -268,7 +252,6 @@ it("keeps sibling blocks visible when one card fails and recovers the failed car
   };
   const node: NodeSurface = {
     ...baseNode,
-    blocks: [healthyBlock],
     lensOutcomes: [
       {
         status: "available",
@@ -280,7 +263,6 @@ it("keeps sibling blocks visible when one card fails and recovers the failed car
         title: "正常指标",
         block: healthyBlock,
         inputs: [],
-        presentedMetrics: [],
       },
       {
         status: "failed",
@@ -318,7 +300,6 @@ it("keeps sibling blocks visible when one card fails and recovers the failed car
         stale: false,
       },
       inputs: [],
-      presentedMetrics: [],
     },
   };
   const responses: Record<string, unknown> = {
@@ -357,7 +338,7 @@ it("keeps sibling blocks visible when one card fails and recovers the failed car
   await expect.element(page.getByText("99", { exact: true })).toBeVisible();
 });
 
-it("recovers a failed global series card with include=series while keeping other global cards visible", async () => {
+it("recovers a failed global series card with cohesive single-track payload while keeping other global cards visible", async () => {
   await page.viewport(1280, 900);
   const start = Date.UTC(2025, 0, 1, 0, 0);
   const chartBlockId = '["lenses/proxy-traffic.ts",null,"proxy-traffic"]';
@@ -383,7 +364,6 @@ it("recovers a failed global series card with include=series while keeping other
         title: "中继证书剩余天数",
         block: statBlock,
         inputs: [],
-        presentedMetrics: [],
       },
       {
         status: "failed",
@@ -396,43 +376,27 @@ it("recovers a failed global series card with include=series while keeping other
         error: "Series projection crashed",
       },
     ],
-    series: [],
-    fallbackMetrics: [],
   };
   const rxLine = {
     label: "接收",
     nodeId: "n00000002",
     metricKey: "net.lan0.rx_bytes",
     transform: "cumulative_delta" as const,
+    status: "available" as const,
+    points: [
+      [start, 100] as [number, number | null],
+      [start + 60_000, 220] as [number, number | null],
+    ],
   };
   const txLine = {
     label: "发送",
     nodeId: "n00000002",
     metricKey: "net.lan0.tx_bytes",
     transform: "cumulative_delta" as const,
-  };
-  const recoveredSeries: SeriesSurface = {
-    kind: "series",
-    lensId: "proxy-traffic",
-    blockId: chartBlockId,
-    title: "灾备代理流量",
-    unit: "bytes",
-    stale: false,
-    lines: [
-      {
-        ...rxLine,
-        points: [
-          [start, 100],
-          [start + 60_000, 220],
-        ],
-      },
-      {
-        ...txLine,
-        points: [
-          [start, 50],
-          [start + 60_000, 120],
-        ],
-      },
+    status: "available" as const,
+    points: [
+      [start, 50] as [number, number | null],
+      [start + 60_000, 120] as [number, number | null],
     ],
   };
   const recovered: LensResultResponse = {
@@ -452,25 +416,21 @@ it("recovers a failed global series card with include=series while keeping other
         title: "灾备代理流量",
         unit: "bytes",
         stale: false,
+        from: start,
+        to: start + 60_000,
         lines: [rxLine, txLine],
       },
       inputs: [],
-      presentedMetrics: [
-        { nodeId: "n00000002", key: "net.lan0.rx_bytes" },
-        { nodeId: "n00000002", key: "net.lan0.tx_bytes" },
-      ],
     },
-    series: recoveredSeries,
   };
 
-  const retryPath = `/api/lenses/proxy-traffic/result?at=${start + 60_000}&include=series`;
+  const retryPath = `/api/lenses/proxy-traffic/result?at=${start + 60_000}`;
   const responses: Record<string, unknown> = {
     [`/api/check-results?at=${start + 60_000}&include=recent%2Cuptime`]: {
       at: start + 60_000,
       items: [],
     } satisfies CheckResultsCollection,
-    [`/api/lens-results?scope=global&at=${start + 60_000}&include=series%2Cfallback`]:
-      lensCollection,
+    [`/api/lens-results?scope=global&at=${start + 60_000}`]: lensCollection,
     [retryPath]: recovered,
   };
   await renderSurfaceView(GlobalView, `/?at=${start + 60_000}`, responses);
@@ -493,7 +453,7 @@ it("recovers a failed global series card with include=series while keeping other
     .toBeVisible();
 });
 
-it("passes live observationAt on series retry, keeps retry when series payload is omitted, and hides deduplicated fallbackMetrics on recovery", async ({
+it("passes live observationAt on single-track series retry, stays in retry when payload is invalid, and recovers cleanly without fallback charts", async ({
   onTestFinished,
 }) => {
   await page.viewport(1280, 900);
@@ -506,6 +466,11 @@ it("passes live observationAt on series retry, keeps retry when series payload i
     nodeId: "n00000002",
     metricKey: "net.lan0.rx_bytes",
     transform: "cumulative_delta" as const,
+    status: "available" as const,
+    points: [
+      [serverAt - 60_000, 100] as [number, number | null],
+      [serverAt, 260] as [number, number | null],
+    ],
   };
   const chartBlock: ViewBlock = {
     kind: "series",
@@ -514,19 +479,9 @@ it("passes live observationAt on series retry, keeps retry when series payload i
     title: "灾备代理流量",
     unit: "bytes",
     stale: false,
+    from: serverAt - 60_000,
+    to: serverAt,
     lines: [rxLine],
-  };
-  const recoveredSeries: SeriesSurface = {
-    ...chartBlock,
-    lines: [
-      {
-        ...rxLine,
-        points: [
-          [serverAt - 60_000, 100],
-          [serverAt, 260],
-        ],
-      },
-    ],
   };
   const resultSearchParams: string[] = [];
   let retryCount = 0;
@@ -565,31 +520,6 @@ it("passes live observationAt on series retry, keeps retry when series payload i
                 error: "timeout",
               },
             ],
-            series: [],
-            fallbackMetrics: [
-              {
-                groupId: "fallback-n2",
-                title: "n00000002 · net",
-                series: [
-                  {
-                    kind: "series",
-                    blockId: "fallback:rx",
-                    title: "net.lan0.rx_bytes",
-                    unit: "bytes",
-                    stale: false,
-                    lines: [
-                      {
-                        ...rxLine,
-                        points: [
-                          [serverAt - 60_000, 100],
-                          [serverAt, 260],
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
           } satisfies LensResultsCollection),
         );
       }
@@ -597,25 +527,12 @@ it("passes live observationAt on series retry, keeps retry when series payload i
         retryCount += 1;
         resultSearchParams.push(url.search);
         if (retryCount === 1) {
-          // F9 anti-example: response omitted `series` even though include=series was requested.
+          // Truncated response missing `item` must fail schema parsing and keep retry active.
           return Promise.resolve(
             Response.json({
               at: serverAt,
               versionScope: "current",
-              item: {
-                status: "available",
-                lensId: "proxy-traffic",
-                blockId: chartBlockId,
-                scope: "global",
-                kind: "series",
-                title: "灾备代理流量",
-                block: chartBlock,
-                inputs: [],
-                presentedMetrics: [
-                  { nodeId: "n00000002", key: "net.lan0.rx_bytes" },
-                ],
-              },
-            } satisfies LensResultResponse),
+            }),
           );
         }
         return Promise.resolve(
@@ -631,11 +548,7 @@ it("passes live observationAt on series retry, keeps retry when series payload i
               title: "灾备代理流量",
               block: chartBlock,
               inputs: [],
-              presentedMetrics: [
-                { nodeId: "n00000002", key: "net.lan0.rx_bytes" },
-              ],
             },
-            series: recoveredSeries,
           } satisfies LensResultResponse),
         );
       }
@@ -656,11 +569,10 @@ it("passes live observationAt on series retry, keeps retry when series payload i
 
   const chartFigure = page.getByRole("figure", { name: "灾备代理流量" });
   await expect.element(chartFigure).toBeVisible();
-  await expect.element(page.getByText("n00000002 · net")).toBeVisible();
+  expect(page.getByText("n00000002 · net").query()).toBeNull();
 
   await chartFigure.getByRole("button", { name: "重试" }).click();
-  expect(resultSearchParams[0]).toBe(`?at=${serverAt}&include=series`);
-  // Missing `series` field must throw in readLensResult and keep retry button active.
+  expect(resultSearchParams[0]).toBe(`?at=${serverAt}`);
   await expect
     .element(chartFigure.getByRole("button", { name: "重试" }))
     .toBeVisible();
@@ -669,7 +581,4 @@ it("passes live observationAt on series retry, keeps retry when series payload i
   await expect
     .element(chartFigure.element().querySelector("canvas")!)
     .toBeVisible();
-  await expect
-    .element(page.getByText("n00000002 · net"))
-    .not.toBeInTheDocument();
 });

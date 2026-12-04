@@ -227,13 +227,11 @@ it("renders exact pill threshold colors without rounding up, removes persistent 
       at,
       items: checkItems,
     } satisfies CheckResultsCollection,
-    [`/api/lens-results?scope=global&at=${at}&include=series%2Cfallback`]: {
+    [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
       versionScope: "current",
       items: [],
-      series: [],
-      fallbackMetrics: [],
     } satisfies LensResultsCollection,
   });
 
@@ -350,7 +348,6 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
       },
     ],
     uptime: [row, onboardedRow],
-    blocks: [],
   };
 
   await renderSurfaceView(
@@ -494,7 +491,6 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
     title: "Gateway",
     checks: [],
     uptime: [row],
-    blocks: [],
   };
 
   await renderSurfaceView(
@@ -585,7 +581,6 @@ it("displays an explicit legacy summary notice and coverage gap when per-evaluat
     title: "Gateway",
     checks: [],
     uptime: [row],
-    blocks: [],
   };
   await renderSurfaceView(
     { render: () => h(NodeView, { nodeId: node.nodeId }) },
@@ -665,7 +660,6 @@ it("distinguishes out-of-retention and insufficient check gaps from empty evalua
     title: "Gateway",
     checks: [],
     uptime: [expiredRow, historyInsufficientRow, pendingRow, populatedRow],
-    blocks: [],
   };
   await renderSurfaceView(
     { render: () => h(NodeView, { nodeId: node.nodeId }) },
@@ -749,7 +743,6 @@ it("expands and collapses check evaluation details via real touch tap events", a
     title: "Gateway",
     checks: [],
     uptime: [row],
-    blocks: [],
   };
   await renderSurfaceView(
     { render: () => h(NodeView, { nodeId: node.nodeId }) },

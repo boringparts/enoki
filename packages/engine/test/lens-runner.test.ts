@@ -147,10 +147,7 @@ void it("supports multi-row tables and multi-line series inside a single card", 
     seriesResult.blockId,
     '["lenses/proxy-traffic.ts",null,"proxy-traffic"]',
   );
-  assert.deepEqual(seriesResult.presentedMetrics, [
-    { nodeId: "n00000002", key: "net.lan0.rx_bytes" },
-    { nodeId: "n00000002", key: "net.lan0.tx_bytes" },
-  ]);
+  assert.equal("presentedMetrics" in seriesResult, false);
 
   const retiredSeriesRunner = lens(`{
     scope: "global",
@@ -248,7 +245,7 @@ void it("interrupts a runaway lens projection at the 50ms sandbox limit", () => 
   );
 });
 
-void it("tracks per-read provenance and windows while excluding unpresented partner metrics from presentedMetrics", () => {
+void it("tracks per-read provenance and windows without emitting presentedMetrics", () => {
   const provenance = {
     observerId: "router",
     collectorId: "builtin:network",
@@ -274,7 +271,7 @@ void it("tracks per-read provenance and windows while excluding unpresented part
   );
   assert.equal(missingPartner.status, "insufficient");
   if (missingPartner.status === "insufficient") {
-    assert.deepEqual(missingPartner.presentedMetrics, []);
+    assert.equal("presentedMetrics" in missingPartner, false);
     assert.deepEqual(missingPartner.inputs, [
       {
         nodeId: "n00000001",
@@ -315,9 +312,7 @@ void it("tracks per-read provenance and windows while excluding unpresented part
   );
   assert.equal(partialWithMax.status, "insufficient");
   if (partialWithMax.status === "insufficient") {
-    assert.deepEqual(partialWithMax.presentedMetrics, [
-      { nodeId: "n00000001", key: "sys.disk_total_bytes" },
-    ]);
+    assert.equal("presentedMetrics" in partialWithMax, false);
   }
 
   const counterRunner = lens(`{
@@ -347,7 +342,7 @@ void it("tracks per-read provenance and windows while excluding unpresented part
   );
   assert.equal(partnerMissingCounter.status, "available");
   if (partnerMissingCounter.status === "available") {
-    assert.deepEqual(partnerMissingCounter.presentedMetrics, []);
+    assert.equal("presentedMetrics" in partnerMissingCounter, false);
     assert.deepEqual(partnerMissingCounter.inputs, [
       {
         nodeId: "n00000001",

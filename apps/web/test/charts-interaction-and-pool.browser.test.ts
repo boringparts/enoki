@@ -87,7 +87,6 @@ function makeSeriesOutcome(
       })),
     },
     inputs: [],
-    presentedMetrics: [],
   };
 }
 
@@ -215,7 +214,6 @@ it("synchronizes time reference line only across peer charts with matching windo
         h("div", { class: "grid grid-cols-2 gap-6" }, [
           h("section", { "aria-label": "主白板" }, [
             h(WhiteboardBlocks, {
-              blocks: [],
               outcomes: [
                 makeSeriesOutcome("s-a", "主图 A", t0, t1),
                 makeSeriesOutcome("s-b", "同窗图 B", t0, t1),
@@ -225,7 +223,6 @@ it("synchronizes time reference line only across peer charts with matching windo
           ]),
           h("aside", { "aria-label": "侧边抽屉" }, [
             h(WhiteboardBlocks, {
-              blocks: [],
               outcomes: [makeSeriesOutcome("s-d", "异域图 D", t0, t1)],
             }),
           ]),

@@ -1,16 +1,8 @@
-import type {
-  FallbackMetricGroup,
-  SeriesSurface,
-  SeriesTransform,
-  ViewBlock,
-} from "./lenses.ts";
-import type { MetricReading, MetricWindow } from "./metrics.ts";
+import type { SeriesTransform } from "./lenses.ts";
+import type { MetricWindow } from "./metrics.ts";
 import type { MetricUnit } from "./observation-envelope.ts";
-import type { NodeSurface } from "./surfaces.ts";
 
-type Series = Extract<ViewBlock, { kind: "series" }>;
-type Line = Series["lines"][number];
-type Point = SeriesSurface["lines"][number]["points"][number];
+type Point = [number, number | null];
 export type SeriesBucket = [number, number, number | null];
 
 export type MetricSeriesData = {
@@ -107,7 +99,7 @@ function computeSeriesPoints(
 /** Shows gaps between retained samples and uses the same counter increments as metric windows. */
 export function seriesPoints(
   window: MetricWindow,
-  transform: Line["transform"] = "raw",
+  transform: SeriesTransform = "raw",
   scale = 1,
 ): Point[] {
   const hours: Array<{ from: number; avg?: number; delta?: number }> = [];
@@ -147,7 +139,7 @@ export function seriesPoints(
 /** Projects unbucketed points from lightweight MetricSeriesData without sampleRef overhead. */
 export function hydrateSeriesPoints(
   data: MetricSeriesData,
-  transform: Line["transform"] = "raw",
+  transform: SeriesTransform = "raw",
   scale = 1,
 ): Point[] {
   return computeSeriesPoints(
@@ -299,85 +291,6 @@ export function createSeriesBucketAggregator(options: {
       }
       return { buckets, hasValues, hasAnyDelta };
     },
-  };
-}
-
-/** Each unconsumed metric becomes a series in the group for its owner and key prefix. */
-export function fallbackGroups(
-  nodes: readonly NodeSurface[],
-  latest: ReadonlyMap<string, readonly MetricReading[]>,
-  consumed: ReadonlyMap<string, ReadonlySet<string>>,
-  at: number,
-  global: boolean,
-) {
-  const groups = new Map<
-    string,
-    { groupId: string; title: string; series: Series[] }
-  >();
-  for (const node of nodes) {
-    for (const metric of latest.get(node.nodeId) ?? []) {
-      if (consumed.get(node.nodeId)?.has(metric.key)) continue;
-      const prefix = metric.key.split(".", 1)[0]!;
-      const groupId = JSON.stringify([node.nodeId, prefix]);
-      const title = global ? `${node.title} · ${prefix}` : prefix;
-      const group = groups.get(groupId) ?? { groupId, title, series: [] };
-      group.series.push({
-        kind: "series",
-        blockId: JSON.stringify([node.nodeId, metric.key]),
-        title: metric.key,
-        unit: metric.unit,
-        stale: node.onlineState !== "up" || at - metric.observedAt > 300_000,
-        lines: [
-          {
-            label: metric.key,
-            nodeId: node.nodeId,
-            metricKey: metric.key,
-            transform: metric.kind === "counter" ? "cumulative_delta" : "raw",
-          },
-        ],
-      });
-      groups.set(groupId, group);
-    }
-  }
-  return [...groups.values()];
-}
-
-export function projectCharts(
-  blocks: readonly ViewBlock[],
-  groups: ReturnType<typeof fallbackGroups>,
-  windows: ReadonlyMap<string, MetricWindow | undefined>,
-) {
-  function hydrate({ lines, ...block }: Series): SeriesSurface {
-    return {
-      ...block,
-      lines: lines.map((line) => {
-        const window = windows.get(
-          JSON.stringify([line.nodeId, line.metricKey]),
-        );
-        return {
-          ...line,
-          points:
-            window === undefined
-              ? []
-              : seriesPoints(window, line.transform, line.scale),
-        };
-      }),
-    };
-  }
-  const fallbackMetrics: FallbackMetricGroup[] = [];
-  for (const group of groups) {
-    const series = group.series
-      .map(hydrate)
-      .filter((chart) =>
-        chart.lines.some((line) =>
-          line.points.some(([, value]) => value !== null),
-        ),
-      );
-    if (series.length) fallbackMetrics.push({ ...group, series });
-  }
-  return {
-    series: blocks.filter((block) => block.kind === "series").map(hydrate),
-    fallbackMetrics,
   };
 }
 

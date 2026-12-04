@@ -136,7 +136,7 @@ void it(
       const heartbeat = heartbeatItem?.uptime;
       assert.ok(heartbeat && heartbeat.counts.up >= 2930);
       const globalLenses = lensResultsCollectionSchema.parse(
-        await read("/api/lens-results?scope=global&include=series,fallback"),
+        await read("/api/lens-results?scope=global"),
       );
       assert.deepEqual(globalLenses.items, []);
       const directory = nodeDirectoryListSchema.parse(await read("/api/nodes"));
@@ -313,7 +313,7 @@ export default {
       assert.equal(pushRes.status, 200, await pushRes.clone().text());
 
       const hcGlobal = lensResultsCollectionSchema.parse(
-        await read(`/api/lens-results?scope=global&at=${at}&include=series`),
+        await read(`/api/lens-results?scope=global&at=${at}`),
       );
       const dailyCard = hcGlobal.items.find(
         (item) => item.lensId === "hc-billing-daily",
@@ -338,19 +338,9 @@ export default {
           ]);
         }
       }
-      const projectedDaily = hcGlobal.series?.find(
-        (s) => s.lensId === "hc-billing-daily",
-      );
-      assert.ok(projectedDaily && projectedDaily.lines[0]);
-      assert.equal(projectedDaily.lines[0].points.length, 30);
-      assert.deepEqual(projectedDaily.lines[0].points[21], [
-        at - 9 * 86_400_000,
-        955 * 8,
-      ]);
-      assert.deepEqual(projectedDaily.lines[0].points[25], [
-        at - 5 * 86_400_000,
-        953 * 8,
-      ]);
+      assert.equal("series" in hcGlobal, false);
+      assert.equal("fallbackMetrics" in hcGlobal, false);
+      assert.equal("presentedMetrics" in dailyCard, false);
 
       const hourlyCard = hcGlobal.items.find(
         (item) => item.lensId === "hc-billing-hourly",

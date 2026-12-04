@@ -7,6 +7,7 @@ import {
 import { computed, inject } from "vue";
 import { routeLocationKey } from "vue-router";
 
+import RawMetricsSection from "./blocks/RawMetricsSection.vue";
 import { displayObservationTime } from "./observation-time.ts";
 
 const props = defineProps<{ node: NodeSurface }>();
@@ -147,5 +148,6 @@ const guardrailSections = computed(() =>
         </div>
       </dl>
     </section>
+    <RawMetricsSection v-if="node.metrics?.length" :node-id="node.nodeId" />
   </div>
 </template>

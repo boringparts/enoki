@@ -453,13 +453,6 @@ export const seriesSurfaceSchema = seriesBlockBase
   });
 export type SeriesSurface = z.infer<typeof seriesSurfaceSchema>;
 
-export const fallbackMetricGroupSchema = z.object({
-  groupId: z.string(),
-  title: z.string(),
-  series: z.array(seriesSurfaceSchema),
-});
-export type FallbackMetricGroup = z.infer<typeof fallbackMetricGroupSchema>;
-
 export const lensInputWindowSchema = z.object({
   from: z.number(),
   to: z.number(),
@@ -475,12 +468,6 @@ export const lensInputEvidenceSchema = z.object({
   window: lensInputWindowSchema.optional(),
 });
 export type LensInputEvidence = z.infer<typeof lensInputEvidenceSchema>;
-
-export const lensMetricRefSchema = z.object({
-  nodeId: requiredText,
-  key: requiredText,
-});
-export type LensMetricRef = z.infer<typeof lensMetricRefSchema>;
 
 const partialComparisonSingleItemSchema = z.strictObject({
   label: requiredText,
@@ -557,7 +544,6 @@ export const lensCardOutcomeSchema = z.discriminatedUnion("status", [
     status: z.literal("available"),
     block: viewBlockSchema,
     inputs: z.array(lensInputEvidenceSchema),
-    presentedMetrics: z.array(lensMetricRefSchema),
   }),
   z.object({
     ...lensCardBase,
@@ -565,7 +551,6 @@ export const lensCardOutcomeSchema = z.discriminatedUnion("status", [
     stale: z.boolean().optional(),
     partial: lensPartialSchema.optional(),
     inputs: z.array(lensInputEvidenceSchema).optional(),
-    presentedMetrics: z.array(lensMetricRefSchema).optional(),
   }),
   z.object({
     ...lensCardBase,
@@ -609,7 +594,6 @@ export const lensResultResponseSchema = z.object({
   at: z.number(),
   versionScope: z.literal("current"),
   item: lensCardOutcomeSchema,
-  series: seriesSurfaceSchema.optional(),
 });
 export type LensResultResponse = z.infer<typeof lensResultResponseSchema>;
 
@@ -618,19 +602,8 @@ export const lensResultsCollectionSchema = z.object({
   scope: lensScopeSchema,
   versionScope: z.literal("current"),
   items: z.array(lensCardOutcomeSchema),
-  series: z.array(seriesSurfaceSchema).optional(),
-  fallbackMetrics: z.array(fallbackMetricGroupSchema).optional(),
 });
 export type LensResultsCollection = z.infer<typeof lensResultsCollectionSchema>;
-
-export const fallbackSeriesResponseSchema = z.object({
-  at: z.number(),
-  scope: lensScopeSchema,
-  fallbackMetrics: z.array(fallbackMetricGroupSchema),
-});
-export type FallbackSeriesResponse = z.infer<
-  typeof fallbackSeriesResponseSchema
->;
 
 const previewNode = z.object({
   nodeId: z.string(),
@@ -643,7 +616,8 @@ export const lensPreviewSchema = z.discriminatedUnion("scope", [
 ]);
 export type LensPreview = z.infer<typeof lensPreviewSchema>;
 
-/** Presentation for a user-selected fallback metric window. */
+/** Presentation for a user-selected raw metric window. */
 export const metricWindowSurfaceSchema = metricWindowSchema.extend({
   series: seriesSurfaceSchema,
 });
+export type MetricWindowSurface = z.infer<typeof metricWindowSurfaceSchema>;

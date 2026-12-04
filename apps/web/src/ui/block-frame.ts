@@ -56,23 +56,6 @@ function hasPartialViewData(
   }
 }
 
-export function toSyntheticAvailableOutcome(
-  block: ViewBlock,
-  scope: "node" | "global" = "node",
-): Extract<LensCardOutcome, { status: "available" }> {
-  return {
-    status: "available",
-    lensId: block.lensId ?? block.blockId,
-    blockId: block.blockId,
-    scope,
-    kind: block.kind,
-    title: block.title,
-    block,
-    inputs: [],
-    presentedMetrics: [],
-  };
-}
-
 /**
  * Classifies a `LensCardOutcome` into the unified four-state surface matrix
  * shared by `BlockFrame` and `CompactBlockFrame`.

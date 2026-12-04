@@ -1,7 +1,8 @@
+import type { MetricWindowSurface, NodeMetricsResponse } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
-import { h, nextTick } from "vue";
+import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
 import { lockSession } from "../src/api.ts";
@@ -20,11 +21,10 @@ it("retries incomplete node detail at the same encoded path and observation time
     ...networkSurface().nodes[0]!,
     nodeId,
     href,
-    blocks: [],
     checks: [],
   };
   const responses: Record<string, unknown> = {
-    [`/api${path}`]: { ...node, blocks: undefined },
+    [`/api${path}`]: { ...node, topologyConflicts: undefined },
   };
   await renderSurfaceView(() => h(NodeView, { nodeId }), path, responses);
   const retry = page.getByRole("button", { name: "重试" });
@@ -114,7 +114,7 @@ it.each(["alwaysOn", "retired"] as const)(
         .element(page.getByText(/north-0 · builtin:temperature · 1\.2\.3/u))
         .toBeVisible();
     }
-    await page.getByRole("tab", { name: "护栏与属性" }).click();
+    await page.getByRole("tab", { name: "护栏与观测" }).click();
     await expect.element(page.getByText("当前保存护栏").first()).toBeVisible();
   },
 );
@@ -267,7 +267,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   expect(articleEl.getBoundingClientRect().width).toBeGreaterThan(1024);
 
   // Switch to knowledge tab, expand history details and scroll down.
-  await page.getByRole("tab", { name: "护栏与属性" }).click();
+  await page.getByRole("tab", { name: "护栏与观测" }).click();
   await page.getByText("历史修订", { exact: true }).click();
   await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
   window.scrollTo(0, 240);
@@ -280,7 +280,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await expect.element(page.getByText("Updated role")).toBeVisible();
   expect(
     page
-      .getByRole("tab", { name: "护栏与属性" })
+      .getByRole("tab", { name: "护栏与观测" })
       .element()
       .getAttribute("data-state"),
   ).toBe("active");
@@ -296,7 +296,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
     .toBeVisible();
   expect(
     page
-      .getByRole("tab", { name: "护栏与属性" })
+      .getByRole("tab", { name: "护栏与观测" })
       .element()
       .getAttribute("data-state"),
   ).toBe("active");
@@ -315,7 +315,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
     .not.toBeInTheDocument();
   expect(
     page
-      .getByRole("tab", { name: "护栏与属性" })
+      .getByRole("tab", { name: "护栏与观测" })
       .element()
       .getAttribute("data-state"),
   ).toBe("active");
@@ -355,4 +355,312 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await expect
     .element(page.getByRole("heading", { name: "Node Beta" }))
     .toBeVisible();
+});
+
+it("lists raw metrics on demand under 护栏与观测, expands inline ECharts windows with AsyncRegion/insufficient feedback, and keeps expanded items across polling", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1280, 900);
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval"],
+    shouldAdvanceTime: false,
+  });
+  const t0 = Date.UTC(2025, 0, 1, 10, 0, 0);
+  vi.setSystemTime(t0);
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+
+  const base = networkSurface().nodes[0]!;
+  const nodeId = "edge-raw";
+  const metricDescriptors = [
+    { key: "sys.cpu_temp", kind: "gauge" as const, unit: "celsius" as const },
+    {
+      key: "net.lan0.tx_bytes",
+      kind: "counter" as const,
+      unit: "bytes" as const,
+    },
+  ];
+  const nodeWithMetricsOnly = {
+    ...base,
+    nodeId,
+    href: `/nodes/${nodeId}`,
+    title: "Raw Metrics Node",
+    guardrail: undefined,
+    disconnectionRecords: [],
+    attributes: {},
+    attributeRevisions: {},
+    attributeHistory: {},
+    lensOutcomes: [],
+    checks: [],
+    metrics: metricDescriptors,
+  };
+  const emptyHistoryNode = {
+    ...nodeWithMetricsOnly,
+    at: t0 - 3_600_000,
+    metrics: undefined,
+  };
+
+  let catalogPending:
+    | ReturnType<typeof Promise.withResolvers<Response>>
+    | undefined;
+  let windowFail = false;
+  let tempWindowFailOnce = true;
+  let latestTemp = 48.5;
+  const catalogCalls: string[] = [];
+  const windowCalls: string[] = [];
+
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === `/api/nodes/${nodeId}`) {
+        const at = Number(url.searchParams.get("at") ?? t0);
+        return Promise.resolve(
+          Response.json(
+            at < t0
+              ? emptyHistoryNode
+              : {
+                  ...nodeWithMetricsOnly,
+                  at,
+                },
+          ),
+        );
+      }
+      if (url.pathname === `/api/nodes/${nodeId}/metrics`) {
+        catalogCalls.push(url.pathname + url.search);
+        if (catalogPending !== undefined) {
+          const next = catalogPending;
+          catalogPending = undefined;
+          return next.promise;
+        }
+        const at = Number(url.searchParams.get("at") ?? t0);
+        const body: NodeMetricsResponse = {
+          at,
+          nodeId,
+          billingAvailable: false,
+          metrics: [
+            {
+              key: "sys.cpu_temp",
+              kind: "gauge",
+              unit: "celsius",
+              latest: {
+                value: latestTemp,
+                observedAt: t0 - 10_000,
+                provenance: {
+                  observerId: "obs-edge",
+                  collectorId: "builtin:thermal",
+                  collectorVersion: "2.1.0",
+                  observedAt: t0 - 10_000,
+                },
+              },
+            },
+            {
+              key: "net.lan0.tx_bytes",
+              kind: "counter",
+              unit: "bytes",
+            },
+          ],
+        };
+        return Promise.resolve(Response.json(body));
+      }
+      if (url.pathname === `/api/nodes/${nodeId}/metrics/sys.cpu_temp`) {
+        windowCalls.push(url.pathname + url.search);
+        if (tempWindowFailOnce) {
+          tempWindowFailOnce = false;
+          return Promise.resolve(new Response(null, { status: 500 }));
+        }
+        if (windowFail) {
+          return Promise.resolve(new Response(null, { status: 500 }));
+        }
+        const at = Number(url.searchParams.get("at") ?? t0);
+        const surface: MetricWindowSurface = {
+          key: "sys.cpu_temp",
+          kind: "gauge",
+          unit: "celsius",
+          from: at - 86_400_000,
+          to: at,
+          status: "available",
+          latestAt: at - 10_000,
+          segments: [],
+          gaps: [],
+          series: {
+            kind: "series",
+            blockId: JSON.stringify([nodeId, "sys.cpu_temp", "window"]),
+            title: "sys.cpu_temp",
+            unit: "celsius",
+            stale: at - (t0 - 10_000) > 300_000,
+            lines: [
+              {
+                label: "sys.cpu_temp",
+                nodeId,
+                metricKey: "sys.cpu_temp",
+                transform: "raw",
+                points: [
+                  [at - 120_000, 46.2],
+                  [at - 10_000, latestTemp],
+                ],
+              },
+            ],
+          },
+        };
+        return Promise.resolve(Response.json(surface));
+      }
+      if (url.pathname === `/api/nodes/${nodeId}/metrics/net.lan0.tx_bytes`) {
+        windowCalls.push(url.pathname + url.search);
+        const at = Number(url.searchParams.get("at") ?? t0);
+        const insufficient: MetricWindowSurface = {
+          key: "net.lan0.tx_bytes",
+          kind: "counter",
+          unit: "bytes",
+          from: at - 86_400_000,
+          to: at,
+          status: "insufficient",
+          segments: [],
+          gaps: [{ from: at - 86_400_000, to: at }],
+          series: {
+            kind: "series",
+            blockId: JSON.stringify([nodeId, "net.lan0.tx_bytes", "window"]),
+            title: "net.lan0.tx_bytes",
+            unit: "bytes",
+            stale: false,
+            lines: [
+              {
+                label: "net.lan0.tx_bytes",
+                nodeId,
+                metricKey: "net.lan0.tx_bytes",
+                transform: "cumulative_delta",
+                points: [[at, null]],
+              },
+            ],
+          },
+        };
+        return Promise.resolve(Response.json(insufficient));
+      }
+      return originalFetch(input, init);
+    });
+
+  onTestFinished(() => {
+    clearToasts();
+    transport.mockRestore();
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const Harness = defineComponent({
+    setup() {
+      return () => h("div", [h(RouterView), h(ToastHost)]);
+    },
+  });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/nodes", component: { render: () => null } },
+      {
+        path: "/nodes/:nodeId",
+        component: () => h(NodeView, { nodeId }),
+        props: true,
+      },
+    ],
+  });
+  await router.push(`/nodes/${nodeId}`);
+  await render(Harness, { global: { plugins: [router] } });
+
+  // Overview stays clean with zero fallback charts and does NOT eager-load /metrics before tab switch.
+  const knowledgeTab = page.getByRole("tab", { name: "护栏与观测" });
+  await expect.element(knowledgeTab).toBeVisible();
+  expect(document.querySelectorAll("figure")).toHaveLength(0);
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  expect(catalogCalls).toHaveLength(0);
+  expect(windowCalls).toHaveLength(0);
+
+  // Clicking 护栏与观测 shows loading skeleton while catalog is pending, then initial error + retry.
+  const catalogDeferred = Promise.withResolvers<Response>();
+  catalogPending = catalogDeferred;
+  await knowledgeTab.click();
+  await expect
+    .element(page.getByRole("status", { name: "内容加载中" }))
+    .toBeVisible();
+  expect(page.getByText("正在加载…").query()).toBeNull();
+  catalogDeferred.resolve(new Response(null, { status: 500 }));
+  await expect
+    .element(page.getByRole("button", { name: "重试" }))
+    .toBeVisible();
+
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect.element(page.getByText("sys.cpu_temp")).toBeVisible();
+  await expect.element(page.getByText("瞬时值", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("°C", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText(/obs-edge · builtin:thermal · 2\.1\.0/u))
+    .toBeVisible();
+  await expect.element(page.getByText(/48\.5 °C/u)).toBeVisible();
+  await expect.element(page.getByText("net.lan0.tx_bytes")).toBeVisible();
+  await expect.element(page.getByText("累计值", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("B", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("暂无近期读数")).toBeVisible();
+  expect(windowCalls).toHaveLength(0);
+
+  // Expanding sys.cpu_temp fetches ?view=chart on demand, retries error Card, and renders ECharts canvas.
+  const tempToggle = page.getByRole("button", { name: /sys\.cpu_temp/u });
+  await tempToggle.click();
+  expect(
+    windowCalls.some(
+      (u) => u.includes("/sys.cpu_temp") && u.includes("view=chart"),
+    ),
+  ).toBe(true);
+  await expect
+    .element(page.getByRole("button", { name: "重试" }))
+    .toBeVisible();
+  await page.getByRole("button", { name: "重试" }).click();
+
+  const tempFigure = page.getByRole("figure", { name: "sys.cpu_temp" });
+  await expect
+    .element(tempFigure.element().querySelector("canvas")!)
+    .toBeVisible();
+  expect(tempToggle.element().getAttribute("aria-expanded")).toBe("true");
+
+  // Expanding net.lan0.tx_bytes renders frosted insufficient overlay when no samples exist.
+  const txToggle = page.getByRole("button", { name: /net\.lan0\.tx_bytes/u });
+  await txToggle.click();
+  const txFigure = page.getByRole("figure", { name: "net.lan0.tx_bytes" });
+  await expect.element(txFigure.getByText("数据不足")).toBeVisible();
+  expect(txFigure.element().querySelector("canvas")).toBeNull();
+
+  // Foreground 30s poll keeps expanded items open and surfaces deduplicated toast on chart refresh failure.
+  latestTemp = 52.0;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByText(/52 °C/u)).toBeVisible();
+  await expect
+    .element(tempFigure.element().querySelector("canvas")!)
+    .toBeVisible();
+  expect(tempToggle.element().getAttribute("aria-expanded")).toBe("true");
+
+  windowFail = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+  const toastRegion = page.getByRole("region", { name: "通知" });
+  await expect.element(toastRegion.getByRole("listitem")).toBeVisible();
+  await expect
+    .element(tempFigure.element().querySelector("canvas")!)
+    .toBeVisible();
+
+  // Collapsing closes the expanded figure; switching to historical time without metrics hides the tab.
+  await tempToggle.click();
+  expect(tempFigure.query()).toBeNull();
+  expect(tempToggle.element().getAttribute("aria-expanded")).toBe("false");
+
+  await router.push(`/nodes/${nodeId}?at=${t0 - 3_600_000}`);
+  await expect.element(knowledgeTab).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("heading", { name: "Raw Metrics Node" }))
+    .toBeVisible();
+  expect(page.getByRole("tabpanel").element().getAttribute("data-state")).toBe(
+    "active",
+  );
+  expect(document.querySelectorAll("figure")).toHaveLength(0);
 });

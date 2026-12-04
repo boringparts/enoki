@@ -218,14 +218,54 @@ export default {
     // Clear evaluation count after setup.
     evaluations.length = 0;
 
-    // 1. Metric catalog endpoint
+    // 1. Metric catalog endpoint includes descriptors, latest readings, and provenance without N+1 check runs.
     const catalogRes = await request(`/api${nas.href}/metrics`);
     assert.equal(catalogRes.status, 200);
     const catalog = nodeMetricsResponseSchema.parse(await catalogRes.json());
     assert.equal(catalog.nodeId, nas.nodeId);
     assert.equal(catalog.billingAvailable, false);
-    assert.ok(
-      catalog.metrics.some((m) => m.key === key && m.kind === "counter"),
+    const rxCatalogEntry = catalog.metrics.find((m) => m.key === key);
+    assert.deepEqual(rxCatalogEntry, {
+      key,
+      kind: "counter",
+      unit: "bytes",
+      latest: {
+        value: metric(firstNetwork, key),
+        observedAt: firstNetwork.observedAt,
+        provenance: {
+          observerId: firstNetwork.observerId,
+          collectorId: firstNetwork.collectorId,
+          collectorVersion: firstNetwork.collectorVersion,
+          observedAt: firstNetwork.observedAt,
+        },
+      },
+    });
+    const loadCatalogEntry = catalog.metrics.find(
+      (m) => m.key === "sys.load_1m",
+    );
+    assert.deepEqual(loadCatalogEntry, {
+      key: "sys.load_1m",
+      kind: "gauge",
+      unit: "count",
+      latest: {
+        value: metric(g0, "sys.load_1m"),
+        observedAt: g0.observedAt,
+        provenance: {
+          observerId: g0.observerId,
+          collectorId: g0.collectorId,
+          collectorVersion: g0.collectorVersion,
+          observedAt: g0.observedAt,
+        },
+      },
+    });
+    const earlyCatalog = nodeMetricsResponseSchema.parse(
+      await (
+        await request(`/api${nas.href}/metrics?at=${g0.observedAt}`)
+      ).json(),
+    );
+    assert.equal(
+      earlyCatalog.metrics.some((m) => m.key === key),
+      false,
     );
 
     // 2. Point read anchored mid-day, verified 8 days later (raw lossless) and at 365d boundary.
@@ -402,6 +442,10 @@ export default {
     );
     assert.equal(retiredCatalog.retiredAt, retiredAt);
     assert.ok(retiredCatalog.snapshotAt !== undefined);
+    assert.equal(
+      retiredCatalog.metrics.find((m) => m.key === key)?.latest?.value,
+      40,
+    );
     const retiredPoint = metricPointResponseSchema.parse(
       await (await request(`/api${nas.href}/metrics/${key}/value`)).json(),
     );
@@ -420,6 +464,13 @@ export default {
     );
     assert.equal(expiredPoint.status, "insufficient");
     assert.equal(expiredPoint.reason, "retention_expired");
+    const expiredCatalog = nodeMetricsResponseSchema.parse(
+      await (await request(`/api${nas.href}/metrics?at=${anchor}`)).json(),
+    );
+    assert.deepEqual(
+      expiredCatalog.metrics.find((m) => m.key === key),
+      { key, kind: "counter", unit: "bytes" },
+    );
     assert.equal(
       (
         await request(

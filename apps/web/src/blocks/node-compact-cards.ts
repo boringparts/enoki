@@ -117,7 +117,6 @@ export function groupNodeCompactTileRows(
 export function resolveNodeCompactTileRows(
   node: {
     nodeId: string;
-    blocks?: readonly ViewBlock[] | undefined;
     lensOutcomes?: readonly LensCardOutcome[] | undefined;
   },
   compactTilesByNode?: ReadonlyMap<string, readonly NodeCompactTileRow[]>,
@@ -127,19 +126,5 @@ export function resolveNodeCompactTileRows(
   if (node.lensOutcomes !== undefined) {
     return orderCompactOutcomes(node.lensOutcomes).map(toNodeCompactTileRow);
   }
-  const blocks = (node.blocks ?? []).filter(
-    (block): block is Extract<ViewBlock, { kind: "meter" | "stat" }> =>
-      block.kind === "meter" || block.kind === "stat",
-  );
-  const ordered = [
-    ...blocks.filter((block) => block.kind === "meter"),
-    ...blocks.filter((block) => block.kind === "stat"),
-  ];
-  return ordered.map((block) => ({
-    blockId: block.blockId,
-    title: block.title,
-    summary: block.kind === "meter" ? meterCurrentSummary(block) : block.value,
-    status: "available" as const,
-    stale: block.stale,
-  }));
+  return [];
 }
