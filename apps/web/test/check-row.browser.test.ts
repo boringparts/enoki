@@ -128,6 +128,33 @@ function makeCheckRow(
   };
 }
 
+function expectMatchingStripLayout(overlay: Element, populatedStrip: Element) {
+  const overlayRect = overlay.getBoundingClientRect();
+  const stripRect = populatedStrip.getBoundingClientRect();
+  const slots = overlay.parentElement!.querySelectorAll(
+    "[data-check-underlay-slot]",
+  );
+  const dots = populatedStrip.querySelectorAll("button");
+  expect(slots).toHaveLength(dots.length);
+  expect(overlayRect.left).toBeCloseTo(stripRect.left, 0);
+  expect(overlayRect.width).toBeCloseTo(stripRect.width, 0);
+  expect(overlayRect.height).toBeCloseTo(stripRect.height, 0);
+  for (const [index, dot] of dots.entries()) {
+    const dotRect = dot.getBoundingClientRect();
+    const slotRect = slots[index]!.getBoundingClientRect();
+    expect(slotRect.width).toBeCloseTo(dotRect.width, 0);
+    expect(slotRect.height).toBeCloseTo(dotRect.height, 0);
+    expect(slotRect.left - overlayRect.left).toBeCloseTo(
+      dotRect.left - stripRect.left,
+      0,
+    );
+    expect(slotRect.top - overlayRect.top).toBeCloseTo(
+      dotRect.top - stripRect.top,
+      0,
+    );
+  }
+}
+
 it("renders exact pill threshold colors without rounding up, removes persistent heading, and opens period and daily counts", async () => {
   await page.viewport(1280, 820);
   const at = Date.UTC(2025, 0, 10, 12, 0, 0);
@@ -483,6 +510,14 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
     { up: 60, degraded: 0, down: 0, unknown: 0 },
     evals,
   );
+  const expired = makeCheckRow(
+    at,
+    "expired-mobile",
+    "Expired mobile check",
+    { up: 0, degraded: 0, down: 0, unknown: 0 },
+    [],
+    { outOfRetention: true },
+  );
   const base = networkSurface().nodes[0]!;
   const node: NodeSurface = {
     ...base,
@@ -490,7 +525,7 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
     href: "/nodes/n00000001",
     title: "Gateway",
     checks: [],
-    uptime: [row],
+    uptime: [row, expired],
   };
 
   await renderSurfaceView(
@@ -503,6 +538,8 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
 
   const strip = page.getByRole("group", { name: "近期求值记录" });
   await expect.element(strip).toBeVisible();
+  const status = page.getByRole("status").filter({ hasText: "数据不足" });
+  await expect.element(status).toBeVisible();
   const visibleDots = strip.getByRole("button").elements();
   expect(visibleDots.length).toBeGreaterThan(0);
   expect(visibleDots.length).toBeLessThan(60);
@@ -524,9 +561,13 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
   const stripRect = strip.element().getBoundingClientRect();
   expect(stripRect.top).toBeGreaterThanOrEqual(nameRect.bottom - 1);
   expect(Math.abs(stripRect.left - pillRect.left)).toBeLessThanOrEqual(2);
+  expectMatchingStripLayout(status.element(), strip.element());
 
-  // Narrow topology drawer on desktop also wraps into two left-aligned rows.
   await page.viewport(1280, 820);
+  await expect.poll(() => strip.getByRole("button").elements().length).toBe(60);
+  expectMatchingStripLayout(status.element(), strip.element());
+
+  // The drawer constrains the strip independently of viewport width.
   const topology = networkSurface();
   const target = topology.nodes[0]!;
   await renderSurfaceView(TopologyView, `/topology?at=${at}`, {
@@ -536,7 +577,11 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
     },
     [`/api/lens-results?scope=node&at=${at}&kinds=meter%2Cstat`]:
       emptyNodeLensResults(at),
-    [`/api${target.href}?at=${at}`]: { ...target, uptime: [row], checks: [] },
+    [`/api${target.href}?at=${at}`]: {
+      ...target,
+      uptime: [row, expired],
+      checks: [],
+    },
   });
   await page
     .getByRole("group", { name: "网络拓扑" })
@@ -545,6 +590,12 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
   const drawer = page.getByRole("dialog", { name: target.title });
   const drawerStrip = drawer.getByRole("group", { name: "近期求值记录" });
   await expect.element(drawerStrip).toBeVisible();
+  const drawerStatus = drawer
+    .getByRole("status")
+    .filter({ hasText: "数据不足" });
+  await expect.element(drawerStatus).toBeVisible();
+  expect(drawerStrip.getByRole("button").elements().length).toBeLessThan(60);
+  expectMatchingStripLayout(drawerStatus.element(), drawerStrip.element());
   const drawerPill = drawer
     .getByRole("button", { name: "90 天通过率 100%" })
     .element()
@@ -652,67 +703,97 @@ it("distinguishes out-of-retention and insufficient check gaps from empty evalua
       }),
     ),
   );
-  const base = networkSurface().nodes[0]!;
-  const node: NodeSurface = {
-    ...base,
-    nodeId: "n00000001",
-    href: "/nodes/n00000001",
-    title: "Gateway",
-    checks: [],
-    uptime: [expiredRow, historyInsufficientRow, pendingRow, populatedRow],
-  };
-  await renderSurfaceView(
-    { render: () => h(NodeView, { nodeId: node.nodeId }) },
-    `${node.href}?at=${at}`,
-    {
-      [`/api${node.href}?at=${at}`]: node,
+  const items: CheckResultCollectionItem[] = [
+    expiredRow,
+    historyInsufficientRow,
+    pendingRow,
+    populatedRow,
+  ].map(({ counts: _c, days: _d, ...rest }) => ({
+    ...rest,
+    ownerNodeId: rest.sourceId,
+  }));
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items,
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [],
+    } satisfies LensResultsCollection,
+    [`/api/checks/expired?at=${at}`]: {
+      checkId: "expired",
+      revisions: [
+        {
+          revisionId: 1,
+          activatedAt: at - dayMs,
+          source: 'export default { name: "Expired check", ttlSeconds: 30 };',
+        },
+      ],
     },
-  );
+  });
 
   const expiredItem = page
     .getByRole("listitem")
     .filter({ hasText: "Expired check" });
-  await expect.element(expiredItem.getByText("数据不足")).toBeVisible();
+  const expiredStatus = expiredItem.getByRole("status");
+  const expiredLabel = expiredStatus.getByText("数据不足");
+  await expect.element(expiredLabel).toBeVisible();
   await expect
     .element(expiredItem.getByText("暂无求值记录"))
     .not.toBeInTheDocument();
-  const expiredOverlay = expiredItem
-    .element()
-    .querySelector<HTMLElement>("[data-block-overlay]")!;
+  const expiredOverlay = expiredStatus.element();
   expect(getComputedStyle(expiredOverlay).backdropFilter).toContain("blur");
+  expect(getComputedStyle(expiredOverlay).backgroundImage).toContain(
+    "linear-gradient",
+  );
   const populatedStrip = page
     .getByRole("listitem")
     .filter({ hasText: "Populated check" })
     .getByRole("group", { name: "近期求值记录" })
     .element();
-  const expiredUnderlaySlots = expiredItem
-    .element()
-    .querySelectorAll("[data-check-underlay-slot]");
-  expect(expiredUnderlaySlots.length).toBe(
-    populatedStrip.querySelectorAll("button").length,
+  expect(populatedStrip.querySelectorAll("button")).toHaveLength(60);
+  expectMatchingStripLayout(expiredOverlay, populatedStrip);
+  const glassRect = expiredOverlay.getBoundingClientRect();
+  const labelRect = expiredLabel.element().getBoundingClientRect();
+  expect(labelRect.left + labelRect.width / 2).toBeCloseTo(
+    glassRect.left + glassRect.width / 2,
+    0,
   );
-  expect(
-    Math.abs(
-      expiredOverlay.getBoundingClientRect().width -
-        populatedStrip.getBoundingClientRect().width,
-    ),
-  ).toBeLessThanOrEqual(4);
+  expect(labelRect.top + labelRect.height / 2).toBeCloseTo(
+    glassRect.top + glassRect.height / 2,
+    0,
+  );
+  expect(expiredItem.getByRole("button").elements()).toHaveLength(2);
 
   const insufficientItem = page
     .getByRole("listitem")
     .filter({ hasText: "Insufficient history check" });
-  await expect.element(insufficientItem.getByText("数据不足")).toBeVisible();
+  await expect
+    .element(insufficientItem.getByRole("status").getByText("数据不足"))
+    .toBeVisible();
 
   const pendingItem = page
     .getByRole("listitem")
     .filter({ hasText: "Pending new check" });
   await expect.element(pendingItem.getByText("暂无求值记录")).toBeVisible();
-  expect(
-    pendingItem.element().querySelector("[data-block-overlay]"),
-  ).toBeNull();
+  await expect.element(pendingItem.getByRole("status")).not.toBeInTheDocument();
   expect(
     pendingItem.element().querySelectorAll("[data-check-underlay-slot]").length,
   ).toBe(0);
+
+  await expiredItem.getByRole("button", { name: "Expired check" }).click();
+  const inspector = page.getByRole("dialog", { name: "Expired check" });
+  await expect.element(inspector.getByText(/ttlSeconds: 30/u)).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(inspector).not.toBeInTheDocument();
+
+  await expiredItem.getByRole("button", { name: "90 天通过率 —" }).click();
+  await expect
+    .element(page.getByRole("dialog", { name: "Expired check 90 天统计" }))
+    .toBeVisible();
 });
 
 it("expands and collapses check evaluation details via real touch tap events", async () => {
@@ -734,6 +815,7 @@ it("expands and collapses check evaluation details via real touch tap events", a
     "Touch probe",
     { up: 1, degraded: 1, down: 0, unknown: 0 },
     evaluations,
+    { hasLegacyGap: true },
   );
   const base = networkSurface().nodes[0]!;
   const node: NodeSurface = {
@@ -758,6 +840,7 @@ it("expands and collapses check evaluation details via real touch tap events", a
     .getByRole("group", { name: "近期求值记录" })
     .getByRole("button");
   await expect.element(dots.first()).toBeVisible();
+  await expect.element(page.getByText(/更早区间为早期汇总/u)).toBeVisible();
   const targetDot = dots.last().element();
   const rect = targetDot.getBoundingClientRect();
   const tapX = rect.left + rect.width / 2;
