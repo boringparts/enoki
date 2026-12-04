@@ -430,15 +430,19 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   await expect
     .element(failedCmpFig.getByRole("button", { name: /未分配/u }))
     .toBeVisible();
-  const recoveredDonutCanvas = failedCmpFig.element().querySelector("canvas")!;
-  await expect.poll(() => ringEdges(recoveredDonutCanvas).length).toBe(4);
-  expect(recoveredDonutCanvas.clientHeight).toBe(emptyDonutCanvas.clientHeight);
-  expect(recoveredDonutCanvas.clientWidth).toBe(emptyDonutCanvas.clientWidth);
-  for (const [index, edge] of ringEdges(recoveredDonutCanvas).entries()) {
-    expect(Math.abs(edge - emptyRingEdges[index]!)).toBeLessThanOrEqual(
-      (2 * recoveredDonutCanvas.height) / recoveredDonutCanvas.clientHeight,
-    );
-  }
+  // The donut can draw before ResizeObserver resizes the reused canvas.
+  await vi.waitFor(() => {
+    const canvas = failedCmpFig.element().querySelector("canvas")!;
+    expect(canvas.clientHeight).toBe(emptyDonutCanvas.clientHeight);
+    expect(canvas.clientWidth).toBe(emptyDonutCanvas.clientWidth);
+    const edges = ringEdges(canvas);
+    expect(edges).toHaveLength(4);
+    for (const [index, edge] of edges.entries()) {
+      expect(Math.abs(edge - emptyRingEdges[index]!)).toBeLessThanOrEqual(
+        (2 * canvas.height) / canvas.clientHeight,
+      );
+    }
+  });
 });
 
 it("shows surviving series samples across a history gap and keeps the legend usable", async () => {
