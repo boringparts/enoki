@@ -21,6 +21,12 @@ export default defineConfig((configEnv) =>
           extends: true,
           optimizeDeps: {
             entries: ["test/**/*.browser.test.ts"],
+            include: [
+              "echarts/core",
+              "echarts/charts",
+              "echarts/components",
+              "echarts/renderers",
+            ],
           },
           test: {
             name: "browser",

@@ -44,7 +44,15 @@ function hasPartialViewData(
     case "series":
       return partial.lines?.some(hasSeriesLineValues) ?? false;
     case "comparison":
-      return (partial.items?.length ?? 0) > 0;
+      return (
+        partial.items?.some((item) =>
+          "values" in item
+            ? Object.values(item.values).some(
+                (val) => val !== null && Number.isFinite(val),
+              )
+            : item.value !== undefined && Number.isFinite(item.value),
+        ) ?? false
+      );
   }
 }
 

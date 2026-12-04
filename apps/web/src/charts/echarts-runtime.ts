@@ -1,0 +1,298 @@
+import {
+  BarChart,
+  LineChart,
+  PieChart,
+  type BarSeriesOption,
+  type LineSeriesOption,
+  type PieSeriesOption,
+} from "echarts/charts";
+import {
+  DataZoomInsideComponent,
+  GridComponent,
+  MarkLineComponent,
+  TooltipComponent,
+  type DataZoomComponentOption,
+  type GridComponentOption,
+  type MarkLineComponentOption,
+  type TooltipComponentOption,
+} from "echarts/components";
+import { init, use, type ComposeOption, type EChartsType } from "echarts/core";
+import { CanvasRenderer } from "echarts/renderers";
+
+export type EnokiChartOption = ComposeOption<
+  | LineSeriesOption
+  | BarSeriesOption
+  | PieSeriesOption
+  | GridComponentOption
+  | TooltipComponentOption
+  | MarkLineComponentOption
+  | DataZoomComponentOption
+>;
+
+export type EnokiChartInstance = EChartsType;
+
+export type ChartThemePalette = {
+  readonly paper: string;
+  readonly panel: string;
+  readonly line: string;
+  readonly ink: string;
+  readonly muted: string;
+  readonly action: string;
+  readonly fontFamily: string;
+  readonly fontSize: number;
+  readonly palette: readonly string[];
+  readonly stalePalette: readonly string[];
+};
+
+use([
+  LineChart,
+  BarChart,
+  PieChart,
+  GridComponent,
+  TooltipComponent,
+  MarkLineComponent,
+  DataZoomInsideComponent,
+  CanvasRenderer,
+]);
+
+const defaultPalette = [
+  "#26633f",
+  "#245d91",
+  "#9a4c33",
+  "#76568d",
+  "#705700",
+  "#2a6f73",
+  "#7f4f24",
+  "#475569",
+] as const;
+
+const defaultStalePalette = [
+  "#5e6670",
+  "#7a828c",
+  "#969ea8",
+  "#464d56",
+  "#b2bac4",
+  "#6b7280",
+] as const;
+
+function readCssVar(
+  styles: CSSStyleDeclaration,
+  name: string,
+  fallback: string,
+): string {
+  const value = styles.getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+/** Reads `@theme` CSS tokens and typography from the root element for ECharts options. */
+export function resolveChartTheme(
+  element?: HTMLElement | null,
+): ChartThemePalette {
+  if (typeof document === "undefined") {
+    return {
+      paper: "#f7f7f7",
+      panel: "#ffffff",
+      line: "#dedede",
+      ink: "#171717",
+      muted: "#555555",
+      action: "#262626",
+      fontFamily: "ui-sans-serif, system-ui, sans-serif",
+      fontSize: 12,
+      palette: defaultPalette,
+      stalePalette: defaultStalePalette,
+    };
+  }
+  const rootStyles = getComputedStyle(document.documentElement);
+  const hostStyles = element ? getComputedStyle(element) : rootStyles;
+  const parsedSize = Number.parseFloat(hostStyles.fontSize);
+  return {
+    paper: readCssVar(rootStyles, "--color-paper", "#f7f7f7"),
+    panel: readCssVar(rootStyles, "--color-panel", "#ffffff"),
+    line: readCssVar(rootStyles, "--color-line", "#dedede"),
+    ink: readCssVar(rootStyles, "--color-ink", "#171717"),
+    muted: readCssVar(rootStyles, "--color-muted", "#555555"),
+    action: readCssVar(rootStyles, "--color-action", "#262626"),
+    fontFamily: hostStyles.fontFamily || "ui-sans-serif, system-ui, sans-serif",
+    fontSize: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 12,
+    palette: defaultPalette,
+    stalePalette: defaultStalePalette,
+  };
+}
+
+export function pickChartColor(
+  index: number,
+  stale: boolean,
+  theme: ChartThemePalette,
+): string {
+  const colors = stale ? theme.stalePalette : theme.palette;
+  return colors[index % colors.length]!;
+}
+
+/** Initializes an ECharts Canvas instance with dirty-rect rendering enabled. */
+export function createEChart(container: HTMLElement): EChartsType {
+  return init(container, undefined, {
+    renderer: "canvas",
+    useDirtyRect: true,
+  });
+}
+
+// Singleton ResizeObserver that batches all container resizes into one rAF pass.
+const resizeCallbacks = new Map<Element, () => void>();
+const pendingResizeTargets = new Set<Element>();
+let sharedResizeObserver: ResizeObserver | undefined;
+let resizeRafId: number | undefined;
+
+function flushResizes(): void {
+  resizeRafId = undefined;
+  const targets = [...pendingResizeTargets];
+  pendingResizeTargets.clear();
+  for (const target of targets) {
+    resizeCallbacks.get(target)?.();
+  }
+}
+
+function ensureResizeObserver(): ResizeObserver | undefined {
+  if (typeof ResizeObserver === "undefined") return undefined;
+  if (sharedResizeObserver === undefined) {
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      let queued = false;
+      for (const entry of entries) {
+        if (
+          entry.contentRect.width > 0 &&
+          entry.contentRect.height > 0 &&
+          resizeCallbacks.has(entry.target)
+        ) {
+          pendingResizeTargets.add(entry.target);
+          queued = true;
+        }
+      }
+      if (queued && resizeRafId === undefined) {
+        resizeRafId = requestAnimationFrame(flushResizes);
+      }
+    });
+  }
+  return sharedResizeObserver;
+}
+
+/** Registers a chart container on the module-level batched ResizeObserver. */
+export function observeChartResize(
+  element: HTMLElement,
+  onResize: () => void,
+): () => void {
+  const observer = ensureResizeObserver();
+  if (observer === undefined) return () => {};
+  resizeCallbacks.set(element, onResize);
+  observer.observe(element);
+  return () => {
+    resizeCallbacks.delete(element);
+    pendingResizeTargets.delete(element);
+    observer.unobserve(element);
+    if (resizeCallbacks.size === 0 && resizeRafId !== undefined) {
+      cancelAnimationFrame(resizeRafId);
+      resizeRafId = undefined;
+    }
+  };
+}
+
+// Shared theme mutation observer so token changes resync mounted charts.
+const themeListeners = new Set<() => void>();
+let rootThemeObserver: MutationObserver | undefined;
+let colorSchemeQuery: MediaQueryList | undefined;
+
+function notifyThemeListeners(): void {
+  for (const listener of themeListeners) listener();
+}
+
+export function observeThemeTokens(listener: () => void): () => void {
+  themeListeners.add(listener);
+  if (typeof document !== "undefined" && rootThemeObserver === undefined) {
+    rootThemeObserver = new MutationObserver(notifyThemeListeners);
+    rootThemeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class", "data-theme"],
+    });
+    if (typeof window !== "undefined" && "matchMedia" in window) {
+      colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+      colorSchemeQuery.addEventListener("change", notifyThemeListeners);
+    }
+  }
+  return () => {
+    themeListeners.delete(listener);
+    if (themeListeners.size === 0) {
+      rootThemeObserver?.disconnect();
+      rootThemeObserver = undefined;
+      colorSchemeQuery?.removeEventListener("change", notifyThemeListeners);
+      colorSchemeQuery = undefined;
+    }
+  };
+}
+
+export function escapeChartHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** Formats an epoch millisecond timestamp as `YYYY-MM-DD HH:mm:ss` in UTC. */
+export function formatUtcTimestamp(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+export function formatUtcShortTime(ms: number): string {
+  const d = new Date(ms);
+  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
+}
+
+export type TooltipCardRow = {
+  readonly color?: string | undefined;
+  readonly label: string;
+  readonly valueText: string;
+};
+
+/** Renders a bounded Tailwind HTML tooltip card consuming active `@theme` tokens. */
+export function renderTooltipCardHtml(
+  headerHtml: string,
+  rows: readonly TooltipCardRow[],
+  theme: ChartThemePalette,
+): string {
+  const rowsHtml = rows
+    .map(
+      (row) =>
+        `<div class="flex items-center justify-between gap-4"><span class="inline-flex min-w-0 items-center gap-1.5" style="color:${escapeChartHtml(theme.muted)}">${
+          row.color
+            ? `<span class="inline-block size-2 shrink-0 rounded-full" style="background-color:${escapeChartHtml(row.color)}"></span>`
+            : ""
+        }<span class="truncate">${escapeChartHtml(row.label)}</span></span><span class="shrink-0 font-medium tabular-nums" style="color:${escapeChartHtml(theme.ink)}">${escapeChartHtml(row.valueText)}</span></div>`,
+    )
+    .join("");
+  return `<div data-chart-tooltip class="min-w-40 max-w-72 space-y-1.5 rounded-lg border px-2.5 py-2 text-xs shadow-md" style="background:${escapeChartHtml(theme.panel)};border-color:${escapeChartHtml(theme.line)};color:${escapeChartHtml(theme.ink)};font-family:${escapeChartHtml(theme.fontFamily)}">${headerHtml}<div class="space-y-1">${rowsHtml}</div></div>`;
+}
+
+export function baseHtmlTooltipOptions(): Pick<
+  TooltipComponentOption,
+  | "confine"
+  | "appendToBody"
+  | "renderMode"
+  | "backgroundColor"
+  | "borderWidth"
+  | "padding"
+  | "extraCssText"
+> {
+  return {
+    confine: true,
+    appendToBody: false,
+    renderMode: "html",
+    backgroundColor: "transparent",
+    borderWidth: 0,
+    padding: 0,
+    extraCssText: "box-shadow:none;",
+  };
+}

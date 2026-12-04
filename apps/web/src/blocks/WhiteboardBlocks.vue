@@ -9,13 +9,22 @@ import {
 import { computed, inject } from "vue";
 import { routeLocationKey } from "vue-router";
 
+import {
+  hasComparisonValues,
+  isSeriesLineAvailable,
+  provideCursorSyncScope,
+  resolveComparisonMode,
+  type ComparisonChartInput,
+  type SeriesChartInput,
+} from "../charts/index.ts";
 import type { CheckRowItem } from "../check-row.ts";
 import CheckUptime from "../CheckUptime.vue";
-import SeriesChart from "../SeriesChart.vue";
 import { toSyntheticAvailableOutcome } from "../ui/block-frame.ts";
 import BlockFrame from "../ui/BlockFrame.vue";
 import { useLensCardRetries } from "../use-lens-retries.ts";
 import CompactBlocks from "./CompactBlocks.vue";
+import ComparisonBlock from "./ComparisonBlock.vue";
+import SeriesBlock from "./SeriesBlock.vue";
 import TableBlock from "./TableBlock.vue";
 
 const props = defineProps<{
@@ -26,6 +35,8 @@ const props = defineProps<{
   fallbackMetrics?: FallbackMetricGroup[] | undefined;
   observationAt?: number | undefined;
 }>();
+
+provideCursorSyncScope();
 
 const route = inject(routeLocationKey, undefined);
 const replayAt = computed(() => {
@@ -79,6 +90,126 @@ const comparisonOutcomes = computed(() =>
   effectiveOutcomes.value.filter((item) => item.kind === "comparison"),
 );
 
+function hasHydratedLinePayloads(
+  lines: ReadonlyArray<{ points?: unknown; buckets?: unknown }> | undefined,
+): boolean {
+  return (
+    lines?.some(
+      (line) => line.points !== undefined || line.buckets !== undefined,
+    ) ?? false
+  );
+}
+
+function resolveSeriesInput(
+  outcome: LensCardOutcome,
+): SeriesChartInput | undefined {
+  if (
+    outcome.status === "available" &&
+    outcome.block.kind === "series" &&
+    hasHydratedLinePayloads(outcome.block.lines)
+  ) {
+    return outcome.block;
+  }
+  if (
+    outcome.status === "insufficient" &&
+    outcome.partial?.lines !== undefined &&
+    hasHydratedLinePayloads(outcome.partial.lines)
+  ) {
+    return {
+      blockId: outcome.blockId,
+      title: outcome.title,
+      unit: outcome.partial.unit ?? "count",
+      stale: outcome.stale ?? false,
+      windowSeconds: outcome.partial.windowSeconds,
+      bucketSeconds: outcome.partial.bucketSeconds,
+      relation: outcome.partial.relation,
+      capacity: outcome.partial.capacity,
+      from: outcome.partial.from,
+      to: outcome.partial.to,
+      lines: outcome.partial.lines,
+    };
+  }
+  return seriesByBlockId.value.get(outcome.blockId);
+}
+
+function seriesHasData(outcome: LensCardOutcome): boolean {
+  const resolved = resolveSeriesInput(outcome);
+  if (resolved === undefined) return false;
+  return resolved.lines.some(isSeriesLineAvailable);
+}
+
+function seriesPartialDetailFromInput(
+  input: SeriesChartInput | undefined,
+): string | undefined {
+  if (input === undefined) return undefined;
+  const available = input.lines.some(isSeriesLineAvailable);
+  if (!available) return undefined;
+  const missing = input.lines.filter((line) => !isSeriesLineAvailable(line));
+  return missing.length > 0
+    ? `缺 ${missing.map((line) => line.label).join("、")}`
+    : undefined;
+}
+
+function seriesPartialDetail(outcome: LensCardOutcome): string | undefined {
+  return seriesPartialDetailFromInput(resolveSeriesInput(outcome));
+}
+
+function resolveComparisonInput(
+  outcome: LensCardOutcome,
+): ComparisonChartInput | undefined {
+  if (outcome.status === "available" && outcome.block.kind === "comparison") {
+    return outcome.block;
+  }
+  if (outcome.status === "insufficient" && outcome.partial !== undefined) {
+    return {
+      blockId: outcome.blockId,
+      title: outcome.title,
+      unit: outcome.partial.unit ?? "",
+      stale: outcome.stale ?? false,
+      composition: outcome.partial.composition,
+      total: outcome.partial.total,
+      fields: outcome.partial.fields,
+      items: outcome.partial.items ?? [],
+    };
+  }
+  return undefined;
+}
+
+function comparisonHasData(outcome: LensCardOutcome): boolean | undefined {
+  if (outcome.status === "available") return undefined;
+  const resolved = resolveComparisonInput(outcome);
+  if (resolved === undefined) return false;
+  return hasComparisonValues(resolved);
+}
+
+function comparisonPartialDetail(outcome: LensCardOutcome): string | undefined {
+  if (outcome.status !== "insufficient") return undefined;
+  const resolved = resolveComparisonInput(outcome);
+  if (resolved === undefined || !hasComparisonValues(resolved))
+    return undefined;
+  const missing: string[] = [];
+  for (const item of resolved.items) {
+    if ("values" in item) {
+      const missingFields = (resolved.fields ?? [])
+        .filter(
+          (f) =>
+            item.values[f.key] === null || item.values[f.key] === undefined,
+        )
+        .map((f) => `${item.label}:${f.label}`);
+      missing.push(...missingFields);
+    } else if (item.value === undefined) {
+      missing.push(item.label);
+    }
+  }
+  return missing.length > 0 ? `缺 ${missing.join("、")}` : undefined;
+}
+
+function isDonutComparisonUnderlay(outcome: LensCardOutcome): boolean {
+  const resolved = resolveComparisonInput(outcome);
+  if (resolved === undefined) return false;
+  return resolveComparisonMode(resolved) === "parts-donut";
+}
+
 const visibleFallbackMetrics = computed(() => {
   const groups = props.fallbackMetrics ?? [];
   if (groups.length === 0 || overrides.value.size === 0) return groups;
@@ -114,19 +245,40 @@ const visibleFallbackMetrics = computed(() => {
     @retry="retryOutcome"
   />
   <CheckUptime v-if="checks?.length" :checks="checks" />
-  <SeriesChart
+  <BlockFrame
     v-for="outcome in seriesOutcomes"
     :key="outcome.blockId"
-    :block="seriesByBlockId.get(outcome.blockId)"
+    as="figure"
     :outcome="outcome"
+    :has-partial-data="seriesHasData(outcome)"
+    :partial-detail="seriesPartialDetail(outcome)"
     :retrying="retrying.has(outcome.blockId)"
+    inspectable
     @retry="retryOutcome(outcome)"
-  />
-  <SeriesChart
+  >
+    <template #default>
+      <SeriesBlock :block="resolveSeriesInput(outcome)" framed />
+    </template>
+    <template #underlay>
+      <SeriesBlock underlay />
+    </template>
+  </BlockFrame>
+  <BlockFrame
     v-for="chart in extraSeries"
     :key="chart.blockId"
-    :block="chart"
-  />
+    as="figure"
+    :outcome="toSyntheticAvailableOutcome(chart, 'global')"
+    :has-partial-data="chart.lines.some(isSeriesLineAvailable)"
+    :partial-detail="seriesPartialDetailFromInput(chart)"
+    :inspectable="Boolean(chart.lensId)"
+  >
+    <template #default>
+      <SeriesBlock :block="chart" framed />
+    </template>
+    <template #underlay>
+      <SeriesBlock underlay />
+    </template>
+  </BlockFrame>
   <BlockFrame
     v-for="outcome in tableOutcomes"
     :key="outcome.blockId"
@@ -153,45 +305,20 @@ const visibleFallbackMetrics = computed(() => {
     :key="outcome.blockId"
     as="figure"
     :outcome="outcome"
+    :has-partial-data="comparisonHasData(outcome)"
+    :partial-detail="comparisonPartialDetail(outcome)"
     :retrying="retrying.has(outcome.blockId)"
     inspectable
     @retry="retryOutcome(outcome)"
   >
-    <template #default="{ block, partial }">
-      <div class="px-4 pb-4 text-xs text-muted">
-        <p
-          v-if="
-            (block?.kind === 'comparison'
-              ? block.items.length
-              : (partial?.items?.length ?? 0)) === 0
-          "
-          class="py-4 text-center"
-        >
-          暂无记录
-        </p>
-        <ul v-else class="space-y-1.5">
-          <li
-            v-for="item in block?.kind === 'comparison'
-              ? block.items
-              : (partial?.items ?? [])"
-            :key="item.label"
-            class="flex items-center justify-between gap-2"
-          >
-            <span>{{ item.label }}</span>
-          </li>
-        </ul>
-      </div>
+    <template #default>
+      <ComparisonBlock :block="resolveComparisonInput(outcome)" framed />
     </template>
     <template #underlay>
-      <div
-        aria-hidden="true"
-        class="flex h-44 w-full flex-col justify-between px-4 py-4"
-      >
-        <div class="h-3.5 w-3/4 rounded bg-line/60" />
-        <div class="h-3.5 w-1/2 rounded bg-line/60" />
-        <div class="h-3.5 w-5/6 rounded bg-line/60" />
-        <div class="h-3.5 w-2/3 rounded bg-line/60" />
-      </div>
+      <ComparisonBlock
+        underlay
+        :underlay-donut="isDonutComparisonUnderlay(outcome)"
+      />
     </template>
   </BlockFrame>
   <section
@@ -201,11 +328,22 @@ const visibleFallbackMetrics = computed(() => {
   >
     <h2 class="text-sm font-semibold">{{ group.title }}</h2>
     <div class="grid min-w-0 gap-3 xl:grid-cols-2">
-      <SeriesChart
+      <BlockFrame
         v-for="chart in group.series"
         :key="chart.blockId"
-        :block="chart"
-      />
+        as="figure"
+        :outcome="toSyntheticAvailableOutcome(chart, 'global')"
+        :has-partial-data="chart.lines.some(isSeriesLineAvailable)"
+        :partial-detail="seriesPartialDetailFromInput(chart)"
+        :inspectable="Boolean(chart.lensId)"
+      >
+        <template #default>
+          <SeriesBlock :block="chart" framed />
+        </template>
+        <template #underlay>
+          <SeriesBlock underlay />
+        </template>
+      </BlockFrame>
     </div>
   </section>
 </template>
