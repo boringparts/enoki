@@ -1,22 +1,33 @@
-import { lensUnits, type SeriesTransform, type UnitFormat } from "./lenses.ts";
+import {
+  lensUnits,
+  type SeriesTransform,
+  type SemanticUnitFormat,
+} from "./lenses.ts";
 import type { MetricWindow } from "./metrics.ts";
 import type { MetricUnit } from "./observation-envelope.ts";
 
-const metricUnitFormats: Record<MetricUnit, UnitFormat> = {
+const metricUnitFormats: Record<MetricUnit, SemanticUnitFormat | undefined> = {
   bytes: lensUnits.bytes,
   bps: lensUnits.bitsPerSec,
   s: lensUnits.duration,
-  ms: "ms",
-  pct: "%",
-  count: "",
-  celsius: "°C",
-  watts: "W",
-  volts: "V",
+  ms: lensUnits.duration,
+  pct: lensUnits.percent,
+  count: undefined,
+  celsius: lensUnits.celsius,
+  watts: lensUnits.watts,
+  volts: lensUnits.volts,
 };
 
-/** Converts an L1 raw metric physical unit enum into a declarative `UnitFormat`. */
-export function metricUnitFormat(unit: MetricUnit): UnitFormat {
+/** Maps a raw metric's physical unit to its display unit. */
+export function metricUnitFormat(
+  unit: MetricUnit,
+): SemanticUnitFormat | undefined {
   return metricUnitFormats[unit];
+}
+
+/** Scales a raw metric value to the base quantity of its display unit. */
+export function metricUnitScale(unit: MetricUnit): number {
+  return unit === "s" ? 1_000 : 1;
 }
 
 type Point = [number, number | null];
@@ -317,13 +328,14 @@ export function projectMetricWindowSurface(
   result: MetricWindow,
   at: number,
 ) {
+  const unit = metricUnitFormat(result.unit);
   return {
     ...result,
     series: {
       kind: "series" as const,
       blockId: JSON.stringify([nodeId, result.key, "window"]),
       title: result.key,
-      unit: metricUnitFormat(result.unit),
+      ...(unit === undefined ? {} : { unit }),
       stale: result.latestAt !== undefined && at - result.latestAt > 300_000,
       lines: [
         {
@@ -333,6 +345,7 @@ export function projectMetricWindowSurface(
           points: seriesPoints(
             result,
             result.kind === "counter" ? "cumulative_delta" : "raw",
+            metricUnitScale(result.unit),
           ),
         },
       ],

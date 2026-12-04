@@ -229,6 +229,7 @@ export type WorkspacePush = z.infer<typeof workspacePushSchema>;
 
 export const workspacePushResultSchema = z.object({
   state: workspaceStateSchema,
+  at: observedAtSchema,
   changes: z.array(
     z.union([
       z.object({

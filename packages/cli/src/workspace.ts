@@ -1,14 +1,22 @@
 import { resolve } from "node:path";
 
-import { text, type DefineCli } from "@boringparts/cli-contract";
+import {
+  text,
+  type ContractSchema,
+  type ContractSchemaOutput,
+  type DefineCli,
+  type OutputExecutionFactory,
+} from "@boringparts/cli-contract";
 import {
   formatUnitValue,
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
   type LensCardOutcome,
+  type LensPartial,
   type LensPreview,
   type RuleDiagnostic,
+  type UnitFormat,
   type WorkspacePushResult,
 } from "@enoki/core";
 import { z } from "zod";
@@ -64,51 +72,161 @@ function centerFailure(error: {
   return { code: error.code, diagnostics: error.diagnostics };
 }
 
-function previewOutcome(outcome: LensCardOutcome): string {
-  if (outcome.status === "not_applicable") return "not applicable";
-  if (outcome.status === "insufficient")
-    return `${outcome.title} (insufficient data)`;
-  if (outcome.status === "failed")
-    return `${outcome.title} (failed: ${outcome.error})`;
-  const { block } = outcome;
-  switch (block.kind) {
-    case "stat":
-      return `${block.title} ${block.value}`;
-    case "meter": {
-      const current = formatUnitValue(block.current, block.unit);
-      const max = formatUnitValue(block.max, block.unit);
-      return `${block.title} ${current}/${max}${block.detail ? ` (${block.detail})` : ""}`;
-    }
-    case "table":
-      return `${block.title} (${block.rows.length} rows)`;
-    case "series":
-      return block.bucketSeconds !== undefined
-        ? `${block.title} (${block.lines.length} series, ${block.lines[0]?.buckets?.length ?? 0} buckets @ ${block.bucketSeconds}s)`
-        : `${block.title} (${block.lines.length} series)`;
-    case "comparison":
-      return block.fields !== undefined
-        ? `${block.title} (${block.items.length} items, ${block.fields.length} fields)`
-        : `${block.title} (${block.items.length} items)`;
-  }
+function previewValue(
+  value: number | string | boolean | null | undefined,
+  unit: UnitFormat | undefined,
+  at: number,
+): string {
+  if (value === null || value === undefined) return "—";
+  return typeof value === "number"
+    ? formatUnitValue(value, unit, { at })
+    : String(value);
 }
 
-function lensPreviewLines(side: string, preview: LensPreview | null): string[] {
-  if (preview === null) return [`  ${side}  —`];
-  if (preview.scope === "global")
-    return [`  ${side}  ${previewOutcome(preview.outcome)}`];
+function tableReadings({ columns, rows }: LensPartial, at: number): string[] {
+  if (columns === undefined || rows === undefined || rows.length === 0)
+    return [];
   return [
-    `  ${side}  ${preview.nodes.length} nodes`,
-    ...preview.nodes.map(
-      ({ title, outcome }) => `    ${title}  ${previewOutcome(outcome)}`,
+    columns.map(({ label }) => label).join(" | "),
+    ...rows.map((row) =>
+      columns
+        .map(({ key, unit }) => previewValue(row[key], unit, at))
+        .join(" | "),
     ),
   ];
 }
 
-function previewLines({
-  path,
-  before,
-  after,
-}: WorkspacePushResult["changes"][number]): string[] {
+function seriesReadings({ lines, unit }: LensPartial, at: number): string[] {
+  return (lines ?? []).map(({ label, points, buckets }) => {
+    const latest =
+      points?.findLast(([, value]) => value !== null)?.[1] ??
+      buckets?.findLast(([, , value]) => value !== null)?.[2];
+    return `Latest ${label}: ${previewValue(latest, unit, at)}`;
+  });
+}
+
+function comparisonReadings(
+  { fields, items, unit }: LensPartial,
+  at: number,
+): string[] {
+  return (items ?? []).map((item) => {
+    const reading =
+      "values" in item
+        ? fields
+            ?.map(
+              ({ key, label }) =>
+                `${label}: ${previewValue(item.values[key], unit, at)}`,
+            )
+            .join(" | ")
+        : previewValue(item.value, unit, at);
+    return `${item.label}: ${reading ?? "—"}`;
+  });
+}
+
+function meterReading(
+  { current, max, unit, detail }: LensPartial,
+  at: number,
+): string {
+  return `${previewValue(current, unit, at)}/${previewValue(max, unit, at)}${detail ? ` (${detail})` : ""}`;
+}
+
+function partialReadings(
+  outcome: Extract<LensCardOutcome, { status: "insufficient" }>,
+  at: number,
+): string[] {
+  const { partial } = outcome;
+  if (partial === undefined) return [];
+  switch (outcome.kind) {
+    case "stat":
+      return partial.value === undefined
+        ? []
+        : [previewValue(partial.value, partial.unit, at)];
+    case "meter":
+      return partial.current === undefined && partial.max === undefined
+        ? []
+        : [meterReading(partial, at)];
+    case "table":
+      return tableReadings(partial, at);
+    case "series":
+      return seriesReadings(partial, at);
+    case "comparison":
+      return comparisonReadings(partial, at);
+  }
+}
+
+function previewOutcome(
+  outcome: LensCardOutcome,
+  at: number,
+): [string, ...string[]] {
+  if (outcome.status === "not_applicable") return ["not applicable"];
+  if (outcome.status === "insufficient")
+    return [
+      `${outcome.title} (insufficient data)`,
+      ...partialReadings(outcome, at),
+    ];
+  if (outcome.status === "failed")
+    return [`${outcome.title} (failed: ${outcome.error})`];
+  const { block } = outcome;
+  switch (block.kind) {
+    case "stat":
+      return [`${block.title} ${previewValue(block.value, block.unit, at)}`];
+    case "meter":
+      return [`${block.title} ${meterReading(block, at)}`];
+    case "table":
+      return [
+        `${block.title} (${block.rows.length} rows)`,
+        ...tableReadings(block, at),
+      ];
+    case "series": {
+      const count =
+        block.bucketSeconds === undefined
+          ? `${block.lines.length} series`
+          : `${block.lines.length} series, ${block.lines[0]?.buckets?.length ?? 0} buckets @ ${block.bucketSeconds}s`;
+      return [`${block.title} (${count})`, ...seriesReadings(block, at)];
+    }
+    case "comparison": {
+      const count =
+        block.fields === undefined
+          ? `${block.items.length} items`
+          : `${block.items.length} items, ${block.fields.length} fields`;
+      return [`${block.title} (${count})`, ...comparisonReadings(block, at)];
+    }
+  }
+}
+
+function lensPreviewLines(
+  side: string,
+  preview: LensPreview | null,
+  at: number,
+): string[] {
+  if (preview === null) return [`  ${side}  —`];
+  const description =
+    preview.description === undefined ? [] : [`    ${preview.description}`];
+  if (preview.scope === "global") {
+    const [heading, ...readings] = previewOutcome(preview.outcome, at);
+    return [
+      `  ${side}  ${heading}`,
+      ...description,
+      ...readings.map((reading) => `    ${reading}`),
+    ];
+  }
+  return [
+    `  ${side}  ${preview.nodes.length} nodes`,
+    ...description,
+    ...preview.nodes.flatMap(({ title, outcome }) => {
+      const [heading, ...readings] = previewOutcome(outcome, at);
+      return [
+        `    ${title}  ${heading}`,
+        ...readings.map((reading) => `      ${reading}`),
+      ];
+    }),
+  ];
+}
+
+function previewLines(
+  { path, before, after }: WorkspacePushResult["changes"][number],
+  at: number,
+): string[] {
   if (
     (before !== null && "scope" in before) ||
     (after !== null && "scope" in after)
@@ -118,15 +236,137 @@ function previewLines({
       ...lensPreviewLines(
         "Before",
         before !== null && "scope" in before ? before : null,
+        at,
       ),
       ...lensPreviewLines(
         "After",
         after !== null && "scope" in after ? after : null,
+        at,
       ),
     ];
   const state = (value: typeof before) =>
     value !== null && "state" in value ? value.state : "—";
   return [`${path}  ${state(before)} → ${state(after)}`];
+}
+
+const previewFields = {
+  dir,
+  allowUnobserved: {
+    kind: "flag",
+    longOption: "--allow-unobserved",
+    description: "Permit reads of keys the center has never observed",
+  },
+  at: {
+    kind: "valueOption",
+    longOption: "--at",
+    placeholder: "iso",
+    description: "Observation time for the preview",
+  },
+} as const;
+const previewInput = z.object({
+  dir: z.string().min(1).optional(),
+  allowUnobserved: z.boolean().optional(),
+  at: z.iso.datetime({ offset: true }).optional(),
+});
+const pushForm = {
+  kind: "command",
+  name: "push",
+  description:
+    "Validate and publish local check and lens changes to the center.",
+  fields: {
+    ...previewFields,
+    dryRun: {
+      kind: "flag",
+      longOption: "--dry-run",
+      description: "Preview changes without publishing",
+    },
+  },
+  input: previewInput.extend({ dryRun: z.boolean().optional() }),
+  examples: [{ input: {} }, { input: { dir: "./rules", dryRun: true } }],
+} as const;
+
+type WorkspacePreviewOutput = Pick<WorkspacePushResult, "at" | "changes"> & {
+  dryRun: boolean;
+};
+const workspacePreviewOutputSchema: z.ZodType<
+  WorkspacePreviewOutput,
+  WorkspacePreviewOutput
+> = workspacePushResultSchema
+  .pick({ at: true, changes: true })
+  .extend({ dryRun: z.boolean() });
+
+function publishOutputs<Command extends string, Input extends ContractSchema>(
+  mode: OutputExecutionFactory<Command, CliDependencies, Input>,
+  publishInput: (
+    input: ContractSchemaOutput<Input>,
+  ) => z.output<typeof pushForm.input>,
+) {
+  const execution = mode.atomic({
+    success: {
+      kind: "data",
+      variants: {
+        pushed: {
+          description: "Rule change preview and applied status",
+          exitCode: 0,
+          schema: workspacePreviewOutputSchema,
+        },
+      },
+    },
+    failures,
+    async handler({ input: provided, dependencies, outcome }) {
+      const input = publishInput(provided);
+      try {
+        const local = await workspaceFiles(resolve(input.dir ?? "."));
+        if (local.state === undefined)
+          return outcome.failure.workspaceError({
+            code: "workspace_missing",
+          });
+        const dryRun = input.dryRun === true;
+        const remote = await dependencies.request({
+          method: "POST",
+          path: "/api/workspace/push",
+          body: {
+            state: local.state,
+            files: local.files,
+            dryRun,
+            allowUnobserved: input.allowUnobserved,
+            at: input.at,
+          },
+          decode: async (response) =>
+            workspacePushResultSchema.parse(await response.json()),
+        });
+        if (!remote.ok)
+          return outcome.failure.workspaceError(centerFailure(remote));
+        if (!dryRun) await local.updateState(remote.value.state);
+        return outcome.data.pushed({
+          at: remote.value.at,
+          dryRun,
+          changes: remote.value.changes,
+        });
+      } catch {
+        return outcome.failure.workspaceError({ code: "workspace_io" });
+      }
+    },
+  });
+  return {
+    default: "text",
+    modes: {
+      structured: execution.structured(structured),
+      text: execution.text({
+        description: "Rule paths, verdict changes, and lens previews",
+        success: {
+          pushed: ({ at, dryRun, changes }) =>
+            text.lines([
+              changes.length === 0
+                ? "No rule changes."
+                : `${dryRun ? "Previewed" : "Published"} ${changes.length} rule changes.`,
+              ...changes.flatMap((change) => previewLines(change, at)),
+            ]),
+        },
+        failures: { workspaceError: renderFailure },
+      }),
+    },
+  } as const;
 }
 
 export function workspaceCommands(define: DefineCli<CliDependencies>) {
@@ -199,106 +439,32 @@ export function workspaceCommands(define: DefineCli<CliDependencies>) {
         };
       },
     }),
-    ...define.command("push")({
-      kind: "command",
+    workspace: {
+      kind: "commandGroup",
       parent: "cli",
-      name: "push",
-      description:
-        "Validate and publish local check and lens changes to the center.",
-      fields: {
-        dir,
-        dryRun: {
-          kind: "flag",
-          longOption: "--dry-run",
-          description: "Preview changes without publishing",
-        },
-        allowUnobserved: {
-          kind: "flag",
-          longOption: "--allow-unobserved",
-          description: "Permit reads of keys the center has never observed",
-        },
-        at: {
-          kind: "valueOption",
-          longOption: "--at",
-          placeholder: "iso",
-          description: "Observation time for the preview",
-        },
-      },
-      input: z.object({
-        dir: z.string().min(1).optional(),
-        dryRun: z.boolean().optional(),
-        allowUnobserved: z.boolean().optional(),
-        at: z.iso.datetime({ offset: true }).optional(),
-      }),
-      examples: [{ input: {} }, { input: { dir: "./rules", dryRun: true } }],
-      outputs: (mode) => {
-        const execution = mode.atomic({
-          success: {
-            kind: "data",
-            variants: {
-              pushed: {
-                description: "Rule change preview and applied status",
-                exitCode: 0,
-                schema: workspacePushResultSchema
-                  .pick({ changes: true })
-                  .extend({ dryRun: z.boolean() }),
-              },
-            },
-          },
-          failures,
-          async handler({ input, dependencies, outcome }) {
-            try {
-              const local = await workspaceFiles(resolve(input.dir ?? "."));
-              if (local.state === undefined)
-                return outcome.failure.workspaceError({
-                  code: "workspace_missing",
-                });
-              const remote = await dependencies.request({
-                method: "POST",
-                path: "/api/workspace/push",
-                body: {
-                  state: local.state,
-                  files: local.files,
-                  dryRun: input.dryRun,
-                  allowUnobserved: input.allowUnobserved,
-                  at: input.at,
-                },
-                decode: async (response) =>
-                  workspacePushResultSchema.parse(await response.json()),
-              });
-              if (!remote.ok)
-                return outcome.failure.workspaceError(centerFailure(remote));
-              const dryRun = input.dryRun === true;
-              if (!dryRun) await local.updateState(remote.value.state);
-              return outcome.data.pushed({
-                dryRun,
-                changes: remote.value.changes,
-              });
-            } catch {
-              return outcome.failure.workspaceError({ code: "workspace_io" });
-            }
-          },
-        });
-        return {
-          default: "text",
-          modes: {
-            structured: execution.structured(structured),
-            text: execution.text({
-              description: "Rule paths, verdict changes, and lens previews",
-              success: {
-                pushed: ({ dryRun, changes }) =>
-                  text.lines([
-                    changes.length === 0
-                      ? "No rule changes."
-                      : `${dryRun ? "Previewed" : "Published"} ${changes.length} rule changes.`,
-                    ...changes.flatMap(previewLines),
-                  ]),
-              },
-              failures: { workspaceError: renderFailure },
-            }),
-          },
-        };
-      },
+      name: "workspace",
+      description: "Preview and publish rule workspace changes.",
+    } as const,
+    ...define.command("push")({
+      ...pushForm,
+      parent: "cli",
+      outputs: (mode) => publishOutputs(mode, (input) => input),
+    }),
+    ...define.command("workspacePush")({
+      ...pushForm,
+      parent: "workspace",
+      outputs: (mode) => publishOutputs(mode, (input) => input),
+    }),
+    ...define.command("workspaceDiff")({
+      kind: "command",
+      parent: "workspace",
+      name: "diff",
+      description: "Preview local check and lens changes.",
+      fields: previewFields,
+      input: previewInput,
+      examples: [{ input: {} }, { input: { dir: "./rules" } }],
+      outputs: (mode) =>
+        publishOutputs(mode, (input) => ({ ...input, dryRun: true })),
     }),
   };
 }

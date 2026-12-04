@@ -1,6 +1,7 @@
 import {
   lensCardOutcomeSchema,
   lensHeaderSchema,
+  semanticUnitKinds,
   type LensBlockKind,
   type LensCardOutcome,
   type LensHeader,
@@ -8,6 +9,7 @@ import {
   type LensInputWindow,
   type MetricReading,
   type Provenance,
+  type SemanticUnitKind,
   type ViewBlock,
 } from "@enoki/core";
 
@@ -32,7 +34,11 @@ export type LensContext = {
   /** A null binding is a known node outside this surface after retirement. */
   refs: Record<string, string | null>;
 };
-type Invocation = { at: number; context?: LensContext };
+type Invocation = {
+  at: number;
+  context?: LensContext;
+  unitKinds?: readonly SemanticUnitKind[];
+};
 export type LensReading = CheckReading & {
   stale: boolean;
   provenance?: Provenance;
@@ -66,7 +72,7 @@ function validateTableShape(
 
 function runLens(
   program: (exports: Record<string, unknown>) => void,
-  { at, context }: Invocation,
+  { at, context, unitKinds = [] }: Invocation,
   read: (message: string) => string,
 ): unknown {
   const exports = Object.create(null) as Record<string, unknown>;
@@ -82,7 +88,9 @@ function runLens(
   for (const key of Reflect.ownKeys(definition)) {
     if (
       typeof key !== "string" ||
-      !["scope", "kind", "id", "title", "project"].includes(key) ||
+      !["scope", "kind", "id", "title", "description", "project"].includes(
+        key,
+      ) ||
       !("value" in (Object.getOwnPropertyDescriptor(definition, key) ?? {}))
     ) {
       throw new Error(`Unexpected or non-static lens field: ${String(key)}.`);
@@ -106,6 +114,14 @@ function runLens(
       (typeof header.id !== "string" || header.id.trim().length === 0))
   ) {
     throw new Error("Invalid lens header values.");
+  }
+  if (
+    header.description !== undefined &&
+    (typeof header.description !== "string" ||
+      /[\r\n]/u.test(header.description) ||
+      header.description.trim().length === 0)
+  ) {
+    throw new Error("Lens description must be a non-blank single line.");
   }
   if (context === undefined) return header;
 
@@ -147,13 +163,35 @@ function runLens(
       }
     }
   }
-  function validateUnit(unit: unknown, label: string): void {
-    if (typeof unit === "string") return;
+  function validateUnit(
+    unit: unknown,
+    label: string,
+    allowLegacy = true,
+  ): void {
+    if (allowLegacy && typeof unit === "string") return;
     if (!isPlainObject(unit)) {
       throw new Error(`Invalid UnitFormat in ${label}.`);
     }
+    if (unitKinds.some((kind) => kind === unit.kind)) {
+      assertOwnKeys(unit, ["kind"], `${label} unit`);
+      return;
+    }
+    const custom = unit.kind === "custom";
+    if (!custom && (!allowLegacy || "kind" in unit)) {
+      throw new Error(`Invalid UnitFormat kind in ${label}.`);
+    }
+    const tag = custom ? ["kind"] : [];
+    if (custom && "suffix" in unit) {
+      assertOwnKeys(unit, [...tag, "suffix"], `${label} unit`);
+      if (typeof unit.suffix !== "string" || unit.suffix.trim().length === 0) {
+        throw new Error(
+          `UnitFormat suffix in ${label} must be a non-blank string.`,
+        );
+      }
+      return;
+    }
     if ("base" in unit || "units" in unit) {
-      assertOwnKeys(unit, ["base", "units"], `${label} unit`);
+      assertOwnKeys(unit, [...tag, "base", "units"], `${label} unit`);
       if (
         typeof unit.base !== "number" ||
         !Number.isFinite(unit.base) ||
@@ -166,7 +204,7 @@ function runLens(
       if (
         !Array.isArray(unit.units) ||
         unit.units.length === 0 ||
-        unit.units.some((entry) => typeof entry !== "string")
+        [...unit.units].some((entry) => typeof entry !== "string")
       ) {
         throw new Error(
           `UnitFormat units in ${label} must be a non-empty string array.`,
@@ -175,7 +213,7 @@ function runLens(
       return;
     }
     if ("steps" in unit) {
-      assertOwnKeys(unit, ["steps"], `${label} unit`);
+      assertOwnKeys(unit, [...tag, "steps"], `${label} unit`);
       if (!Array.isArray(unit.steps) || unit.steps.length === 0) {
         throw new Error(
           `UnitFormat steps in ${label} must be a non-empty array.`,
@@ -208,15 +246,26 @@ function runLens(
   ): void {
     assertOwnKeys(
       spec,
-      isPartial ? ["value", "subtitle"] : ["id", "title", "value", "subtitle"],
+      isPartial
+        ? ["value", "unit", "subtitle"]
+        : ["id", "title", "value", "unit", "subtitle"],
       "stat",
     );
-    if (!isPartial) {
-      if (typeof spec.value !== "string" || spec.value.trim().length === 0) {
-        throw new Error("A stat requires a non-empty value.");
+    const { value, unit } = spec;
+    if (typeof value === "number" && Number.isFinite(value)) {
+      if (unit !== undefined) validateUnit(unit, "stat", false);
+    } else {
+      if (unit !== undefined)
+        throw new Error("A stat unit requires a numeric value.");
+      if (
+        !(isPartial && value === undefined) &&
+        typeof value !== "boolean" &&
+        (typeof value !== "string" || value.trim().length === 0)
+      ) {
+        throw new Error(
+          "A stat requires a finite number, a boolean, or a non-blank string value.",
+        );
       }
-    } else if (spec.value !== undefined && typeof spec.value !== "string") {
-      throw new Error("Stat partial value must be a string.");
     }
     if (spec.subtitle !== undefined && typeof spec.subtitle !== "string") {
       throw new Error("Stat subtitle must be a string.");
@@ -284,6 +333,7 @@ function runLens(
     spec: Record<string, unknown>,
     isPartial: boolean,
   ): void {
+    const numericKeys = new Set<string>();
     assertOwnKeys(
       spec,
       isPartial ? ["columns", "rows"] : ["id", "title", "columns", "rows"],
@@ -319,7 +369,10 @@ function runLens(
           );
         }
         keys.add(col.key);
-        if (col.unit !== undefined) validateUnit(col.unit, "table column");
+        if (col.unit !== undefined) {
+          validateUnit(col.unit, "table column");
+          numericKeys.add(col.key);
+        }
         if (
           col.align !== undefined &&
           col.align !== "left" &&
@@ -341,12 +394,16 @@ function runLens(
           throw new Error("Each table row must be an object.");
         }
         for (const [key, val] of Object.entries(row)) {
-          if (
-            typeof val !== "string" &&
-            (typeof val !== "number" || !Number.isFinite(val))
-          ) {
+          const finiteNumber = typeof val === "number" && Number.isFinite(val);
+          if (val === null || finiteNumber) continue;
+          if (numericKeys.has(key)) {
             throw new Error(
-              `Table cell "${key}" must be a string or finite number.`,
+              `Table cell "${key}" requires a finite number or null when the column declares a unit.`,
+            );
+          }
+          if (typeof val !== "string" && typeof val !== "boolean") {
+            throw new Error(
+              `Table cell "${key}" must be a string, boolean, finite number or null.`,
             );
           }
         }
@@ -380,9 +437,6 @@ function runLens(
           ],
       "series",
     );
-    if (!isPartial && spec.unit === undefined) {
-      throw new Error("A series requires a unit.");
-    }
     if (spec.unit !== undefined) validateUnit(spec.unit, "series");
     if (spec.windowSeconds !== undefined) {
       if (
@@ -421,10 +475,7 @@ function runLens(
       );
     }
     const isBidirectional = spec.relation === "bidirectional";
-    if (spec.capacity !== undefined) {
-      if (!isPlainObject(spec.capacity)) {
-        throw new Error("Series capacity must be an object.");
-      }
+    if (isPlainObject(spec.capacity)) {
       assertOwnKeys(spec.capacity, ["value", "label"], "series capacity");
       if (
         typeof spec.capacity.value !== "number" ||
@@ -442,6 +493,13 @@ function runLens(
       ) {
         throw new Error("Series capacity label must be a non-empty string.");
       }
+    } else if (
+      spec.capacity !== undefined &&
+      (typeof spec.capacity !== "number" ||
+        !Number.isFinite(spec.capacity) ||
+        spec.capacity < 0)
+    ) {
+      throw new Error("Series capacity must be a finite non-negative number.");
     }
     if (!isPartial && (!Array.isArray(spec.lines) || spec.lines.length === 0)) {
       throw new Error("A series requires line bindings.");
@@ -532,9 +590,6 @@ function runLens(
         : ["id", "title", "unit", "composition", "total", "fields", "items"],
       "comparison",
     );
-    if (!isPartial && spec.unit === undefined) {
-      throw new Error("A comparison requires a unit.");
-    }
     if (spec.unit !== undefined) validateUnit(spec.unit, "comparison");
     if (
       spec.composition !== undefined &&
@@ -804,6 +859,26 @@ function runLens(
         }
         return available && Number.isFinite(sum) ? sum : undefined;
       },
+      timestamp(key: string) {
+        const value = attr(key);
+        if (typeof value === "number")
+          return Number.isFinite(value) ? value : undefined;
+        if (typeof value !== "string") return undefined;
+        const dateTime =
+          /^(\d{4}|[+-]\d{6})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/u.exec(
+            value,
+          );
+        if (dateTime === null) return undefined;
+        const [, year, month, day, offset] = dateTime;
+        const endOfMonth = new Date(0);
+        endOfMonth.setUTCFullYear(Number(year), Number(month), 0);
+        if (Number(day) > endOfMonth.getUTCDate()) return undefined;
+        // Interpret an ISO local date-time as UTC to keep replay independent of the host timezone.
+        const timestamp = Date.parse(
+          offset === undefined ? `${value}Z` : value,
+        );
+        return Number.isFinite(timestamp) ? timestamp : undefined;
+      },
       untilDays(key: string) {
         const value = attr(key);
         const expiresAt = typeof value === "string" ? Date.parse(value) : NaN;
@@ -851,26 +926,25 @@ function runLens(
     nodeCheckState: "unchecked",
   };
   const units = Object.freeze({
-    bytes: Object.freeze({
-      base: 1024,
-      units: Object.freeze(["B", "KiB", "MiB", "GiB", "TiB"]),
-    }),
-    bytesPerSec: Object.freeze({
-      base: 1024,
-      units: Object.freeze(["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s"]),
-    }),
-    bitsPerSec: Object.freeze({
-      base: 1000,
-      units: Object.freeze(["bit/s", "Kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"]),
-    }),
-    duration: Object.freeze({
-      steps: Object.freeze([
-        Object.freeze([1, "s"]),
-        Object.freeze([60, "min"]),
-        Object.freeze([3600, "h"]),
-        Object.freeze([86400, "d"]),
-      ]),
-    }),
+    ...Object.fromEntries(
+      unitKinds.map((kind) => [kind, Object.freeze({ kind })]),
+    ),
+    custom(spec: unknown) {
+      if (!isPlainObject(spec))
+        throw new Error("A custom unit requires a specification object.");
+      assertOwnKeys(spec, ["suffix", "base", "units", "steps"], "custom unit");
+      const unit: Record<string, unknown> = { ...spec, kind: "custom" };
+      validateUnit(unit, "custom unit");
+      if (typeof unit.suffix === "string") unit.suffix = unit.suffix.trim();
+      if (Array.isArray(unit.units))
+        unit.units = Object.freeze([...unit.units]);
+      if (Array.isArray(unit.steps)) {
+        unit.steps = Object.freeze(
+          unit.steps.map((step: unknown[]) => Object.freeze([...step])),
+        );
+      }
+      return Object.freeze(unit);
+    },
   });
   const ctx = Object.freeze({
     at: new Date(at).toISOString(),
@@ -1020,7 +1094,7 @@ export function createLensRunner(javascript: string) {
       context: LensContext,
       read: (request: LensRead) => LensWireResult,
     ): LensCardOutcome {
-      const input: Invocation = { at, context };
+      const input: Invocation = { at, context, unitKinds: semanticUnitKinds };
       const raw = execute(input, (message) =>
         JSON.stringify(read(JSON.parse(message) as LensRead) ?? null),
       );

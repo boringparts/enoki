@@ -20,15 +20,17 @@ export type SeriesChartLine = {
     | undefined;
 };
 
-export type SeriesChartCapacity = {
-  readonly value: number;
-  readonly label?: string | undefined;
-};
+export type SeriesChartCapacity =
+  | number
+  | {
+      readonly value: number;
+      readonly label?: string | undefined;
+    };
 
 export type SeriesChartInput = {
   readonly blockId: string;
   readonly title: string;
-  readonly unit: UnitFormat;
+  readonly unit?: UnitFormat | undefined;
   readonly stale: boolean;
   readonly windowSeconds?: number | undefined;
   readonly bucketSeconds?: number | undefined;
@@ -59,7 +61,7 @@ export type ComparisonChartItem =
 export type ComparisonChartInput = {
   readonly blockId: string;
   readonly title: string;
-  readonly unit: UnitFormat;
+  readonly unit?: UnitFormat | undefined;
   readonly stale: boolean;
   readonly partial?: boolean | undefined;
   readonly composition?: ComparisonComposition | undefined;

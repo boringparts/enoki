@@ -198,6 +198,10 @@ export function buildSeriesOption(
 ): EnokiChartOption {
   const bucketed = isBucketedSeries(spec);
   const relation = spec.relation ?? "independent";
+  const capacity =
+    typeof spec.capacity === "number"
+      ? { value: spec.capacity, label: undefined }
+      : spec.capacity;
   const window = getSeriesTimeWindow(spec);
 
   const visibleLookups: LineSampleLookup[] = [];
@@ -311,8 +315,8 @@ export function buildSeriesOption(
   }
 
   // Keep objective physical capacity reference lines visible even when all lines are toggled off.
-  if (spec.capacity !== undefined) {
-    const cap = spec.capacity;
+  if (capacity !== undefined) {
+    const cap = capacity;
     const labelText = cap.label
       ? `${cap.label} (${formatBlockUnit(cap.value, spec.unit)})`
       : formatBlockUnit(cap.value, spec.unit);
@@ -450,21 +454,11 @@ export function buildSeriesOption(
     yAxis: {
       type: "value",
       min: ({ min, max }) =>
-        computeSeriesYAxisRange(
-          relation,
-          bucketed,
-          spec.capacity?.value,
-          min,
-          max,
-        ).min,
+        computeSeriesYAxisRange(relation, bucketed, capacity?.value, min, max)
+          .min,
       max: ({ min, max }) =>
-        computeSeriesYAxisRange(
-          relation,
-          bucketed,
-          spec.capacity?.value,
-          min,
-          max,
-        ).max,
+        computeSeriesYAxisRange(relation, bucketed, capacity?.value, min, max)
+          .max,
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {

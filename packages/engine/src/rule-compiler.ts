@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
+import { lensDescriptionSchema } from "@enoki/core";
 import ts from "typescript";
 
 const workspaceDirectory = "/workspace";
@@ -111,9 +112,9 @@ export function compileRuleWorkspace(
   });
   for (const [sourcePath] of sources) {
     const file = program.getSourceFile(workspacePath(sourcePath));
-    const asynchronous =
-      file === undefined ? undefined : asynchronousSyntax(file);
-    if (file !== undefined && asynchronous !== undefined) {
+    if (file === undefined) continue;
+    const asynchronous = asynchronousSyntax(file);
+    if (asynchronous !== undefined) {
       const { line, character } = file.getLineAndCharacterOfPosition(
         asynchronous.getStart(file),
       );
@@ -128,6 +129,14 @@ export function compileRuleWorkspace(
           },
         ],
       };
+    }
+    if (sourcePath.startsWith("lenses/")) {
+      const diagnostic = lensDescriptionDiagnostic(
+        file,
+        program.getTypeChecker(),
+      );
+      if (diagnostic !== undefined)
+        return { ok: false, diagnostics: [diagnostic] };
     }
   }
   const diagnostics = ts.getPreEmitDiagnostics(program);
@@ -165,6 +174,43 @@ export function compileRuleWorkspace(
   }
 
   return { ok: true, javascript };
+}
+
+function lensDescriptionDiagnostic(
+  file: ts.SourceFile,
+  checker: ts.TypeChecker,
+): RuleDiagnostic | undefined {
+  const module = checker.getSymbolAtLocation(file);
+  const definition =
+    module &&
+    checker.getExportsOfModule(module).find((item) => item.name === "default");
+  if (definition === undefined) return undefined;
+  const description = checker
+    .getTypeOfSymbol(definition)
+    .getProperty("description");
+  const declaration = description?.valueDeclaration;
+  if (declaration === undefined || !ts.isPropertyAssignment(declaration))
+    return undefined;
+  const { initializer } = declaration;
+  const inferred = checker.getTypeAtLocation(initializer);
+  const value = ts.isStringLiteralLike(initializer)
+    ? initializer.text
+    : inferred.isStringLiteral()
+      ? inferred.value
+      : undefined;
+  if (value === undefined) return undefined;
+  const parsed = lensDescriptionSchema.safeParse(value);
+  if (parsed.success) return undefined;
+  const source = declaration.getSourceFile();
+  const { line, character } = source.getLineAndCharacterOfPosition(
+    initializer.getStart(source),
+  );
+  return {
+    path: relativeWorkspacePath(source.fileName),
+    line: line + 1,
+    column: character + 1,
+    message: parsed.error.issues[0]!.message,
+  };
 }
 
 function asynchronousSyntax(node: ts.Node): ts.Node | undefined {

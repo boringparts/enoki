@@ -212,9 +212,9 @@ void it("validates and formats declarative UnitFormat rules and lensUnits preset
   assert.equal(formatUnitValue(1536, lensUnits.bytes), "1.5 KiB");
   assert.equal(formatUnitValue(-2048, lensUnits.bytes), "-2 KiB");
   assert.equal(formatUnitValue(1_500_000, lensUnits.bitsPerSec), "1.5 Mbit/s");
-  assert.equal(formatUnitValue(0.5, lensUnits.duration), "0.5 s");
-  assert.equal(formatUnitValue(90, lensUnits.duration), "1.5 min");
-  assert.equal(formatUnitValue(86400, lensUnits.duration), "1 d");
+  assert.equal(formatUnitValue(0.5, lensUnits.duration), "0.5 毫秒");
+  assert.equal(formatUnitValue(90_000, lensUnits.duration), "1 分钟 30 秒");
+  assert.equal(formatUnitValue(86_400_000, lensUnits.duration), "1 天");
   assert.equal(formatUnitValue(42, "%"), "42%");
   assert.equal(formatUnitValue(12.345, "req/s"), "12.35 req/s");
   assert.equal(formatUnitValue(12, ""), "12");

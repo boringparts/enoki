@@ -1,6 +1,6 @@
 <script setup lang="ts">
 defineProps<{
-  value?: string | undefined;
+  value?: string | number | boolean | undefined;
   subtitle?: string | undefined;
   underlay?: boolean | undefined;
 }>();

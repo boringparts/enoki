@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import type { CliJourney } from "../journey.ts";
+
+const journey: CliJourney = {
+  name: "workspace-units",
+  modes: ["source", "packed"],
+  async run({ command, workDir, world }) {
+    const work = join(workDir, "rules");
+    const pull = await command(["pull", work]);
+    assert.equal(pull.exitCode, 0, pull.stderr);
+    const state = join(work, ".enoki", "state.json");
+    const before = await readFile(state, "utf8");
+
+    const target = world.clock.now();
+    const description = "Expiry at the selected observation time";
+    await writeFile(
+      join(work, "lenses", "expiry.ts"),
+      `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "stat", title: "Expiry", description: ${JSON.stringify(description)},
+  project(ctx) { return ctx.stat({ value: ${target}, unit: ctx.units.countdown }); }
+} satisfies LensDefinition;
+`,
+    );
+    await writeFile(
+      join(work, "lenses", "semantic-table.ts"),
+      `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "table", title: "Semantic readings",
+  project(ctx) {
+    const units = ctx.units;
+    return ctx.table({
+      columns: [
+        { key: "duration", label: "Duration", unit: units.duration },
+        { key: "recorded", label: "Recorded", unit: units.timestamp },
+        { key: "percent", label: "Utilization", unit: units.percent },
+        { key: "temperature", label: "Temperature", unit: units.celsius },
+        { key: "power", label: "Power", unit: units.watts },
+        { key: "voltage", label: "Voltage", unit: units.volts },
+        { key: "bytes", label: "Storage", unit: units.bytes },
+        { key: "bytesPerSec", label: "Transfer", unit: units.bytesPerSec },
+        { key: "bitsPerSec", label: "Link", unit: units.bitsPerSec },
+        { key: "rate", label: "Rate", unit: units.custom({ suffix: "req/s" }) },
+        { key: "mass", label: "Mass", unit: units.custom({ base: 1000, units: ["g", "kg"] }) },
+        { key: "requests", label: "Requests", unit: units.custom({ steps: [[1, "requests"], [1000, "thousand requests"]] }) },
+        { key: "missing", label: "Unavailable", unit: units.volts },
+      ],
+      rows: [
+        { duration: 12000000, recorded: Date.UTC(2025, 0, 2, 8, 15), percent: 42, temperature: 32, power: 1500, voltage: 12, bytes: 1536, bytesPerSec: 2048, bitsPerSec: 1250000, rate: 12.345, mass: 1500, requests: 2500, missing: null },
+        { duration: 34560000000, recorded: Date.UTC(2025, 0, 3), percent: null, temperature: null, power: 2000000, voltage: null, bytes: null, bytesPerSec: null, bitsPerSec: null, rate: null, mass: null, requests: null, missing: null },
+        { duration: 12.4, recorded: null, percent: null, temperature: null, power: null, voltage: null, bytes: null, bytesPerSec: null, bitsPerSec: null, rate: null, mass: null, requests: null, missing: null },
+      ],
+    });
+  }
+} satisfies LensDefinition;
+`,
+    );
+
+    for (const [delta, expiry] of [
+      [12_000_000, "剩余 3 小时 20 分钟"],
+      [59_999, "即将到期"],
+    ] as const) {
+      const at = new Date(target - delta).toISOString();
+      const diff = await command(["workspace", "diff", work, "--at", at]);
+      assert.equal(diff.exitCode, 0, diff.stderr);
+      assert.ok(diff.stdout.includes(description), diff.stdout);
+      assert.ok(diff.stdout.includes(expiry), diff.stdout);
+      for (const reading of [
+        "3 小时 20 分钟",
+        "1 年 35 天",
+        "12.4 毫秒",
+        "2025年1月2日 08:15 UTC",
+        "2025年1月3日",
+        "42%",
+        "32 °C",
+        "1.5 kW",
+        "2 MW",
+        "12 V",
+        "1.5 KiB",
+        "2 KiB/s",
+        "1.25 Mbit/s",
+        "12.35 req/s",
+        "1.5 kg",
+        "2.5 thousand requests | —",
+      ]) {
+        assert.ok(diff.stdout.includes(reading), diff.stdout);
+      }
+    }
+    const structured = await command([
+      "workspace",
+      "diff",
+      work,
+      "--output=structured",
+    ]);
+    assert.equal(structured.exitCode, 0, structured.stderr);
+    assert.partialDeepStrictEqual(JSON.parse(structured.stdout), {
+      data: {
+        at: target,
+        dryRun: true,
+        changes: [{ path: "lenses/expiry.ts", after: { description } }],
+      },
+    });
+    assert.equal(await readFile(state, "utf8"), before);
+
+    world.clock.advance(259_200_000);
+    const push = await command(["workspace", "push", work]);
+    assert.equal(push.exitCode, 0, push.stderr);
+    assert.ok(push.stdout.includes(description), push.stdout);
+    assert.ok(push.stdout.includes("已过期 3 天"), push.stdout);
+    assert.notEqual(await readFile(state, "utf8"), before);
+  },
+};
+
+export default journey;

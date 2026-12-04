@@ -8,6 +8,7 @@ export type LensBinding = {
   blockKind?: LensBlockKind;
   id?: string;
   title?: string;
+  description?: string;
   refs: Record<string, string>;
 };
 
