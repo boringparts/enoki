@@ -14,7 +14,11 @@ import { lockSession } from "../src/api.ts";
 import CheckInspector from "../src/CheckInspector.vue";
 import { displayObservationTime } from "../src/observation-time.ts";
 import TimelineControl from "../src/TimelineControl.vue";
+import { clearToasts } from "../src/ui/toast.ts";
+import ToastHost from "../src/ui/ToastHost.vue";
 import { useScreenGroup } from "../src/use-surface.ts";
+
+import "../src/style.css";
 
 it("applies a UTC observation time, jumps to an event and returns to live", async ({
   onTestFinished,
@@ -158,18 +162,24 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
       );
     });
   onTestFinished(() => {
+    clearToasts();
     transport.mockRestore();
     visibility.mockRestore();
     lockSession();
     vi.useRealTimers();
   });
 
+  const Harness = defineComponent({
+    setup() {
+      return () => h("div", [h(TimelineControl), h(ToastHost)]);
+    },
+  });
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: "/nodes", component: TimelineControl }],
+    routes: [{ path: "/nodes", component: Harness }],
   });
   await router.push("/nodes");
-  await render(TimelineControl, { global: { plugins: [router] } });
+  await render(Harness, { global: { plugins: [router] } });
 
   vi.setSystemTime(start);
   await page.getByRole("button", { name: "时间线" }).click();
@@ -194,21 +204,23 @@ it("refreshes open timeline on 30s and visibility return while retaining events 
   document.dispatchEvent(new Event("visibilitychange"));
   await nextTick();
 
+  const toastRegion = page.getByRole("region", { name: "通知" });
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
   await expect
-    .element(
-      dialog.getByRole("status").getByText(displayObservationTime(firstAt)),
-    )
+    .element(toastRegion.getByText(displayObservationTime(firstAt)))
     .toBeVisible();
   expect(ats[1]).toBe(String(firstAt + 30_000));
 
-  // Retry succeeds and absorbs new event while keeping snapshot expanded without mutating shared live clock.
+  // Retry from the global toast succeeds and absorbs new event while keeping snapshot expanded without mutating shared live clock.
   phase = "backfill";
   vi.useRealTimers();
   vi.setSystemTime(firstAt + 40_000);
-  await dialog.getByRole("button", { name: "重试" }).click();
+  await toastRegion.getByRole("button", { name: "重试" }).click();
   await expect.element(dialog.getByText(/迟到补传事件/u)).toBeVisible();
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
   expect(ats[2]).toBe(String(firstAt + 30_000));
 });
 

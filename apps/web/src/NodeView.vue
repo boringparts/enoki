@@ -5,18 +5,16 @@ import { RouterLink } from "vue-router";
 import { readNode } from "./api.ts";
 import NodeOverview from "./NodeOverview.vue";
 import { useObservationTime } from "./observation-time.ts";
-import SurfaceStatus from "./SurfaceStatus.vue";
+import AsyncRegion from "./ui/AsyncRegion.vue";
+import NodeSkeleton from "./ui/skeletons/NodeSkeleton.vue";
 import { useScreenQuery } from "./use-surface.ts";
 
 const props = defineProps<{ nodeId: string }>();
 const { replayLink } = useObservationTime();
-const {
-  data: node,
-  loading,
-  failed,
-  lastSuccessAt,
-  reload,
-} = useScreenQuery(() => props.nodeId, readNode, { syncLiveClock: true });
+const nodeQuery = useScreenQuery(() => props.nodeId, readNode, {
+  syncLiveClock: true,
+  sourceKey: "screen:node",
+});
 </script>
 
 <template>
@@ -28,12 +26,10 @@ const {
   >
     <ArrowLeft :size="18" />
   </RouterLink>
-  <SurfaceStatus
-    :failed="failed"
-    :loading="loading || node === undefined"
-    :last-success-at="lastSuccessAt"
-    @retry="reload"
-  >
-    <NodeOverview v-if="node" :node="node" class="mt-4" />
-  </SurfaceStatus>
+  <AsyncRegion :state="nodeQuery" class="mt-4">
+    <template #skeleton>
+      <NodeSkeleton />
+    </template>
+    <NodeOverview v-if="nodeQuery.data.value" :node="nodeQuery.data.value" />
+  </AsyncRegion>
 </template>

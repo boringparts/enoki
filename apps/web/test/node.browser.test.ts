@@ -7,6 +7,8 @@ import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 import { lockSession } from "../src/api.ts";
 import NodeView from "../src/NodeView.vue";
 import { displayObservationTime } from "../src/observation-time.ts";
+import { clearToasts } from "../src/ui/toast.ts";
+import ToastHost from "../src/ui/ToastHost.vue";
 import { networkSurface } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
@@ -221,6 +223,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
       return originalFetch(input, init);
     });
   onTestFinished(() => {
+    clearToasts();
     transport.mockRestore();
     visibility.mockRestore();
     lockSession();
@@ -242,8 +245,11 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await render(
     {
       render: () =>
-        h("main", { class: "mx-auto w-full max-w-7xl px-8 py-6" }, [
-          h(RouterView),
+        h("div", [
+          h("main", { class: "mx-auto w-full max-w-7xl px-8 py-6" }, [
+            h(RouterView),
+          ]),
+          h(ToastHost),
         ]),
     },
     { global: { plugins: [router] } },
@@ -270,7 +276,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
 
   // Successful 30s foreground refresh updates content and preserves tab, details and exact scrollY.
   await vi.advanceTimersByTimeAsync(30_000);
-  const round2CommittedAt = Date.now();
+  const round2At = t0 + 30_000;
   await expect.element(page.getByText("Updated role")).toBeVisible();
   expect(
     page
@@ -281,15 +287,12 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
   expect(window.scrollY).toBe(savedScrollY);
 
-  // Refresh fails: keeps Node Alpha, active knowledge tab, expanded details, scroll position, and shows UTC time.
+  // Refresh fails: keeps Node Alpha, active knowledge tab, expanded details, scroll position, and shows UTC time in deduplicated toast.
   failARefresh = true;
   await vi.advanceTimersByTimeAsync(30_000);
+  const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(
-      page
-        .getByRole("status")
-        .getByText(displayObservationTime(round2CommittedAt)),
-    )
+    .element(toastRegion.getByText(displayObservationTime(round2At)))
     .toBeVisible();
   expect(
     page
@@ -300,14 +303,16 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
   expect(window.scrollY).toBeGreaterThanOrEqual(savedScrollY);
 
-  // Visibility-triggered recovery preserves exact scrollY without scrolling to the top retry button.
+  // Visibility-triggered recovery preserves exact scrollY and auto-dismisses the toast.
   failARefresh = false;
   vi.setSystemTime(t0 + 45_000);
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
   expect(
     page
       .getByRole("tab", { name: "护栏与属性" })
@@ -321,11 +326,13 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   failARefresh = true;
   await vi.advanceTimersByTimeAsync(30_000);
   await expect
-    .element(page.getByRole("status").getByRole("button", { name: "重试" }))
+    .element(toastRegion.getByRole("button", { name: "重试" }))
     .toBeVisible();
   failARefresh = false;
-  await page.getByRole("button", { name: "重试" }).click();
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  await toastRegion.getByRole("button", { name: "重试" }).click();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
 
   // Slow pending request on A followed by switching to B: shows skeleton, aborts A, retries B, ignores late A.
   pendingA = Promise.withResolvers<Response>();
@@ -337,13 +344,14 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await nextTick();
 
   await router.push("/nodes/node-b");
-  await expect.element(page.getByText("暂时无法加载，请重试。")).toBeVisible();
+  const alert = page.getByRole("alert");
+  await expect.element(alert.getByText("暂时无法加载")).toBeVisible();
   expect(pendingASignal?.aborted).toBe(true);
   pendingA.resolve(Response.json(nodeA));
   await Promise.resolve();
   // Late A must not replace B's retry UI.
-  await expect.element(page.getByText("暂时无法加载，请重试。")).toBeVisible();
-  await page.getByRole("button", { name: "重试" }).click();
+  await expect.element(alert.getByText("暂时无法加载")).toBeVisible();
+  await alert.getByRole("button", { name: "重试" }).click();
   await expect
     .element(page.getByRole("heading", { name: "Node Beta" }))
     .toBeVisible();

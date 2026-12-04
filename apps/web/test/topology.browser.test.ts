@@ -1,13 +1,15 @@
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
-import { nextTick } from "vue";
+import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/api.ts";
 import { displayObservationTime } from "../src/observation-time.ts";
 import TopologyCanvas from "../src/TopologyCanvas.vue";
 import TopologyView from "../src/TopologyView.vue";
+import { clearToasts } from "../src/ui/toast.ts";
+import ToastHost from "../src/ui/ToastHost.vue";
 
 import "../src/style.css";
 import {
@@ -591,6 +593,7 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
       return originalFetch(input, init);
     });
   onTestFinished(() => {
+    clearToasts();
     workers.restore();
     transport.mockRestore();
     visibility.mockRestore();
@@ -598,15 +601,20 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
     vi.useRealTimers();
   });
 
+  const Harness = defineComponent({
+    setup() {
+      return () => h("div", [h(TopologyView), h(ToastHost)]);
+    },
+  });
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: "/topology", component: TopologyView },
+      { path: "/topology", component: Harness },
       { path: "/nodes/:nodeId", component: { render: () => null } },
     ],
   });
   await router.push("/topology");
-  await render(TopologyView, { global: { plugins: [router] } });
+  await render(Harness, { global: { plugins: [router] } });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const toggle = page.getByRole("checkbox", { name: "显示检查" });
@@ -665,14 +673,13 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
 
   // Resolve drawer: commits atomically while Worker is held without clearing existing canvas!
-  const round2CommittedAt = Date.now();
   nodeRefreshDeferred.resolve(Response.json(makeNode(roundLabel)));
   nodeRefreshDeferred = undefined;
   await expect
     .element(drawer.getByText("Refreshed Site Gateway"))
     .toBeVisible();
   await expect.element(tile).toBeVisible();
-  expect(page.getByText("正在绘制拓扑…").query()).toBeNull();
+  expect(page.getByText("正在准备拓扑…").query()).toBeNull();
 
   // Release second layout Worker: camera, check toggle, selection, tab, details and scrollTop stay preserved.
   workers.controls.at(-1)!.release();
@@ -689,19 +696,16 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
     .element(drawer.getByText(/builtin:system/u).last())
     .toBeVisible();
 
-  // Refresh fails on visibility return: retains round 2 state, shows UTC timestamp and recovers on retry.
+  // Refresh fails on visibility return: retains round 2 state, shows round 2 observation timestamp in toast and recovers on retry.
   failNextRefresh = true;
   vi.setSystemTime(t0 + 60_000);
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
+  const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(
-      page
-        .getByRole("status")
-        .getByText(displayObservationTime(round2CommittedAt)),
-    )
+    .element(toastRegion.getByText(displayObservationTime(t2)))
     .toBeVisible();
   await expect
     .element(drawer.getByText("Refreshed Site Gateway"))
@@ -710,11 +714,13 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   failNextRefresh = false;
   roundLabel = "Recovered Site Gateway";
   workers.hold(false);
-  await page.getByRole("button", { name: "重试" }).click();
+  await toastRegion.getByRole("button", { name: "重试" }).click();
   await expect
     .element(drawer.getByText("Recovered Site Gateway"))
     .toBeVisible();
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
 });
 
 it("centers layout progress and error retry in the exposed canvas area and updates when drawer toggles during layout", async ({
@@ -757,22 +763,28 @@ it("centers layout progress and error retry in the exposed canvas area and updat
       return originalFetch(input, init);
     });
   onTestFinished(() => {
+    clearToasts();
     workers.restore();
     transport.mockRestore();
     lockSession();
   });
 
+  const Harness = defineComponent({
+    setup() {
+      return () => h("div", [h(TopologyView), h(ToastHost)]);
+    },
+  });
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: "/topology", component: TopologyView },
+      { path: "/topology", component: Harness },
       { path: "/nodes/:nodeId", component: { render: () => null } },
     ],
   });
   await router.push("/topology?at=1000");
-  await render(TopologyView, { global: { plugins: [router] } });
+  await render(Harness, { global: { plugins: [router] } });
 
-  const status = page.getByRole("status").getByText("正在绘制拓扑…");
+  const status = page.getByRole("status").filter({ hasText: "正在准备拓扑…" });
   await expect.element(status).toBeVisible();
   await expect.poll(() => workers.controls.length).toBe(1);
   const canvasEl = document.querySelector<HTMLElement>(
@@ -789,7 +801,7 @@ it("centers layout progress and error retry in the exposed canvas area and updat
     0,
   );
 
-  // Release initial layout, open west-0 drawer, then change historical time while layout is pending.
+  // Release initial layout, open west-0 drawer, then switch historical time while drawer gets 404.
   workers.controls.at(-1)!.release();
   await page.getByRole("link", { name: "west-0", exact: true }).click();
   const drawer = page.getByRole("dialog", { name: "west-0" });
@@ -798,12 +810,21 @@ it("centers layout progress and error retry in the exposed canvas area and updat
     .toBeVisible();
 
   await router.push("/topology?at=2000");
-  await expect.element(status).toBeVisible();
   await expect.poll(() => workers.controls.length).toBe(2);
-  // Open drawer at at=2000 gets 404 without hiding the topology canvas; status centers in exposed left canvas.
+  // Existing canvas layout stays mounted across time switch while isolated drawer 404 surfaces a toast.
+  const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(drawer.getByRole("button", { name: "重试" }))
+    .element(toastRegion.getByRole("button", { name: "重试" }))
     .toBeVisible();
+  await expect
+    .element(drawer.getByRole("heading", { name: "west-0" }))
+    .toBeVisible();
+  workers.controls.at(-1)!.release();
+
+  // Triggering a re-layout via viewport aspect-ratio change while drawer is open centers progress in exposed canvas.
+  await page.viewport(960, 820);
+  await expect.element(status).toBeVisible();
+  await expect.poll(() => workers.controls.length).toBe(3);
   const exposedCanvasRect = document
     .querySelector<HTMLElement>("[data-topology-canvas]")!
     .getBoundingClientRect();
@@ -823,9 +844,12 @@ it("centers layout progress and error retry in the exposed canvas area and updat
     drawerOpenStatusRect.top + drawerOpenStatusRect.height / 2,
   ).toBeCloseTo(exposedCanvasRect.top + exposedCanvasRect.height / 2, 0);
 
-  // Close the drawer mid-layout -> progress re-centers across the full canvas.
+  // Close the drawer mid-layout -> progress re-centers across the full canvas, and drawer toast clears.
   await drawer.getByRole("button", { name: "关闭" }).click();
   await expect.element(drawer).not.toBeInTheDocument();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
   const recenteredRect = status.element().getBoundingClientRect();
   expect(recenteredRect.left + recenteredRect.width / 2).toBeCloseTo(
     exposedCanvasRect.left + exposedCanvasRect.width / 2,

@@ -8,18 +8,20 @@ import {
   displayObservationTime,
   useObservationTime,
 } from "./observation-time.ts";
-import SurfaceStatus from "./SurfaceStatus.vue";
+import AsyncRegion from "./ui/AsyncRegion.vue";
+import CasesSkeleton from "./ui/skeletons/CasesSkeleton.vue";
 import { useScreenQuery } from "./use-surface.ts";
 
 const route = useRoute();
 const { at, replayLink } = useObservationTime();
-const { data, loading, failed, lastSuccessAt, reload } = useScreenQuery(
+const casesQuery = useScreenQuery(
   () => ({
     node: typeof route.query.node === "string" ? route.query.node : undefined,
   }),
   readCases,
-  { syncLiveClock: true },
+  { syncLiveClock: true, sourceKey: "screen:cases" },
 );
+const data = casesQuery.data;
 const groups = computed(() => [
   {
     title: "在查",
@@ -51,12 +53,10 @@ const entryLabels = {
     class="mb-4 inline-block text-sm font-medium text-action hover:underline"
     >查看全部案卷</RouterLink
   >
-  <SurfaceStatus
-    :failed="failed"
-    :loading="loading || data === undefined"
-    :last-success-at="lastSuccessAt"
-    @retry="reload"
-  >
+  <AsyncRegion :state="casesQuery">
+    <template #skeleton>
+      <CasesSkeleton />
+    </template>
     <div v-if="data" class="min-w-0 space-y-6">
       <p v-if="data.cases.length === 0" class="text-sm text-muted">暂无案卷</p>
       <section
@@ -153,5 +153,5 @@ const entryLabels = {
         </div>
       </section>
     </div>
-  </SurfaceStatus>
+  </AsyncRegion>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ViewBlock } from "@enoki/core";
-import { Scan } from "@lucide/vue";
+import { AlertCircle, Scan } from "@lucide/vue";
 import {
   computed,
   onMounted,
@@ -27,13 +27,17 @@ import {
 import { compactBlocks, meterCurrent } from "./view-blocks.ts";
 
 const props = defineProps<{
-  topology: TopologyRenderSurface;
+  topology?: TopologyRenderSurface | undefined;
   compactBlocks?: ReadonlyMap<string, readonly ViewBlock[]> | undefined;
+  networkLoading?: boolean;
+  networkError?: string | undefined;
+  slowTimeSwitch?: boolean;
   selected: string | undefined;
   exposedInset?: { right: number; bottom: number } | undefined;
 }>();
 const emit = defineEmits<{
   select: [node: TopologyRenderNode, trigger: HTMLAnchorElement];
+  retryNetwork: [];
 }>();
 function openNode(event: MouseEvent, node: TopologyRenderNode): void {
   if (
@@ -110,13 +114,35 @@ function resetCamera(): void {
   fit();
 }
 
+const isEmptyTopology = computed(
+  () => props.topology !== undefined && props.topology.nodes.length === 0,
+);
+const hasNetworkError = computed(
+  () => props.networkError !== undefined && props.topology === undefined,
+);
+const showStatusOverlay = computed(
+  () =>
+    hasNetworkError.value ||
+    layoutError.value ||
+    isEmptyTopology.value ||
+    (props.topology === undefined && Boolean(props.networkLoading)) ||
+    (props.topology !== undefined &&
+      props.topology.nodes.length > 0 &&
+      !layout.value),
+);
+
 watch(
   [() => props.topology, () => props.compactBlocks, aspectRatio, layoutAttempt],
   async ([surface, blocks, ratio], previous, cleanup) => {
+    if (surface === undefined || surface.nodes.length === 0) {
+      layout.value = undefined;
+      layoutError.value = false;
+      return;
+    }
     if (ratio === undefined) return;
     const controller = new AbortController();
     cleanup(() => controller.abort());
-    const ratioChanged = previous !== undefined && ratio !== previous[2];
+    const ratioChanged = previous?.[2] !== undefined && ratio !== previous[2];
     // Clear stale tiles across aspect-ratio changes so controls match the active viewport,
     // while keeping the existing drawing and camera across same-viewport data refreshes.
     if (ratioChanged) layout.value = undefined;
@@ -290,7 +316,7 @@ function linkStrokeClass(link: TopologyPath): string {
 <template>
   <div data-topology-canvas class="absolute inset-0 overflow-hidden bg-panel">
     <label
-      v-if="layout && topology.checkLinks.length"
+      v-if="layout && topology?.checkLinks.length"
       class="absolute top-3 left-15 z-1 flex h-10 items-center gap-2 rounded-lg border border-line bg-panel px-3 text-sm shadow-sm"
     >
       <input
@@ -311,7 +337,7 @@ function linkStrokeClass(link: TopologyPath): string {
       <Scan :size="18" />
     </button>
     <div
-      v-if="layoutError || !layout"
+      v-if="showStatusOverlay"
       data-topology-status-overlay
       class="pointer-events-none absolute top-0 left-0 z-1 flex items-center justify-center p-4"
       :style="{
@@ -320,33 +346,64 @@ function linkStrokeClass(link: TopologyPath): string {
       }"
     >
       <div
-        v-if="layoutError"
+        v-if="hasNetworkError || layoutError"
         role="alert"
-        class="pointer-events-auto flex items-center gap-4 rounded-lg border border-line bg-panel/95 px-4 py-2 text-sm text-muted shadow-sm"
+        class="pointer-events-auto w-full max-w-sm rounded-xl border border-line bg-panel/95 p-5 text-center shadow-sm"
       >
-        <p>暂时无法绘制拓扑。</p>
+        <div
+          class="mx-auto mb-2.5 inline-grid size-9 place-items-center rounded-full border border-line bg-paper text-muted"
+          aria-hidden="true"
+        >
+          <AlertCircle :size="16" />
+        </div>
+        <h2 class="text-sm font-semibold text-ink">
+          {{ hasNetworkError ? "暂时无法加载拓扑" : "暂时无法绘制拓扑" }}
+        </h2>
+        <p class="mt-1 text-xs text-muted">
+          {{
+            hasNetworkError
+              ? props.networkError
+              : "拓扑布局计算或工作线程加载失败，请重试。"
+          }}
+        </p>
         <button
           type="button"
-          class="font-medium text-action underline underline-offset-4"
-          @click="layoutAttempt++"
+          class="mt-3 inline-flex h-8 cursor-pointer items-center justify-center rounded-lg bg-action px-3.5 text-xs font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+          @click="hasNetworkError ? emit('retryNetwork') : layoutAttempt++"
         >
           重试
         </button>
       </div>
       <p
+        v-else-if="isEmptyTopology"
+        role="status"
+        class="rounded-xl border border-line bg-panel/95 px-5 py-3 text-sm text-muted shadow-sm"
+      >
+        暂无节点。
+      </p>
+      <div
         v-else
         role="status"
-        class="rounded-lg border border-line bg-panel/95 px-4 py-2 text-sm text-muted shadow-sm"
+        aria-busy="true"
+        class="inline-flex items-center gap-2.5 rounded-xl border border-line bg-panel/95 px-5 py-3 text-sm text-muted shadow-sm"
       >
-        正在绘制拓扑…
-      </p>
+        <span
+          aria-hidden="true"
+          class="size-2 animate-pulse rounded-full bg-action"
+        />
+        <span>正在准备拓扑…</span>
+      </div>
     </div>
     <svg
       ref="viewport"
       role="group"
       aria-label="网络拓扑"
-      class="block size-full touch-none select-none"
-      :class="drag ? 'cursor-grabbing' : 'cursor-grab'"
+      class="block size-full touch-none select-none transition-opacity duration-150"
+      :class="[
+        drag ? 'cursor-grabbing' : 'cursor-grab',
+        props.slowTimeSwitch && layout ? 'pointer-events-none opacity-60' : '',
+      ]"
+      :aria-busy="props.slowTimeSwitch && layout ? 'true' : undefined"
       :viewBox="viewBox"
       @wheel.prevent="zoom"
       @pointerdown="startPan"

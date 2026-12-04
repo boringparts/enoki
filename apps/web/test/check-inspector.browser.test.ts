@@ -60,7 +60,10 @@ it("loads check revisions on demand, retries invalid responses and cancels a rep
   await retry.click();
   await expect.element(dialog.getByText("original")).toBeVisible();
   await router.push("/?at=1");
-  await expect.element(dialog.getByText("正在加载…")).toBeVisible();
+  await expect.poll(() => pendingSignal !== undefined).toBe(true);
+  // Switching time retains existing source content without flashing a generic loading label.
+  await expect.element(dialog.getByText("original")).toBeVisible();
+  expect(dialog.getByText("正在加载…").query()).toBeNull();
   await dialog.getByRole("button", { name: "关闭" }).click();
   expect(pendingSignal?.aborted).toBe(true);
   pending.resolve(Response.json({ checkId, revisions }));
