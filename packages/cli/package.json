@@ -28,6 +28,7 @@
   "dependencies": {
     "@boringparts/cli-contract": "catalog:",
     "@enoki/core": "workspace:*",
+    "fast-string-width": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
