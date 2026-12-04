@@ -1,0 +1,582 @@
+<script setup lang="ts">
+import {
+  computed,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  useId,
+  useTemplateRef,
+  watch,
+} from "vue";
+
+import { buildComparisonOption } from "./comparison-options.ts";
+import { useCursorSyncScope } from "./cursor-sync.ts";
+import {
+  createEChart,
+  observeChartResize,
+  observeThemeTokens,
+  resolveChartTheme,
+  type EnokiChartInstance,
+  type EnokiChartOption,
+} from "./echarts-runtime.ts";
+import { buildSeriesOption, getSeriesTimeWindow } from "./series-options.ts";
+import type { ChartRenderSpec, ChartZoomRange } from "./types.ts";
+import { observeChartViewport } from "./viewport-pool.ts";
+
+const props = withDefaults(
+  defineProps<{
+    spec: ChartRenderSpec;
+    hiddenKeys?: ReadonlySet<string> | undefined;
+    enableZoom?: boolean | undefined;
+    heightClass?: string | undefined;
+    heightPx?: number | undefined;
+  }>(),
+  {
+    enableZoom: false,
+    heightClass: "h-52",
+  },
+);
+
+const instanceId = useId();
+const hostRef = useTemplateRef<HTMLDivElement>("host");
+const canvasRef = useTemplateRef<HTMLDivElement>("canvas");
+
+const zoomRange = ref<ChartZoomRange | undefined>(undefined);
+const selectionBox = ref<
+  { left: number; width: number; top: number; height: number } | undefined
+>(undefined);
+const syncCursor = ref<
+  { left: number; top: number; height: number } | undefined
+>(undefined);
+
+const chart = shallowRef<EnokiChartInstance | undefined>(undefined);
+const inNearBuffer = ref(false);
+let themeVersion = ref(0);
+let stopResizeObserver: (() => void) | undefined;
+let stopThemeObserver: (() => void) | undefined;
+let stopViewportObserver: (() => void) | undefined;
+let stopCursorScope: (() => void) | undefined;
+let lastSyncedTime: number | undefined;
+
+const cursorScope = useCursorSyncScope();
+
+const timeWindow = computed(() =>
+  props.spec.kind === "series"
+    ? getSeriesTimeWindow(props.spec.data)
+    : undefined,
+);
+
+type GridBounds = {
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+};
+
+let cachedGridBounds: GridBounds | undefined;
+
+function probeAxisEdge(
+  instance: EnokiChartInstance,
+  fixedCoord: number,
+  low: number,
+  high: number,
+  axis: "x" | "y",
+  wantMin: boolean,
+): number {
+  let lo = low;
+  let hi = high;
+  for (let step = 0; step < 10; step += 1) {
+    const mid = (lo + hi) / 2;
+    const inside = instance.containPixel(
+      "grid",
+      axis === "x" ? [mid, fixedCoord] : [fixedCoord, mid],
+    );
+    if (wantMin) {
+      if (inside) hi = mid;
+      else lo = mid;
+    } else {
+      if (inside) lo = mid;
+      else hi = mid;
+    }
+  }
+  return Math.round(wantMin ? hi : lo);
+}
+
+function measureGridBounds(): GridBounds | undefined {
+  const instance = chart.value;
+  const host = canvasRef.value;
+  if (instance === undefined || host === null) return undefined;
+  const width = host.clientWidth;
+  const height = host.clientHeight;
+  if (width <= 0 || height <= 0) return undefined;
+  const probeX = Math.round(width * 0.55);
+  const probeY = Math.round(height * 0.45);
+  if (!instance.containPixel("grid", [probeX, probeY])) return undefined;
+  const left = probeAxisEdge(instance, probeY, 0, probeX, "x", true);
+  const right = probeAxisEdge(instance, probeY, probeX, width, "x", false);
+  const top = probeAxisEdge(instance, probeX, 0, probeY, "y", true);
+  const bottom = probeAxisEdge(instance, probeX, probeY, height, "y", false);
+  cachedGridBounds = { left, right, top, bottom };
+  return cachedGridBounds;
+}
+
+function buildOption(): EnokiChartOption {
+  // Touch themeVersion so theme token changes trigger recomputation.
+  void themeVersion.value;
+  const theme = resolveChartTheme(hostRef.value);
+  const hidden = props.hiddenKeys ?? new Set<string>();
+  if (props.spec.kind === "series") {
+    return buildSeriesOption(
+      props.spec.data,
+      theme,
+      hidden,
+      props.enableZoom ? zoomRange.value : undefined,
+    );
+  }
+  return buildComparisonOption(props.spec.data, theme, hidden);
+}
+
+function renderSyncCursor(at: number | undefined): void {
+  lastSyncedTime = at;
+  const instance = chart.value;
+  if (
+    at === undefined ||
+    instance === undefined ||
+    props.spec.kind !== "series"
+  ) {
+    syncCursor.value = undefined;
+    return;
+  }
+  const bounds = cachedGridBounds ?? measureGridBounds();
+  if (bounds === undefined) {
+    syncCursor.value = undefined;
+    return;
+  }
+  const rawX = instance.convertToPixel({ xAxisIndex: 0 }, at);
+  if (
+    typeof rawX !== "number" ||
+    !Number.isFinite(rawX) ||
+    rawX < bounds.left ||
+    rawX > bounds.right
+  ) {
+    syncCursor.value = undefined;
+    return;
+  }
+  syncCursor.value = {
+    left: rawX,
+    top: bounds.top,
+    height: Math.max(0, bounds.bottom - bounds.top),
+  };
+}
+
+function syncOption(lazy = true): void {
+  const instance = chart.value;
+  if (instance === undefined) return;
+  instance.setOption(buildOption(), {
+    notMerge: false,
+    replaceMerge: ["series"],
+    lazyUpdate: lazy,
+  });
+  cachedGridBounds = undefined;
+  if (lastSyncedTime !== undefined) {
+    requestAnimationFrame(() => renderSyncCursor(lastSyncedTime));
+  }
+}
+
+function extractPointerTimestamp(
+  instance: EnokiChartInstance,
+  localX: number,
+  localY: number,
+): number | undefined {
+  if (props.spec.kind !== "series") return undefined;
+  const bounds = cachedGridBounds ?? measureGridBounds();
+  if (bounds === undefined) return undefined;
+  if (localX < bounds.left || localX > bounds.right) return undefined;
+  const converted = instance.convertFromPixel(
+    { xAxisIndex: 0 },
+    localX,
+  ) as unknown;
+  if (typeof converted === "number" && Number.isFinite(converted)) {
+    return converted;
+  }
+  if (
+    Array.isArray(converted) &&
+    typeof converted[0] === "number" &&
+    Number.isFinite(converted[0])
+  ) {
+    return converted[0];
+  }
+  void localY;
+  return undefined;
+}
+
+function mountChart(): void {
+  const target = canvasRef.value;
+  if (target === null || chart.value !== undefined) return;
+  const instance = createEChart(target);
+  chart.value = instance;
+
+  instance.on("updateAxisPointer", (rawEvent) => {
+    if (props.spec.kind !== "series" || cursorScope === undefined) return;
+    const event = rawEvent as {
+      axesInfo?: ReadonlyArray<{ value?: unknown }>;
+    };
+    const axisVal = event.axesInfo?.[0]?.value;
+    if (typeof axisVal === "number" && Number.isFinite(axisVal)) {
+      cursorScope.broadcast(instanceId, axisVal);
+    }
+  });
+
+  instance.on("globalout", () => {
+    cursorScope?.broadcast(instanceId, undefined);
+  });
+
+  stopResizeObserver = observeChartResize(target, () => {
+    if (chart.value === undefined) return;
+    chart.value.resize();
+    cachedGridBounds = undefined;
+    if (lastSyncedTime !== undefined) renderSyncCursor(lastSyncedTime);
+  });
+
+  syncOption(false);
+  target.style.touchAction = "pan-y";
+  for (const child of target.querySelectorAll<HTMLElement>("div, canvas")) {
+    child.style.touchAction = "pan-y";
+  }
+}
+
+function disposeChart(): void {
+  stopResizeObserver?.();
+  stopResizeObserver = undefined;
+  const instance = chart.value;
+  if (instance !== undefined) {
+    instance.dispose();
+    chart.value = undefined;
+  }
+  cachedGridBounds = undefined;
+  syncCursor.value = undefined;
+}
+
+// Reset active zoom when switching to a different block, or when the window moves past it.
+watch(
+  () => props.spec.data.blockId,
+  () => {
+    zoomRange.value = undefined;
+  },
+  { flush: "sync" },
+);
+
+watch(
+  timeWindow,
+  (nextWindow) => {
+    if (zoomRange.value === undefined || nextWindow === undefined) return;
+    if (
+      zoomRange.value.endValue < nextWindow.from ||
+      zoomRange.value.startValue > nextWindow.to
+    ) {
+      zoomRange.value = undefined;
+    }
+  },
+  { flush: "sync" },
+);
+
+watch(
+  [
+    () => props.spec,
+    () => props.hiddenKeys,
+    () => props.enableZoom,
+    themeVersion,
+  ],
+  () => {
+    if (chart.value !== undefined) syncOption();
+  },
+  { flush: "post" },
+);
+
+onMounted(() => {
+  const element = hostRef.value;
+  if (element === null) return;
+  stopViewportObserver = observeChartViewport(element, {
+    onEnterBuffer() {
+      inNearBuffer.value = true;
+      mountChart();
+    },
+    onExitFarBuffer() {
+      inNearBuffer.value = false;
+      disposeChart();
+    },
+  });
+});
+
+if (cursorScope !== undefined) {
+  stopCursorScope = cursorScope.register({
+    id: instanceId,
+    getWindow: () => timeWindow.value,
+    onSyncTime: renderSyncCursor,
+  });
+}
+
+stopThemeObserver = observeThemeTokens(() => {
+  themeVersion.value += 1;
+});
+
+onUnmounted(() => {
+  stopCursorScope?.();
+  stopViewportObserver?.();
+  stopThemeObserver?.();
+  disposeChart();
+});
+
+// Desktop mouse horizontal brush-zoom and mobile touch horizontal scrub / tap tooltip.
+type DragState =
+  | {
+      readonly kind: "mouse-zoom";
+      readonly startX: number;
+      currentX: number;
+      active: boolean;
+      readonly bounds: GridBounds;
+    }
+  | {
+      readonly kind: "touch-scrub";
+      readonly startX: number;
+      readonly startY: number;
+      scrubbing: boolean;
+      readonly bounds: GridBounds;
+    };
+
+let activeDrag: DragState | undefined;
+
+function resetZoom(): void {
+  zoomRange.value = undefined;
+  const instance = chart.value;
+  if (instance === undefined) return;
+  instance.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
+  syncOption(false);
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
+
+function handlePointerDown(event: PointerEvent): void {
+  const instance = chart.value;
+  const target = canvasRef.value;
+  if (instance === undefined || target === null) return;
+  const rect = target.getBoundingClientRect();
+  const localX = event.clientX - rect.left;
+  const localY = event.clientY - rect.top;
+  const bounds = cachedGridBounds ?? measureGridBounds();
+  if (bounds === undefined) return;
+
+  if (
+    props.enableZoom &&
+    props.spec.kind === "series" &&
+    event.pointerType === "mouse" &&
+    event.button === 0 &&
+    instance.containPixel("grid", [localX, localY])
+  ) {
+    activeDrag = {
+      kind: "mouse-zoom",
+      startX: clamp(localX, bounds.left, bounds.right),
+      currentX: clamp(localX, bounds.left, bounds.right),
+      active: false,
+      bounds,
+    };
+    window.addEventListener("pointermove", handleWindowPointerMove);
+    window.addEventListener("pointerup", handleWindowPointerUp);
+    window.addEventListener("pointercancel", handleWindowPointerCancel);
+    return;
+  }
+
+  if (event.pointerType === "touch") {
+    activeDrag = {
+      kind: "touch-scrub",
+      startX: localX,
+      startY: localY,
+      scrubbing: false,
+      bounds,
+    };
+    window.addEventListener("pointermove", handleWindowPointerMove, {
+      passive: true,
+    });
+    window.addEventListener("pointerup", handleWindowPointerUp, {
+      passive: true,
+    });
+    window.addEventListener("pointercancel", handleWindowPointerCancel, {
+      passive: true,
+    });
+  }
+}
+
+function cleanupWindowDrag(): void {
+  window.removeEventListener("pointermove", handleWindowPointerMove);
+  window.removeEventListener("pointerup", handleWindowPointerUp);
+  window.removeEventListener("pointercancel", handleWindowPointerCancel);
+}
+
+function handleWindowPointerMove(event: PointerEvent): void {
+  const target = canvasRef.value;
+  const instance = chart.value;
+  if (activeDrag === undefined || target === null || instance === undefined) {
+    return;
+  }
+  const rect = target.getBoundingClientRect();
+  const localX = event.clientX - rect.left;
+  const localY = event.clientY - rect.top;
+
+  if (activeDrag.kind === "mouse-zoom") {
+    const clampedX = clamp(
+      localX,
+      activeDrag.bounds.left,
+      activeDrag.bounds.right,
+    );
+    activeDrag.currentX = clampedX;
+    if (Math.abs(clampedX - activeDrag.startX) >= 6) {
+      activeDrag.active = true;
+    }
+    if (activeDrag.active) {
+      const left = Math.min(activeDrag.startX, activeDrag.currentX);
+      const width = Math.abs(activeDrag.currentX - activeDrag.startX);
+      selectionBox.value = {
+        left,
+        width,
+        top: activeDrag.bounds.top,
+        height: Math.max(0, activeDrag.bounds.bottom - activeDrag.bounds.top),
+      };
+    }
+    return;
+  }
+
+  const dx = localX - activeDrag.startX;
+  const dy = localY - activeDrag.startY;
+  if (
+    !activeDrag.scrubbing &&
+    Math.abs(dx) > 6 &&
+    Math.abs(dx) > Math.abs(dy)
+  ) {
+    activeDrag.scrubbing = true;
+  }
+  if (activeDrag.scrubbing) {
+    const clampedX = clamp(
+      localX,
+      activeDrag.bounds.left,
+      activeDrag.bounds.right,
+    );
+    const clampedY = clamp(
+      localY,
+      activeDrag.bounds.top,
+      activeDrag.bounds.bottom,
+    );
+    instance.dispatchAction({ type: "showTip", x: clampedX, y: clampedY });
+    const ts = extractPointerTimestamp(instance, clampedX, clampedY);
+    if (ts !== undefined) cursorScope?.broadcast(instanceId, ts);
+  }
+}
+
+function handleWindowPointerUp(event: PointerEvent): void {
+  const drag = activeDrag;
+  activeDrag = undefined;
+  selectionBox.value = undefined;
+  cleanupWindowDrag();
+  const target = canvasRef.value;
+  const instance = chart.value;
+  if (drag === undefined || target === null || instance === undefined) return;
+
+  if (drag.kind === "mouse-zoom") {
+    if (!drag.active) return;
+    const leftX = Math.min(drag.startX, drag.currentX);
+    const rightX = Math.max(drag.startX, drag.currentX);
+    const startValue = extractPointerTimestamp(
+      instance,
+      leftX,
+      drag.bounds.top,
+    );
+    const endValue = extractPointerTimestamp(instance, rightX, drag.bounds.top);
+    if (
+      startValue !== undefined &&
+      endValue !== undefined &&
+      endValue > startValue
+    ) {
+      zoomRange.value = { startValue, endValue };
+      instance.dispatchAction({ type: "dataZoom", startValue, endValue });
+      syncOption();
+    }
+    return;
+  }
+
+  const rect = target.getBoundingClientRect();
+  const localX = event.clientX - rect.left;
+  const localY = event.clientY - rect.top;
+  const dx = localX - drag.startX;
+  const dy = localY - drag.startY;
+  if (!drag.scrubbing && Math.abs(dx) <= 8 && Math.abs(dy) <= 8) {
+    const clampedX = clamp(localX, drag.bounds.left, drag.bounds.right);
+    const clampedY = clamp(localY, drag.bounds.top, drag.bounds.bottom);
+    if (instance.containPixel("grid", [clampedX, clampedY])) {
+      instance.dispatchAction({ type: "showTip", x: clampedX, y: clampedY });
+      const ts = extractPointerTimestamp(instance, clampedX, clampedY);
+      if (ts !== undefined) cursorScope?.broadcast(instanceId, ts);
+    }
+  }
+}
+
+function handleWindowPointerCancel(): void {
+  activeDrag = undefined;
+  selectionBox.value = undefined;
+  cleanupWindowDrag();
+}
+
+function handlePointerLeave(): void {
+  cursorScope?.broadcast(instanceId, undefined);
+}
+
+onUnmounted(cleanupWindowDrag);
+</script>
+
+<template>
+  <div
+    ref="host"
+    class="relative w-full min-w-0 select-none"
+    :class="heightPx === undefined ? heightClass : undefined"
+    :style="heightPx !== undefined ? { height: `${heightPx}px` } : undefined"
+    @pointerleave="handlePointerLeave"
+  >
+    <div
+      ref="canvas"
+      class="h-full w-full touch-pan-y"
+      @pointerdown="handlePointerDown"
+    />
+    <div
+      v-if="selectionBox"
+      data-zoom-selection
+      aria-hidden="true"
+      class="pointer-events-none absolute border-x border-ink/45 bg-ink/10"
+      :style="{
+        left: `${selectionBox.left}px`,
+        width: `${selectionBox.width}px`,
+        top: `${selectionBox.top}px`,
+        height: `${selectionBox.height}px`,
+      }"
+    />
+    <div
+      v-if="syncCursor"
+      data-sync-cursor
+      aria-hidden="true"
+      class="pointer-events-none absolute border-l border-dashed border-ink/50"
+      :style="{
+        left: `${syncCursor.left}px`,
+        top: `${syncCursor.top}px`,
+        height: `${syncCursor.height}px`,
+      }"
+    />
+    <button
+      v-if="enableZoom && zoomRange !== undefined"
+      type="button"
+      class="absolute top-1.5 right-2 z-10 cursor-pointer rounded border border-line bg-panel/95 px-2 py-0.5 text-[11px] font-medium text-action shadow-xs hover:border-ink/40 hover:bg-paper focus-visible:ring-2 focus-visible:ring-action/50"
+      @click="resetZoom"
+    >
+      重置缩放
+    </button>
+  </div>
+</template>

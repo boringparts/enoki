@@ -31,10 +31,10 @@
   "dependencies": {
     "@enoki/core": "workspace:*",
     "@lucide/vue": "catalog:",
+    "echarts": "catalog:",
     "elkjs": "catalog:",
     "hono": "catalog:",
     "reka-ui": "catalog:",
-    "uplot": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"
   },
