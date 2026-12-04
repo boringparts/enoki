@@ -2,15 +2,15 @@
 import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
-import { readCases } from "./api.ts";
-import CheckInspector from "./CheckInspector.vue";
+import CheckInspector from "../checks/CheckInspector.vue";
+import { readCases } from "../state/api.ts";
 import {
   displayObservationTime,
   useObservationTime,
-} from "./observation-time.ts";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import CasesSkeleton from "./ui/skeletons/CasesSkeleton.vue";
-import { useScreenQuery } from "./use-surface.ts";
+} from "../state/observation-time.ts";
+import { useScreenQuery } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import CasesSkeleton from "../ui/skeletons/CasesSkeleton.vue";
 
 const route = useRoute();
 const { at, replayLink } = useObservationTime();

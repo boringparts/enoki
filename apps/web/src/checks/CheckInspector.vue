@@ -11,11 +11,11 @@ import {
 } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
-import { readCheckHistory } from "./api.ts";
-import { displayObservationTime } from "./observation-time.ts";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import CodeInspectorSkeleton from "./ui/skeletons/CodeInspectorSkeleton.vue";
-import { useScreenQuery } from "./use-surface.ts";
+import { readCheckHistory } from "../state/api.ts";
+import { displayObservationTime } from "../state/observation-time.ts";
+import { useScreenQuery } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import CodeInspectorSkeleton from "../ui/skeletons/CodeInspectorSkeleton.vue";
 
 const { checkId, name, revisionId } = defineProps<{
   checkId: string;

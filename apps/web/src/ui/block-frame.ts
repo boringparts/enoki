@@ -27,6 +27,10 @@ function hasSeriesLineValues(line: PartialSeriesLine): boolean {
   );
 }
 
+function assertNever(value: never): never {
+  throw new Error(`Unhandled case: ${String(value)}`);
+}
+
 function hasPartialViewData(
   kind: LensCardOutcome["kind"],
   partial: LensPartial | undefined,
@@ -53,6 +57,47 @@ function hasPartialViewData(
             : item.value !== undefined && Number.isFinite(item.value),
         ) ?? false
       );
+    default:
+      return assertNever(kind);
+  }
+}
+
+function isSeriesBlockInsufficient(
+  block: Extract<ViewBlock, { kind: "series" }>,
+  hasPartialData?: boolean,
+): BlockFrameState {
+  const hydratedOnBlock = block.lines.some(
+    (line) =>
+      line.status !== undefined ||
+      line.points !== undefined ||
+      line.buckets !== undefined,
+  );
+  if (hydratedOnBlock) {
+    const anyValues = hasPartialData ?? block.lines.some(hasSeriesLineValues);
+    const anyMissing = block.lines.some(
+      (line) => line.status === "insufficient" || !hasSeriesLineValues(line),
+    );
+    if (!anyValues) return "insufficient";
+    if (anyMissing) return "partial";
+    return "available";
+  }
+  return hasPartialData === false ? "insufficient" : "available";
+}
+
+function resolveAvailableBlockState(
+  block: ViewBlock,
+  hasPartialData?: boolean,
+): BlockFrameState {
+  switch (block.kind) {
+    case "series":
+      return isSeriesBlockInsufficient(block, hasPartialData);
+    case "stat":
+    case "meter":
+    case "table":
+    case "comparison":
+      return "available";
+    default:
+      return assertNever(block);
   }
 }
 
@@ -64,76 +109,58 @@ export function resolveOutcomePresentation(
   outcome: LensCardOutcome,
   options?: { hasPartialData?: boolean | undefined },
 ): OutcomePresentation {
-  if (outcome.status === "not_applicable") {
-    return {
-      state: "hidden",
-      lensId: outcome.lensId,
-      blockId: outcome.blockId,
-      kind: outcome.kind,
-      title: outcome.title,
-      stale: false,
-      block: undefined,
-      partial: undefined,
-    };
-  }
-  if (outcome.status === "failed") {
-    return {
-      state: "failed",
-      lensId: outcome.lensId,
-      blockId: outcome.blockId,
-      kind: outcome.kind,
-      title: outcome.title,
-      stale: false,
-      block: undefined,
-      partial: undefined,
-    };
-  }
-  if (outcome.status === "available") {
-    const { block } = outcome;
-    let state: BlockFrameState = "available";
-    if (block.kind === "series") {
-      const hydratedOnBlock = block.lines.some(
-        (line) =>
-          line.status !== undefined ||
-          line.points !== undefined ||
-          line.buckets !== undefined,
-      );
-      if (hydratedOnBlock) {
-        const anyValues =
-          options?.hasPartialData ?? block.lines.some(hasSeriesLineValues);
-        const anyMissing = block.lines.some(
-          (line) =>
-            line.status === "insufficient" || !hasSeriesLineValues(line),
-        );
-        if (!anyValues) state = "insufficient";
-        else if (anyMissing) state = "partial";
-      } else if (options?.hasPartialData === false) {
-        state = "insufficient";
-      }
+  switch (outcome.status) {
+    case "not_applicable":
+      return {
+        state: "hidden",
+        lensId: outcome.lensId,
+        blockId: outcome.blockId,
+        kind: outcome.kind,
+        title: outcome.title,
+        stale: false,
+        block: undefined,
+        partial: undefined,
+      };
+    case "failed":
+      return {
+        state: "failed",
+        lensId: outcome.lensId,
+        blockId: outcome.blockId,
+        kind: outcome.kind,
+        title: outcome.title,
+        stale: false,
+        block: undefined,
+        partial: undefined,
+      };
+    case "available": {
+      const { block } = outcome;
+      return {
+        state: resolveAvailableBlockState(block, options?.hasPartialData),
+        lensId: block.lensId ?? outcome.lensId,
+        blockId: outcome.blockId,
+        kind: outcome.kind,
+        title: block.title,
+        stale: block.stale,
+        block,
+        partial: undefined,
+      };
     }
-    return {
-      state,
-      lensId: block.lensId ?? outcome.lensId,
-      blockId: outcome.blockId,
-      kind: outcome.kind,
-      title: block.title,
-      stale: block.stale,
-      block,
-      partial: undefined,
-    };
+    case "insufficient": {
+      const partialData =
+        options?.hasPartialData ??
+        hasPartialViewData(outcome.kind, outcome.partial);
+      return {
+        state: partialData ? "partial" : "insufficient",
+        lensId: outcome.lensId,
+        blockId: outcome.blockId,
+        kind: outcome.kind,
+        title: outcome.title,
+        stale: outcome.stale ?? false,
+        block: undefined,
+        partial: outcome.partial,
+      };
+    }
+    default:
+      return assertNever(outcome);
   }
-
-  const partialData =
-    options?.hasPartialData ??
-    hasPartialViewData(outcome.kind, outcome.partial);
-  return {
-    state: partialData ? "partial" : "insufficient",
-    lensId: outcome.lensId,
-    blockId: outcome.blockId,
-    kind: outcome.kind,
-    title: outcome.title,
-    stale: outcome.stale ?? false,
-    block: undefined,
-    partial: outcome.partial,
-  };
 }

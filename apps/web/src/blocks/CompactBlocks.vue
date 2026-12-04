@@ -16,19 +16,49 @@ const emit = defineEmits<{
   retry: [outcome: LensCardOutcome];
 }>();
 
-const items = computed(() =>
-  (props.outcomes ?? []).filter(
-    (outcome) =>
-      outcome.status !== "not_applicable" &&
-      (outcome.kind === "meter" || outcome.kind === "stat"),
-  ),
-);
-const meters = computed(() =>
-  items.value.filter((item) => item.kind === "meter"),
-);
-const stats = computed(() =>
-  items.value.filter((item) => item.kind === "stat"),
-);
+function assertNever(value: never): never {
+  throw new Error(`Unhandled case: ${String(value)}`);
+}
+
+const partitioned = computed(() => {
+  const meters: LensCardOutcome[] = [];
+  const stats: LensCardOutcome[] = [];
+  for (const outcome of props.outcomes ?? []) {
+    switch (outcome.status) {
+      case "not_applicable":
+        continue;
+      case "available":
+      case "insufficient":
+      case "failed":
+        break;
+      default:
+        assertNever(outcome);
+    }
+    switch (outcome.kind) {
+      case "meter":
+        meters.push(outcome);
+        break;
+      case "stat":
+        stats.push(outcome);
+        break;
+      case "table":
+      case "series":
+      case "comparison":
+        break;
+      default:
+        assertNever(outcome.kind);
+    }
+  }
+  return {
+    items: [...meters, ...stats],
+    meters,
+    stats,
+  };
+});
+
+const items = computed(() => partitioned.value.items);
+const meters = computed(() => partitioned.value.meters);
+const stats = computed(() => partitioned.value.stats);
 
 function meterSummary(
   block: ViewBlock | undefined,

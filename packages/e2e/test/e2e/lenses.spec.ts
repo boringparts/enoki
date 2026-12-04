@@ -41,7 +41,7 @@ export default {
   title: "Fleet load",
   project(ctx) {
     return ctx.series({
-      unit: "count",
+      unit: "",
       lines: [{ label: "nas load", node: "nas", metricKey: "sys.load_1m" }],
     });
   },
@@ -92,7 +92,7 @@ export default {
     const load = ctx.self.metric("sys.load_1m");
     if (ctx.self.attr("sys.name") !== "nas" || load === undefined) return ctx.notApplicable();
     return ctx.series({
-      unit: "count",
+      unit: "",
       lines: [
         { label: "One minute", node: ctx.self.id, metricKey: "sys.load_1m" },
         { label: "Five minutes", node: ctx.self.id, metricKey: "sys.load_5m" },
@@ -159,13 +159,22 @@ export default {
   await expect(
     drawer.getByRole("table", { name: "Host details" }).getByText("nas"),
   ).toBeVisible();
+  // Unconsumed raw metrics never leak as fallback charts onto the overview whiteboard.
   await expect(
-    drawer.getByRole("figure", { name: "sys.cpu_count" }).locator("canvas"),
-  ).toBeVisible();
+    drawer.getByRole("figure", { name: "sys.cpu_count" }),
+  ).toHaveCount(0);
   await expect(drawer.getByRole("figure", { name: "sys.load_5m" })).toHaveCount(
     0,
   );
   await expect(page).toHaveURL(/\/topology$/u);
+
+  // Raw continuous metrics live inside the "护栏与观测" tab and expand charts on demand.
+  await drawer.getByRole("tab", { name: "护栏与观测" }).click();
+  await drawer.getByRole("button", { name: /\bsys\.cpu_count\b/u }).click();
+  await expect(
+    drawer.getByRole("figure", { name: "sys.cpu_count" }).locator("canvas"),
+  ).toBeVisible();
+  await drawer.getByRole("tab", { name: "概览" }).click();
 
   // Open current lens source from the topology drawer.
   await drawer.getByRole("button", { name: "Host details" }).click();
@@ -220,11 +229,11 @@ export default {
     fleetLoad.getByText(/^202[0-9]-[0-9]{2}-[0-9]{2} [0-9:]+$/u),
   ).toBeVisible();
   await expect(
-    page
-      .getByRole("figure", { name: "sys.cpu_count", exact: true })
-      .first()
-      .locator("canvas"),
+    fleetLoad.locator("[data-chart-tooltip]").getByText("UTC"),
   ).toBeVisible();
+  await expect(
+    page.getByRole("figure", { name: "sys.cpu_count", exact: true }),
+  ).toHaveCount(0);
   const order = await page.locator("main").innerText();
   expect(order.indexOf("Fleet size")).toBeLessThan(order.indexOf("nas check"));
   expect(order.indexOf("nas check")).toBeLessThan(order.indexOf("Fleet load"));

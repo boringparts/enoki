@@ -12,12 +12,12 @@ import { page } from "vitest/browser";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import FleetView from "../src/FleetView.vue";
-import GlobalView from "../src/GlobalView.vue";
-import TopologyView from "../src/TopologyView.vue";
+import { lockSession } from "../src/state/api.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
+import FleetView from "../src/views/FleetView.vue";
+import GlobalView from "../src/views/GlobalView.vue";
+import TopologyView from "../src/views/TopologyView.vue";
 import {
   directoryWithStatus,
   networkSurface,

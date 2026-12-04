@@ -1,8 +1,8 @@
 import type { LensCardOutcome } from "@enoki/core";
 import { onUnmounted, ref, watch, type WatchSource } from "vue";
 
+import { dismissToast, upsertToast } from "../ui/toast.ts";
 import { describeSurfaceError, readLensResult } from "./api.ts";
-import { dismissToast, upsertToast } from "./ui/toast.ts";
 
 export type LensRetryOverride = {
   item: LensCardOutcome;

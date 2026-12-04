@@ -11,8 +11,8 @@ import { render } from "vitest-browser-vue";
 import { cdp, page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import GlobalView from "../src/GlobalView.vue";
+import { lockSession } from "../src/state/api.ts";
+import GlobalView from "../src/views/GlobalView.vue";
 import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";

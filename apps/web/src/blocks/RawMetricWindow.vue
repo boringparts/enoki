@@ -2,14 +2,14 @@
 import type { LensCardOutcome } from "@enoki/core";
 import { computed } from "vue";
 
-import { readMetricWindowSurface } from "../api.ts";
 import {
   isSeriesLineAvailable,
   type SeriesChartInput,
 } from "../charts/index.ts";
+import { readMetricWindowSurface } from "../state/api.ts";
+import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import BlockFrame from "../ui/BlockFrame.vue";
-import { useScreenQuery } from "../use-surface.ts";
 import SeriesBlock from "./SeriesBlock.vue";
 
 const props = defineProps<{

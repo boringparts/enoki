@@ -11,10 +11,10 @@ import {
 } from "reka-ui";
 import { ref } from "vue";
 
-import { readLensDefinition } from "./api.ts";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import CodeInspectorSkeleton from "./ui/skeletons/CodeInspectorSkeleton.vue";
-import { useScreenQuery } from "./use-surface.ts";
+import { readLensDefinition } from "../state/api.ts";
+import { useScreenQuery } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import CodeInspectorSkeleton from "../ui/skeletons/CodeInspectorSkeleton.vue";
 
 const { lensId, title, triggerClass } = defineProps<{
   lensId: string;

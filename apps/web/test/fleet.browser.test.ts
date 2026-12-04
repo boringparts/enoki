@@ -8,8 +8,8 @@ import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import FleetView from "../src/FleetView.vue";
+import { lockSession } from "../src/state/api.ts";
+import FleetView from "../src/views/FleetView.vue";
 import {
   directoryWithStatus,
   emptyNodeLensResults,

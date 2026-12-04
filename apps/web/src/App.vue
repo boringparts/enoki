@@ -9,18 +9,18 @@ import {
 import { computed, onMounted, ref } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 
+import { views } from "./router.ts";
 import {
   checkSession,
   lockSession,
   sessionStatus,
   unlockSession,
-} from "./api.ts";
-import { useObservationTime } from "./observation-time.ts";
-import { views } from "./router.ts";
-import TimelineControl from "./TimelineControl.vue";
+} from "./state/api.ts";
+import { useObservationTime } from "./state/observation-time.ts";
 import SessionSkeleton from "./ui/skeletons/SessionSkeleton.vue";
 import ToastHost from "./ui/ToastHost.vue";
-import UnlockDialog from "./UnlockDialog.vue";
+import TimelineControl from "./views/TimelineControl.vue";
+import UnlockDialog from "./views/UnlockDialog.vue";
 
 const pending = ref(false);
 const unlockError = ref("");

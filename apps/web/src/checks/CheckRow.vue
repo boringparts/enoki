@@ -16,6 +16,8 @@ import {
 } from "reka-ui";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
+import { displayObservationTime } from "../state/observation-time.ts";
+import { checkLabels } from "../views/node-indicator.ts";
 import {
   availabilityToneClasses,
   formatCheckAvailability,
@@ -23,8 +25,6 @@ import {
   type CheckRowItem,
 } from "./check-row.ts";
 import CheckInspector from "./CheckInspector.vue";
-import { checkLabels } from "./node-indicator.ts";
-import { displayObservationTime } from "./observation-time.ts";
 
 const { check } = defineProps<{ check: CheckRowItem }>();
 

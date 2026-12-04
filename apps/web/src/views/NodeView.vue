@@ -2,12 +2,12 @@
 import { ArrowLeft } from "@lucide/vue";
 import { RouterLink } from "vue-router";
 
-import { readNode } from "./api.ts";
+import { readNode } from "../state/api.ts";
+import { useObservationTime } from "../state/observation-time.ts";
+import { useScreenQuery } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import NodeSkeleton from "../ui/skeletons/NodeSkeleton.vue";
 import NodeOverview from "./NodeOverview.vue";
-import { useObservationTime } from "./observation-time.ts";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import NodeSkeleton from "./ui/skeletons/NodeSkeleton.vue";
-import { useScreenQuery } from "./use-surface.ts";
 
 const props = defineProps<{ nodeId: string }>();
 const { replayLink } = useObservationTime();

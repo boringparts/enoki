@@ -60,7 +60,7 @@ import type {
 import type { hc } from "hono/client";
 import { expectTypeOf } from "vitest";
 
-import type { RpcWireContract } from "../src/api.ts";
+import type { RpcWireContract } from "../src/state/api.ts";
 
 // Checked by vue-tsc against the API package's built declarations.
 export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {

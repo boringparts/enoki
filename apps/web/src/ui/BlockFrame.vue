@@ -2,7 +2,7 @@
 import type { LensCardOutcome } from "@enoki/core";
 import { computed } from "vue";
 
-import LensInspector from "../LensInspector.vue";
+import LensInspector from "../views/LensInspector.vue";
 import {
   resolveOutcomePresentation,
   type OutcomePresentation,

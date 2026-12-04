@@ -2,15 +2,15 @@
 import { computed } from "vue";
 import { RouterLink } from "vue-router";
 
-import { readFleet, readLensResults } from "./api.ts";
-import CompactBlocks from "./blocks/CompactBlocks.vue";
-import { groupNodeCompactCards } from "./blocks/node-compact-cards.ts";
+import CompactBlocks from "../blocks/CompactBlocks.vue";
+import { groupNodeCompactCards } from "../blocks/node-compact-cards.ts";
+import { readFleet, readLensResults } from "../state/api.ts";
+import { useObservationTime } from "../state/observation-time.ts";
+import { useLensCardRetries } from "../state/use-lens-retries.ts";
+import { useScreenGroup } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import FleetSkeleton from "../ui/skeletons/FleetSkeleton.vue";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
-import { useObservationTime } from "./observation-time.ts";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import FleetSkeleton from "./ui/skeletons/FleetSkeleton.vue";
-import { useLensCardRetries } from "./use-lens-retries.ts";
-import { useScreenGroup } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
 

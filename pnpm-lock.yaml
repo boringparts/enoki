@@ -176,6 +176,9 @@ catalogs:
     '@boringparts/cli-contract':
       specifier: 0.7.0
       version: 0.7.0
+    '@boringparts/verule':
+      specifier: 0.2.2
+      version: 0.2.2
     '@changesets/cli':
       specifier: 3.0.3
       version: 3.0.3
@@ -370,6 +373,9 @@ importers:
         specifier: 'catalog:'
         version: 4.6.5(vue@3.5.46)
     devDependencies:
+      '@boringparts/verule':
+        specifier: 'catalog:'
+        version: 0.2.2
       '@enoki/api':
         specifier: workspace:*
         version: link:../api
@@ -692,6 +698,11 @@ packages:
   '@boringparts/cli-contract@0.7.0':
     resolution: {integrity: sha512-ZOvdqHGKY0DHIigEOhqswWxma+Fz7fowsIg4ci4mF1Ier6NmWbVpGDATtPfPbMs75wQukejml/zCCX2ujxhFRg==}
     engines: {node: '>=24.0.0'}
+
+  '@boringparts/verule@0.2.2':
+    resolution: {integrity: sha512-a2myvX8JBhvfUpSAeJe43G6HwQKls62GRzmxyyhefYOOUsnmJZJbTwVkk4RAG3YAEDiNLJyy2l7/IottmIfqKQ==}
+    engines: {node: '>=24.0.0'}
+    hasBin: true
 
   '@changesets/apply-release-plan@8.1.1':
     resolution: {integrity: sha512-nk2Hbq3M9NeHMdaIRBDvawKrQJzXB9sGyBUE5yWnIKtvdcNCPj75zBekJYr0gTT2ecJH3eFeTrc8eisPImcv0Q==}
@@ -2467,6 +2478,10 @@ packages:
     engines: {node: '>=16.20.0'}
     hasBin: true
 
+  tssae@0.2.3:
+    resolution: {integrity: sha512-WQhi0uqamMEpupVlS9B2AO83iaXrQShHNxqnaMHyWUu85Ip1bAijMoCY3EfKs6r8saOapYSHeHMZH5YPjXHsJg==}
+    engines: {node: '>=24.0.0'}
+
   turbo@2.11.13:
     resolution: {integrity: sha512-2EZ8StW6tqaj71HGF60oUOmJrPQHidmZ5dcwv2VORofya9JthVrfZhxbzRMx/QxjPwYi754i2h5RFsZSDzpnaQ==}
     hasBin: true
@@ -2658,6 +2673,12 @@ snapshots:
   '@boringparts/cli-contract@0.7.0':
     dependencies:
       '@standard-schema/spec': 1.1.0
+
+  '@boringparts/verule@0.2.2':
+    dependencies:
+      '@boringparts/cli-contract': 0.7.0
+      tssae: 0.2.3
+      zod: 4.6.7
 
   '@changesets/apply-release-plan@8.1.1':
     dependencies:
@@ -3787,6 +3808,8 @@ snapshots:
       '@tsrs/linux-x64-musl': 7.1.0-beta.tsrs4
       '@tsrs/win32-arm64': 7.1.0-beta.tsrs4
       '@tsrs/win32-x64': 7.1.0-beta.tsrs4
+
+  tssae@0.2.3: {}
 
   turbo@2.11.13:
     optionalDependencies:

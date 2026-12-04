@@ -3,11 +3,11 @@ import type { MetricUnit } from "@enoki/core";
 import { ChevronDown } from "@lucide/vue";
 import { ref, watch } from "vue";
 
-import { readNodeMetrics } from "../api.ts";
 import { provideCursorSyncScope } from "../charts/index.ts";
-import { displayObservationTime } from "../observation-time.ts";
+import { readNodeMetrics } from "../state/api.ts";
+import { displayObservationTime } from "../state/observation-time.ts";
+import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
-import { useScreenQuery } from "../use-surface.ts";
 import RawMetricWindow from "./RawMetricWindow.vue";
 import { formatBlockUnit, resolveUnitFormat } from "./unit-format.ts";
 
