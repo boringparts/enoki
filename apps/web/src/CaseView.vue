@@ -57,7 +57,7 @@ const entryLabels = {
     :last-success-at="lastSuccessAt"
     @retry="reload"
   >
-    <div v-if="data" class="max-w-4xl space-y-6">
+    <div v-if="data" class="min-w-0 space-y-6">
       <p v-if="data.cases.length === 0" class="text-sm text-muted">暂无案卷</p>
       <section
         v-for="group in groups"

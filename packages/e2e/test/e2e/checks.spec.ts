@@ -68,7 +68,7 @@ export default {
     .getByRole("button")
     .last()
     .click();
-  const evalDetail = nodeCheckRow.getByRole("region", {
+  const evalDetail = page.getByRole("region", {
     name: "NAS load 求值详情",
   });
   await expect(evalDetail.getByText("Revised assessment")).toBeVisible();

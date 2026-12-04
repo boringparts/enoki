@@ -79,12 +79,12 @@ const cardsByNode = computed(() => {
       <li v-for="node in fleet?.nodes" :key="node.nodeId">
         <article
           :aria-label="node.title"
-          class="flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel px-4 py-4 transition-colors hover:border-action/60"
+          class="group relative flex h-full min-h-35 flex-col rounded-xl border border-line bg-panel px-4 py-4 transition-colors hover:border-action/60"
         >
           <div class="grow space-y-3">
             <RouterLink
               :to="replayLink({ path: node.href })"
-              class="block rounded outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50"
+              class="block rounded outline-none group-hover:text-action after:absolute after:inset-0 after:z-1 after:rounded-xl after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-action/50"
             >
               <div class="flex items-center gap-2">
                 <NodeIndicatorDot :indicator="node.nodeIndicator" />

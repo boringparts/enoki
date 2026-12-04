@@ -405,7 +405,7 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
   const lastStyle = getComputedStyle(lastDot);
   expect(lastStyle.backgroundImage).toContain("linear-gradient");
 
-  // Layout order on desktop: pill -> name -> strip on one row.
+  // Layout order on desktop: always two left-aligned rows (pill + name, then strip below).
   const pillRect = page
     .elementLocator(busyRow)
     .getByRole("button", { name: /90 天通过率/u })
@@ -414,10 +414,18 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
   const nameRect = busyButton.element().getBoundingClientRect();
   const stripRect = strip.element().getBoundingClientRect();
   expect(pillRect.right).toBeLessThanOrEqual(nameRect.left + 1);
-  expect(nameRect.right).toBeLessThanOrEqual(stripRect.left + 1);
-  expect(Math.abs(pillRect.top - stripRect.top)).toBeLessThan(20);
+  expect(Math.abs(pillRect.top - nameRect.top)).toBeLessThan(12);
+  expect(stripRect.top).toBeGreaterThanOrEqual(
+    Math.max(pillRect.bottom, nameRect.bottom) - 1,
+  );
+  expect(Math.abs(stripRect.left - pillRect.left)).toBeLessThanOrEqual(2);
 
-  // Hover shows eval-62 output + UTC timestamp.
+  // Hover shows eval-62 output + UTC timestamp in a floating popover without shifting sibling rows.
+  const nextRow = page
+    .getByRole("button", { name: "Freshly onboarded", exact: true })
+    .element()
+    .closest("li")!;
+  const nextRowTopBefore = nextRow.getBoundingClientRect().top;
   await page.elementLocator(dots[57]!).hover();
   const detailRegion = page.getByRole("region", {
     name: "Busy check 求值详情",
@@ -426,6 +434,13 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
   await expect
     .element(detailRegion.getByText("2025-01-10 11:59:00Z"))
     .toBeVisible();
+  expect(busyRow.contains(detailRegion.element())).toBe(false);
+  expect(
+    Math.abs(nextRow.getBoundingClientRect().top - nextRowTopBefore),
+  ).toBeLessThan(1);
+  const popoverRect = detailRegion.element().getBoundingClientRect();
+  expect(popoverRect.left).toBeGreaterThanOrEqual(0);
+  expect(popoverRect.right).toBeLessThanOrEqual(window.innerWidth);
 
   // Keyboard focus moves inspection to eval-63.
   (dots[58] as HTMLElement).focus();
@@ -680,23 +695,34 @@ it("expands and collapses check evaluation details via real touch tap events", a
   const rect = targetDot.getBoundingClientRect();
   const tapX = rect.left + rect.width / 2;
   const tapY = rect.top + rect.height / 2;
-  const tap = async () => {
+  const tapAt = async (x: number, y: number) => {
     await session.send("Input.dispatchTouchEvent", {
       type: "touchStart",
-      touchPoints: [{ x: tapX, y: tapY }],
+      touchPoints: [{ x, y }],
     });
     await session.send("Input.dispatchTouchEvent", {
       type: "touchEnd",
       touchPoints: [],
     });
   };
+  const tap = () => tapAt(tapX, tapY);
 
   await tap();
   const detailRegion = page.getByRole("region", {
     name: "Touch probe 求值详情",
   });
   await expect.element(detailRegion.getByText("touch-eval-2")).toBeVisible();
+  const touchRect = detailRegion.element().getBoundingClientRect();
+  expect(touchRect.left).toBeGreaterThanOrEqual(0);
+  expect(touchRect.right).toBeLessThanOrEqual(window.innerWidth);
 
+  // Tapping outside dismisses the floating popover on touch devices.
+  await tapAt(10, 680);
+  await expect.element(detailRegion).not.toBeInTheDocument();
+
+  // Tapping the same dot again toggles open and closed cleanly.
+  await tap();
+  await expect.element(detailRegion.getByText("touch-eval-2")).toBeVisible();
   await tap();
   await expect.element(detailRegion).not.toBeInTheDocument();
   await session.send("Emulation.setTouchEmulationEnabled", { enabled: false });

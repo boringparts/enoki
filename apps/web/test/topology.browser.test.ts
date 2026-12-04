@@ -978,3 +978,98 @@ it("renders failed and insufficient check link tooltips with Chinese status with
   expect(insuffTitle).toContain("数据不足");
   expect(insuffTitle).toContain("保留起点");
 });
+
+it("does not overflow the viewport or redraw the topology when opening, switching, closing, and reopening the node drawer", async () => {
+  await page.viewport(1280, 820);
+  const surface = networkSurface();
+  const [first, second] = surface.nodes;
+  await renderSurfaceView(TopologyView, `/topology?at=${surface.at}`, {
+    [`/api/topology?at=${surface.at}&include=status%2CcheckLinks`]:
+      topologyWithStatus(surface),
+    [`/api/lens-results?scope=node&at=${surface.at}&kinds=meter%2Cstat`]:
+      emptyNodeLensResults(surface.at),
+    [`/api${first!.href}?at=${surface.at}`]: first,
+    [`/api${second!.href}?at=${surface.at}`]: second,
+  });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const firstTile = canvas.getByRole("link", {
+    name: first!.title,
+    exact: true,
+  });
+  const secondTile = canvas.getByRole("link", {
+    name: second!.title,
+    exact: true,
+  });
+  await expect.element(firstTile).toBeVisible();
+
+  const svg = canvas.element() as unknown as SVGSVGElement;
+  const initialViewBox = svg.getAttribute("viewBox");
+  const initialRect = svg.getBoundingClientRect();
+  let sawRedrawOverlay = false;
+  let maxOverflowX = 0;
+
+  const sampleDuring = async (action: () => Promise<void>) => {
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("[data-topology-status-overlay]")) {
+        sawRedrawOverlay = true;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    const stopAt = performance.now() + 260;
+    const poll = () => {
+      const overflow =
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth;
+      if (overflow > maxOverflowX) maxOverflowX = overflow;
+      if (document.querySelector("[data-topology-status-overlay]")) {
+        sawRedrawOverlay = true;
+      }
+      if (performance.now() < stopAt) requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    try {
+      await action();
+      await new Promise((resolve) => setTimeout(resolve, 260));
+    } finally {
+      observer.disconnect();
+    }
+  };
+
+  // First open: must not overflow horizontally or flash the redraw overlay.
+  await sampleDuring(async () => {
+    await firstTile.click();
+    await expect
+      .element(page.getByRole("dialog", { name: first!.title }))
+      .toBeVisible();
+  });
+  expect(maxOverflowX).toBe(0);
+  expect(sawRedrawOverlay).toBe(false);
+  expect(svg.getAttribute("viewBox")).toBe(initialViewBox);
+  expect(svg.getBoundingClientRect().height).toBe(initialRect.height);
+
+  // Switch nodes while drawer stays open.
+  await sampleDuring(async () => {
+    await secondTile.click();
+    await expect
+      .element(page.getByRole("dialog", { name: second!.title }))
+      .toBeVisible();
+  });
+
+  // Close drawer and reopen another node: still zero overflow and zero redraw.
+  await page.getByRole("button", { name: "关闭" }).click();
+  await expect
+    .element(page.getByRole("dialog", { name: second!.title }))
+    .not.toBeInTheDocument();
+
+  await sampleDuring(async () => {
+    await firstTile.click();
+    await expect
+      .element(page.getByRole("dialog", { name: first!.title }))
+      .toBeVisible();
+  });
+  expect(maxOverflowX).toBe(0);
+  expect(sawRedrawOverlay).toBe(false);
+  expect(svg.getAttribute("viewBox")).toBe(initialViewBox);
+  expect(svg.getBoundingClientRect().height).toBe(initialRect.height);
+});

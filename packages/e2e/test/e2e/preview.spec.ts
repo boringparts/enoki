@@ -164,7 +164,7 @@ test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and
     .getByRole("button")
     .last()
     .click();
-  const liveEvalDetail = proxy1Row.getByRole("region", {
+  const liveEvalDetail = page.getByRole("region", {
     name: "主力代理出口地区 求值详情",
   });
   await expect(liveEvalDetail.getByText("IPv4 CN，IPv6 CN")).toBeVisible();
@@ -230,7 +230,7 @@ test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and
     .last()
     .click();
   await expect(
-    baselineProxy1Row
+    page
       .getByRole("region", { name: "主力代理出口地区 求值详情" })
       .getByText("IPv4 JP，IPv6 JP"),
   ).toBeVisible();

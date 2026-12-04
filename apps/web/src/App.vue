@@ -107,7 +107,7 @@ async function unlock(token: string): Promise<void> {
     <main
       :class="
         fullCanvas
-          ? 'relative min-h-0 flex-1'
+          ? 'relative min-h-0 flex-1 overflow-hidden'
           : 'mx-auto w-full max-w-7xl px-4 py-6 sm:px-8 sm:py-8'
       "
     >

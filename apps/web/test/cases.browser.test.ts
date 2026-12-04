@@ -85,6 +85,7 @@ it("requests expanded cases, retries truncated or failed reads, and marks curren
       { path: "/nodes/:nodeId", component: { template: "<div />" } },
     ],
   });
+  await page.viewport(1280, 800);
   await router.push("/cases?node=old");
   await render(CaseView, { global: { plugins: [router] } });
   await router.push({ path: "/cases", query: { node: "new/&+", at: "0" } });
@@ -99,6 +100,11 @@ it("requests expanded cases, retries truncated or failed reads, and marks curren
   await new Promise(requestAnimationFrame);
   expect(attempts).toBe(3);
   await expect.element(heading).toBeVisible();
+  const article = heading.element().closest("article")!;
+  const container = article.parentElement!.parentElement!.parentElement!;
+  expect(container.getBoundingClientRect().width).toBeGreaterThanOrEqual(
+    document.documentElement.clientWidth - 32,
+  );
 });
 
 it("accepts a valid empty case index in live mode without showing the replay verdict badge", async ({

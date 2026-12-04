@@ -155,7 +155,7 @@ onUnmounted(() => layoutObserver?.disconnect());
 </script>
 
 <template>
-  <div ref="root" class="px-4 sm:px-8">
+  <div ref="root" class="absolute inset-0 overflow-hidden px-4 sm:px-8">
     <SurfaceStatus
       :failed="(topologyFailed || lensesFailed) && topology === undefined"
       :loading="

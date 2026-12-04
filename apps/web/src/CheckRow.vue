@@ -6,6 +6,8 @@ import {
 } from "@enoki/core";
 import { X } from "@lucide/vue";
 import {
+  PopoverAnchor,
+  PopoverArrow,
   PopoverClose,
   PopoverContent,
   PopoverPortal,
@@ -31,8 +33,30 @@ const slotWidthPx = 8;
 const gapWidthPx = 2;
 
 const dotsTrackRef = ref<HTMLElement>();
+const dotsGroupRef = ref<HTMLElement>();
+const dotElements = new Map<string, HTMLButtonElement>();
+const dotRefsVersion = ref(0);
 const stripWidth = ref(0);
 let resizeObserver: ResizeObserver | undefined;
+let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined;
+
+function setDotRef(evaluationId: string, el: unknown): void {
+  if (el instanceof HTMLButtonElement) {
+    if (dotElements.get(evaluationId) !== el) {
+      dotElements.set(evaluationId, el);
+      dotRefsVersion.value++;
+    }
+  } else if (dotElements.delete(evaluationId)) {
+    dotRefsVersion.value++;
+  }
+}
+
+function cancelHoverClose(): void {
+  if (hoverCloseTimer !== undefined) {
+    clearTimeout(hoverCloseTimer);
+    hoverCloseTimer = undefined;
+  }
+}
 
 onMounted(() => {
   const track = dotsTrackRef.value;
@@ -46,7 +70,10 @@ onMounted(() => {
   });
   resizeObserver.observe(track);
 });
-onUnmounted(() => resizeObserver?.disconnect());
+onUnmounted(() => {
+  resizeObserver?.disconnect();
+  cancelHoverClose();
+});
 
 const summary = computed(() => resolveCheckUptimeSummary(check));
 const recent = computed(
@@ -86,7 +113,29 @@ const activeEvaluation = computed(() => {
     : visibleEvaluations.value.find((entry) => entry.evaluationId === id);
 });
 
+const activeDotElement = computed(() => {
+  void dotRefsVersion.value;
+  const id = activeEvaluation.value?.evaluationId;
+  return id === undefined ? undefined : dotElements.get(id);
+});
+
+function enterDot(evaluationId: string): void {
+  cancelHoverClose();
+  hoveredId.value = evaluationId;
+}
+
+function scheduleHoverClose(expectedId?: string): void {
+  cancelHoverClose();
+  hoverCloseTimer = setTimeout(() => {
+    hoverCloseTimer = undefined;
+    if (expectedId === undefined || hoveredId.value === expectedId) {
+      hoveredId.value = undefined;
+    }
+  }, 120);
+}
+
 function togglePin(evaluationId: string): void {
+  cancelHoverClose();
   if (pinnedId.value === evaluationId) {
     pinnedId.value = undefined;
     if (hoveredId.value === evaluationId) hoveredId.value = undefined;
@@ -97,9 +146,21 @@ function togglePin(evaluationId: string): void {
 }
 
 function clearActive(): void {
+  cancelHoverClose();
   hoveredId.value = undefined;
   focusedId.value = undefined;
   pinnedId.value = undefined;
+}
+
+function handleEvaluationOutsideInteraction(event: Event): void {
+  const target =
+    event instanceof CustomEvent
+      ? ((event.detail as { originalEvent?: Event } | undefined)?.originalEvent
+          ?.target ?? event.target)
+      : event.target;
+  if (target instanceof Node && dotsGroupRef.value?.contains(target)) {
+    event.preventDefault();
+  }
 }
 
 function dayCellColor({ up, degraded, down, unknown }: CheckCounts): string {
@@ -157,10 +218,8 @@ function utcDayLabel(from: number): string {
 
 <template>
   <li class="py-3 text-sm" @keydown.escape="clearActive">
-    <div class="flex flex-col gap-2 @2xl:flex-row @2xl:items-center @2xl:gap-3">
-      <div
-        class="flex min-w-0 items-baseline gap-2.5 @2xl:flex-1 @2xl:items-center"
-      >
+    <div class="flex flex-col gap-2">
+      <div class="flex min-w-0 items-baseline gap-2.5">
         <PopoverRoot>
           <PopoverTrigger as-child>
             <button
@@ -327,11 +386,8 @@ function utcDayLabel(from: number): string {
         />
       </div>
 
-      <div class="w-full min-w-0 @2xl:w-[min(52%,30rem)] @2xl:shrink-0">
-        <div
-          ref="dotsTrackRef"
-          class="flex w-full items-center justify-start @2xl:justify-end"
-        >
+      <div class="w-full min-w-0">
+        <div ref="dotsTrackRef" class="flex w-full items-center justify-start">
           <span
             v-if="
               visibleEvaluations.length === 0 &&
@@ -353,119 +409,188 @@ function utcDayLabel(from: number): string {
           >
             暂无求值记录
           </span>
-          <div
+          <PopoverRoot
             v-else
-            role="group"
-            aria-label="近期求值记录"
-            class="flex items-center gap-0.5"
+            :open="
+              activeEvaluation !== undefined && activeDotElement !== undefined
+            "
+            :modal="false"
+            @update:open="
+              (open) => {
+                if (!open) clearActive();
+              }
+            "
           >
-            <button
-              v-for="evaluation in visibleEvaluations"
-              :key="evaluation.evaluationId"
-              type="button"
-              class="h-6 w-1.5 shrink-0 rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
-              :class="[
-                dotClass(evaluation.outcome),
-                activeEvaluation?.evaluationId === evaluation.evaluationId
-                  ? 'ring-2 ring-ink ring-offset-1'
-                  : '',
-              ]"
-              :aria-label="dotLabel(evaluation)"
-              :aria-pressed="pinnedId === evaluation.evaluationId"
-              :title="dotLabel(evaluation)"
-              @mouseenter="hoveredId = evaluation.evaluationId"
-              @mouseleave="
-                if (hoveredId === evaluation.evaluationId)
-                  hoveredId = undefined;
+            <PopoverAnchor
+              as-child
+              v-bind="
+                activeDotElement === undefined
+                  ? {}
+                  : { reference: activeDotElement }
               "
-              @focus="
-                focusedId = evaluation.evaluationId;
-                if (hoveredId !== evaluation.evaluationId)
-                  hoveredId = undefined;
-              "
-              @blur="
-                if (focusedId === evaluation.evaluationId)
-                  focusedId = undefined;
-              "
-              @click="togglePin(evaluation.evaluationId)"
-            />
-          </div>
+            >
+              <div
+                ref="dotsGroupRef"
+                role="group"
+                aria-label="近期求值记录"
+                class="flex items-center gap-0.5"
+              >
+                <button
+                  v-for="evaluation in visibleEvaluations"
+                  :key="evaluation.evaluationId"
+                  :ref="(el) => setDotRef(evaluation.evaluationId, el)"
+                  type="button"
+                  class="h-6 w-1.5 shrink-0 cursor-pointer rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
+                  :class="[
+                    dotClass(evaluation.outcome),
+                    activeEvaluation?.evaluationId === evaluation.evaluationId
+                      ? 'ring-2 ring-ink ring-offset-1'
+                      : '',
+                  ]"
+                  :aria-label="dotLabel(evaluation)"
+                  :aria-pressed="pinnedId === evaluation.evaluationId"
+                  @pointerenter="
+                    (event: PointerEvent) => {
+                      if (event.pointerType !== 'touch')
+                        enterDot(evaluation.evaluationId);
+                    }
+                  "
+                  @pointerleave="
+                    (event: PointerEvent) => {
+                      if (event.pointerType !== 'touch')
+                        scheduleHoverClose(evaluation.evaluationId);
+                    }
+                  "
+                  @focus="
+                    focusedId = evaluation.evaluationId;
+                    if (hoveredId !== evaluation.evaluationId)
+                      hoveredId = undefined;
+                  "
+                  @blur="
+                    if (focusedId === evaluation.evaluationId)
+                      focusedId = undefined;
+                  "
+                  @click="togglePin(evaluation.evaluationId)"
+                />
+              </div>
+            </PopoverAnchor>
+            <PopoverPortal>
+              <PopoverContent
+                v-if="activeEvaluation"
+                role="presentation"
+                side="top"
+                align="center"
+                :side-offset="8"
+                :collision-padding="12"
+                class="z-30 outline-none"
+                @open-auto-focus.prevent
+                @close-auto-focus.prevent
+                @interact-outside="handleEvaluationOutsideInteraction"
+                @escape-key-down="clearActive"
+                @pointerenter="
+                  (event: PointerEvent) => {
+                    if (event.pointerType !== 'touch') cancelHoverClose();
+                  }
+                "
+                @pointerleave="
+                  (event: PointerEvent) => {
+                    if (event.pointerType !== 'touch') scheduleHoverClose();
+                  }
+                "
+              >
+                <div
+                  role="region"
+                  :aria-label="`${check.name} 求值详情`"
+                  class="w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-line bg-panel p-3 text-xs shadow-xl shadow-action/15"
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span
+                        class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-semibold"
+                        :class="outcomePillClass(activeEvaluation.outcome)"
+                      >
+                        <span
+                          v-if="activeEvaluation.outcome.status === 'failed'"
+                          class="check-dot-failed size-2.5 rounded-xs"
+                          aria-hidden="true"
+                        />
+                        {{ outcomeText(activeEvaluation.outcome) }}
+                      </span>
+                      <time
+                        :datetime="
+                          new Date(activeEvaluation.observedAt).toISOString()
+                        "
+                        class="font-mono tabular-nums text-muted"
+                      >
+                        {{
+                          displayObservationTime(activeEvaluation.observedAt)
+                        }}
+                      </time>
+                    </div>
+                    <button
+                      v-if="pinnedId === activeEvaluation.evaluationId"
+                      type="button"
+                      aria-label="收起求值详情"
+                      title="关闭"
+                      class="inline-grid size-7 shrink-0 cursor-pointer place-items-center rounded-md border border-line text-muted outline-none hover:border-ink/40 hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-action"
+                      @click="clearActive"
+                    >
+                      <X :size="14" />
+                    </button>
+                  </div>
+                  <p
+                    v-if="activeEvaluation.outcome.status === 'evaluated'"
+                    class="mt-1.5 text-sm text-ink wrap-anywhere"
+                  >
+                    {{
+                      activeEvaluation.outcome.verdict.detail || "无补充输出"
+                    }}
+                  </p>
+                  <div v-else class="mt-1.5 space-y-1">
+                    <p class="text-sm text-purple-950 wrap-anywhere">
+                      {{ activeEvaluation.outcome.error }}
+                    </p>
+                    <p
+                      v-if="activeEvaluation.outcome.lastConfirmed"
+                      class="text-xs text-muted wrap-anywhere"
+                    >
+                      上次确认：{{
+                        checkLabels[
+                          activeEvaluation.outcome.lastConfirmed.verdict.state
+                        ]
+                      }}
+                      ·
+                      {{
+                        displayObservationTime(
+                          activeEvaluation.outcome.lastConfirmed.confirmedAt,
+                        )
+                      }}<template
+                        v-if="
+                          activeEvaluation.outcome.lastConfirmed.verdict.detail
+                        "
+                      >
+                        ·
+                        {{
+                          activeEvaluation.outcome.lastConfirmed.verdict.detail
+                        }}</template
+                      >
+                    </p>
+                  </div>
+                </div>
+                <PopoverArrow
+                  :width="10"
+                  :height="5"
+                  class="fill-panel [filter:drop-shadow(0_1px_0_var(--color-line))]"
+                />
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
         </div>
         <p
           v-if="visibleEvaluations.length > 0 && recent.hasLegacyGap"
-          class="mt-1 text-xs text-muted @2xl:text-right"
+          class="mt-1 text-xs text-muted"
         >
           更早区间为早期汇总，缺少逐次记录
-        </p>
-      </div>
-    </div>
-
-    <div
-      v-if="activeEvaluation"
-      role="region"
-      :aria-label="`${check.name} 求值详情`"
-      class="mt-2 rounded-lg border border-line bg-paper p-3 text-xs"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <span
-            class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-semibold"
-            :class="outcomePillClass(activeEvaluation.outcome)"
-          >
-            <span
-              v-if="activeEvaluation.outcome.status === 'failed'"
-              class="check-dot-failed size-2.5 rounded-xs"
-              aria-hidden="true"
-            />
-            {{ outcomeText(activeEvaluation.outcome) }}
-          </span>
-          <time
-            :datetime="new Date(activeEvaluation.observedAt).toISOString()"
-            class="font-mono tabular-nums text-muted"
-          >
-            {{ displayObservationTime(activeEvaluation.observedAt) }}
-          </time>
-        </div>
-        <button
-          v-if="pinnedId === activeEvaluation.evaluationId"
-          type="button"
-          aria-label="收起求值详情"
-          class="text-muted hover:text-ink"
-          @click="clearActive"
-        >
-          收起
-        </button>
-      </div>
-      <p
-        v-if="activeEvaluation.outcome.status === 'evaluated'"
-        class="mt-1.5 text-sm text-ink wrap-anywhere"
-      >
-        {{ activeEvaluation.outcome.verdict.detail || "无补充输出" }}
-      </p>
-      <div v-else class="mt-1.5 space-y-1">
-        <p class="text-sm text-purple-950 wrap-anywhere">
-          {{ activeEvaluation.outcome.error }}
-        </p>
-        <p
-          v-if="activeEvaluation.outcome.lastConfirmed"
-          class="text-xs text-muted wrap-anywhere"
-        >
-          上次确认：{{
-            checkLabels[activeEvaluation.outcome.lastConfirmed.verdict.state]
-          }}
-          ·
-          {{
-            displayObservationTime(
-              activeEvaluation.outcome.lastConfirmed.confirmedAt,
-            )
-          }}<template
-            v-if="activeEvaluation.outcome.lastConfirmed.verdict.detail"
-          >
-            ·
-            {{
-              activeEvaluation.outcome.lastConfirmed.verdict.detail
-            }}</template
-          >
         </p>
       </div>
     </div>

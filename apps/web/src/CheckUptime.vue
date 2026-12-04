@@ -9,7 +9,7 @@ defineProps<{ checks: CheckRowItem[] }>();
   <section
     v-if="checks.length"
     aria-label="检查"
-    class="@container rounded-xl border border-line bg-panel px-4 py-1 sm:px-5"
+    class="rounded-xl border border-line bg-panel px-4 py-1 sm:px-5"
   >
     <ul class="divide-y divide-line">
       <CheckRow v-for="check in checks" :key="check.checkId" :check="check" />

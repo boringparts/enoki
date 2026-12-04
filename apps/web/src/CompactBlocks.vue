@@ -95,7 +95,7 @@ function partialMeterValues(
                 (item.status === 'available' ? item.block.lensId : item.lensId)!
               "
               :title="item.title"
-              trigger-class="text-left font-medium hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
+              trigger-class="relative z-10 text-left font-medium hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
             />
             <span v-else class="font-medium">{{ item.title }}</span>
             <span
@@ -133,7 +133,7 @@ function partialMeterValues(
             <button
               type="button"
               :disabled="retrying?.has(item.blockId)"
-              class="font-medium text-action underline underline-offset-2 disabled:opacity-50"
+              class="relative z-10 cursor-pointer font-medium text-action underline underline-offset-2 disabled:opacity-50"
               @click.prevent.stop="emit('retry', item)"
             >
               重试
@@ -197,7 +197,7 @@ function partialMeterValues(
             (item.status === 'available' ? item.block.lensId : item.lensId)!
           "
           :title="item.title"
-          trigger-class="text-left text-muted hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
+          trigger-class="relative z-10 text-left text-muted hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
         />
         <span v-else class="text-muted">{{ item.title }}</span>
         <template
@@ -239,7 +239,7 @@ function partialMeterValues(
           <button
             type="button"
             :disabled="retrying?.has(item.blockId)"
-            class="font-medium text-action underline underline-offset-2 disabled:opacity-50"
+            class="relative z-10 cursor-pointer font-medium text-action underline underline-offset-2 disabled:opacity-50"
             @click.prevent.stop="emit('retry', item)"
           >
             重试

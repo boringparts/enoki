@@ -289,4 +289,24 @@ it("retries failed meter and stat compact cards in place using observationAt wit
   expect(new URLSearchParams(statRetryCalls[0] ?? "").toString()).toBe(
     new URLSearchParams({ at: String(serverAt), node: node.nodeId }).toString(),
   );
+
+  // Clicking the lower body / meter area outside the title still navigates via the stretched card link.
+  const cardEl = card.element();
+  const linkEl = card.getByRole("link").element();
+  const cardRect = cardEl.getBoundingClientRect();
+  const linkRect = linkEl.getBoundingClientRect();
+  const lowerY = Math.min(cardRect.bottom - 10, linkRect.bottom + 24);
+  const hitEl = document.elementFromPoint(
+    cardRect.left + cardRect.width / 2,
+    lowerY,
+  );
+  expect(hitEl).toBe(linkEl);
+  expect(getComputedStyle(linkEl).cursor).toBe("pointer");
+  await card.click({
+    position: {
+      x: Math.round(cardRect.width / 2),
+      y: Math.round(lowerY - cardRect.top),
+    },
+  });
+  await expect.poll(() => router.currentRoute.value.fullPath).toBe(node.href);
 });
