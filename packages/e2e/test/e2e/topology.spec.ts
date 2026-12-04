@@ -266,7 +266,7 @@ test("refreshes live topology and drawer together while keeping camera, handles 
   await expect(
     routerDrawer.getByRole("heading", { name: "router" }),
   ).toBeVisible();
-  await routerDrawer.getByRole("tab", { name: "护栏与属性" }).click();
+  await routerDrawer.getByRole("tab", { name: "护栏与观测" }).click();
   await routerDrawer.getByText("历史修订", { exact: true }).first().click();
   const scrollBox = routerDrawer.locator(".overflow-y-auto");
   const savedScroll = await scrollBox.evaluate((el) => {
@@ -281,16 +281,16 @@ test("refreshes live topology and drawer together while keeping camera, handles 
   const elapsed = Math.max(30_000, nextAt - before);
   apiRequests.length = 0;
   await page.clock.fastForward(elapsed);
-  await expect.poll(() => apiRequests.length).toBeGreaterThanOrEqual(3);
-  const roundRequests = apiRequests.slice(-3);
+  await expect.poll(() => apiRequests.length).toBeGreaterThanOrEqual(4);
+  const roundRequests = apiRequests.slice(-4);
   expect(roundRequests.map((entry) => entry.path).sort()).toEqual([
     "/api/lens-results",
-    expect.stringMatching(/^\/api\/nodes\//u),
+    expect.stringMatching(/^\/api\/nodes\/[^/]+$/u),
+    expect.stringMatching(/^\/api\/nodes\/[^/]+\/metrics$/u),
     "/api/topology",
   ]);
   expect(roundRequests[0]!.at).toBeTruthy();
-  expect(roundRequests[0]!.at).toBe(roundRequests[1]!.at);
-  expect(roundRequests[1]!.at).toBe(roundRequests[2]!.at);
+  expect(new Set(roundRequests.map((entry) => entry.at)).size).toBe(1);
 
   const afterBox = (await routerTile.boundingBox())!;
   expect(afterBox.width).toBeCloseTo(zoomedBox.width, 0);
@@ -301,7 +301,7 @@ test("refreshes live topology and drawer together while keeping camera, handles 
   expect(await scrollBox.evaluate((el) => el.scrollTop)).toBe(savedScroll);
   expect(
     await routerDrawer
-      .getByRole("tab", { name: "护栏与属性" })
+      .getByRole("tab", { name: "护栏与观测" })
       .getAttribute("data-state"),
   ).toBe("active");
 
@@ -509,4 +509,74 @@ test("recovers on cold start directly at /topology when initial layout worker do
   const asset = await download;
   expect(asset.headers()["content-encoding"]).toBeTruthy();
   expect(asset.headers()["cache-control"]).toContain("immutable");
+});
+
+test("shows single-stage centered topology preparation state and deduplicates background refresh failure toast until recovery", async ({
+  page,
+  world,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 820 });
+  await loadNetworkScenario(world, "hybrid-home");
+  await page.clock.install();
+
+  const holdInitialTopology = Promise.withResolvers<void>();
+  let heldInitialTopology = false;
+  let failBackgroundTopology = false;
+
+  await page.route("**/api/topology*", async (route) => {
+    if (!heldInitialTopology) {
+      heldInitialTopology = true;
+      await holdInitialTopology.promise;
+    }
+    if (failBackgroundTopology) {
+      await route.fulfill({ status: 500 });
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.goto(new URL("/topology", world.url).href);
+  const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+  await unlock.getByLabel("访问密钥").fill(world.adminToken);
+  await unlock.getByRole("button", { name: "解锁" }).click();
+
+  const statusOverlay = page.locator("[data-topology-status-overlay]");
+  await expect(statusOverlay).toBeVisible();
+  await expect(statusOverlay.getByRole("status")).toContainText(
+    "正在准备拓扑…",
+  );
+  await expect(page.getByText("正在加载…")).toHaveCount(0);
+
+  holdInitialTopology.resolve();
+  const canvas = page.getByRole("group", { name: "网络拓扑", exact: true });
+  const routerTile = canvas
+    .getByRole("link", { name: "router", exact: true })
+    .first();
+  await expect(routerTile).toBeVisible();
+  await expect(statusOverlay).toHaveCount(0);
+
+  const canvasBeforeFail = (await canvas.boundingBox())!;
+  const toastRegion = page.getByRole("region", { name: "通知" });
+
+  // Two consecutive background refresh failures collapse into a single deduplicated toast without shifting layout.
+  failBackgroundTopology = true;
+  await page.clock.fastForward(30_000);
+  await expect(toastRegion.getByRole("listitem")).toHaveCount(1);
+  await expect(
+    toastRegion.locator('[data-toast-source="group:topology"]'),
+  ).toBeVisible();
+  await expect(toastRegion.getByText("刷新失败")).toBeVisible();
+  await expect(toastRegion.getByText(/当前画面观察时刻/u)).toBeVisible();
+  await expect(routerTile).toBeVisible();
+  const canvasAfterFail = (await canvas.boundingBox())!;
+  expect(canvasAfterFail.y).toBeCloseTo(canvasBeforeFail.y, 0);
+
+  await page.clock.fastForward(30_000);
+  await expect(toastRegion.getByRole("listitem")).toHaveCount(1);
+  await expect(toastRegion.getByText(/已连续失败 2 次/u)).toBeVisible();
+
+  // Next automatic refresh succeeds -> toast is automatically dismissed.
+  failBackgroundTopology = false;
+  await page.clock.fastForward(30_000);
+  await expect(toastRegion.getByRole("listitem")).toHaveCount(0);
 });

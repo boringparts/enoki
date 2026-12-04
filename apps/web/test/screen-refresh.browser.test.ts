@@ -4,16 +4,16 @@ import { page } from "vitest/browser";
 import { defineComponent, h, nextTick, ref } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import CaseView from "../src/CaseView.vue";
-import GlobalView from "../src/GlobalView.vue";
+import { lockSession } from "../src/state/api.ts";
 import {
   displayObservationTime,
   refreshObservationRound,
-} from "../src/observation-time.ts";
+} from "../src/state/observation-time.ts";
+import { useScreenGroup } from "../src/state/use-surface.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
-import { useScreenGroup } from "../src/use-surface.ts";
+import CaseView from "../src/views/CaseView.vue";
+import GlobalView from "../src/views/GlobalView.vue";
 
 function setVisibility(state: DocumentVisibilityState) {
   return vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);

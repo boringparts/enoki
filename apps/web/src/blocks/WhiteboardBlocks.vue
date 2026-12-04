@@ -11,10 +11,10 @@ import {
   type ComparisonChartInput,
   type SeriesChartInput,
 } from "../charts/index.ts";
-import type { CheckRowItem } from "../check-row.ts";
-import CheckUptime from "../CheckUptime.vue";
+import type { CheckRowItem } from "../checks/check-row.ts";
+import CheckUptime from "../checks/CheckUptime.vue";
+import { useLensCardRetries } from "../state/use-lens-retries.ts";
 import BlockFrame from "../ui/BlockFrame.vue";
-import { useLensCardRetries } from "../use-lens-retries.ts";
 import CompactBlocks from "./CompactBlocks.vue";
 import ComparisonBlock from "./ComparisonBlock.vue";
 import SeriesBlock from "./SeriesBlock.vue";
@@ -41,20 +41,45 @@ const { overrides, retrying, retryOutcome } = useLensCardRetries(
   () => props.observationAt ?? replayAt.value,
 );
 
+function assertNever(value: never): never {
+  throw new Error(`Unhandled case: ${String(value)}`);
+}
+
 const effectiveOutcomes = computed<LensCardOutcome[]>(() =>
   (props.outcomes ?? [])
     .map((item) => overrides.value.get(item.blockId)?.item ?? item)
     .filter((item) => item.status !== "not_applicable"),
 );
 
-const seriesOutcomes = computed(() =>
-  effectiveOutcomes.value.filter((item) => item.kind === "series"),
-);
-const tableOutcomes = computed(() =>
-  effectiveOutcomes.value.filter((item) => item.kind === "table"),
-);
-const comparisonOutcomes = computed(() =>
-  effectiveOutcomes.value.filter((item) => item.kind === "comparison"),
+const partitionedOutcomes = computed(() => {
+  const series: LensCardOutcome[] = [];
+  const tables: LensCardOutcome[] = [];
+  const comparisons: LensCardOutcome[] = [];
+  for (const outcome of effectiveOutcomes.value) {
+    switch (outcome.kind) {
+      case "stat":
+      case "meter":
+        break;
+      case "series":
+        series.push(outcome);
+        break;
+      case "table":
+        tables.push(outcome);
+        break;
+      case "comparison":
+        comparisons.push(outcome);
+        break;
+      default:
+        assertNever(outcome.kind);
+    }
+  }
+  return { series, tables, comparisons };
+});
+
+const seriesOutcomes = computed(() => partitionedOutcomes.value.series);
+const tableOutcomes = computed(() => partitionedOutcomes.value.tables);
+const comparisonOutcomes = computed(
+  () => partitionedOutcomes.value.comparisons,
 );
 
 function hasHydratedLinePayloads(

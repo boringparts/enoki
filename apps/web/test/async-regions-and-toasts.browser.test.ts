@@ -4,12 +4,12 @@ import { page } from "vitest/browser";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import { displayObservationTime } from "../src/observation-time.ts";
+import { lockSession } from "../src/state/api.ts";
+import { displayObservationTime } from "../src/state/observation-time.ts";
+import { useScreenQuery } from "../src/state/use-surface.ts";
 import AsyncRegion from "../src/ui/AsyncRegion.vue";
 import { clearToasts, dismissToast, upsertToast } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
-import { useScreenQuery } from "../src/use-surface.ts";
 
 import "../src/style.css";
 
@@ -372,14 +372,14 @@ it("dismisses persistent query toast automatically when its scope unmounts", asy
 });
 
 import App from "../src/App.vue";
-import CaseView from "../src/CaseView.vue";
-import CheckInspector from "../src/CheckInspector.vue";
-import FleetView from "../src/FleetView.vue";
-import GlobalView from "../src/GlobalView.vue";
-import LensInspector from "../src/LensInspector.vue";
-import NodeView from "../src/NodeView.vue";
-import TimelineControl from "../src/TimelineControl.vue";
-import TopologyView from "../src/TopologyView.vue";
+import CheckInspector from "../src/checks/CheckInspector.vue";
+import CaseView from "../src/views/CaseView.vue";
+import FleetView from "../src/views/FleetView.vue";
+import GlobalView from "../src/views/GlobalView.vue";
+import LensInspector from "../src/views/LensInspector.vue";
+import NodeView from "../src/views/NodeView.vue";
+import TimelineControl from "../src/views/TimelineControl.vue";
+import TopologyView from "../src/views/TopologyView.vue";
 import {
   emptyNodeLensResults,
   networkSurface,

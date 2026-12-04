@@ -12,12 +12,12 @@ import {
 } from "vue";
 import { useRoute } from "vue-router";
 
+import { dismissToast, upsertToast } from "../ui/toast.ts";
 import { currentCenterNow, describeSurfaceError } from "./api.ts";
 import {
   subscribeScreenRefresh,
   useObservationTime,
 } from "./observation-time.ts";
-import { dismissToast, upsertToast } from "./ui/toast.ts";
 
 const slowTimeSwitchThresholdMs = 150;
 let surfaceSequence = 0;

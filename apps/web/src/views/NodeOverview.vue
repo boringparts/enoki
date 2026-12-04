@@ -3,9 +3,9 @@ import type { NodeSurface } from "@enoki/core";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
-import WhiteboardBlocks from "./blocks/WhiteboardBlocks.vue";
+import WhiteboardBlocks from "../blocks/WhiteboardBlocks.vue";
+import { displayObservationTime } from "../state/observation-time.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
-import { displayObservationTime } from "./observation-time.ts";
 
 const { node } = defineProps<{ node: NodeSurface }>();
 const checks = computed(() =>

@@ -13,9 +13,9 @@ import { expect, it } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { h } from "vue";
 
-import GlobalView from "../src/GlobalView.vue";
-import NodeView from "../src/NodeView.vue";
-import TopologyView from "../src/TopologyView.vue";
+import GlobalView from "../src/views/GlobalView.vue";
+import NodeView from "../src/views/NodeView.vue";
+import TopologyView from "../src/views/TopologyView.vue";
 import {
   emptyNodeLensResults,
   networkSurface,

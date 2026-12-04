@@ -17,7 +17,7 @@ import workerUrl from "elkjs/lib/elk-worker.min.js?url";
 import {
   resolveNodeCompactTileRows,
   type NodeCompactTileRow,
-} from "./blocks/node-compact-cards.ts";
+} from "../blocks/node-compact-cards.ts";
 
 const tileHeight = 36;
 

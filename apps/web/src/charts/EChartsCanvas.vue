@@ -126,15 +126,21 @@ function buildOption(): EnokiChartOption {
   void themeVersion.value;
   const theme = resolveChartTheme(hostRef.value);
   const hidden = props.hiddenKeys ?? new Set<string>();
-  if (props.spec.kind === "series") {
-    return buildSeriesOption(
-      props.spec.data,
-      theme,
-      hidden,
-      props.enableZoom ? zoomRange.value : undefined,
-    );
+  switch (props.spec.kind) {
+    case "series":
+      return buildSeriesOption(
+        props.spec.data,
+        theme,
+        hidden,
+        props.enableZoom ? zoomRange.value : undefined,
+      );
+    case "comparison":
+      return buildComparisonOption(props.spec.data, theme, hidden);
+    default: {
+      const exhaustive: never = props.spec;
+      return exhaustive;
+    }
   }
-  return buildComparisonOption(props.spec.data, theme, hidden);
 }
 
 function renderSyncCursor(at: number | undefined): void {

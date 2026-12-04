@@ -11,7 +11,7 @@ import {
   ToastViewport,
 } from "reka-ui";
 
-import { displayObservationTime } from "../observation-time.ts";
+import { displayObservationTime } from "../state/observation-time.ts";
 import { dismissToast, useToasts } from "./toast.ts";
 
 const { toasts } = useToasts();

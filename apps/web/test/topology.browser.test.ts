@@ -4,12 +4,12 @@ import { page } from "vitest/browser";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import { displayObservationTime } from "../src/observation-time.ts";
-import TopologyCanvas from "../src/TopologyCanvas.vue";
-import TopologyView from "../src/TopologyView.vue";
+import { lockSession } from "../src/state/api.ts";
+import { displayObservationTime } from "../src/state/observation-time.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
+import TopologyCanvas from "../src/views/TopologyCanvas.vue";
+import TopologyView from "../src/views/TopologyView.vue";
 
 import "../src/style.css";
 import {

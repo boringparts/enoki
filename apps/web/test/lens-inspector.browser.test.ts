@@ -12,10 +12,10 @@ import { page } from "vitest/browser";
 import { h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import GlobalView from "../src/GlobalView.vue";
-import LensInspector from "../src/LensInspector.vue";
-import NodeView from "../src/NodeView.vue";
-import TopologyView from "../src/TopologyView.vue";
+import GlobalView from "../src/views/GlobalView.vue";
+import LensInspector from "../src/views/LensInspector.vue";
+import NodeView from "../src/views/NodeView.vue";
+import TopologyView from "../src/views/TopologyView.vue";
 import {
   emptyNodeLensResults,
   networkSurface,

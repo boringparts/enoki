@@ -1,6 +1,6 @@
 import type { LensCardOutcome, ViewBlock } from "@enoki/core";
 
-import type { LensRetryOverride } from "../use-lens-retries.ts";
+import type { LensRetryOverride } from "../state/use-lens-retries.ts";
 import { formatBlockUnit } from "./unit-format.ts";
 
 export type NodeCompactTileRow = {
@@ -11,13 +11,28 @@ export type NodeCompactTileRow = {
   readonly stale: boolean;
 };
 
+function assertNever(value: never): never {
+  throw new Error(`Unhandled case: ${String(value)}`);
+}
+
+function isCompactKind(kind: LensCardOutcome["kind"]): boolean {
+  switch (kind) {
+    case "meter":
+    case "stat":
+      return true;
+    case "table":
+    case "series":
+    case "comparison":
+      return false;
+    default:
+      return assertNever(kind);
+  }
+}
+
 function isCompactOutcome(
   item: LensCardOutcome,
 ): item is Exclude<LensCardOutcome, { status: "not_applicable" }> {
-  return (
-    item.status !== "not_applicable" &&
-    (item.kind === "meter" || item.kind === "stat")
-  );
+  return item.status !== "not_applicable" && isCompactKind(item.kind);
 }
 
 function orderCompactOutcomes(
@@ -37,41 +52,55 @@ function meterCurrentSummary(
   return block.detail ? `${formatted} · ${block.detail}` : formatted;
 }
 
+function availableBlockCompactSummary(block: ViewBlock): string {
+  switch (block.kind) {
+    case "meter":
+      return meterCurrentSummary(block);
+    case "stat":
+      return block.value;
+    case "table":
+    case "series":
+    case "comparison":
+      return "";
+    default:
+      return assertNever(block);
+  }
+}
+
 /** Projects a compact `meter | stat` lens outcome into a topology micro-tile summary row. */
 export function toNodeCompactTileRow(
   outcome: Exclude<LensCardOutcome, { status: "not_applicable" }>,
 ): NodeCompactTileRow {
-  if (outcome.status === "failed") {
-    return {
-      blockId: outcome.blockId,
-      title: outcome.title,
-      summary: "计算失败",
-      status: "failed",
-      stale: false,
-    };
+  switch (outcome.status) {
+    case "failed":
+      return {
+        blockId: outcome.blockId,
+        title: outcome.title,
+        summary: "计算失败",
+        status: "failed",
+        stale: false,
+      };
+    case "insufficient":
+      return {
+        blockId: outcome.blockId,
+        title: outcome.title,
+        summary: "数据不足",
+        status: "insufficient",
+        stale: outcome.stale ?? false,
+      };
+    case "available": {
+      const { block } = outcome;
+      return {
+        blockId: block.blockId,
+        title: block.title,
+        summary: availableBlockCompactSummary(block),
+        status: "available",
+        stale: block.stale,
+      };
+    }
+    default:
+      return assertNever(outcome);
   }
-  if (outcome.status === "insufficient") {
-    return {
-      blockId: outcome.blockId,
-      title: outcome.title,
-      summary: "数据不足",
-      status: "insufficient",
-      stale: outcome.stale ?? false,
-    };
-  }
-  const { block } = outcome;
-  return {
-    blockId: block.blockId,
-    title: block.title,
-    summary:
-      block.kind === "meter"
-        ? meterCurrentSummary(block)
-        : block.kind === "stat"
-          ? block.value
-          : "",
-    status: "available",
-    stale: block.stale,
-  };
 }
 
 /**

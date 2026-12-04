@@ -26,7 +26,8 @@
     "test:browser": "vitest run --project=browser --reporter=agent --silent=passed-only --fsModuleCachePath=node_modules/.vitest-cache/browser",
     "build": "vite build",
     "dev": "vite",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "verule": "verule check"
   },
   "dependencies": {
     "@enoki/core": "workspace:*",
@@ -39,6 +40,7 @@
     "vue-router": "catalog:"
   },
   "devDependencies": {
+    "@boringparts/verule": "catalog:",
     "@enoki/api": "workspace:*",
     "@enoki/test-scenarios": "workspace:*",
     "@enoki/tooling-config": "workspace:*",

@@ -3,7 +3,7 @@ import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import TopologyCanvas from "../src/TopologyCanvas.vue";
+import TopologyCanvas from "../src/views/TopologyCanvas.vue";
 
 import "../src/style.css";
 

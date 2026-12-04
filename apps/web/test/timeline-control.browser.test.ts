@@ -10,13 +10,13 @@ import { nextTick } from "vue";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import CheckInspector from "../src/CheckInspector.vue";
-import { displayObservationTime } from "../src/observation-time.ts";
-import TimelineControl from "../src/TimelineControl.vue";
+import CheckInspector from "../src/checks/CheckInspector.vue";
+import { lockSession } from "../src/state/api.ts";
+import { displayObservationTime } from "../src/state/observation-time.ts";
+import { useScreenGroup } from "../src/state/use-surface.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
-import { useScreenGroup } from "../src/use-surface.ts";
+import TimelineControl from "../src/views/TimelineControl.vue";
 
 import "../src/style.css";
 

@@ -3,7 +3,7 @@ import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import CaseView from "../src/CaseView.vue";
+import CaseView from "../src/views/CaseView.vue";
 
 it("requests expanded cases, retries truncated or failed reads, and marks current verdicts on replay", async ({
   onTestFinished,

@@ -6,7 +6,7 @@ import {
   lockSession,
   sessionStatus,
   unlockSession,
-} from "../src/api.ts";
+} from "../src/state/api.ts";
 
 it("preserves the new credential when an old session check returns unauthorized", async ({
   onTestFinished,

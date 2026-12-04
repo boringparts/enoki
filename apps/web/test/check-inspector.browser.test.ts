@@ -3,7 +3,7 @@ import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import CheckInspector from "../src/CheckInspector.vue";
+import CheckInspector from "../src/checks/CheckInspector.vue";
 
 it("loads check revisions on demand, retries invalid responses and cancels a replay when closed", async ({
   onTestFinished,

@@ -5,11 +5,11 @@ import { page } from "vitest/browser";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import NodeView from "../src/NodeView.vue";
-import { displayObservationTime } from "../src/observation-time.ts";
+import { lockSession } from "../src/state/api.ts";
+import { displayObservationTime } from "../src/state/observation-time.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
+import NodeView from "../src/views/NodeView.vue";
 import { networkSurface } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 

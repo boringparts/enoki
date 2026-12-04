@@ -13,11 +13,11 @@ import { page } from "vitest/browser";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import GlobalView from "../src/GlobalView.vue";
-import { displayObservationTime } from "../src/observation-time.ts";
+import { lockSession } from "../src/state/api.ts";
+import { displayObservationTime } from "../src/state/observation-time.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
+import GlobalView from "../src/views/GlobalView.vue";
 
 import "../src/style.css";
 

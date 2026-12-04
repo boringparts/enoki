@@ -12,17 +12,17 @@ import {
 import { ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 
-import { readTimeline } from "./api.ts";
-import { checkLabels } from "./node-indicator.ts";
+import { readTimeline } from "../state/api.ts";
 import {
   dateTimeInput,
   displayObservationTime,
   parseDateTimeInput,
   useObservationTime,
-} from "./observation-time.ts";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import TimelineSkeleton from "./ui/skeletons/TimelineSkeleton.vue";
-import { useScreenQuery } from "./use-surface.ts";
+} from "../state/observation-time.ts";
+import { useScreenQuery } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import TimelineSkeleton from "../ui/skeletons/TimelineSkeleton.vue";
+import { checkLabels } from "./node-indicator.ts";
 
 const causeLabels = {
   realityChange: "现实变化",
@@ -41,13 +41,13 @@ const data = timelineQuery.data;
 
 watch(
   [open, at, () => data.value?.at],
-  ([isOpen, routeAt, dataAt], [wasOpen, prevRouteAt, prevDataAt]) => {
+  ([isOpen, routeAt, dataAt], [wasOpen, prevRouteAt]) => {
     const candidate = routeAt ?? dataAt;
     if (candidate === undefined) return;
     const justOpened = isOpen && !wasOpen;
     const routeChanged = routeAt !== prevRouteAt;
-    const initialLoad = dataAt !== undefined && prevDataAt === undefined;
-    if (justOpened || routeChanged || initialLoad || selection.value === "") {
+    // Never overwrite a user-populated or route-seeded timestamp when async timeline data finishes loading.
+    if (justOpened || routeChanged || selection.value === "") {
       selection.value = dateTimeInput(candidate);
     }
   },

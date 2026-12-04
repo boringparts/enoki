@@ -59,7 +59,7 @@ for (const [scenario, title, caseTitle, figure] of [
     }
     const heading = page.getByRole("heading", { name: title, exact: true });
     await expect(heading).toBeVisible();
-    await page.getByRole("tab", { name: "护栏与属性" }).click();
+    await page.getByRole("tab", { name: "护栏与观测" }).click();
     const attribute = page.getByText("sys.name", { exact: true }).locator("..");
     await expect(attribute.getByText(/builtin:system/u).first()).toBeVisible();
     await attribute.getByText("历史修订", { exact: true }).click();
@@ -75,10 +75,15 @@ for (const [scenario, title, caseTitle, figure] of [
       new Date(baseline).toISOString(),
     );
 
+    // Raw metrics no longer surface on the overview whiteboard; they expand inline under "护栏与观测".
+    await expect(page.getByRole("figure", { name: "sys.load_5m" })).toHaveCount(
+      0,
+    );
+    await page.getByRole("tab", { name: "护栏与观测" }).click();
+    await page.getByRole("button", { name: /\bsys\.load_5m\b/u }).click();
     await expect(
       page
-        .getByRole("figure", { name: "sys.load_5m" })
-        .first()
+        .getByRole("figure", { name: "sys.load_5m", exact: true })
         .locator("canvas"),
     ).toBeVisible();
     await nav.getByRole("link", { name: "拓扑" }).click();
@@ -102,7 +107,7 @@ for (const [scenario, title, caseTitle, figure] of [
   });
 }
 
-test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and missing data across live and historical views", async ({
+test("inspects hybrid-home global checks, sources, lenses, raw metric isolation, and missing data across live and historical views", async ({
   page,
   world,
 }) => {
@@ -127,7 +132,7 @@ test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and
 
   const main = page.getByRole("main");
 
-  // Verify live hybrid-home global cards, fallback metrics, and check rows.
+  // Verify live hybrid-home global cards, check rows, and absence of fallback metric charts.
   await expect(
     main.getByRole("progressbar", { name: "家庭路由器闪存" }),
   ).toBeVisible();
@@ -147,12 +152,9 @@ test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and
   await expect(
     main.getByRole("figure", { name: "灾备代理流量" }).locator("canvas"),
   ).toBeVisible();
-  await expect(
-    main
-      .getByRole("figure", { name: "sys.cpu_count" })
-      .first()
-      .locator("canvas"),
-  ).toBeVisible();
+  await expect(main.getByRole("figure", { name: "sys.cpu_count" })).toHaveCount(
+    0,
+  );
 
   // Inspect a check evaluation output dot, active check revision diff, and current lens source on live GlobalView.
   const checksRegion = main.getByRole("region", { name: "检查" });
@@ -262,5 +264,13 @@ test("inspects hybrid-home global checks, sources, lenses, fallback metrics, and
     .filter({ hasText: "中继证书剩余天数" });
   await expect(certItem.getByText("数据不足")).toBeVisible();
   const trafficFigure = main.getByRole("figure", { name: "灾备代理流量" });
-  await expect(trafficFigure.getByText("数据不足")).toBeVisible();
+  const trafficOverlay = trafficFigure.locator("[data-block-overlay]");
+  await expect(trafficOverlay).toBeVisible();
+  await expect(trafficOverlay).toHaveText("数据不足");
+  await trafficFigure.getByRole("button", { name: "灾备代理流量" }).click();
+  const insufficientTrafficDialog = page.getByRole("dialog", {
+    name: "灾备代理流量",
+  });
+  await expect(insufficientTrafficDialog.getByText("当前透镜")).toBeVisible();
+  await insufficientTrafficDialog.getByRole("button", { name: "关闭" }).click();
 });

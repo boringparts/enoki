@@ -7,8 +7,8 @@ import {
 import { computed, inject } from "vue";
 import { routeLocationKey } from "vue-router";
 
-import RawMetricsSection from "./blocks/RawMetricsSection.vue";
-import { displayObservationTime } from "./observation-time.ts";
+import RawMetricsSection from "../blocks/RawMetricsSection.vue";
+import { displayObservationTime } from "../state/observation-time.ts";
 
 const props = defineProps<{ node: NodeSurface }>();
 const route = inject(routeLocationKey, undefined);

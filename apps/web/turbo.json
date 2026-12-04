@@ -68,6 +68,18 @@
       "outputs": [],
       "tags": ["quality:light"],
       "inputs": ["$TURBO_DEFAULT$"]
+    },
+    "verule": {
+      "cache": true,
+      "dependsOn": ["^build"],
+      "outputs": [],
+      "tags": ["quality:light"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "verule.config.ts",
+        "scripts/**",
+        "../../packages/tooling-config/base.json"
+      ]
     }
   }
 }

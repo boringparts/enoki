@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { readCheckResults, readLensResults } from "./api.ts";
-import WhiteboardBlocks from "./blocks/WhiteboardBlocks.vue";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import GlobalSkeleton from "./ui/skeletons/GlobalSkeleton.vue";
-import { useScreenGroup } from "./use-surface.ts";
+import WhiteboardBlocks from "../blocks/WhiteboardBlocks.vue";
+import { readCheckResults, readLensResults } from "../state/api.ts";
+import { useScreenGroup } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import GlobalSkeleton from "../ui/skeletons/GlobalSkeleton.vue";
 
 const screen = useScreenGroup({
   syncLiveClock: true,

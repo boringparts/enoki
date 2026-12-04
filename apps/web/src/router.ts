@@ -1,10 +1,10 @@
 import { createRouter, createWebHistory } from "vue-router";
 
-import CaseView from "./CaseView.vue";
-import FleetView from "./FleetView.vue";
-import GlobalView from "./GlobalView.vue";
-import NodeView from "./NodeView.vue";
-import TopologyView from "./TopologyView.vue";
+import CaseView from "./views/CaseView.vue";
+import FleetView from "./views/FleetView.vue";
+import GlobalView from "./views/GlobalView.vue";
+import NodeView from "./views/NodeView.vue";
+import TopologyView from "./views/TopologyView.vue";
 
 export const views = [
   { path: "/", name: "global", title: "主页" },

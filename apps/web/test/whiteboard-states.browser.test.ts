@@ -12,9 +12,9 @@ import { page } from "vitest/browser";
 import { h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import { lockSession } from "../src/api.ts";
-import GlobalView from "../src/GlobalView.vue";
-import NodeView from "../src/NodeView.vue";
+import { lockSession } from "../src/state/api.ts";
+import GlobalView from "../src/views/GlobalView.vue";
+import NodeView from "../src/views/NodeView.vue";
 import { networkSurface } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 

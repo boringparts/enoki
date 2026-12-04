@@ -12,14 +12,14 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import { readLensResults, readNode, readTopology } from "./api.ts";
-import { groupNodeCompactTileRows } from "./blocks/node-compact-cards.ts";
+import { groupNodeCompactTileRows } from "../blocks/node-compact-cards.ts";
+import { readLensResults, readNode, readTopology } from "../state/api.ts";
+import { useObservationTime } from "../state/observation-time.ts";
+import { useScreenGroup } from "../state/use-surface.ts";
+import AsyncRegion from "../ui/AsyncRegion.vue";
+import NodeSkeleton from "../ui/skeletons/NodeSkeleton.vue";
 import NodeOverview from "./NodeOverview.vue";
-import { useObservationTime } from "./observation-time.ts";
 import TopologyCanvas from "./TopologyCanvas.vue";
-import AsyncRegion from "./ui/AsyncRegion.vue";
-import NodeSkeleton from "./ui/skeletons/NodeSkeleton.vue";
-import { useScreenGroup } from "./use-surface.ts";
 
 const { replayLink } = useObservationTime();
 const root = useTemplateRef<HTMLDivElement>("root");

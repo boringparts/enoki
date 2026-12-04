@@ -608,5 +608,9 @@ export function buildComparisonOption(
       return buildMultiMetricOption(spec, theme, hiddenKeys, false);
     case "multi-parts":
       return buildMultiMetricOption(spec, theme, hiddenKeys, true);
+    default: {
+      const exhaustive: never = mode;
+      return exhaustive;
+    }
   }
 }

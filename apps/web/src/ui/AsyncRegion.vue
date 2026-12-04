@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { AlertCircle } from "@lucide/vue";
 
-import type { AsyncSurfaceHandle } from "../use-surface.ts";
+import type { AsyncSurfaceHandle } from "../state/use-surface.ts";
 
 const props = withDefaults(
   defineProps<{

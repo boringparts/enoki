@@ -11,13 +11,13 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import type { NodeCompactTileRow } from "./blocks/node-compact-cards.ts";
-import { checkLabels } from "./node-indicator.ts";
-import NodeIndicatorDot from "./NodeIndicatorDot.vue";
+import type { NodeCompactTileRow } from "../blocks/node-compact-cards.ts";
 import {
   displayObservationTime,
   useObservationTime,
-} from "./observation-time.ts";
+} from "../state/observation-time.ts";
+import { checkLabels } from "./node-indicator.ts";
+import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import {
   layoutTopology,
   type TopologyPath,

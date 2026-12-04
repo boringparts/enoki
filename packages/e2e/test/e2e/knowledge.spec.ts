@@ -80,7 +80,7 @@ test("opens related nodes from cases and shows observation provenance in the sha
   ).toBeVisible();
   await expect(page.getByRole("link", { name: /在查案卷/u })).toHaveCount(0);
   await expect(page.getByText("经跳板机连接")).toBeHidden();
-  await page.getByRole("tab", { name: "护栏与属性" }).click();
+  await page.getByRole("tab", { name: "护栏与观测" }).click();
   await expect(page.getByText("经跳板机连接")).toBeVisible();
   await expect(page.getByText("保留旧内核")).toBeVisible();
   const frozen = page.getByText("冻存快照", { exact: true });
@@ -101,13 +101,29 @@ test("opens related nodes from cases and shows observation provenance in the sha
       .getByText(/builtin:system/u)
       .first(),
   ).toBeVisible();
+  const rawMetricsHeading = page.getByRole("heading", {
+    name: "原始连续指标",
+  });
+  await expect(rawMetricsHeading).toBeVisible();
+  const rawMetricsSection = rawMetricsHeading.locator("..");
+  const loadRowButton = rawMetricsSection.getByRole("button", {
+    name: /\bsys\.load_1m\b/u,
+  });
+  await expect(loadRowButton).toHaveAttribute("aria-expanded", "false");
+  await loadRowButton.click();
+  await expect(loadRowButton).toHaveAttribute("aria-expanded", "true");
+  await expect(
+    rawMetricsSection
+      .getByRole("figure", { name: "sys.load_1m", exact: true })
+      .locator("canvas"),
+  ).toBeVisible();
   await navigation.getByRole("link", { name: "拓扑" }).click();
   await page
     .getByRole("group", { name: "网络拓扑" })
     .getByRole("link", { name: "Bypass client" })
     .click();
   const drawer = page.getByRole("dialog", { name: "Bypass client" });
-  await drawer.getByRole("tab", { name: "护栏与属性" }).click();
+  await drawer.getByRole("tab", { name: "护栏与观测" }).click();
   await expect(drawer.getByText("经跳板机连接")).toBeVisible();
   expect(
     (
