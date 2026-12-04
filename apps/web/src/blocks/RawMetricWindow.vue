@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import {
-  isSeriesLineAvailable,
-  type SeriesChartInput,
-} from "../charts/index.ts";
+import { hasSeriesSamples, type SeriesChartInput } from "../charts/index.ts";
 import { readMetricWindowSurface } from "../state/api.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
@@ -37,7 +34,7 @@ const seriesInput = computed<SeriesChartInput | undefined>(() => {
 });
 
 const hasValues = computed(
-  () => seriesInput.value?.lines.some(isSeriesLineAvailable) ?? false,
+  () => seriesInput.value?.lines.some(hasSeriesSamples) ?? false,
 );
 </script>
 

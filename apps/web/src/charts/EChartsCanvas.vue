@@ -14,6 +14,7 @@ import { buildComparisonOption } from "./comparison-options.ts";
 import { useCursorSyncScope } from "./cursor-sync.ts";
 import {
   createEChart,
+  getChartReadingTargets,
   observeChartResize,
   observeThemeTokens,
   resolveChartTheme,
@@ -41,6 +42,7 @@ const props = withDefaults(
 );
 
 const instanceId = useId();
+const readingHelpId = useId();
 const hostRef = useTemplateRef<HTMLDivElement>("host");
 const canvasRef = useTemplateRef<HTMLDivElement>("canvas");
 
@@ -62,6 +64,8 @@ let stopCursorScope: (() => void) | undefined;
 let lastSyncedTime: number | undefined;
 let lastPointerType: string | undefined;
 let pinnedTouchCursor = false;
+let readingTargets: ReturnType<typeof getChartReadingTargets> | undefined;
+let readingIndex: number | undefined;
 
 function disarmTouchCursorDismiss(): void {
   window.removeEventListener(
@@ -223,6 +227,7 @@ function renderSyncCursor(at: number | undefined): void {
 function syncOption(lazy = true): void {
   const instance = chart.value;
   if (instance === undefined) return;
+  clearKeyboardReading();
   instance.setOption(buildOption(), {
     notMerge: false,
     // Replay and retries can replace a Cartesian chart with a donut or change the axis bounds.
@@ -286,6 +291,7 @@ function mountChart(): void {
 
   stopResizeObserver = observeChartResize(target, () => {
     if (chart.value === undefined) return;
+    clearKeyboardReading();
     chart.value.resize();
     cachedGridBounds = undefined;
     if (lastSyncedTime !== undefined) renderSyncCursor(lastSyncedTime);
@@ -302,6 +308,7 @@ function disposeChart(): void {
   stopResizeObserver?.();
   stopResizeObserver = undefined;
   clearTouchCursor();
+  clearKeyboardReading();
   const instance = chart.value;
   if (instance !== undefined) {
     instance.dispose();
@@ -411,6 +418,56 @@ function resetZoom(): void {
 
 function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
+}
+
+function clearKeyboardReading(): void {
+  readingTargets = undefined;
+  if (readingIndex === undefined) return;
+  readingIndex = undefined;
+  chart.value?.dispatchAction({
+    type: "updateAxisPointer",
+    currTrigger: "leave",
+  });
+  chart.value?.dispatchAction({ type: "hideTip" });
+  cursorScope?.broadcast(instanceId, undefined);
+}
+
+function handleChartKeydown(event: KeyboardEvent): void {
+  if (props.underlay || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === "Escape" && readingIndex !== undefined) {
+    event.preventDefault();
+    event.stopPropagation();
+    clearKeyboardReading();
+    return;
+  }
+
+  const steps: Readonly<Record<string, number>> = {
+    Enter: 0,
+    ArrowLeft: -1,
+    ArrowUp: -1,
+    ArrowRight: 1,
+    ArrowDown: 1,
+  };
+  const instance = chart.value;
+  if (!Object.hasOwn(steps, event.key) || instance === undefined) return;
+  const step = steps[event.key]!;
+
+  const zoom = zoomRange.value;
+  const range =
+    zoom === undefined
+      ? timeWindow.value
+      : { from: zoom.startValue, to: zoom.endValue };
+  readingTargets ??= getChartReadingTargets(instance, range);
+  if (readingTargets.length === 0) return;
+
+  event.preventDefault();
+  const lastIndex = readingTargets.length - 1;
+  const firstReadIndex = step < 0 ? lastIndex : 0;
+  readingIndex =
+    readingIndex === undefined
+      ? firstReadIndex
+      : clamp(readingIndex + step, 0, lastIndex);
+  instance.dispatchAction({ type: "showTip", ...readingTargets[readingIndex] });
 }
 
 function handlePointerDown(event: PointerEvent): void {
@@ -636,9 +693,19 @@ onUnmounted(() => {
   >
     <div
       ref="canvas"
-      class="h-full w-full touch-pan-y"
+      class="h-full w-full touch-pan-y focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-action"
+      :tabindex="underlay ? undefined : 0"
+      :role="underlay ? undefined : 'group'"
+      :aria-label="underlay ? undefined : '图表读数'"
+      :aria-describedby="underlay ? undefined : readingHelpId"
+      @focus="mountChart"
+      @blur="clearKeyboardReading"
+      @keydown="handleChartKeydown"
       @pointerdown="handlePointerDown"
     />
+    <p v-if="!underlay" :id="readingHelpId" class="sr-only">
+      按 Enter 键查看读数，按方向键切换，按 Esc 键关闭。
+    </p>
     <div
       v-if="selectionBox"
       data-zoom-selection

@@ -1,9 +1,9 @@
-import type { LensCardOutcome, LensPartial } from "@enoki/core";
+import type { LensCardOutcome, LensPartial, UnitFormat } from "@enoki/core";
 
 import {
   hasComparisonValues,
+  hasSeriesSamples,
   isMultiMetricItem,
-  isSeriesLineAvailable,
 } from "../charts/chart-data.ts";
 import type {
   ComparisonChartInput,
@@ -12,6 +12,12 @@ import type {
 
 type CardState = "available" | "partial" | "insufficient" | "failed";
 type VisibleOutcome = Exclude<LensCardOutcome, { status: "not_applicable" }>;
+
+export type TableColumn = {
+  readonly key: string;
+  readonly label?: string | undefined;
+  readonly unit?: UnitFormat | undefined;
+};
 
 type CardMetadata = {
   lensId: string;
@@ -35,7 +41,9 @@ export type LensCardModel = CardMetadata &
       }
     | {
         kind: "table";
-        content: Pick<LensPartial, "columns" | "rows">;
+        content: Pick<LensPartial, "rows"> & {
+          columns: readonly TableColumn[];
+        };
       }
     | { kind: "series"; content: SeriesChartInput | undefined }
     | { kind: "comparison"; content: ComparisonChartInput | undefined }
@@ -115,24 +123,40 @@ function toLensCard(
     }
     case "table": {
       const data = block?.kind === "table" ? block : partial;
+      const rows = data?.rows;
+      // A partial table can provide rows without columns. Use these keys only
+      // to align cells across the returned rows.
+      const columns: readonly TableColumn[] =
+        data?.columns ??
+        Array.from(
+          new Set(rows?.flatMap((row) => Object.keys(row))),
+          (key) => ({
+            key,
+          }),
+        );
       const hasData =
         block?.kind === "table" ||
-        (partial?.rows?.some((row) =>
-          partial.columns?.some(({ key }) => row[key] != null),
+        (rows?.some((row) =>
+          columns.some(
+            ({ key }) => Object.hasOwn(row, key) && row[key] != null,
+          ),
         ) ??
           false);
       return {
         ...metadata,
         kind,
         state: cardState(outcome.status, hasData),
-        content: { columns: data?.columns, rows: data?.rows },
+        content: { columns, rows },
       };
     }
     case "series": {
       const data = block?.kind === "series" ? block : partial;
       const lines = data?.lines ?? [];
-      const missing = lines.filter((line) => !isSeriesLineAvailable(line));
+      const missing = lines.filter((line) => !hasSeriesSamples(line));
       const hasData = lines.length > missing.length;
+      const hasGap =
+        missing.length > 0 ||
+        lines.some((line) => line.status === "insufficient");
       const content: SeriesChartInput | undefined =
         data === undefined
           ? undefined
@@ -153,7 +177,7 @@ function toLensCard(
       return {
         ...metadata,
         kind,
-        state: cardState(outcome.status, hasData, missing.length > 0),
+        state: cardState(outcome.status, hasData, hasGap),
         missing: hasData
           ? missingLabel(missing.map((line) => line.label))
           : undefined,

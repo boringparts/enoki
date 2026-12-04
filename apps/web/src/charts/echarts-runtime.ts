@@ -16,8 +16,16 @@ import {
   type MarkLineComponentOption,
   type TooltipComponentOption,
 } from "echarts/components";
-import { init, use, type ComposeOption, type EChartsType } from "echarts/core";
+import {
+  init,
+  registerAction,
+  use,
+  type ComposeOption,
+  type EChartsType,
+} from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
+
+import type { ChartTimeWindow } from "./types.ts";
 
 export type EnokiChartOption = ComposeOption<
   | LineSeriesOption
@@ -54,6 +62,59 @@ use([
   DataZoomInsideComponent,
   CanvasRenderer,
 ]);
+
+type ChartReadingTarget = { seriesIndex: number; dataIndex: number };
+type ReadChartTargets = {
+  range?: ChartTimeWindow | undefined;
+  receive: (targets: ChartReadingTarget[]) => void;
+};
+
+// The action receives the processed series, including any ECharts downsampling.
+const readChartTargets = "enokiReadChartTargets";
+registerAction({ type: readChartTargets, update: "none" }, (action, model) => {
+  const { range, receive } = action as typeof action & ReadChartTargets;
+  const targets = new Map<number, ChartReadingTarget>();
+  model.eachSeries((series) => {
+    if (series.get("silent")) return;
+    const data = series.getData();
+    for (let index = 0; index < data.count(); index += 1) {
+      const item: unknown = data.getRawDataItem(index);
+      const reading =
+        item !== null && typeof item === "object" && "value" in item
+          ? item.value
+          : item;
+      const dataIndex = data.getRawIndex(index);
+      const [position, value]: [unknown, unknown] = Array.isArray(reading)
+        ? [reading[0], reading[1]]
+        : [dataIndex, reading];
+      if (typeof position !== "number" || !Number.isFinite(value)) continue;
+      if (range && (position < range.from || position > range.to)) continue;
+      if (!targets.has(position)) {
+        targets.set(position, { seriesIndex: series.seriesIndex, dataIndex });
+      }
+    }
+  });
+  receive([...targets].sort(([a], [b]) => a - b).map(([, target]) => target));
+});
+
+/** Returns one tooltip anchor per displayed time or category in reading order. */
+export function getChartReadingTargets(
+  instance: EnokiChartInstance,
+  range?: ChartTimeWindow,
+): ChartReadingTarget[] {
+  let targets: ChartReadingTarget[] = [];
+  instance.dispatchAction(
+    {
+      type: readChartTargets,
+      range,
+      receive: (readings: ChartReadingTarget[]) => {
+        targets = readings;
+      },
+    },
+    { silent: true },
+  );
+  return targets;
+}
 
 const defaultPalette = [
   "#26633f",
@@ -278,7 +339,7 @@ export function renderTooltipCardHtml(
       return `<div class="flex items-baseline justify-between gap-4"><span class="inline-flex min-w-0 items-center gap-1.5" style="color:${escapeChartHtml(theme.muted)}">${swatch}<span class="truncate">${escapeChartHtml(row.label)}</span></span><span class="shrink-0 text-right font-medium tabular-nums" style="color:${escapeChartHtml(theme.ink)}"><span${title}>${escapeChartHtml(row.valueText)}</span>${deadline}</span></div>`;
     })
     .join("");
-  return `<div data-chart-tooltip class="min-w-40 max-w-72 space-y-1.5 rounded-lg border px-2.5 py-2 text-xs shadow-md" style="background:${escapeChartHtml(theme.panel)};border-color:${escapeChartHtml(theme.line)};color:${escapeChartHtml(theme.ink)};font-family:${escapeChartHtml(theme.fontFamily)}">${headerHtml}<div class="space-y-1">${rowsHtml}</div></div>`;
+  return `<div role="tooltip" data-chart-tooltip class="min-w-40 max-w-72 space-y-1.5 rounded-lg border px-2.5 py-2 text-xs shadow-md" style="background:${escapeChartHtml(theme.panel)};border-color:${escapeChartHtml(theme.line)};color:${escapeChartHtml(theme.ink)};font-family:${escapeChartHtml(theme.fontFamily)}">${headerHtml}<div class="space-y-1">${rowsHtml}</div></div>`;
 }
 
 export function baseHtmlTooltipOptions(): Pick<

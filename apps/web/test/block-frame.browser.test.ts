@@ -265,6 +265,59 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .toBeVisible();
 });
 
+it("shows partial table rows without column definitions and aligns values by key", async () => {
+  const at = Date.UTC(2025, 0, 1, 13, 0);
+
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [
+        {
+          status: "insufficient",
+          lensId: "partial-rows",
+          blockId: '["lenses/partial-rows.ts",null,"partial-rows"]',
+          scope: "global",
+          kind: "table",
+          title: "无列名的部分表格",
+          partial: {
+            rows: [
+              { proxy: "edge", n: 0 },
+              { active: false, n: 8, proxy: "relay" },
+            ],
+          },
+          inputs: [],
+        },
+      ],
+    } satisfies LensResultsCollection,
+  });
+
+  const table = page.getByRole("table", { name: "无列名的部分表格" });
+  await expect.element(table.getByRole("cell", { name: "edge" })).toBeVisible();
+  const rows = table
+    .element()
+    .querySelectorAll<HTMLTableRowElement>("tbody tr");
+  expect(
+    [...rows].map((row) =>
+      [...row.cells].map((cell) => cell.textContent?.trim()),
+    ),
+  ).toEqual([
+    ["edge", "0", "—"],
+    ["relay", "8", "false"],
+  ]);
+  expect(
+    table.element().querySelector("thead")?.textContent?.trim() ?? "",
+  ).toBe("");
+  await expect
+    .element(page.getByText("数据不足", { exact: true }))
+    .toBeVisible();
+});
+
 it("keeps table headers, alignment, and row spacing when a frosted table recovers", async ({
   onTestFinished,
 }) => {
