@@ -117,7 +117,10 @@ function toLensCard(
       const data = block?.kind === "table" ? block : partial;
       const hasData =
         block?.kind === "table" ||
-        ((data?.columns?.length ?? 0) > 0 && (data?.rows?.length ?? 0) > 0);
+        (partial?.rows?.some((row) =>
+          partial.columns?.some(({ key }) => row[key] != null),
+        ) ??
+          false);
       return {
         ...metadata,
         kind,
