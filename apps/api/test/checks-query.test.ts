@@ -34,7 +34,12 @@ import {
   readScenarioSamples,
 } from "@enoki/test-scenarios";
 
-import { archivedObserver, centerRequest, metric } from "./center.ts";
+import {
+  archivedObserver,
+  centerRequest,
+  metric,
+  splitClientBackfillSamples,
+} from "./center.ts";
 
 void it("validates check catalog, definition, and revision query parameters after authentication", async () => {
   await (
@@ -1203,28 +1208,22 @@ void it("validates check evaluation list and single evaluation parameters after 
 
 void it("records real evaluations across arrival, revision, sweep, backfill non-overwrite, restart, and 365-day boundary", async () => {
   const logs: CenterLogEvent[] = [];
-  const samples = readScenarioSamples("bypass-gateway", {
-    observerId: "split",
-    collectorId: "builtin:system",
-  }).sort((a, b) => a.observedAt - b.observedAt);
-  const s0 = samples[0];
-  const s15 = samples[15];
-  const s44 = samples[44];
-  assert.ok(s0 && s15 && s44);
+  const { initial, beforeSweep, backfill, sweepAt } =
+    splitClientBackfillSamples();
 
   const world = await createTestWorld({
-    now: s0.observedAt,
+    now: initial.observedAt,
     log: (event) => logs.push(event),
   });
   await world.run(async () => {
     const client = createScenarioClient(world);
-    const { edgeToken } = await client.issueEdgeToken(s0.observerId);
-    await client.ingest(edgeToken, s0);
-    world.clock.advance(s15.observedAt - world.clock.now());
-    await client.ingest(edgeToken, s15);
+    const { edgeToken } = await client.issueEdgeToken(initial.observerId);
+    await client.ingest(edgeToken, initial);
+    world.clock.advance(beforeSweep.observedAt - world.clock.now());
+    await client.ingest(edgeToken, beforeSweep);
 
     const request = centerRequest(world);
-    const lateArriveAt = s0.observedAt + 60_000 + 600_000;
+    const lateArriveAt = sweepAt + 600_000;
     const failAt = lateArriveAt + 30_000;
     const pull1 = await (await request("/api/workspace/pull")).json();
     const push1 = await request("/api/workspace/push", "POST", {
@@ -1256,10 +1255,8 @@ export default {
     assert.equal(push1.status, 200, await push1.clone().text());
     const revisionAt = world.clock.now();
 
-    // Advance to 60s after s0 -> sweep records unknown because s15 (+14.001s) is >10s TTL.
-    const sweepAt = world.clock.advance(
-      s0.observedAt + 60_000 - world.clock.now(),
-    );
+    // At the sweep, the last received reading is older than the check TTL.
+    world.clock.advance(sweepAt - world.clock.now());
     const beforeBackfillList = checkEvaluationsResponseSchema.parse(
       await (await request("/api/checks/fresh/evaluations")).json(),
     );
@@ -1276,9 +1273,9 @@ export default {
       },
     });
 
-    // Ten minutes later, late sample s44 (+59s, 1s before sweepAt) arrives.
+    // Ten minutes later, the reading observed one second before the sweep arrives.
     world.clock.advance(lateArriveAt - world.clock.now());
-    await client.ingest(edgeToken, s44);
+    await client.ingest(edgeToken, backfill);
 
     // Re-evaluating at sweepAt now passes, while the original sweep heartbeat stays unknown!
     const reEvaluated = checkResultResponseSchema.parse(
@@ -1300,8 +1297,8 @@ export default {
     assert.deepEqual(originalById, sweepEval);
 
     const lateEvalId = encodeCheckEvaluationId(
-      s44.observedAt,
-      JSON.stringify(["envelope", s44.observerId, s44.envelopeId]),
+      backfill.observedAt,
+      JSON.stringify(["envelope", backfill.observerId, backfill.envelopeId]),
     );
     assert.equal(
       (await request(`/api/checks/fresh/evaluations/${lateEvalId}`)).status,
@@ -1321,7 +1318,7 @@ export default {
     const restartedRequest = centerRequest(world);
 
     // Resend the same late envelope after restart (must stay deduplicated & keep original heartbeat).
-    await createScenarioClient(world).ingest(edgeToken, s44);
+    await createScenarioClient(world).ingest(edgeToken, backfill);
     assert.deepEqual(
       recordedCheckEvaluationSchema.parse(
         await (
@@ -1337,7 +1334,7 @@ export default {
       (event) => event.event === "check_evaluation",
     ).length;
 
-    // Paginate all evaluations (revision, unknown sweep, late envelope at s44, failed sweeps).
+    // Paginate all evaluations (revision, unknown sweep, late envelope, failed sweeps).
     const page1 = checkEvaluationsResponseSchema.parse(
       await (
         await restartedRequest("/api/checks/fresh/evaluations?limit=2")
@@ -1391,7 +1388,7 @@ export default {
     assert.ok(
       collected.some(
         (e) =>
-          e.observedAt === s44.observedAt &&
+          e.observedAt === backfill.observedAt &&
           e.outcome.status === "evaluated" &&
           e.outcome.verdict.state === "up",
       ),

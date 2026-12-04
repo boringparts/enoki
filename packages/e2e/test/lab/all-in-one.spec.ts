@@ -1,3 +1,4 @@
+import { lensResultsCollectionSchema } from "@enoki/core";
 import { expect, test } from "@playwright/test";
 
 import { allInOne } from "../../scripts/lab/all-in-one.ts";
@@ -6,7 +7,7 @@ import { verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
 
 test.use({ trace: "off" });
-test("draws the LAN, nested guests and an upstream check crossing the host frame", async ({
+test("draws nested guests and charts their separate memory readings below the host capacity", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -98,7 +99,139 @@ test("draws the LAN, nested guests and an upstream check crossing the host frame
         await expect(
           node.getByRole("group", { name: "节点检查态" }),
         ).toHaveText("全部通过");
-        await verifyArchive("all-in-one", await lab.capture());
+        const cpuCard = node.getByRole("listitem").filter({
+          has: page.getByRole("button", {
+            name: "宿主机逻辑 CPU",
+            exact: true,
+          }),
+        });
+        await expect(cpuCard.getByText(/^\d+$/u)).toBeVisible();
+        const uptime = node.getByRole("listitem").filter({
+          has: page.getByRole("button", { name: "运行时长", exact: true }),
+        });
+        await expect(
+          uptime.getByText(/^\d+ (?:年|天|小时|分钟|秒)/u),
+        ).toBeVisible();
+        await node.getByRole("button", { name: "负载", exact: true }).click();
+        const load = page.getByRole("dialog", { name: "负载" });
+        await expect(
+          load.getByText("过去 1 分钟平均系统负载", { exact: true }),
+        ).toBeVisible();
+        await load.getByRole("button", { name: "关闭" }).click();
+
+        await node.getByRole("tab", { name: "护栏与观测" }).click();
+        const rawMetric = page.getByRole("button", {
+          name: /\bsys\.load_5m\b/u,
+        });
+        await rawMetric.click();
+        const rawRow = node.getByRole("listitem").filter({ has: rawMetric });
+        const rawFigure = rawRow.getByRole("figure", {
+          name: "sys.load_5m",
+          exact: true,
+        });
+        await rawFigure.scrollIntoViewIfNeeded();
+        await expect(rawFigure.locator("canvas")).toBeVisible();
+        await expect(
+          rawRow.getByText("sys.load_5m", { exact: true }),
+        ).toHaveCount(1);
+
+        const archive = await lab.capture();
+        const batches = archive.phases.flatMap((phase) => phase.batches);
+        const at = batches.at(-1)!.receivedAt;
+        const result = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return (
+            url.pathname === "/api/lens-results" &&
+            url.searchParams.get("scope") === "global" &&
+            url.searchParams.get("at") === String(at)
+          );
+        });
+        await page.goto(lab.center.url + "/?at=" + at);
+        const memory = page.getByRole("figure", { name: "宿主与来宾已用内存" });
+        await memory.scrollIntoViewIfNeeded();
+        await expect(memory.locator("canvas")).toBeVisible();
+        for (const title of [
+          "Virtualization host",
+          "Virtual router",
+          "Virtual NAS",
+        ]) {
+          await expect(
+            memory.getByRole("button", { name: title, exact: true }),
+          ).toHaveAttribute("aria-pressed", "true");
+        }
+        const resources = page.getByRole("table", { name: "宿主与来宾资源" });
+        for (const title of [
+          "Virtualization host",
+          "Virtual router",
+          "Virtual NAS",
+        ]) {
+          await expect(
+            resources
+              .getByRole("row")
+              .filter({ hasText: title })
+              .getByRole("cell", { name: /\d\s*(?:KiB|MiB|GiB|TiB)$/u }),
+          ).toBeVisible();
+        }
+
+        const response = await result;
+        expect(response.status()).toBe(200);
+        const projected = lensResultsCollectionSchema
+          .parse(await response.json())
+          .items.find((item) => item.title === "宿主与来宾已用内存");
+        if (
+          projected?.status !== "available" ||
+          projected.block.kind !== "series"
+        ) {
+          throw new Error(
+            "Expected a complete memory series from the production center",
+          );
+        }
+        const series = projected.block;
+        const physicalMemory = batches
+          .flatMap(({ body }) =>
+            "envelopes" in body ? body.envelopes : [body],
+          )
+          .filter(
+            (sample) =>
+              sample.observerId === "hypervisor" && sample.observedAt <= at,
+          )
+          .flatMap((sample) => sample.output.metrics ?? [])
+          .findLast((metric) => metric.key === "sys.mem_total_bytes");
+        expect(physicalMemory?.value).toBeGreaterThan(0);
+        expect(series.capacity).toBe(physicalMemory?.value);
+        expect(series.relation).toBe("parts");
+        expect(series.unit).toEqual({ kind: "bytes" });
+        expect(series.lines).toHaveLength(3);
+        expect(
+          projected.inputs
+            ?.filter(({ key }) => key === "lab.memory_used_bytes")
+            .map(({ provenance }) => provenance?.observerId ?? "")
+            .sort((left, right) => left.localeCompare(right)),
+        ).toEqual(["hypervisor", "nas", "router"]);
+        const commonBucket = series.lines[0]?.buckets?.some(
+          ([from, to, first], index) => {
+            if (first === null || first <= 0) return false;
+            let total = first;
+            for (const { buckets } of series.lines.slice(1)) {
+              const bucket = buckets?.[index];
+              if (
+                !bucket ||
+                bucket[0] !== from ||
+                bucket[1] !== to ||
+                bucket[2] === null ||
+                bucket[2] <= 0
+              )
+                return false;
+              total += bucket[2];
+            }
+            return total < series.capacity!;
+          },
+        );
+        expect(
+          commonBucket,
+          "one interval contains three real readings below the physical capacity",
+        ).toBe(true);
+        await verifyArchive("all-in-one", archive);
       },
     );
   });

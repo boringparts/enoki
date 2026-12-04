@@ -104,8 +104,30 @@ export async function allInOne(run: LabRun) {
     await lab.install(role, {
       title,
       intervalMs: 4000,
-      collectors: role === "hypervisor" ? [{ id: "upstream" }] : [],
+      collectors: [
+        {
+          id: "container-memory",
+          readRoots: ["/sys/fs/cgroup/memory.current"],
+        },
+        ...(role === "hypervisor" ? [{ id: "upstream" }] : []),
+      ],
     });
+  await until(
+    "memory samples from all three private cgroups",
+    lab.accepted,
+    (entries) =>
+      roles.every((role) =>
+        entries.some(
+          (entry) =>
+            entry.observerId === role &&
+            entry.collectorId === "container-memory" &&
+            entry.output.metrics?.some(
+              (metric) =>
+                metric.key === "lab.memory_used_bytes" && metric.value > 0,
+            ),
+        ),
+      ),
+  );
   await until(
     "kernel FDB on both bridges and the macvtap guest MAC",
     lab.accepted,

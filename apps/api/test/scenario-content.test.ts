@@ -253,13 +253,20 @@ void it("replays the proxy's region drift under both standards across a center r
       );
     }
 
-    // Verify all 4 split hybrid-home global single-card lenses with real readings, columns, and legends.
     const catalog = lensCatalogResponseSchema.parse(
       await (await request("/api/lenses?scope=global")).json(),
     );
     assert.deepEqual(
       catalog.lenses.map((l) => l.lensId),
-      ["proxy-regions", "proxy-traffic", "relay-certificate", "router-flash"],
+      [
+        "cpu-ranking",
+        "proxy-regions",
+        "proxy-traffic-buckets",
+        "proxy-traffic",
+        "relay-certificate",
+        "router-flash-composition",
+        "router-flash",
+      ],
     );
     const globalLenses = lensResultsCollectionSchema.parse(
       await (

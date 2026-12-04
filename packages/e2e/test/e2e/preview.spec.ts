@@ -1,5 +1,9 @@
-import { loadScenarioHistory } from "@enoki/test-scenarios";
+import {
+  loadScenarioHistory,
+  readScenarioArchive,
+} from "@enoki/test-scenarios";
 
+import { proxyIpv6GapAt } from "../lab/archive.ts";
 import { expect, test } from "./fixtures.ts";
 
 for (const [scenario, title, caseTitle, figure] of [
@@ -9,7 +13,7 @@ for (const [scenario, title, caseTitle, figure] of [
     "all-in-one",
     "Virtualization host",
     "宿主升级后存储来宾失联",
-    "宿主与来宾可用内存",
+    "宿主与来宾已用内存",
   ],
 ] as const) {
   test(`opens the live and historical views of ${scenario}`, async ({
@@ -26,9 +30,18 @@ for (const [scenario, title, caseTitle, figure] of [
     await unlock.getByLabel("访问密钥").fill(world.adminToken);
     await unlock.getByRole("button", { name: "解锁" }).click();
     const home = page.getByRole("main");
-    await expect(
-      home.getByRole("figure", { name: figure }).locator("canvas"),
-    ).toBeVisible();
+    const chart = home.getByRole("figure", { name: figure });
+    await chart.scrollIntoViewIfNeeded();
+    await expect(chart.locator("canvas")).toBeVisible();
+    if (scenario === "bypass-gateway") {
+      const rates = home.getByRole("region", { name: "主旁网关收发包速率" });
+      await expect(rates).toHaveAttribute(
+        "data-comparison-mode",
+        "multi-independent",
+      );
+      await rates.scrollIntoViewIfNeeded();
+      await expect(rates.locator("canvas")).toBeVisible();
+    }
 
     const nav = page.getByRole("navigation", { name: "主导航" });
     await nav.getByRole("link", { name: "案卷" }).click();
@@ -111,6 +124,7 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
   page,
   world,
 }) => {
+  const startAt = world.clock.now();
   const timeline = await loadScenarioHistory(world, "hybrid-home");
   const baseline = timeline[1];
   if (baseline === undefined)
@@ -132,6 +146,24 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
 
   const main = page.getByRole("main");
 
+  const cpuRanking = main.getByRole("region", { name: "节点 CPU 使用率排行" });
+  await expect(cpuRanking).toHaveAttribute("data-comparison-mode", "rank-bar");
+  await cpuRanking.scrollIntoViewIfNeeded();
+  await expect(cpuRanking.locator("canvas")).toBeVisible();
+  const flashComposition = main.getByRole("region", {
+    name: "家庭路由器闪存构成",
+  });
+  await expect(flashComposition).toHaveAttribute(
+    "data-comparison-mode",
+    "parts-donut",
+  );
+  await expect(
+    flashComposition.getByRole("button", { name: /^未分配 /u }),
+  ).toBeVisible();
+  const bucketedTraffic = main.getByRole("figure", { name: "双代理分桶流量" });
+  await bucketedTraffic.scrollIntoViewIfNeeded();
+  await expect(bucketedTraffic.locator("canvas")).toBeVisible();
+
   // Verify live hybrid-home global cards, check rows, and absence of fallback metric charts.
   await expect(
     main.getByRole("progressbar", { name: "家庭路由器闪存" }),
@@ -149,9 +181,9 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
       .filter({ hasText: "proxy-1" })
       .getByText("CN", { exact: true }),
   ).toHaveCount(2);
-  await expect(
-    main.getByRole("figure", { name: "灾备代理流量" }).locator("canvas"),
-  ).toBeVisible();
+  const cumulative = main.getByRole("figure", { name: "灾备代理流量" });
+  await cumulative.scrollIntoViewIfNeeded();
+  await expect(cumulative.locator("canvas")).toBeVisible();
   await expect(main.getByRole("figure", { name: "sys.cpu_count" })).toHaveCount(
     0,
   );
@@ -181,7 +213,9 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
   await expect(liveCheckDialog.getByText(/^\+.*"CN"/u)).toBeVisible();
   await liveCheckDialog.getByRole("button", { name: "关闭" }).click();
 
-  await main.getByRole("button", { name: "家庭路由器闪存" }).click();
+  await main
+    .getByRole("button", { name: "家庭路由器闪存", exact: true })
+    .click();
   const flashDialog = page.getByRole("dialog", { name: "家庭路由器闪存" });
   await expect(flashDialog.getByText("当前透镜")).toBeVisible();
   await expect(flashDialog.getByText(/sys\.disk_used_bytes/u)).toBeVisible();
@@ -218,9 +252,8 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
       .filter({ hasText: "proxy-1" })
       .getByText("JP", { exact: true }),
   ).toHaveCount(2);
-  await expect(
-    main.getByRole("figure", { name: "灾备代理流量" }).locator("canvas"),
-  ).toBeVisible();
+  await cumulative.scrollIntoViewIfNeeded();
+  await expect(cumulative.locator("canvas")).toBeVisible();
 
   const baselineProxy1Row = main
     .getByRole("region", { name: "检查" })
@@ -273,4 +306,17 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
   });
   await expect(insufficientTrafficDialog.getByText("当前透镜")).toBeVisible();
   await insufficientTrafficDialog.getByRole("button", { name: "关闭" }).click();
+
+  const archive = readScenarioArchive("hybrid-home");
+  const offset = startAt - archive.phases[0]!.batches[0]!.receivedAt;
+  await page.goto(
+    new URL(`/?at=${proxyIpv6GapAt(archive) + offset}`, world.url).href,
+  );
+  const backupRow = regionTable.getByRole("row").filter({ hasText: "proxy-2" });
+  await expect(
+    backupRow.getByRole("cell", { name: "SG", exact: true }),
+  ).toBeVisible();
+  await expect(
+    backupRow.getByRole("cell", { name: "—", exact: true }),
+  ).toBeVisible();
 });

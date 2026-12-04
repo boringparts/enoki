@@ -94,6 +94,21 @@ export default {
     return ctx.stat({ value: expiresAt, unit: ctx.units.countdown });
   },
 } satisfies LensDefinition;`,
+  "lenses/cpu-ranking.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "comparison",
+  title: "节点 CPU 使用率排行",
+  project(ctx) {
+    const items = [];
+    for (const node of ctx.nodes()) {
+      const value = node.listMetrics("sys.cpu_usage_pct").find((metric) => metric.key === "sys.cpu_usage_pct")?.value;
+      if (value !== undefined) items.push({ label: node.title, value });
+    }
+    if (!items.length) return ctx.insufficient();
+    return ctx.comparison({ composition: "independent", unit: ctx.units.percent, items });
+  },
+} satisfies LensDefinition;`,
   "lenses/router-flash.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
@@ -106,6 +121,25 @@ export default {
     const total = router?.metric("sys.disk_total_bytes");
     if (used === undefined || total === undefined) return ctx.insufficient();
     return ctx.meter({ current: used, max: total, unit: ctx.units.bytes });
+  },
+} satisfies LensDefinition;`,
+  "lenses/router-flash-composition.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "comparison",
+  title: "家庭路由器闪存构成",
+  project(ctx) {
+    const router = ctx.nodes().find((node) => node.title === "router");
+    const total = router?.metric("sys.disk_total_bytes");
+    const used = router?.metric("sys.disk_used_bytes");
+    const available = router?.metric("sys.disk_avail_bytes");
+    if (total === undefined || used === undefined || available === undefined) return ctx.insufficient();
+    return ctx.comparison({
+      composition: "parts",
+      unit: ctx.units.bytes,
+      total,
+      items: [{ label: "已用", value: used }, { label: "可用", value: available }],
+    });
   },
 } satisfies LensDefinition;`,
   "lenses/proxy-regions.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -154,6 +188,25 @@ export default {
         { node: backup.id, label: "接收", metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" },
         { node: backup.id, label: "发送", metricKey: "net.lan0.tx_bytes", transform: "cumulative_delta" },
       ],
+    });
+  },
+} satisfies LensDefinition;`,
+  "lenses/proxy-traffic-buckets.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  title: "双代理分桶流量",
+  project(ctx) {
+    const proxies = ctx.nodes().filter((node) => ["proxy-1", "proxy-2"].includes(node.title));
+    if (!proxies.length) return ctx.insufficient();
+    return ctx.series({
+      windowSeconds: 600,
+      bucketSeconds: 60,
+      unit: ctx.units.bytes,
+      lines: proxies.flatMap((node) => [
+        { node: node.id, label: node.title + " 接收", metricKey: "net.lan0.rx_bytes", transform: "delta" as const },
+        { node: node.id, label: node.title + " 发送", metricKey: "net.lan0.tx_bytes", transform: "delta" as const },
+      ]),
     });
   },
 } satisfies LensDefinition;`,
