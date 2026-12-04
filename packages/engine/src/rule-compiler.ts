@@ -132,9 +132,7 @@ export function compileRuleWorkspace(
     }
     if (sourcePath.startsWith("lenses/")) {
       const checker = program.getTypeChecker();
-      const diagnostic =
-        lensDescriptionDiagnostic(file, checker) ??
-        blankUnitSuffixDiagnostic(file, checker);
+      const diagnostic = lensDescriptionDiagnostic(file, checker);
       if (diagnostic !== undefined)
         return { ok: false, diagnostics: [diagnostic] };
     }
@@ -145,6 +143,15 @@ export function compileRuleWorkspace(
       ok: false,
       diagnostics: describeDiagnostics(diagnostics, program, witnesses),
     };
+  }
+
+  const checker = program.getTypeChecker();
+  for (const sourcePath of sources.keys()) {
+    if (!sourcePath.startsWith("lenses/")) continue;
+    const file = program.getSourceFile(workspacePath(sourcePath));
+    const diagnostic = file && lensInputDiagnostic(file, checker, workspaceSdk);
+    if (diagnostic !== undefined)
+      return { ok: false, diagnostics: [diagnostic] };
   }
 
   const emission = program.emit();
@@ -199,41 +206,163 @@ function lensDescriptionDiagnostic(
   return diagnosticAt(initializer, parsed.error.issues[0]!.message);
 }
 
-function blankUnitSuffixDiagnostic(
+function lensInputDiagnostic(
   file: ts.SourceFile,
   checker: ts.TypeChecker,
+  sdkFile: string,
 ): RuleDiagnostic | undefined {
+  const blankSuffix = "UnitFormat suffix must be a non-blank string.";
+  const isSdkSuffix = (type: ts.Type) =>
+    type
+      .getProperty("suffix")
+      ?.declarations?.some(
+        (declaration) => declaration.getSourceFile().fileName === sdkFile,
+      );
+  function includesBlankString(type: ts.Type): boolean {
+    return type.isUnion()
+      ? type.types.some(includesBlankString)
+      : type.isStringLiteral() && type.value.trim() === "";
+  }
+
+  // Use TypeScript's resolved SDK shape to check properties that ordinary
+  // assignability ignores once a lens input has been stored in a variable.
+  function inspect(
+    actual: ts.Type,
+    expected: ts.Type,
+    path: string,
+  ): string | undefined {
+    if (actual === expected) return undefined;
+    if (actual.flags & ts.TypeFlags.TypeParameter) {
+      const constraint = checker.getBaseConstraintOfType(actual);
+      return constraint && inspect(constraint, expected, path);
+    }
+    if (actual.isUnion()) {
+      for (const member of actual.types) {
+        const problem = inspect(member, expected, path);
+        if (problem) return problem;
+      }
+      return undefined;
+    }
+    const object = ts.TypeFlags.Object | ts.TypeFlags.Intersection;
+    if (!(actual.flags & object)) return undefined;
+    if (expected.isUnion()) {
+      let firstProblem: string | undefined;
+      for (const candidate of expected.types) {
+        if (!checker.isTypeAssignableTo(actual, candidate)) continue;
+        const problem = inspect(actual, candidate, path);
+        if (!problem) return undefined;
+        firstProblem ??= problem;
+      }
+      return firstProblem;
+    }
+    if (!(expected.flags & object)) return undefined;
+
+    if (checker.isArrayType(expected) || checker.isTupleType(expected)) {
+      const actualElement = checker.getIndexTypeOfType(
+        actual,
+        ts.IndexKind.Number,
+      );
+      const expectedElement = checker.getIndexTypeOfType(
+        expected,
+        ts.IndexKind.Number,
+      );
+      return (
+        actualElement &&
+        expectedElement &&
+        inspect(actualElement, expectedElement, `${path}[]`)
+      );
+    }
+
+    const indexType = checker.getIndexTypeOfType(expected, ts.IndexKind.String);
+    for (const field of actual.getProperties()) {
+      const name = field.getName();
+      const fieldPath = path ? `${path}.${name}` : name;
+      const allowed = expected.getProperty(name);
+      const expectedType = allowed
+        ? checker.getTypeOfSymbol(allowed)
+        : indexType;
+      if (!expectedType)
+        return `Unexpected lens input property "${fieldPath}".`;
+      const fieldType = checker.getTypeOfSymbol(field);
+      if (
+        name === "suffix" &&
+        isSdkSuffix(expected) &&
+        includesBlankString(fieldType)
+      )
+        return blankSuffix;
+      const problem = inspect(fieldType, expectedType, fieldPath);
+      if (problem) return problem;
+    }
+    return undefined;
+  }
+
   function visit(node: ts.Node): RuleDiagnostic | undefined {
+    if (ts.isCallExpression(node) && node.arguments.length > 0) {
+      const signature = checker.getResolvedSignature(node);
+      const declaration = signature?.getDeclaration();
+      if (
+        declaration?.getSourceFile().fileName === sdkFile &&
+        ts.findAncestor(
+          declaration,
+          (parent) =>
+            (ts.isInterfaceDeclaration(parent) &&
+              parent.name.text === "LensProjectContext") ||
+            (ts.isTypeAliasDeclaration(parent) &&
+              parent.name.text === "LensUnits"),
+        )
+      ) {
+        const argument = node.arguments[0]!;
+        const parameter = signature?.parameters[0];
+        if (parameter) {
+          const spread = ts.isSpreadElement(argument);
+          const type = checker.getTypeAtLocation(
+            spread ? argument.expression : argument,
+          );
+          const actual = spread
+            ? checker.getIndexTypeOfType(type, ts.IndexKind.Number)
+            : type;
+          if (actual) {
+            const problem = inspect(
+              actual,
+              checker.getTypeOfSymbolAtLocation(parameter, argument),
+              "",
+            );
+            if (problem) return diagnosticAt(argument, problem);
+          }
+        }
+      }
+    }
     if (
-      ts.isPropertyAssignment(node) &&
+      (ts.isPropertyAssignment(node) ||
+        ts.isShorthandPropertyAssignment(node)) &&
       (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
       node.name.text === "suffix" &&
       ts.isObjectLiteralExpression(node.parent)
     ) {
-      const { initializer } = node;
-      if (staticStringValue(initializer, checker)?.trim() === "") {
-        const contextualType = checker.getContextualType(node.parent);
-        const candidates = contextualType?.isUnion()
-          ? contextualType.types
-          : contextualType === undefined
-            ? []
-            : [contextualType];
-        // A lens can use its own objects with a suffix property.
-        if (
-          candidates.some((type) =>
-            type
-              .getProperty("suffix")
-              ?.declarations?.some(
-                (declaration) =>
-                  declaration.getSourceFile().fileName ===
-                  workspacePath(sdkPath),
-              ),
+      const contextual = checker.getContextualType(node.parent);
+      if (
+        contextual &&
+        (contextual.isUnion()
+          ? contextual.types.some(isSdkSuffix)
+          : isSdkSuffix(contextual))
+      ) {
+        if (ts.isPropertyAssignment(node)) {
+          const { initializer } = node;
+          if (
+            ts.isStringLiteralLike(initializer)
+              ? initializer.text.trim() === ""
+              : includesBlankString(checker.getTypeAtLocation(initializer))
           )
-        ) {
-          return diagnosticAt(
-            initializer,
-            "UnitFormat suffix must be a non-blank string.",
-          );
+            return diagnosticAt(initializer, blankSuffix);
+        } else {
+          const symbol = checker.getShorthandAssignmentValueSymbol(node);
+          if (
+            symbol &&
+            includesBlankString(
+              checker.getTypeOfSymbolAtLocation(symbol, node.name),
+            )
+          )
+            return diagnosticAt(node, blankSuffix);
         }
       }
     }

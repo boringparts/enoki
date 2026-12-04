@@ -79,10 +79,15 @@ ${attributes}
   type NumericCellKey<Row> = {
     [Key in keyof Row]-?: Exclude<Row[Key], null> extends number ? Key : never;
   }[keyof Row] & string;
+  // Empty row arrays have no row keys to constrain the column declarations.
   type TableColumn<Row> = { label: string } & (
-    | { key: keyof Row & string; unit?: never }
+    [Row] extends [never] ? { key: string; unit?: UnitFormat }
+    : { key: keyof Row & string; unit?: never }
     | { key: NumericCellKey<Row>; unit?: UnitFormat }
   );
+  type PartialTableSpec<Row> =
+    | { columns?: Array<TableColumn<never>>; rows?: never }
+    | { columns?: Array<TableColumn<NoInfer<Row>>>; rows?: Row[] };
   type StatInput<Discrete extends string | boolean> =
     | { value: number; unit?: UnitFormat }
     | { value: Discrete & (Discrete extends "" ? never : unknown); unit?: never };
@@ -99,6 +104,7 @@ ${attributes}
     metric(key: M | (string & {})): number | undefined;
     listMetrics(prefix?: string): Array<{ key: string; kind: "gauge" | "counter"; value: number; unit: MetricUnit }>;
     counterDelta(keys: M | string | readonly string[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number | undefined;
+    /** Reads finite epoch milliseconds or a complete ISO date, treating absent time and offset as UTC. */
     timestamp(key: keyof A & string | (string & {})): number | undefined;
   }
   export type SeriesTransform = "raw" | "rate" | "delta" | "cumulative_delta";
@@ -132,11 +138,9 @@ ${attributes}
     readonly units: LensUnits;
     nodes(): Array<LensNodeReader<A, M, N>>;
     notApplicable(): LensOutcome;
-    insufficient<Discrete extends string | boolean>(partial?: {
+    insufficient<Discrete extends string | boolean, Row extends Record<string, TableCell> = never>(partial?: {
       current?: number;
       max?: number;
-      columns?: Array<{ key: string; label: string; unit?: UnitFormat }>;
-      rows?: Array<Record<string, TableCell>>;
       windowSeconds?: number;
       bucketSeconds?: number;
       relation?: "independent" | "parts" | "bidirectional";
@@ -149,7 +153,7 @@ ${attributes}
         | { label: string; value?: number }
         | { label: string; values: Record<string, number | null>; total?: number }
       >;
-    } & (StatInput<Discrete> | { value?: never; unit?: UnitFormat })): LensOutcome;
+    } & PartialTableSpec<Row> & (StatInput<Discrete> | { value?: never; unit?: UnitFormat })): LensOutcome;
     stat<Discrete extends string | boolean>(spec: StatInput<Discrete>): ViewBlock;
     meter(spec: { current: number; max: number; unit?: UnitFormat }): ViewBlock;
     table<Row extends Record<string, TableCell>>(spec: {

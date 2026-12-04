@@ -71,6 +71,47 @@ export default {
 `,
     );
 
+    for (const [name, rows] of [
+      [
+        "aligned-table",
+        `[
+        { node: "界", count: 1, power: 4 },
+        { node: "abcd", count: 233, power: 147 },
+        { node: "e\u0301", count: null, power: null },
+      ]`,
+      ],
+      ["empty-table", "[]"],
+    ]) {
+      await writeFile(
+        join(work, "lenses", `${name}.ts`),
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "table", title: "${name}",
+  project(ctx) {
+    return ctx.table({
+      columns: [
+        { key: "node", label: "Node" },
+        { key: "count", label: "N" },
+        { key: "power", label: "Load", unit: ctx.units.watts },
+      ],
+      rows: ${rows},
+    });
+  }
+} satisfies LensDefinition;
+`,
+      );
+    }
+
+    const tables = [
+      [
+        "After  aligned-table (3 rows)",
+        "    Node |   N |  Load",
+        "    界   |   1 |   4 W",
+        "    abcd | 233 | 147 W",
+        "    e\u0301    |   — |     —",
+      ].join("\n"),
+      "After  empty-table (0 rows)\n    Node | N | Load",
+    ];
     for (const [delta, expiry] of [
       [12_000_000, "剩余 3 小时 20 分钟"],
       [59_999, "即将到期"],
@@ -96,7 +137,8 @@ export default {
         "1.25 Mbit/s",
         "12.35 req/s",
         "1.5 kg",
-        "2.5 thousand requests | —",
+        "2.5 thousand requests",
+        ...tables,
       ]) {
         assert.ok(diff.stdout.includes(reading), diff.stdout);
       }
@@ -122,6 +164,9 @@ export default {
     assert.equal(push.exitCode, 0, push.stderr);
     assert.ok(push.stdout.includes(description), push.stdout);
     assert.ok(push.stdout.includes("已过期 3 天"), push.stdout);
+    for (const table of tables) {
+      assert.ok(push.stdout.includes(table), push.stdout);
+    }
     assert.notEqual(await readFile(state, "utf8"), before);
   },
 };
