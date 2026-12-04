@@ -167,7 +167,49 @@ export default {
     for (const table of tables) {
       assert.ok(push.stdout.includes(table), push.stdout);
     }
-    assert.notEqual(await readFile(state, "utf8"), before);
+    const published = await readFile(state, "utf8");
+    assert.notEqual(published, before);
+
+    const invalidPath = join(work, "lenses", "invalid-reading.ts");
+    for (const [declarations, text, project, diagnostic] of [
+      [
+        'const description = "first\\nsecond";',
+        'title: "Reading", description',
+        "ctx.stat({ value: 1 })",
+        /description.*single line/u,
+      ],
+      [
+        "",
+        'title: "first\\nsecond"',
+        "ctx.stat({ value: 1 })",
+        /title.*single line/u,
+      ],
+      ["", 'title: "Reading"', "ctx.stat(data)", /value.*non-blank/u],
+      [
+        "",
+        'title: "Reading"',
+        "ctx.stat({ value: 10, unit: ctx.units.custom(custom) })",
+        /suffix.*non-blank/u,
+      ],
+    ] as const) {
+      await writeFile(
+        invalidPath,
+        `import type { LensDefinition } from "@enoki/sdk";
+${declarations}
+export default {
+  scope: "global", kind: "stat", ${text},
+  project(ctx) {
+    const data = { value: "" };
+    const custom = { suffix: " " };
+    return ${project};
+  }
+} satisfies LensDefinition;`,
+      );
+      const rejected = await command(["workspace", "diff", work]);
+      assert.equal(rejected.exitCode, 1, rejected.stdout);
+      assert.match(rejected.stderr, diagnostic);
+      assert.equal(await readFile(state, "utf8"), published);
+    }
   },
 };
 

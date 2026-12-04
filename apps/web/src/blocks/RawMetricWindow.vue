@@ -72,6 +72,9 @@ const hasValues = computed(
           <SeriesBlock underlay />
           <BlockStateOverlay tone="insufficient">数据不足</BlockStateOverlay>
         </template>
+        <p v-if="seriesInput.stale" class="px-4 pb-2 text-xs text-muted">
+          数据过期
+        </p>
         <p
           v-if="hasValues && windowQuery.data.value?.status === 'insufficient'"
           class="px-4 pb-2 text-xs text-muted"

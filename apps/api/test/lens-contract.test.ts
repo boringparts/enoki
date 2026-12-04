@@ -11,7 +11,7 @@ import { readScenarioSamples } from "@enoki/test-scenarios";
 
 import { archivedObserver, centerRequest } from "./center.ts";
 
-void it("validates a lens description and preserves it in previews and the catalog across restarts", async () => {
+void it("validates single-line lens text and preserves it in previews and the catalog across restarts", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -20,15 +20,15 @@ void it("validates a lens description and preserves it in previews and the catal
       await request("/api/workspace/pull")
     ).json();
     const path = "lenses/observation-description.ts";
-    const submit = (description: string, dryRun: boolean) =>
+    const submit = (fields: string, dryRun: boolean, declarations = "") =>
       request("/api/workspace/push", "POST", {
         state,
         files: {
           ...files,
           [path]: `import type { LensDefinition } from "@enoki/sdk";
+${declarations}
 export default {
-  scope: "global", kind: "stat", title: "Observation",
-  description: ${description},
+  scope: "global", kind: "stat", ${fields},
   project(ctx) { return ctx.stat({ value: "Observed" }); },
 } satisfies LensDefinition;`,
         },
@@ -37,7 +37,11 @@ export default {
     const description = "Observations collected over the preceding minute. "
       .repeat(8)
       .trim();
-    const preview = await submit(JSON.stringify(`  ${description}  `), true);
+    const preview = await submit(
+      "title, description",
+      true,
+      `const title = "Observation"; const description: string = ${JSON.stringify(`  ${description}  `)};`,
+    );
     assert.equal(preview.status, 200, await preview.clone().text());
     assert.partialDeepStrictEqual((await preview.json()).changes, [
       { path, before: null, after: { scope: "global", description } },
@@ -49,21 +53,58 @@ export default {
       "trailing\n",
       123,
     ]) {
-      const rejected = await submit(JSON.stringify(invalid), true);
+      const rejected = await submit(
+        `title: "Observation", description: ${JSON.stringify(invalid)}`,
+        true,
+      );
       assert.equal(rejected.status, 422, String(invalid));
       const problem = await rejected.json();
       assert.equal(problem.code, "typecheck_failed");
       assert.match(problem.diagnostics[0].message, /description|string/u);
     }
-    const dynamicInvalid = await submit('["two", "lines"].join("\\n")', true);
-    assert.equal(dynamicInvalid.status, 422);
-    assert.partialDeepStrictEqual(await dynamicInvalid.json(), {
-      code: "preview_failed",
-      diagnostics: [
-        { path, message: "Lens description must be a non-blank single line." },
+    for (const [field, fields, declarations] of [
+      ["title", 'title: "two\\nlines"', ""],
+      ["title", "title", 'const title: string = "two\\rlines";'],
+      [
+        "description",
+        'title: "Observation", description',
+        'const description = "first\\nsecond";',
       ],
-    });
-    const published = await submit(JSON.stringify(description), false);
+      [
+        "description",
+        'title: "Observation", description: note',
+        'const note: string = "first\\nsecond";',
+      ],
+    ] as const) {
+      const rejected = await submit(fields, true, declarations);
+      assert.equal(rejected.status, 422, fields);
+      assert.partialDeepStrictEqual(await rejected.json(), {
+        code: "typecheck_failed",
+        diagnostics: [
+          { path, message: `Lens ${field} must be a non-blank single line.` },
+        ],
+      });
+    }
+    for (const [field, fields] of [
+      ["title", 'title: ["two", "lines"].join("\\n")'],
+      [
+        "description",
+        'title: "Observation", description: ["two", "lines"].join("\\n")',
+      ],
+    ] as const) {
+      const rejected = await submit(fields, true);
+      assert.equal(rejected.status, 422, fields);
+      assert.partialDeepStrictEqual(await rejected.json(), {
+        code: "preview_failed",
+        diagnostics: [
+          { path, message: `Lens ${field} must be a non-blank single line.` },
+        ],
+      });
+    }
+    const published = await submit(
+      `title: "Observation", description: ${JSON.stringify(description)}`,
+      false,
+    );
     assert.equal(published.status, 200, await published.clone().text());
     await world.restart();
     request = centerRequest(world);
@@ -234,6 +275,127 @@ export default {
   });
 });
 
+void it("keeps the activated lens identity and text across observation times", async () => {
+  const january2 = Date.UTC(2025, 0, 2);
+  const january3 = Date.UTC(2025, 0, 3);
+  await (
+    await createTestWorld({ now: january3 })
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const lensId = "day-reading";
+    const path = `lenses/${lensId}.ts`;
+    const published = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        [path]: `import type { LensDefinition } from "@enoki/sdk";
+const day = new Date().getUTCDate();
+export default {
+  scope: day === 2 ? "node" : "global",
+  kind: day === 2 ? "meter" : "stat",
+  id: "id-" + day,
+  title: "Reading " + day,
+  description: "Published " + day,
+  project(ctx) { return ctx.stat({ value: new Date(ctx.at).getUTCDate() }); },
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(published.status, 200, await published.clone().text());
+    const meta = { scope: "global", kind: "stat", title: "Reading 3" };
+    const blockId = JSON.stringify([path, null, "id-3"]);
+    const definition = lensDefinitionResponseSchema.parse(
+      await (await request(`/api/lenses/${lensId}`)).json(),
+    );
+    assert.partialDeepStrictEqual(definition, {
+      ...meta,
+      id: "id-3",
+      description: "Published 3",
+    });
+    for (const [at, value] of [
+      [january2, 2],
+      [january3, 3],
+    ] as const) {
+      const result = lensResultResponseSchema.parse(
+        await (await request(`/api/lenses/${lensId}/result?at=${at}`)).json(),
+      );
+      assert.partialDeepStrictEqual(result, {
+        at,
+        item: {
+          ...meta,
+          blockId,
+          status: "available",
+          block: { blockId, title: meta.title, kind: meta.kind, value },
+        },
+      });
+    }
+  });
+});
+
+void it("rejects blank unit suffixes and stat values known before observing any nodes", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const path = "lenses/known-readings.ts";
+    const preview = (project: string) =>
+      request("/api/workspace/push", "POST", {
+        state,
+        files: {
+          ...files,
+          [path]: `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "stat", title: "Reading",
+  project(ctx) { ${project} }
+} satisfies LensDefinition;`,
+        },
+        dryRun: true,
+      });
+    for (const [input, projection, diagnostic] of [
+      [
+        'const custom = { suffix: " " };',
+        "ctx.stat({ value: 10, unit: ctx.units.custom(custom) })",
+        /suffix.*non-blank/u,
+      ],
+      ['const data = { value: "" };', "ctx.stat(data)", /value.*non-blank/u],
+      [
+        'const value: string = " "; const data = { value };',
+        "ctx.insufficient(data)",
+        /value.*non-blank/u,
+      ],
+    ] as const) {
+      const rejected = await preview(
+        `${input} if (!ctx.nodes().length) return ctx.notApplicable(); return ${projection};`,
+      );
+      assert.equal(rejected.status, 422, input);
+      const problem = await rejected.json();
+      assert.equal(problem.code, "typecheck_failed");
+      assert.equal(problem.diagnostics[0].path, path);
+      assert.match(problem.diagnostics[0].message, diagnostic);
+    }
+    for (const project of [
+      'const spec = { suffix: " " }; spec.suffix = "V"; return ctx.stat({ value: 1, unit: ctx.units.custom(spec) });',
+      'const spec = { value: "" }; const alias = spec; alias.value = "Observed"; return ctx.stat(spec);',
+      'const makeValue = (): string => "Observed"; const spec = { value: makeValue() }; return ctx.stat(spec);',
+    ]) {
+      const accepted = await preview(project);
+      assert.equal(accepted.status, 200, await accepted.clone().text());
+    }
+    const dynamic = await preview(
+      "const data = { value: String() }; return ctx.stat(data);",
+    );
+    assert.equal(dynamic.status, 422);
+    const problem = await dynamic.json();
+    assert.equal(problem.code, "preview_failed");
+    assert.match(problem.diagnostics[0].message, /non-blank/u);
+  });
+});
+
 void it("projects scalar lens values and records evidence for timestamp attributes", async () => {
   await (
     await createTestWorld()
@@ -249,10 +411,11 @@ void it("projects scalar lens values and records evidence for timestamp attribut
         ...sample.output,
         attributes: {
           ...sample.output.attributes,
-          "billing.expires_at": "2025-01-02",
+          "billing.expires_at": "2025-01-02T24:00:00Z",
           "billing.recorded_at": "2025-01-02T10:15:00+02:00",
           "billing.started_at": 0,
-          "billing.invalid_at": "2025-02-30",
+          "billing.invalid_date": "2025-02-30",
+          "billing.invalid_time": "2025-01-02T24:01:00Z",
         },
       },
     });
@@ -281,7 +444,7 @@ export default {
           if (date === undefined) return ctx.insufficient();
           return ctx.insufficient({ value: date, unit: ctx.units.countdown });`),
         "lenses/date-missing.ts": source(`
-          return ctx.stat({ value: ctx.self.timestamp("billing.invalid_at") === undefined && ctx.self.timestamp("billing.missing_at") === undefined });`),
+          return ctx.stat({ value: ["billing.invalid_date", "billing.invalid_time", "billing.missing_at"].every((key) => ctx.self.timestamp(key) === undefined) });`),
       },
       allowUnobserved: true,
     });
@@ -298,7 +461,7 @@ export default {
     ] as const) {
       if (stale) world.clock.advance(301_000);
       for (const [id, key, value, kind] of [
-        ["billing-expiry", "billing.expires_at", 1735776000000, "countdown"],
+        ["billing-expiry", "billing.expires_at", 1735862400000, "countdown"],
         ["observed-date", "billing.recorded_at", 1735805700000, "timestamp"],
       ] as const) {
         assert.partialDeepStrictEqual(await lensResult(id, at), {
@@ -337,7 +500,10 @@ export default {
         item: {
           status: "available",
           block: { value: true },
-          inputs: [{ key: "billing.invalid_at" }],
+          inputs: [
+            { key: "billing.invalid_date" },
+            { key: "billing.invalid_time" },
+          ],
         },
       },
     );

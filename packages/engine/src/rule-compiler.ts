@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { lensDescriptionSchema } from "@enoki/core";
+import { lensHeaderSchema } from "@enoki/core";
 import ts from "typescript";
 
 const workspaceDirectory = "/workspace";
@@ -132,7 +132,7 @@ export function compileRuleWorkspace(
     }
     if (sourcePath.startsWith("lenses/")) {
       const checker = program.getTypeChecker();
-      const diagnostic = lensDescriptionDiagnostic(file, checker);
+      const diagnostic = lensHeaderTextDiagnostic(file, checker);
       if (diagnostic !== undefined)
         return { ok: false, diagnostics: [diagnostic] };
     }
@@ -183,7 +183,7 @@ export function compileRuleWorkspace(
   return { ok: true, javascript };
 }
 
-function lensDescriptionDiagnostic(
+function lensHeaderTextDiagnostic(
   file: ts.SourceFile,
   checker: ts.TypeChecker,
 ): RuleDiagnostic | undefined {
@@ -192,18 +192,17 @@ function lensDescriptionDiagnostic(
     module &&
     checker.getExportsOfModule(module).find((item) => item.name === "default");
   if (definition === undefined) return undefined;
-  const description = checker
-    .getTypeOfSymbol(definition)
-    .getProperty("description");
-  const declaration = description?.valueDeclaration;
-  if (declaration === undefined || !ts.isPropertyAssignment(declaration))
-    return undefined;
-  const { initializer } = declaration;
-  const value = staticStringValue(initializer, checker);
-  if (value === undefined) return undefined;
-  const parsed = lensDescriptionSchema.safeParse(value);
-  if (parsed.success) return undefined;
-  return diagnosticAt(initializer, parsed.error.issues[0]!.message);
+  const type = checker.getTypeOfSymbol(definition);
+  for (const field of ["title", "description"] as const) {
+    const declaration = type.getProperty(field)?.valueDeclaration;
+    if (!declaration) continue;
+    const value = staticPropertyString(declaration, checker);
+    if (value === undefined) continue;
+    const parsed = lensHeaderSchema.shape[field].safeParse(value);
+    if (!parsed.success)
+      return diagnosticAt(declaration, parsed.error.issues[0]!.message);
+  }
+  return undefined;
 }
 
 function lensInputDiagnostic(
@@ -222,6 +221,57 @@ function lensInputDiagnostic(
     return type.isUnion()
       ? type.types.some(includesBlankString)
       : type.isStringLiteral() && type.value.trim() === "";
+  }
+
+  function inspectBlankProperty(
+    argument: ts.Expression,
+    field: "value" | "suffix",
+    message: string,
+  ): RuleDiagnostic | undefined {
+    let input = argument;
+    while (ts.isParenthesizedExpression(input)) input = input.expression;
+    if (ts.isIdentifier(input)) {
+      const symbol = checker.getSymbolAtLocation(input);
+      const declaration = symbol?.valueDeclaration;
+      if (
+        !declaration ||
+        !ts.isVariableDeclaration(declaration) ||
+        !(declaration.parent.flags & ts.NodeFlags.Const) ||
+        !declaration.initializer
+      )
+        return undefined;
+      // Another use can write to the object or let it escape. Leave its value to the VM.
+      const reference = input;
+      const { name } = declaration;
+      function hasOtherUse(node: ts.Node): boolean | undefined {
+        if (
+          ts.isIdentifier(node) &&
+          node !== reference &&
+          node !== name &&
+          valueSymbol(node, checker) === symbol
+        )
+          return true;
+        return ts.forEachChild(node, hasOtherUse);
+      }
+      if (ts.forEachChild(file, hasOtherUse)) return undefined;
+      input = declaration.initializer;
+      while (ts.isParenthesizedExpression(input)) input = input.expression;
+    }
+    if (!ts.isObjectLiteralExpression(input)) return undefined;
+    // A later computed property or spread can replace a previously set field.
+    for (const property of input.properties.toReversed()) {
+      if (
+        !property.name ||
+        (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name))
+      )
+        return undefined;
+      if (property.name.text !== field) continue;
+      const value = staticPropertyString(property, checker);
+      return value !== undefined && value.trim() === ""
+        ? diagnosticAt(property, message)
+        : undefined;
+    }
+    return undefined;
   }
 
   // Use TypeScript's resolved SDK shape to check properties that ordinary
@@ -312,6 +362,22 @@ function lensInputDiagnostic(
         )
       ) {
         const argument = node.arguments[0]!;
+        const method = ts.isPropertySignature(declaration.parent)
+          ? declaration.parent.name
+          : declaration.name;
+        if (method && ts.isIdentifier(method)) {
+          const blank =
+            method.text === "custom"
+              ? inspectBlankProperty(argument, "suffix", blankSuffix)
+              : method.text === "stat" || method.text === "insufficient"
+                ? inspectBlankProperty(
+                    argument,
+                    "value",
+                    "A stat value must be a non-blank string.",
+                  )
+                : undefined;
+          if (blank) return blank;
+        }
         const parameter = signature?.parameters[0];
         if (parameter) {
           const spread = ts.isSpreadElement(argument);
@@ -374,10 +440,48 @@ function lensInputDiagnostic(
 function staticStringValue(
   expression: ts.Expression,
   checker: ts.TypeChecker,
+  seen = new Set<ts.Symbol>(),
 ): string | undefined {
+  while (ts.isParenthesizedExpression(expression))
+    expression = expression.expression;
   if (ts.isStringLiteralLike(expression)) return expression.text;
-  const type = checker.getTypeAtLocation(expression);
-  return type.isStringLiteral() ? type.value : undefined;
+  const symbol = valueSymbol(expression, checker);
+  const type = symbol
+    ? checker.getTypeOfSymbolAtLocation(symbol, expression)
+    : checker.getTypeAtLocation(expression);
+  if (type.isStringLiteral()) return type.value;
+  // A const annotation may widen a literal initializer to string.
+  const declaration = symbol?.valueDeclaration;
+  if (
+    symbol &&
+    !seen.has(symbol) &&
+    declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    declaration.initializer &&
+    declaration.parent.flags & ts.NodeFlags.Const
+  ) {
+    seen.add(symbol);
+    return staticStringValue(declaration.initializer, checker, seen);
+  }
+  return undefined;
+}
+
+function valueSymbol(node: ts.Node, checker: ts.TypeChecker) {
+  return ts.isShorthandPropertyAssignment(node.parent) &&
+    node === node.parent.name
+    ? checker.getShorthandAssignmentValueSymbol(node.parent)
+    : checker.getSymbolAtLocation(node);
+}
+
+function staticPropertyString(
+  declaration: ts.Declaration,
+  checker: ts.TypeChecker,
+): string | undefined {
+  if (ts.isPropertyAssignment(declaration))
+    return staticStringValue(declaration.initializer, checker);
+  if (ts.isShorthandPropertyAssignment(declaration))
+    return staticStringValue(declaration.name, checker);
+  return undefined;
 }
 
 function diagnosticAt(node: ts.Node, message: string): RuleDiagnostic {

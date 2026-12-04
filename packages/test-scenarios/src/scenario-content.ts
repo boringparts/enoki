@@ -271,6 +271,7 @@ export default {
     const columns = [
       { key: "node" as const, label: "节点" },
       { key: "cpus" as const, label: "逻辑 CPU" },
+      { key: "cpuUsage" as const, label: "CPU 使用率", unit: ctx.units.percent },
       {
         key: "memoryAvailable" as const,
         label: "可用内存",
@@ -281,6 +282,7 @@ export default {
     const rows = members.map((node) => ({
       node: node.title,
       cpus: node.metric("sys.cpu_count") ?? null,
+      cpuUsage: node.metric("sys.cpu_usage_pct") ?? null,
       memoryAvailable: node.metric("sys.mem_avail_bytes") ?? null,
     }));
     return ctx.table({ columns, rows });

@@ -3,7 +3,9 @@ import { it } from "node:test";
 
 import { createLensRunner, type LensContext } from "@enoki/engine";
 
-const nodeContext: LensContext = {
+type LensObservations = Omit<LensContext, "header">;
+
+const nodeContext: LensObservations = {
   path: "lenses/router-load.ts",
   self: {
     id: "n00000001",
@@ -22,7 +24,7 @@ const nodeContext: LensContext = {
   refs: { router: "n00000001", n00000001: "n00000001" },
 };
 
-const globalContext: LensContext = {
+const globalContext: LensObservations = {
   path: "lenses/proxy-regions.ts",
   self: undefined,
   nodes: [
@@ -48,7 +50,17 @@ const globalContext: LensContext = {
 };
 
 function lens(definition: string) {
-  return createLensRunner(`exports.default = ${definition};`);
+  const runner = createLensRunner(`exports.default = ${definition};`);
+  return {
+    header: runner.header,
+    project(
+      at: number,
+      context: LensObservations,
+      read: Parameters<typeof runner.project>[2],
+    ) {
+      return runner.project(at, { ...context, header: runner.header(0) }, read);
+    },
+  };
 }
 
 void it("reads the static header and projects a single block with stable blockId", () => {
@@ -378,7 +390,7 @@ void it("tracks per-read provenance and windows across metric, counter, and list
 });
 
 void it("resolves nodeCheckState lazily inside the sandbox only when accessed", () => {
-  const lazyContext: LensContext = {
+  const lazyContext: LensObservations = {
     path: "lenses/lazy-check-state.ts",
     self: {
       id: "n00000001",
