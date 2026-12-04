@@ -11,7 +11,7 @@ const restrictedEchartsPaths = [
 
 const restrictedEchartsPatterns = [
   {
-    group: ["echarts/*"],
+    group: ["echarts/*", "echarts/**"],
     message: "Import Apache ECharts subpaths only inside apps/web/src/charts/.",
   },
 ];
@@ -66,7 +66,7 @@ export default defineConfig({
   options: { typeAware: true },
   overrides: [
     {
-      files: ["apps/web/{src,test}/**/*.{ts,vue}"],
+      files: ["apps/web/**/*.{ts,mts,tsx,vue}"],
       rules: {
         "no-restricted-imports": [
           "error",

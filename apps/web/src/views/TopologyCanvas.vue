@@ -360,9 +360,7 @@ function linkStrokeClass(link: TopologyPath): string {
         </h2>
         <p class="mt-1 text-xs text-muted">
           {{
-            hasNetworkError
-              ? props.networkError
-              : "拓扑布局计算或工作线程加载失败，请重试。"
+            hasNetworkError ? props.networkError : "拓扑布局生成失败，请重试。"
           }}
         </p>
         <button

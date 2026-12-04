@@ -1,6 +1,23 @@
-import type { SeriesTransform } from "./lenses.ts";
+import { lensUnits, type SeriesTransform, type UnitFormat } from "./lenses.ts";
 import type { MetricWindow } from "./metrics.ts";
 import type { MetricUnit } from "./observation-envelope.ts";
+
+const metricUnitFormats: Record<MetricUnit, UnitFormat> = {
+  bytes: lensUnits.bytes,
+  bps: lensUnits.bitsPerSec,
+  s: lensUnits.duration,
+  ms: "ms",
+  pct: "%",
+  count: "",
+  celsius: "°C",
+  watts: "W",
+  volts: "V",
+};
+
+/** Converts an L1 raw metric physical unit enum into a declarative `UnitFormat`. */
+export function metricUnitFormat(unit: MetricUnit): UnitFormat {
+  return metricUnitFormats[unit];
+}
 
 type Point = [number, number | null];
 export type SeriesBucket = [number, number, number | null];
@@ -306,7 +323,7 @@ export function projectMetricWindowSurface(
       kind: "series" as const,
       blockId: JSON.stringify([nodeId, result.key, "window"]),
       title: result.key,
-      unit: result.unit,
+      unit: metricUnitFormat(result.unit),
       stale: result.latestAt !== undefined && at - result.latestAt > 300_000,
       lines: [
         {

@@ -1,4 +1,8 @@
-import type { MetricWindowSurface, NodeMetricsResponse } from "@enoki/core";
+import {
+  lensUnits,
+  type MetricWindowSurface,
+  type NodeMetricsResponse,
+} from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
@@ -357,7 +361,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
     .toBeVisible();
 });
 
-it("lists raw metrics on demand under 护栏与观测, expands inline ECharts windows with AsyncRegion/insufficient feedback, and keeps expanded items across polling", async ({
+it("lists raw metrics on demand under the guardrails and observations tab, expands inline ECharts windows with AsyncRegion/insufficient feedback, and keeps expanded items across polling", async ({
   onTestFinished,
 }) => {
   await page.viewport(1280, 900);
@@ -492,7 +496,7 @@ it("lists raw metrics on demand under 护栏与观测, expands inline ECharts wi
             kind: "series",
             blockId: JSON.stringify([nodeId, "sys.cpu_temp", "window"]),
             title: "sys.cpu_temp",
-            unit: "celsius",
+            unit: "°C",
             stale: at - (t0 - 10_000) > 300_000,
             lines: [
               {
@@ -526,7 +530,7 @@ it("lists raw metrics on demand under 护栏与观测, expands inline ECharts wi
             kind: "series",
             blockId: JSON.stringify([nodeId, "net.lan0.tx_bytes", "window"]),
             title: "net.lan0.tx_bytes",
-            unit: "bytes",
+            unit: lensUnits.bytes,
             stale: false,
             lines: [
               {

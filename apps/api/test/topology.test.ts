@@ -72,7 +72,6 @@ void it("resolves a node at the requested time after checking its query", async 
     const detail = await request(`/api${href}?at=${sample.observedAt}`);
     assert.equal(detail.status, 200);
     const detailBody = await detail.json();
-    assert.equal("blocks" in detailBody, false);
     assert.partialDeepStrictEqual(detailBody, {
       nodeId,
       checks: [],

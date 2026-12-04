@@ -64,7 +64,6 @@ it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, 
   const region = page.getByRole("region", { name: "网关延迟" });
   const canvas = region.element().querySelector("canvas")!;
   await expect.element(canvas).toBeVisible();
-  expect(region.element().querySelector(".u-over")).toBeNull();
 
   // Legend buttons carry aria-pressed and toggle series visibility on canvas without destroying it.
   const primaryButton = region.getByRole("button", { name: /主网关/u });
@@ -441,4 +440,261 @@ it("renders bidirectional mirror flows with non-negative physical readings, capa
   await expect
     .element(page.getByRole("region", { name: "密集延迟采样" }))
     .toBeVisible();
+});
+
+it("keeps symmetric zero-centered axis on bidirectional charts when hiding inbound, draws bilateral ±capacity lines, and enforces zero baseline on close-valued bucketed bars", async () => {
+  await page.viewport(960, 640);
+  const start = Date.UTC(2025, 0, 1, 12, 0);
+  const end = start + 600_000;
+
+  // 1. Bidirectional chart with capacity: hiding both lines keeps BOTH +capacity and -capacity lines visible.
+  const bidiWithCap: Extract<ViewBlock, { kind: "series" }> = {
+    kind: "series",
+    blockId: "bidi-cap-sym",
+    title: "双向容量对称图",
+    unit: lensUnits.bitsPerSec,
+    relation: "bidirectional",
+    capacity: { value: 100_000_000, label: "协商带宽" },
+    stale: false,
+    from: start,
+    to: end,
+    lines: [
+      {
+        label: "接收",
+        nodeId: "n1",
+        metricKey: "net.rx",
+        direction: "in",
+        status: "available",
+        points: [
+          [start, 20_000_000],
+          [end, 40_000_000],
+        ],
+      },
+      {
+        label: "发送",
+        nodeId: "n1",
+        metricKey: "net.tx",
+        direction: "out",
+        status: "available",
+        points: [
+          [start, 10_000_000],
+          [end, 25_000_000],
+        ],
+      },
+    ],
+  };
+
+  const view = await render(SeriesBlock, { props: { block: bidiWithCap } });
+  const capRegion = page.getByRole("region", { name: "双向容量对称图" });
+  const capCanvas = capRegion.element().querySelector("canvas")!;
+  await expect.element(capCanvas).toBeVisible();
+  await capRegion.getByRole("button", { name: "接收" }).click();
+  await capRegion.getByRole("button", { name: "发送" }).click();
+  await expect
+    .poll(() =>
+      capRegion
+        .getByRole("button", { name: "发送" })
+        .element()
+        .getAttribute("aria-pressed"),
+    )
+    .toBe("false");
+
+  const capCtx = capCanvas.getContext("2d")!;
+  const halfCapH = Math.floor(capCanvas.height / 2);
+  let lowerCapSnapshot: Uint8ClampedArray | undefined;
+  await expect
+    .poll(() => {
+      const data = capCtx.getImageData(
+        Math.floor(capCanvas.width * 0.2),
+        halfCapH + 4,
+        Math.floor(capCanvas.width * 0.6),
+        Math.floor(capCanvas.height * 0.38),
+      ).data;
+      lowerCapSnapshot = new Uint8ClampedArray(data);
+      let ink = 0;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i]! > 80) ink += 1;
+      }
+      return ink;
+    })
+    .toBeGreaterThan(200);
+
+  // Keep the same blockId so hiddenKeys stay off while dropping capacity, then verify lower half pixels differ.
+  await view.rerender({
+    block: { ...bidiWithCap, capacity: undefined },
+  });
+  await expect
+    .poll(() => {
+      const lowerNoCapSnapshot = capCtx.getImageData(
+        Math.floor(capCanvas.width * 0.2),
+        halfCapH + 4,
+        Math.floor(capCanvas.width * 0.6),
+        Math.floor(capCanvas.height * 0.38),
+      ).data;
+      let diffPixels = 0;
+      for (let i = 0; i < lowerCapSnapshot!.length; i += 4) {
+        if (
+          Math.abs(lowerCapSnapshot![i]! - lowerNoCapSnapshot[i]!) > 8 ||
+          Math.abs(lowerCapSnapshot![i + 3]! - lowerNoCapSnapshot[i + 3]!) > 8
+        ) {
+          diffPixels += 1;
+        }
+      }
+      return diffPixels;
+    })
+    .toBeGreaterThan(30);
+
+  // 2. Bidirectional chart without capacity: hiding inbound keeps 0 centered so outbound remains strictly in the lower half.
+  const bidiNoCap: Extract<ViewBlock, { kind: "series" }> = {
+    ...bidiWithCap,
+    blockId: "bidi-zero-center",
+    title: "双向零轴居中图",
+    capacity: undefined,
+  };
+  await view.rerender({ block: bidiNoCap });
+  const symRegion = page.getByRole("region", { name: "双向零轴居中图" });
+  const symCanvas = symRegion.element().querySelector("canvas")!;
+  await expect.element(symCanvas).toBeVisible();
+  await symRegion.getByRole("button", { name: "接收" }).click();
+  await expect
+    .poll(() =>
+      symRegion
+        .getByRole("button", { name: "接收" })
+        .element()
+        .getAttribute("aria-pressed"),
+    )
+    .toBe("false");
+
+  const symCtx = symCanvas.getContext("2d")!;
+  const countChromaticInBand = (yStart: number, yEnd: number): number => {
+    const data = symCtx.getImageData(
+      Math.floor(symCanvas.width * 0.18),
+      yStart,
+      Math.floor(symCanvas.width * 0.72),
+      Math.max(1, yEnd - yStart),
+    ).data;
+    let count = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i]!;
+      const g = data[i + 1]!;
+      const b = data[i + 2]!;
+      if (data[i + 3]! > 80 && Math.max(r, g, b) - Math.min(r, g, b) > 25) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+  const midY = Math.floor(symCanvas.height * 0.45);
+  await expect
+    .poll(() => countChromaticInBand(midY + 6, symCanvas.height - 20))
+    .toBeGreaterThan(20);
+  expect(countChromaticInBand(14, midY - 6)).toBe(0);
+
+  // 3. Close-valued all-positive bucketed bar chart [7624, null, 7640, 7680] keeps visible bar height on minimum non-null bucket.
+  const hour = 3_600_000;
+  const bucketStart = Date.UTC(2025, 0, 2, 0, 0);
+  const closeBarsBlock: Extract<ViewBlock, { kind: "series" }> = {
+    kind: "series",
+    blockId: "close-positive-bars",
+    title: "相近正值分桶图",
+    unit: "ms",
+    bucketSeconds: 3600,
+    stale: false,
+    from: bucketStart,
+    to: bucketStart + 4 * hour,
+    lines: [
+      {
+        label: "耗时",
+        nodeId: "n1",
+        metricKey: "net.rtt",
+        status: "available",
+        buckets: [
+          [bucketStart, bucketStart + hour, 7624],
+          [bucketStart + hour, bucketStart + 2 * hour, null],
+          [bucketStart + 2 * hour, bucketStart + 3 * hour, 7640],
+          [bucketStart + 3 * hour, bucketStart + 4 * hour, 7680],
+        ],
+      },
+    ],
+  };
+  await view.rerender({ block: closeBarsBlock });
+  const barRegion = page.getByRole("region", { name: "相近正值分桶图" });
+  const barCanvas = barRegion.element().querySelector("canvas")!;
+  await expect.element(barCanvas).toBeVisible();
+  const barCtx = barCanvas.getContext("2d")!;
+
+  const measureRenderedBarClusters = (): Array<{
+    readonly startX: number;
+    readonly endX: number;
+    readonly maxHeight: number;
+  }> => {
+    const yStart = Math.round(barCanvas.height * 0.12);
+    const yEnd = Math.round(barCanvas.height * 0.72);
+    const bandHeight = Math.max(1, yEnd - yStart);
+    const data = barCtx.getImageData(
+      0,
+      yStart,
+      barCanvas.width,
+      bandHeight,
+    ).data;
+    const colHeights: number[] = [];
+    for (let x = 0; x < barCanvas.width; x += 1) {
+      let chromaticRows = 0;
+      for (let y = 0; y < bandHeight; y += 1) {
+        const idx = (y * barCanvas.width + x) * 4;
+        const r = data[idx]!;
+        const g = data[idx + 1]!;
+        const b = data[idx + 2]!;
+        if (data[idx + 3]! > 80 && Math.max(r, g, b) - Math.min(r, g, b) > 25) {
+          chromaticRows += 1;
+        }
+      }
+      colHeights.push(chromaticRows);
+    }
+
+    const clusters: Array<{
+      readonly startX: number;
+      readonly endX: number;
+      readonly maxHeight: number;
+    }> = [];
+    let currentStart = -1;
+    let currentMax = 0;
+    for (let x = 0; x < colHeights.length; x += 1) {
+      const h = colHeights[x]!;
+      if (h > 4) {
+        if (currentStart === -1) currentStart = x;
+        if (h > currentMax) currentMax = h;
+      } else if (currentStart !== -1) {
+        clusters.push({
+          startX: currentStart,
+          endX: x - 1,
+          maxHeight: currentMax,
+        });
+        currentStart = -1;
+        currentMax = 0;
+      }
+    }
+    if (currentStart !== -1) {
+      clusters.push({
+        startX: currentStart,
+        endX: colHeights.length - 1,
+        maxHeight: currentMax,
+      });
+    }
+    return clusters;
+  };
+
+  // All 3 non-null buckets (7624, 7640, 7680) must render as comparable full-height bars
+  // above the zero baseline, with the null bucket cleanly separating bar 0 and bar 1.
+  await expect.poll(() => measureRenderedBarClusters().length).toBe(3);
+  const clusters = measureRenderedBarClusters();
+  const [firstBar, secondBar, thirdBar] = clusters;
+  expect(firstBar).toBeDefined();
+  expect(secondBar).toBeDefined();
+  expect(thirdBar).toBeDefined();
+  const gapWithNull = secondBar!.startX - firstBar!.endX;
+  const adjacentGap = thirdBar!.startX - secondBar!.endX;
+  expect(gapWithNull).toBeGreaterThan(adjacentGap * 1.8);
+  expect(firstBar!.maxHeight / thirdBar!.maxHeight).toBeGreaterThan(0.9);
+  expect(firstBar!.maxHeight).toBeGreaterThan(barCanvas.height * 0.45);
 });

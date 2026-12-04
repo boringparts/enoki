@@ -158,6 +158,7 @@ function resolveComparisonInput(
       title: outcome.title,
       unit: outcome.partial.unit ?? "",
       stale: outcome.stale ?? false,
+      partial: true,
       composition: outcome.partial.composition,
       total: outcome.partial.total,
       fields: outcome.partial.fields,
@@ -189,7 +190,7 @@ function comparisonPartialDetail(outcome: LensCardOutcome): string | undefined {
         )
         .map((f) => `${item.label}:${f.label}`);
       missing.push(...missingFields);
-    } else if (item.value === undefined) {
+    } else if (item.value === undefined || item.value === null) {
       missing.push(item.label);
     }
   }

@@ -58,6 +58,47 @@ let stopThemeObserver: (() => void) | undefined;
 let stopViewportObserver: (() => void) | undefined;
 let stopCursorScope: (() => void) | undefined;
 let lastSyncedTime: number | undefined;
+let lastPointerType: string | undefined;
+let pinnedTouchCursor = false;
+
+function disarmTouchCursorDismiss(): void {
+  window.removeEventListener(
+    "pointerdown",
+    handleWindowOutsidePointerDown,
+    true,
+  );
+  window.removeEventListener("blur", handleWindowBlur);
+}
+
+function clearTouchCursor(): void {
+  const wasPinned = pinnedTouchCursor;
+  pinnedTouchCursor = false;
+  disarmTouchCursorDismiss();
+  if (!wasPinned) return;
+  chart.value?.dispatchAction({ type: "hideTip" });
+  cursorScope?.broadcast(instanceId, undefined);
+}
+
+function armTouchCursorDismiss(): void {
+  if (pinnedTouchCursor) return;
+  pinnedTouchCursor = true;
+  window.addEventListener("pointerdown", handleWindowOutsidePointerDown, true);
+  window.addEventListener("blur", handleWindowBlur);
+}
+
+function handleWindowOutsidePointerDown(event: PointerEvent): void {
+  if (!pinnedTouchCursor) return;
+  const host = hostRef.value;
+  const target = event.target;
+  if (host !== null && target instanceof Node && host.contains(target)) {
+    return;
+  }
+  clearTouchCursor();
+}
+
+function handleWindowBlur(): void {
+  clearTouchCursor();
+}
 
 const cursorScope = useCursorSyncScope();
 
@@ -235,6 +276,7 @@ function mountChart(): void {
   });
 
   instance.on("globalout", () => {
+    if (lastPointerType === "touch" || pinnedTouchCursor) return;
     cursorScope?.broadcast(instanceId, undefined);
   });
 
@@ -255,6 +297,7 @@ function mountChart(): void {
 function disposeChart(): void {
   stopResizeObserver?.();
   stopResizeObserver = undefined;
+  clearTouchCursor();
   const instance = chart.value;
   if (instance !== undefined) {
     instance.dispose();
@@ -366,6 +409,11 @@ function clamp(val: number, min: number, max: number): number {
 }
 
 function handlePointerDown(event: PointerEvent): void {
+  lastPointerType = event.pointerType;
+  if (event.pointerType !== "touch" && pinnedTouchCursor) {
+    pinnedTouchCursor = false;
+    disarmTouchCursorDismiss();
+  }
   const instance = chart.value;
   const target = canvasRef.value;
   if (instance === undefined || target === null) return;
@@ -476,7 +524,10 @@ function handleWindowPointerMove(event: PointerEvent): void {
     );
     instance.dispatchAction({ type: "showTip", x: clampedX, y: clampedY });
     const ts = extractPointerTimestamp(instance, clampedX, clampedY);
-    if (ts !== undefined) cursorScope?.broadcast(instanceId, ts);
+    if (ts !== undefined) {
+      armTouchCursorDismiss();
+      cursorScope?.broadcast(instanceId, ts);
+    }
   }
 }
 
@@ -522,7 +573,10 @@ function handleWindowPointerUp(event: PointerEvent): void {
     if (instance.containPixel("grid", [clampedX, clampedY])) {
       instance.dispatchAction({ type: "showTip", x: clampedX, y: clampedY });
       const ts = extractPointerTimestamp(instance, clampedX, clampedY);
-      if (ts !== undefined) cursorScope?.broadcast(instanceId, ts);
+      if (ts !== undefined) {
+        armTouchCursorDismiss();
+        cursorScope?.broadcast(instanceId, ts);
+      }
     }
   }
 }
@@ -533,11 +587,24 @@ function handleWindowPointerCancel(): void {
   cleanupWindowDrag();
 }
 
-function handlePointerLeave(): void {
+function handleHostPointerMove(event: PointerEvent): void {
+  lastPointerType = event.pointerType;
+  if (event.pointerType !== "touch" && pinnedTouchCursor) {
+    pinnedTouchCursor = false;
+    disarmTouchCursorDismiss();
+  }
+}
+
+function handlePointerLeave(event: PointerEvent): void {
+  // Touch interactions emit pointerleave right on finger lift; keep the synced cursor until outside tap or blur.
+  if (event.pointerType === "touch" || pinnedTouchCursor) return;
   cursorScope?.broadcast(instanceId, undefined);
 }
 
-onUnmounted(cleanupWindowDrag);
+onUnmounted(() => {
+  cleanupWindowDrag();
+  disarmTouchCursorDismiss();
+});
 </script>
 
 <template>
@@ -546,6 +613,7 @@ onUnmounted(cleanupWindowDrag);
     class="relative w-full min-w-0 select-none"
     :class="heightPx === undefined ? heightClass : undefined"
     :style="heightPx !== undefined ? { height: `${heightPx}px` } : undefined"
+    @pointermove="handleHostPointerMove"
     @pointerleave="handlePointerLeave"
   >
     <div

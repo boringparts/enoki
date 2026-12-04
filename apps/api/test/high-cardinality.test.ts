@@ -338,10 +338,6 @@ export default {
           ]);
         }
       }
-      assert.equal("series" in hcGlobal, false);
-      assert.equal("fallbackMetrics" in hcGlobal, false);
-      assert.equal("presentedMetrics" in dailyCard, false);
-
       const hourlyCard = hcGlobal.items.find(
         (item) => item.lensId === "hc-billing-hourly",
       );

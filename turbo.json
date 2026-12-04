@@ -2,6 +2,8 @@
   "globalDependencies": [
     "oxfmt.config.ts",
     "oxlint.config.ts",
+    "packages/tooling-config/base.json",
+    "packages/tooling-config/node.json",
     "packages/tooling-config/oxfmt.config.ts",
     "packages/tooling-config/oxlint.config.ts"
   ],

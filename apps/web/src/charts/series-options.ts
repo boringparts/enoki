@@ -151,6 +151,51 @@ function buildTooltipHtml(
   return renderTooltipCardHtml(headerHtml, rows, theme);
 }
 
+function computeSeriesYAxisRange(
+  relation: SeriesChartInput["relation"],
+  bucketed: boolean,
+  capacityValue: number | undefined,
+  dataMin: number,
+  dataMax: number,
+): { readonly min: number; readonly max: number } {
+  const hasMin = Number.isFinite(dataMin);
+  const hasMax = Number.isFinite(dataMax);
+  if (relation === "bidirectional") {
+    const maxAbsData = Math.max(
+      hasMin ? Math.abs(dataMin) : 0,
+      hasMax ? Math.abs(dataMax) : 0,
+    );
+    const bound = Math.max(maxAbsData, capacityValue ?? 0);
+    const symmetricBound = bound > 0 ? bound : 1;
+    return { min: -symmetricBound, max: symmetricBound };
+  }
+  if (bucketed || relation === "parts") {
+    const cap = capacityValue ?? 0;
+    if (!hasMin || !hasMax) {
+      return { min: 0, max: cap > 0 ? cap : 1 };
+    }
+    const resolvedMin = dataMin < 0 ? dataMin : 0;
+    const rawMax = Math.max(0, dataMax, cap);
+    const resolvedMax = rawMax > resolvedMin ? rawMax : resolvedMin + 1;
+    return { min: resolvedMin, max: resolvedMax };
+  }
+  const baseMin = hasMin ? dataMin : 0;
+  const baseMax = hasMax ? dataMax : 1;
+  if (capacityValue !== undefined) {
+    const resolvedMin = hasMin ? Math.min(baseMin, capacityValue) : 0;
+    const resolvedMax = hasMax
+      ? Math.max(baseMax, capacityValue)
+      : capacityValue > 0
+        ? capacityValue
+        : 1;
+    return {
+      min: resolvedMin,
+      max: resolvedMax > resolvedMin ? resolvedMax : resolvedMin + 1,
+    };
+  }
+  return { min: baseMin, max: baseMax };
+}
+
 /** Builds the ECharts option for a hydrated `series` block. */
 export function buildSeriesOption(
   spec: SeriesChartInput,
@@ -278,6 +323,16 @@ export function buildSeriesOption(
     const labelText = cap.label
       ? `${cap.label} (${formatBlockUnit(cap.value, spec.unit)})`
       : formatBlockUnit(cap.value, spec.unit);
+    const markLineData: NonNullable<MarkLineComponentOption["data"]> =
+      relation === "bidirectional" && cap.value > 0
+        ? [
+            { yAxis: cap.value },
+            {
+              yAxis: -cap.value,
+              label: { position: "insideEndTop", formatter: labelText },
+            },
+          ]
+        : [{ yAxis: cap.value }];
     const markLine: MarkLineComponentOption = {
       symbol: ["none", "none"],
       silent: true,
@@ -295,7 +350,7 @@ export function buildSeriesOption(
         fontFamily: theme.fontFamily,
         fontSize: 10,
       },
-      data: [{ yAxis: cap.value }],
+      data: markLineData,
     };
     seriesOptions.push({
       id: "__capacity__",
@@ -401,15 +456,22 @@ export function buildSeriesOption(
     },
     yAxis: {
       type: "value",
-      min: ({ min }) => (Number.isFinite(min) ? min : 0),
-      max: ({ max }) => {
-        if (spec.capacity !== undefined) {
-          return Number.isFinite(max)
-            ? Math.max(max, spec.capacity.value)
-            : spec.capacity.value;
-        }
-        return Number.isFinite(max) ? max : 1;
-      },
+      min: ({ min, max }) =>
+        computeSeriesYAxisRange(
+          relation,
+          bucketed,
+          spec.capacity?.value,
+          min,
+          max,
+        ).min,
+      max: ({ min, max }) =>
+        computeSeriesYAxisRange(
+          relation,
+          bucketed,
+          spec.capacity?.value,
+          min,
+          max,
+        ).max,
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {

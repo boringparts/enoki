@@ -133,7 +133,7 @@ export default {
     const current = router?.metric("sys.disk_used_bytes");
     const max = router?.metric("sys.disk_total_bytes");
     if (current === undefined || max === undefined) return ctx.insufficient();
-    return ctx.meter({ current, max, unit: "bytes" });
+    return ctx.meter({ current, max, unit: ctx.units.bytes });
   },
 } satisfies LensDefinition;`,
   "checks/gateway-vip.ts": `import type { CheckDefinition } from "@enoki/sdk";
@@ -203,7 +203,7 @@ export default {
     return ctx.meter({
       current: total - available,
       max: total,
-      unit: "bytes",
+      unit: ctx.units.bytes,
     });
   },
 } satisfies LensDefinition;`,
@@ -271,7 +271,7 @@ export default {
       );
     if (members.length === 0) return ctx.insufficient();
     return ctx.series({
-      unit: "bytes",
+      unit: ctx.units.bytes,
       lines: members.map((n) => ({
         node: n.id,
         label: n.title,

@@ -922,6 +922,10 @@ it("centers layout error retry in the upper exposed canvas on narrow viewports w
   await router.push("/topology?at=2000");
   const alert = page.getByRole("alert");
   await expect.element(alert).toBeVisible();
+  await expect
+    .element(alert.getByText("拓扑布局生成失败，请重试。"))
+    .toBeVisible();
+  expect(alert.element().textContent).not.toMatch(/工作线程|worker/iu);
   const canvasEl = document.querySelector<HTMLElement>(
     "[data-topology-canvas]",
   )!;

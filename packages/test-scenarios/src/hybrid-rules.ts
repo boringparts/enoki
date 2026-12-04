@@ -105,7 +105,7 @@ export default {
     const used = router?.metric("sys.disk_used_bytes");
     const total = router?.metric("sys.disk_total_bytes");
     if (used === undefined || total === undefined) return ctx.insufficient();
-    return ctx.meter({ current: used, max: total, unit: "bytes" });
+    return ctx.meter({ current: used, max: total, unit: ctx.units.bytes });
   },
 } satisfies LensDefinition;`,
   "lenses/proxy-regions.ts": `import type { LensDefinition } from "@enoki/sdk";
@@ -149,7 +149,7 @@ export default {
     const backup = ctx.nodes().find((n) => n.title === "proxy-2");
     if (!backup) return ctx.insufficient();
     return ctx.series({
-      unit: "bytes",
+      unit: ctx.units.bytes,
       lines: [
         { node: backup.id, label: "接收", metricKey: "net.lan0.rx_bytes", transform: "cumulative_delta" },
         { node: backup.id, label: "发送", metricKey: "net.lan0.tx_bytes", transform: "cumulative_delta" },

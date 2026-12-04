@@ -1,10 +1,11 @@
-import type {
-  CheckResultsCollection,
-  LensCardOutcome,
-  LensResultResponse,
-  LensResultsCollection,
-  NodeSurface,
-  ViewBlock,
+import {
+  lensUnits,
+  type CheckResultsCollection,
+  type LensCardOutcome,
+  type LensResultResponse,
+  type LensResultsCollection,
+  type NodeSurface,
+  type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -44,7 +45,7 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
     current: 0,
     max: 1000,
     ratio: 0,
-    unit: "bytes",
+    unit: lensUnits.bytes,
     stale: false,
   };
   const staleStatBlock: ViewBlock = {
@@ -125,7 +126,7 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
       title: "灾备代理流量",
       stale: false,
       partial: {
-        unit: "bytes",
+        unit: lensUnits.bytes,
         from: start,
         to: start + 60_000,
         lines: [
@@ -414,7 +415,7 @@ it("recovers a failed global series card with cohesive single-track payload whil
         lensId: "proxy-traffic",
         blockId: chartBlockId,
         title: "灾备代理流量",
-        unit: "bytes",
+        unit: lensUnits.bytes,
         stale: false,
         from: start,
         to: start + 60_000,
@@ -477,7 +478,7 @@ it("passes live observationAt on single-track series retry, stays in retry when 
     lensId: "proxy-traffic",
     blockId: chartBlockId,
     title: "灾备代理流量",
-    unit: "bytes",
+    unit: lensUnits.bytes,
     stale: false,
     from: serverAt - 60_000,
     to: serverAt,

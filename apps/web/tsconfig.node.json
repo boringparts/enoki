@@ -15,9 +15,9 @@
     "skipLibCheck": true
   },
   "include": [
-    "*.config.ts",
+    "vite.config.ts",
+    "vitest.config.ts",
     "env.d.ts",
-    "scripts/**/*.ts",
     "src/**/*.ts",
     "src/**/*.vue",
     "test/**/*.ts"

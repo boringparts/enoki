@@ -11,6 +11,10 @@ import { render } from "vitest-browser-vue";
 import { cdp, page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
+import {
+  buildComparisonOption,
+  resolveChartTheme,
+} from "../src/charts/index.ts";
 import { lockSession } from "../src/state/api.ts";
 import GlobalView from "../src/views/GlobalView.vue";
 import { renderSurfaceView } from "./surface-view.ts";
@@ -505,4 +509,227 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
   await expect
     .element(seriesFig.getByRole("button", { name: "重置缩放" }))
     .toBeVisible();
+});
+
+it("never fabricates unallocated remainder on partial parts comparisons and keeps missing entries labeled", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1280, 960);
+  const at = Date.UTC(2025, 0, 1, 2, 0);
+
+  const partialDonutWithTotalId =
+    '["lenses/partial-donut-total.ts",null,"partial-donut-total"]';
+  const partialDonutOmittedId =
+    '["lenses/partial-donut-omitted.ts",null,"partial-donut-omitted"]';
+  const partialDonutNoTotalId =
+    '["lenses/partial-donut-nototal.ts",null,"partial-donut-nototal"]';
+  const partialMultiPartsId =
+    '["lenses/partial-multi-parts.ts",null,"partial-multi-parts"]';
+  const completeDonutWithTotalId =
+    '["lenses/complete-donut-total.ts",null,"complete-donut-total"]';
+
+  const items: LensCardOutcome[] = [
+    {
+      status: "insufficient",
+      lensId: "partial-donut-total",
+      blockId: partialDonutWithTotalId,
+      scope: "global",
+      kind: "comparison",
+      title: "缺数环形配额",
+      stale: false,
+      partial: {
+        unit: lensUnits.bytes,
+        composition: "parts",
+        total: 100,
+        items: [{ label: "活跃", value: 40 }, { label: "缓存" }],
+      },
+      inputs: [],
+    },
+    {
+      status: "insufficient",
+      lensId: "partial-donut-omitted",
+      blockId: partialDonutOmittedId,
+      scope: "global",
+      kind: "comparison",
+      title: "缺数已删项配额",
+      stale: false,
+      partial: {
+        unit: lensUnits.bytes,
+        composition: "parts",
+        total: 100,
+        items: [{ label: "活跃", value: 40 }],
+      },
+      inputs: [],
+    },
+    {
+      status: "insufficient",
+      lensId: "partial-donut-nototal",
+      blockId: partialDonutNoTotalId,
+      scope: "global",
+      kind: "comparison",
+      title: "无总量缺数占比",
+      stale: false,
+      partial: {
+        unit: lensUnits.bytes,
+        composition: "parts",
+        items: [{ label: "活跃", value: 40 }, { label: "缓存" }],
+      },
+      inputs: [],
+    },
+    {
+      status: "insufficient",
+      lensId: "partial-multi-parts",
+      blockId: partialMultiPartsId,
+      scope: "global",
+      kind: "comparison",
+      title: "多维组成缺数",
+      stale: false,
+      partial: {
+        unit: lensUnits.bytes,
+        composition: "parts",
+        fields: [
+          { key: "used", label: "已用" },
+          { key: "reserved", label: "预留" },
+        ],
+        items: [
+          {
+            label: "sda",
+            values: { used: 30, reserved: null },
+            total: 100,
+          },
+          {
+            label: "sdb",
+            values: { used: 40, reserved: null },
+            total: 100,
+          },
+        ],
+      },
+      inputs: [],
+    },
+    {
+      status: "available",
+      lensId: "complete-donut-total",
+      blockId: completeDonutWithTotalId,
+      scope: "global",
+      kind: "comparison",
+      title: "完整环形配额",
+      block: {
+        kind: "comparison",
+        lensId: "complete-donut-total",
+        blockId: completeDonutWithTotalId,
+        title: "完整环形配额",
+        unit: lensUnits.bytes,
+        composition: "parts",
+        total: 100,
+        stale: false,
+        items: [
+          { label: "活跃", value: 40 },
+          { label: "缓存", value: 25 },
+        ],
+      },
+      inputs: [],
+    },
+  ];
+
+  onTestFinished(() => lockSession());
+
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+      at,
+      items: [],
+    } satisfies CheckResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items,
+    } satisfies LensResultsCollection,
+  });
+
+  // Partial parts-donut with declared total keeps missing legend entry ("无样本") and never fabricates "未分配".
+  const partialDonutFig = page.getByRole("figure", { name: "缺数环形配额" });
+  await expect.element(partialDonutFig).toBeVisible();
+  await expect
+    .element(partialDonutFig.element().querySelector("canvas")!)
+    .toBeVisible();
+  expect(
+    partialDonutFig.getByRole("button", { name: /未分配/u }).query(),
+  ).toBeNull();
+  const missingCacheBtn = partialDonutFig.getByRole("button", {
+    name: /缓存/u,
+  });
+  await expect.element(missingCacheBtn).toBeVisible();
+  await expect.element(missingCacheBtn.getByText("无样本")).toBeVisible();
+  await expect
+    .element(partialDonutFig.getByRole("button", { name: /活跃.*40%/u }))
+    .toBeVisible();
+
+  // Outcome status "insufficient" alone also prevents fabricating "未分配" even when missing item was omitted from items.
+  const omittedFig = page.getByRole("figure", { name: "缺数已删项配额" });
+  await expect.element(omittedFig).toBeVisible();
+  expect(
+    omittedFig.getByRole("button", { name: /未分配/u }).query(),
+  ).toBeNull();
+
+  // Partial parts-donut without total omits misleading 100% percentage on the known subset.
+  const noTotalFig = page.getByRole("figure", { name: "无总量缺数占比" });
+  await expect.element(noTotalFig).toBeVisible();
+  await expect
+    .element(noTotalFig.getByRole("button", { name: /缓存.*无样本/u }))
+    .toBeVisible();
+  const activeNoTotalBtn = noTotalFig.getByRole("button", { name: /活跃/u });
+  await expect.element(activeNoTotalBtn).toBeVisible();
+  expect(activeNoTotalBtn.element().textContent).not.toContain("100%");
+
+  // Multi-parts partial card does not fabricate "未分配" and marks all-missing field as "无样本".
+  const multiPartsFig = page.getByRole("figure", { name: "多维组成缺数" });
+  await expect.element(multiPartsFig).toBeVisible();
+  await expect
+    .element(multiPartsFig.element().querySelector("canvas")!)
+    .toBeVisible();
+  expect(
+    multiPartsFig.getByRole("button", { name: /未分配/u }).query(),
+  ).toBeNull();
+  await expect
+    .element(multiPartsFig.getByRole("button", { name: /预留.*无样本/u }))
+    .toBeVisible();
+
+  // Complete parts-donut with total > sum continues rendering "未分配".
+  const completeFig = page.getByRole("figure", { name: "完整环形配额" });
+  await expect.element(completeFig).toBeVisible();
+  await expect
+    .element(completeFig.getByRole("button", { name: /未分配/u }))
+    .toBeVisible();
+
+  // Partial parts-bar (> 8 items) with missing item omits "未分配" category and labels missing row as "无样本".
+  const partialBarOption = buildComparisonOption(
+    {
+      blockId: "partial-parts-bar",
+      title: "大项缺数分配",
+      unit: lensUnits.bytes,
+      stale: false,
+      composition: "parts",
+      total: 1000,
+      items: [
+        ...Array.from({ length: 8 }, (_, idx) => ({
+          label: `slice-${idx + 1}`,
+          value: 50,
+        })),
+        { label: "slice-9" },
+      ],
+    },
+    resolveChartTheme(),
+    new Set(),
+  ) as {
+    yAxis: { data: string[] };
+    series: Array<{
+      label?: { formatter?: (params: { dataIndex: number }) => string };
+    }>;
+  };
+  expect(partialBarOption.yAxis.data).toContain("slice-9");
+  expect(partialBarOption.yAxis.data).not.toContain("未分配");
+  const missingIdx = partialBarOption.yAxis.data.indexOf("slice-9");
+  expect(
+    partialBarOption.series[0]?.label?.formatter?.({ dataIndex: missingIdx }),
+  ).toBe("无样本");
 });
