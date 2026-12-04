@@ -43,7 +43,7 @@ function toNodeCompactTileRow(card: ScalarLensCard): NodeCompactTileRow {
   let summary: string;
   if (status === "failed") summary = "计算失败";
   else if (status === "insufficient") summary = "数据不足";
-  else if (card.kind === "stat") summary = card.content.value ?? "";
+  else if (card.kind === "stat") summary = String(card.content.value ?? "");
   else {
     const { current, unit, detail } = card.content;
     const formatted =

@@ -7,12 +7,13 @@ export function formatBlockUnit(value: number, unit?: UnitFormat): string {
 
 /** Formats a table cell value, applying `UnitFormat` scaling when the cell is numeric. */
 export function formatTableCell(
-  value: string | number | undefined,
+  value: string | number | boolean | null | undefined,
   unit?: UnitFormat,
 ): string {
-  if (value === undefined) return "—";
-  if (typeof value === "string") return value;
-  return formatBlockUnit(value, unit);
+  if (value === null || value === undefined) return "—";
+  return typeof value === "number"
+    ? formatBlockUnit(value, unit)
+    : String(value);
 }
 
 /** Formats the `"current / max · detail"` summary string shared by meter headers and ARIA text. */

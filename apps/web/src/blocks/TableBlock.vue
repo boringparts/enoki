@@ -10,7 +10,9 @@ export type TableColumn = {
   readonly align?: "left" | "right" | undefined;
 };
 
-export type TableRow = Readonly<Record<string, string | number>>;
+export type TableRow = Readonly<
+  Record<string, string | number | boolean | null>
+>;
 
 defineProps<{
   title?: string | undefined;

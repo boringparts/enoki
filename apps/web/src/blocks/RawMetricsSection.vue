@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { metricUnitFormat, type MetricUnit } from "@enoki/core";
+import {
+  metricUnitFormat,
+  metricUnitScale,
+  type MetricUnit,
+} from "@enoki/core";
 import { ChevronDown } from "@lucide/vue";
 import { ref, watch } from "vue";
 
@@ -39,14 +43,17 @@ function kindLabel(kind: "gauge" | "counter"): string {
   return kind === "counter" ? "累计值" : "瞬时值";
 }
 
-function unitLabel(unit: MetricUnit): string {
-  const resolved = metricUnitFormat(unit);
-  if (typeof resolved === "string") {
-    return resolved.length > 0 ? resolved : "计数";
-  }
-  if ("base" in resolved) return resolved.units[0];
-  return resolved.steps[0][1];
-}
+const unitLabels: Record<MetricUnit, string> = {
+  bytes: "B",
+  bps: "bit/s",
+  s: "s",
+  ms: "ms",
+  pct: "%",
+  count: "计数",
+  celsius: "°C",
+  watts: "W",
+  volts: "V",
+};
 </script>
 
 <template>
@@ -109,7 +116,7 @@ function unitLabel(unit: MetricUnit): string {
                   <span
                     class="rounded border border-line bg-paper px-1.5 py-0.5 text-xs font-normal text-muted"
                   >
-                    {{ unitLabel(entry.unit) }}
+                    {{ unitLabels[entry.unit] }}
                   </span>
                 </span>
                 <span
@@ -131,7 +138,7 @@ function unitLabel(unit: MetricUnit): string {
                 >
                   {{
                     formatBlockUnit(
-                      entry.latest.value,
+                      entry.latest.value * metricUnitScale(entry.unit),
                       metricUnitFormat(entry.unit),
                     )
                   }}
