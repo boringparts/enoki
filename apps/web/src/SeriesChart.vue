@@ -77,7 +77,7 @@ function draw(): void {
     isFailed.value
   )
     return;
-  const { lines, mode, unit } = props.block;
+  const { lines, unit } = props.block;
   const axisColor = getComputedStyle(target.value).color;
   const values = lines.map(({ points }) => new Map(points));
   const timestamps = [
@@ -124,7 +124,6 @@ function draw(): void {
             label,
             stroke: color,
             width: 1.75,
-            ...(mode === "area" ? { fill: `${color}1f` } : {}),
             points: {
               show: points.filter(([, value]) => value !== null).length < 3,
             },

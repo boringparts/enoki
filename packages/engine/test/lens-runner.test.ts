@@ -463,3 +463,154 @@ void it("resolves nodeCheckState lazily inside the sandbox only when accessed", 
   }
   assert.deepEqual(requested, ["checkState:n00000001", "checkState:n00000002"]);
 });
+
+void it("validates UnitFormat presets, rejects visual fields and invalid series options, and evaluates comparison lenses with provenance", () => {
+  const provenance = {
+    observerId: "router",
+    collectorId: "builtin:system",
+    collectorVersion: "1.0.0",
+    observedAt: 1000,
+  };
+
+  const unitsRunner = lens(`{
+    scope: "node",
+    kind: "meter",
+    id: "disk",
+    title: "Disk",
+    project(ctx) {
+      let mutated = false;
+      try {
+        ctx.units.bytes.base = 1000;
+      } catch {
+        mutated = false;
+      }
+      if (ctx.units.bytes.base !== 1024) mutated = true;
+      return ctx.meter({
+        current: 512,
+        max: 1024,
+        unit: ctx.units.bytes,
+        detail: mutated ? "mutated" : "512 B free",
+      });
+    }
+  }`);
+  const meterOut = unitsRunner.project(1000, nodeContext, () => undefined);
+  assert.equal(meterOut.status, "available");
+  if (meterOut.status === "available" && meterOut.block.kind === "meter") {
+    assert.deepEqual(meterOut.block.unit, {
+      base: 1024,
+      units: ["B", "KiB", "MiB", "GiB", "TiB"],
+    });
+    assert.equal(meterOut.block.detail, "512 B free");
+  }
+
+  for (const [label, body, pattern] of [
+    [
+      "mode field",
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", mode: "area", lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      /mode/u,
+    ],
+    [
+      "displayCurrent field",
+      `{ scope: "node", kind: "meter", title: "M", project(ctx) { return ctx.meter({ current: 1, max: 2, displayCurrent: "1" }); } }`,
+      /displayCurrent|Unexpected/u,
+    ],
+    [
+      "non-integer bucketSeconds",
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", bucketSeconds: 1.5, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      /bucketSeconds/u,
+    ],
+    [
+      "bucketSeconds > windowSeconds",
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", windowSeconds: 60, bucketSeconds: 120, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      /bucketSeconds/u,
+    ],
+    [
+      "windowSeconds > 365 days",
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", windowSeconds: 366 * 86400, lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      /windowSeconds/u,
+    ],
+    [
+      "non-positive scale",
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", lines: [{ label: "A", node: ctx.self.id, metricKey: "k", scale: 0 }] }); } }`,
+      /scale/u,
+    ],
+    [
+      "bidirectional missing direction",
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", relation: "bidirectional", lines: [{ label: "A", node: ctx.self.id, metricKey: "k" }] }); } }`,
+      /direction/u,
+    ],
+    [
+      "independent with direction",
+      `{ scope: "node", kind: "series", title: "S", project(ctx) { return ctx.series({ unit: "count", relation: "independent", lines: [{ label: "A", node: ctx.self.id, metricKey: "k", direction: "in" }] }); } }`,
+      /direction/u,
+    ],
+    [
+      "invalid UnitFormat steps",
+      `{ scope: "node", kind: "meter", title: "M", project(ctx) { return ctx.meter({ current: 1, max: 2, unit: { steps: [[10, "a"], [5, "b"]] } }); } }`,
+      /steps/u,
+    ],
+  ] as const) {
+    assert.throws(
+      () => lens(body).project(1000, nodeContext, () => undefined),
+      pattern,
+      `Expected runtime error for ${label}`,
+    );
+  }
+
+  const comparisonRunner = lens(`{
+    scope: "global",
+    kind: "comparison",
+    id: "mem-breakdown",
+    title: "Memory breakdown",
+    project(ctx) {
+      const router = ctx.nodes()[0];
+      const used = router?.metric("sys.mem_used");
+      const total = router?.metric("sys.mem_total");
+      if (used !== undefined && total === undefined) {
+        return ctx.insufficient({
+          unit: ctx.units.bytes,
+          composition: "parts",
+          items: [{ label: "Used", value: used }],
+        });
+      }
+      if (used === undefined || total === undefined) return ctx.insufficient();
+      return ctx.comparison({
+        unit: ctx.units.bytes,
+        composition: "parts",
+        total,
+        items: [{ label: "Used", value: used }],
+      });
+    }
+  }`);
+
+  const partialComp = comparisonRunner.project(1000, globalContext, (req) =>
+    req.kind === "metric" && req.key === "sys.mem_used"
+      ? { value: 256, observedAt: 500, stale: true, provenance }
+      : undefined,
+  );
+  assert.equal(partialComp.status, "insufficient");
+  if (partialComp.status === "insufficient") {
+    assert.equal(partialComp.stale, true);
+    assert.deepEqual(partialComp.partial?.items, [
+      { label: "Used", value: 256 },
+    ]);
+    assert.equal(partialComp.inputs?.[0]?.provenance?.observerId, "router");
+  }
+
+  const fullComp = comparisonRunner.project(1000, globalContext, (req) =>
+    req.kind === "metric"
+      ? {
+          value: req.key === "sys.mem_used" ? 256 : 1024,
+          observedAt: 1000,
+          stale: false,
+          provenance,
+        }
+      : undefined,
+  );
+  assert.equal(fullComp.status, "available");
+  if (fullComp.status === "available" && fullComp.block.kind === "comparison") {
+    assert.equal(fullComp.block.composition, "parts");
+    assert.equal(fullComp.block.total, 1024);
+    assert.deepEqual(fullComp.block.items, [{ label: "Used", value: 256 }]);
+  }
+});

@@ -5,6 +5,7 @@ import {
   projectNodeDirectoryWithStatus,
   projectTopologyGraphWithIncludes,
   type LensCardOutcome,
+  type SeriesSurface,
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 import { Hono, type Context } from "hono";
@@ -20,22 +21,15 @@ import {
 import { projectNodeLenses } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
 import { createQueryContext } from "./rule-data.ts";
-import {
-  readCharts,
-  seriesSpecFromOutcome,
-  type SeriesSpec,
-} from "./series-surface.ts";
+import { readCharts, seriesSurfaceFromOutcome } from "./series-surface.ts";
 
-function collectSeriesSpecs(
+function collectSeriesSurfaces(
   outcomes: readonly LensCardOutcome[] | undefined,
-  blocks: readonly { kind: string }[],
-): SeriesSpec[] {
-  if (outcomes !== undefined) {
-    return outcomes
-      .map(seriesSpecFromOutcome)
-      .filter((spec): spec is SeriesSpec => spec !== undefined);
-  }
-  return blocks.filter((block): block is SeriesSpec => block.kind === "series");
+): SeriesSurface[] {
+  if (outcomes === undefined) return [];
+  return outcomes
+    .map(seriesSurfaceFromOutcome)
+    .filter((surface): surface is SeriesSurface => surface !== undefined);
 }
 
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */
@@ -117,16 +111,20 @@ export function surfaceRouter(
         const projected = lenses.topology.nodes.find(
           ({ nodeId }) => nodeId === node.nodeId,
         )!;
-        const charts = readCharts(
+        const fallback = readCharts(
           database,
           [projected],
-          collectSeriesSpecs(projected.lensOutcomes, projected.blocks),
+          [],
           lenses.consumed,
           at,
           now,
           false,
           query,
         );
+        const charts = {
+          ...fallback,
+          series: collectSeriesSurfaces(projected.lensOutcomes),
+        };
         const metrics = database.listMetricDescriptors(node.nodeId, at);
         const uptime = node.checks.map((check) => {
           const path = `checks/${check.checkId}.ts`;

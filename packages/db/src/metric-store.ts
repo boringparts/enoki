@@ -1,15 +1,19 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
+  createSeriesBucketAggregator,
   decodeMetricSampleRef,
   encodeMetricSampleRef,
   type MetricDescriptor,
   type MetricPointResponse,
   type MetricReading,
   type MetricSampleResponse,
+  type MetricSeriesData,
   type MetricWindow,
   type ObservationEnvelope,
   type Provenance,
+  type SeriesBucket,
+  type SeriesTransform,
 } from "@enoki/core";
 
 import {
@@ -332,6 +336,27 @@ export function createMetricStore(sqlite: DatabaseSync) {
     return latest;
   }
 
+  function resolveWindowContext(
+    nodeId: string,
+    key: string,
+    { from, at, now }: WindowBounds,
+  ) {
+    const series =
+      latestForNode(nodeId, at, now, key).get(key)?.series ??
+      seriesFor(nodeId, at, key)[0];
+    if (series === undefined) return undefined;
+    const cutoff = rawCutoff(now);
+    const earliestRaw = earliestSample.get(series.id, cutoff) as
+      | { observedAt: number }
+      | undefined;
+    const historicalFrom = ceilHour(Math.max(from, hourCutoff(now)));
+    const historicalTo = floorHour(
+      earliestRaw === undefined ? at : Math.min(at, earliestRaw.observedAt),
+    );
+    const rawFrom = Math.max(from, cutoff);
+    return { series, cutoff, historicalFrom, historicalTo, rawFrom };
+  }
+
   return {
     record(envelope: ObservationEnvelope, now: number): void {
       const { observerId, collectorId, observedAt, envelopeId } = envelope;
@@ -643,22 +668,13 @@ export function createMetricStore(sqlite: DatabaseSync) {
     readMetricWindow(
       nodeId: string,
       key: string,
-      { from, at, now }: WindowBounds,
+      bounds: WindowBounds,
     ): MetricWindow | undefined {
-      const series =
-        latestForNode(nodeId, at, now, key).get(key)?.series ??
-        seriesFor(nodeId, at, key)[0];
-      if (series === undefined) return undefined;
+      const resolved = resolveWindowContext(nodeId, key, bounds);
+      if (resolved === undefined) return undefined;
+      const { from, at } = bounds;
+      const { series, historicalFrom, historicalTo, rawFrom } = resolved;
       const { id, kind, unit } = series;
-      const cutoff = rawCutoff(now);
-      const earliestRaw = earliestSample.get(id, cutoff) as
-        | { observedAt: number }
-        | undefined;
-      const historicalFrom = ceilHour(Math.max(from, hourCutoff(now)));
-      const historicalTo = floorHour(
-        earliestRaw === undefined ? at : Math.min(at, earliestRaw.observedAt),
-      );
-      const rawFrom = Math.max(from, cutoff);
       const segments: Segment[] = [];
       let hourSegment: Extract<Segment, { granularity: "hour" }> | undefined;
       let latestAt: number | undefined;
@@ -761,6 +777,191 @@ export function createMetricStore(sqlite: DatabaseSync) {
         ...(sufficient && delta !== undefined ? { delta } : {}),
         segments,
         gaps: uncovered(from, at, segments),
+      };
+    },
+    readMetricSeries(
+      nodeId: string,
+      key: string,
+      bounds: WindowBounds,
+    ): MetricSeriesData | undefined {
+      const resolved = resolveWindowContext(nodeId, key, bounds);
+      if (resolved === undefined) return undefined;
+      const { from, at } = bounds;
+      const { series, historicalFrom, historicalTo, rawFrom } = resolved;
+      const { id, kind, unit } = series;
+      const hours: Array<{ from: number; avg?: number; delta?: number }> = [];
+      const samples: Array<{
+        observedAt: number;
+        value: number;
+        delta?: number;
+      }> = [];
+      const coverageSegments: Segment[] = [];
+      let hourSegment: Segment | undefined;
+      let latestAt: number | undefined;
+      let delta: number | undefined;
+      let uncertain = false;
+      if (historicalFrom < historicalTo) {
+        for (const row of hoursWithin.iterate(
+          id,
+          historicalFrom,
+          historicalTo,
+        )) {
+          const { from: hourAt, data } = row as StoredHour;
+          const hour = JSON.parse(data) as MetricHour;
+          if (hour.kind === "counter" && hour.uncertain) {
+            uncertain = true;
+            continue;
+          }
+          if (hourSegment?.to !== hourAt) {
+            hourSegment = {
+              granularity: "hour",
+              from: hourAt,
+              to: hourAt,
+              points: [],
+            };
+            coverageSegments.push(hourSegment);
+          }
+          hourSegment.to = hourAt + hourMs;
+          if (hour.kind === "gauge") {
+            latestAt = hour.lastAt;
+            hours.push({ from: hourAt, avg: hour.avg });
+          } else {
+            latestAt = hour.last.observedAt;
+            const amount = hourDelta(hour);
+            if (amount !== undefined) delta = (delta ?? 0) + amount;
+            hours.push({
+              from: hourAt,
+              ...(amount === undefined ? {} : { delta: amount }),
+            });
+          }
+        }
+      }
+      if (rawFrom <= at) {
+        let firstObservedAt: number | undefined;
+        let lastObservedAt: number | undefined;
+        for (const row of samplesWithin.iterate(id, rawFrom, at)) {
+          const { observedAt, value, previousValue } = row as Sample;
+          firstObservedAt ??= observedAt;
+          lastObservedAt = observedAt;
+          latestAt = observedAt;
+          const amount =
+            kind === "counter" ? increment(previousValue, value) : undefined;
+          if (amount !== undefined) delta = (delta ?? 0) + amount;
+          samples.push({
+            observedAt,
+            value,
+            ...(amount === undefined || !Number.isFinite(amount)
+              ? {}
+              : { delta: amount }),
+          });
+        }
+        if (firstObservedAt !== undefined && lastObservedAt !== undefined) {
+          coverageSegments.push({
+            granularity: "raw",
+            from: firstObservedAt,
+            to: lastObservedAt,
+            points: [],
+          });
+        }
+      }
+      const sufficient =
+        kind === "gauge"
+          ? hours.length > 0 || samples.length > 0
+          : !uncertain && delta !== undefined && Number.isFinite(delta);
+      return {
+        key,
+        kind,
+        unit,
+        from,
+        to: at,
+        status: sufficient ? "available" : "insufficient",
+        ...(latestAt === undefined ? {} : { latestAt }),
+        ...(sufficient && delta !== undefined ? { delta } : {}),
+        hours,
+        samples,
+        gaps: uncovered(from, at, coverageSegments),
+      };
+    },
+    readMetricBuckets(
+      nodeId: string,
+      key: string,
+      options: WindowBounds & {
+        bucketSeconds: number;
+        transform?: SeriesTransform;
+        scale?: number;
+      },
+    ):
+      | {
+          key: string;
+          kind: "gauge" | "counter";
+          unit: Series["unit"];
+          from: number;
+          to: number;
+          latestAt?: number;
+          uncertain: boolean;
+          hasValues: boolean;
+          hasAnyDelta: boolean;
+          buckets: SeriesBucket[];
+        }
+      | undefined {
+      const resolved = resolveWindowContext(nodeId, key, options);
+      if (resolved === undefined) return undefined;
+      const { from, at, bucketSeconds, transform = "raw", scale = 1 } = options;
+      const { series, cutoff, historicalFrom, historicalTo } = resolved;
+      const { id, kind, unit } = series;
+      const aggregator = createSeriesBucketAggregator({
+        from,
+        to: at,
+        bucketSeconds,
+        kind,
+        transform,
+        scale,
+      });
+      let latestAt: number | undefined;
+      let uncertain = false;
+      if (bucketSeconds >= 3600 && historicalFrom < historicalTo) {
+        for (const row of hoursWithin.iterate(
+          id,
+          historicalFrom,
+          historicalTo,
+        )) {
+          const { from: hourAt, data } = row as StoredHour;
+          const hour = JSON.parse(data) as MetricHour;
+          if (hour.kind === "counter" && hour.uncertain) {
+            uncertain = true;
+            continue;
+          }
+          if (hour.kind === "gauge") {
+            latestAt = hour.lastAt;
+            aggregator.pushHour(hourAt, hour.count, hour.avg);
+          } else {
+            latestAt = hour.last.observedAt;
+            aggregator.pushHour(hourAt, hour.count, undefined, hourDelta(hour));
+          }
+        }
+      }
+      const minRawObservedAt = Math.max(from + 1, cutoff);
+      if (minRawObservedAt <= at) {
+        for (const row of samplesWithin.iterate(id, minRawObservedAt, at)) {
+          const { observedAt, value, previousValue } = row as Sample;
+          latestAt = observedAt;
+          const delta =
+            kind === "counter" ? increment(previousValue, value) : undefined;
+          aggregator.pushSample(observedAt, value, delta);
+        }
+      }
+      const { buckets, hasValues, hasAnyDelta } = aggregator.finish();
+      return {
+        key,
+        kind,
+        unit,
+        from,
+        to: at,
+        ...(latestAt === undefined ? {} : { latestAt }),
+        uncertain,
+        hasValues,
+        hasAnyDelta,
+        buckets,
       };
     },
   };

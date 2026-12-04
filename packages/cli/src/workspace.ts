@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 
 import { text, type DefineCli } from "@boringparts/cli-contract";
 import {
+  formatUnitValue,
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
@@ -70,12 +71,25 @@ function previewOutcome(outcome: LensCardOutcome): string {
   if (outcome.status === "failed")
     return `${outcome.title} (failed: ${outcome.error})`;
   const { block } = outcome;
-  if (block.kind === "stat") return `${block.title} ${block.value}`;
-  if (block.kind === "meter")
-    return `${block.title} ${block.displayCurrent ?? block.current}/${block.displayMax ?? block.max}`;
-  if (block.kind === "table")
-    return `${block.title} (${block.rows.length} rows)`;
-  return `${block.title} (${block.lines.length} series)`;
+  switch (block.kind) {
+    case "stat":
+      return `${block.title} ${block.value}`;
+    case "meter": {
+      const current = formatUnitValue(block.current, block.unit);
+      const max = formatUnitValue(block.max, block.unit);
+      return `${block.title} ${current}/${max}${block.detail ? ` (${block.detail})` : ""}`;
+    }
+    case "table":
+      return `${block.title} (${block.rows.length} rows)`;
+    case "series":
+      return block.bucketSeconds !== undefined
+        ? `${block.title} (${block.lines.length} series, ${block.lines[0]?.buckets?.length ?? 0} buckets @ ${block.bucketSeconds}s)`
+        : `${block.title} (${block.lines.length} series)`;
+    case "comparison":
+      return block.fields !== undefined
+        ? `${block.title} (${block.items.length} items, ${block.fields.length} fields)`
+        : `${block.title} (${block.items.length} items)`;
+  }
 }
 
 function lensPreviewLines(side: string, preview: LensPreview | null): string[] {

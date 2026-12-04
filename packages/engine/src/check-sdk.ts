@@ -66,6 +66,21 @@ ${attributes}
     evaluate(ctx: CheckEvalContext<N, A, M>): CheckVerdict;
   }
   export type MetricUnit = "bytes" | "bps" | "s" | "ms" | "pct" | "count" | "celsius" | "watts" | "volts";
+  export type UnitFormat =
+    | string
+    | { readonly base: number; readonly units: readonly [string, ...string[]] }
+    | {
+        readonly steps: readonly [
+          readonly [number, string],
+          ...Array<readonly [number, string]>,
+        ];
+      };
+  export interface LensUnits {
+    readonly bytes: UnitFormat;
+    readonly bytesPerSec: UnitFormat;
+    readonly bitsPerSec: UnitFormat;
+    readonly duration: UnitFormat;
+  }
   const lensResult: unique symbol;
   export type ViewBlock = { readonly [lensResult]: "block" };
   export type LensOutcome = ViewBlock | { readonly [lensResult]: "empty" };
@@ -81,9 +96,39 @@ ${attributes}
     counterDelta(keys: M | string | readonly string[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number | undefined;
     untilDays(key: keyof A & string | (string & {})): number | undefined;
   }
+  export type SeriesTransform = "raw" | "rate" | "delta" | "cumulative_delta";
+  export type SeriesLineSpec<N extends string = NodeRef, M extends string = MetricKey> = {
+    label: string;
+    node: N;
+    metricKey: M | (string & {});
+    transform?: SeriesTransform;
+    scale?: number;
+  };
+  export type SeriesSpec<N extends string = NodeRef, M extends string = MetricKey> =
+    | {
+        id?: string;
+        title?: string;
+        unit: UnitFormat;
+        windowSeconds?: number;
+        bucketSeconds?: number;
+        relation?: "independent" | "parts";
+        capacity?: { value: number; label?: string };
+        lines: Array<SeriesLineSpec<N, M> & { direction?: never }>;
+      }
+    | {
+        id?: string;
+        title?: string;
+        unit: UnitFormat;
+        windowSeconds?: number;
+        bucketSeconds?: number;
+        relation: "bidirectional";
+        capacity?: { value: number; label?: string };
+        lines: Array<SeriesLineSpec<N, M> & { direction: "in" | "out" }>;
+      };
   export interface LensProjectContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
     readonly at: string;
     readonly self: LensNodeReader<A, M, N>;
+    readonly units: LensUnits;
     nodes(): Array<LensNodeReader<A, M, N>>;
     notApplicable(): LensOutcome;
     insufficient(partial?: {
@@ -91,30 +136,49 @@ ${attributes}
       subtitle?: string;
       current?: number;
       max?: number;
-      unit?: MetricUnit;
-      displayCurrent?: string;
-      displayMax?: string;
-      columns?: Array<{ key: string; label: string; align?: "left" | "right" }>;
+      unit?: UnitFormat;
+      detail?: string;
+      columns?: Array<{ key: string; label: string; unit?: UnitFormat; align?: "left" | "right" }>;
       rows?: Array<Record<string, string | number>>;
-      mode?: "line" | "area";
-      lines?: Array<{ label: string; node: N; metricKey: M | (string & {}); transform?: "raw" | "rate" | "cumulative_delta" }>;
+      windowSeconds?: number;
+      bucketSeconds?: number;
+      relation?: "independent" | "parts" | "bidirectional";
+      capacity?: { value: number; label?: string };
+      lines?: Array<SeriesLineSpec<N, M> & { direction?: "in" | "out" }>;
+      composition?: "independent" | "parts";
+      total?: number;
+      fields?: Array<{ key: string; label: string; direction?: "in" | "out" }>;
+      items?: Array<
+        | { label: string; value?: number }
+        | { label: string; values: Record<string, number | null>; total?: number }
+      >;
     }): LensOutcome;
     stat(spec: { id?: string; title?: string; value: string; subtitle?: string }): ViewBlock;
-    meter(spec: { id?: string; title?: string; current: number; max: number; unit?: MetricUnit; displayCurrent?: string; displayMax?: string }): ViewBlock;
+    meter(spec: { id?: string; title?: string; current: number; max: number; unit?: UnitFormat; detail?: string }): ViewBlock;
     table<Row extends Record<string, string | number>>(spec: {
       id?: string; title?: string;
-      columns: Array<{ key: keyof Row & string; label: string; align?: "left" | "right" }>;
+      columns: Array<{ key: keyof Row & string; label: string; unit?: UnitFormat; align?: "left" | "right" }>;
       rows: Row[];
     }): ViewBlock;
-    series(spec: {
-      id?: string; title?: string; unit: MetricUnit; mode?: "line" | "area";
-      lines: Array<{ label: string; node: N; metricKey: M | (string & {}); transform?: "raw" | "rate" | "cumulative_delta" }>;
+    series(spec: SeriesSpec<N, M>): ViewBlock;
+    comparison<FieldKey extends string = never>(spec: {
+      id?: string;
+      title?: string;
+      unit: UnitFormat;
+      composition?: "independent" | "parts";
+      total?: number;
+      fields?: Array<{ key: FieldKey; label: string; direction?: "in" | "out" }>;
+      items: Array<
+        [FieldKey] extends [never]
+          ? { label: string; value: number }
+          : { label: string; values: Record<FieldKey, number>; total?: number }
+      >;
     }): ViewBlock;
   }
   export interface LensDefinition<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
     scope: "node" | "global";
     id?: string;
-    kind: "stat" | "meter" | "table" | "series";
+    kind: "stat" | "meter" | "table" | "series" | "comparison";
     title: string;
     project(ctx: LensProjectContext<N, A, M>): LensOutcome;
   }

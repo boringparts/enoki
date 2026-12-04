@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +14,7 @@ import {
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
+  lensUnits,
 } from "@enoki/core";
 import {
   readScenarioSamples,
@@ -22,15 +22,6 @@ import {
 } from "@enoki/test-scenarios";
 
 import { archivedObserver, centerRequest, metric } from "./center.ts";
-
-const v1DefaultHashes = {
-  "lenses/system.ts":
-    "485621e6ca967f0f7540c2c3a60e385687241818552be9f55b6819b2d4fa364e",
-  "lenses/network.ts":
-    "cdebf737d2208f53f88716dc58fd353acaeded6d8e9067bf74cb4d6639258b91",
-  "lenses/billing.ts":
-    "d9febb6454fb99590c0a0e7f3cd1a76ff382764ea58a3a15d612b4b05af7379a",
-} as const;
 
 void it("reads explicit empty global collections and fleet directory at a single observation time", async () => {
   await (
@@ -369,7 +360,11 @@ export default {
     );
     assert.equal(
       "points" in previewChanges[1].after.outcome.block.lines[0],
-      false,
+      true,
+    );
+    assert.equal(
+      previewChanges[1].after.outcome.block.lines[0].status,
+      "available",
     );
     assert.equal(
       (
@@ -617,12 +612,32 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     const fleet = async () =>
       (await fetch(new URL("/api/nodes", world.url), { headers })).json();
     const { files, state } = await pull();
-    assert.match(files["lenses/system-disk.ts"], /satisfies LensDefinition/u);
-    assert.match(files["lenses/system-memory.ts"], /satisfies LensDefinition/u);
+    assert.match(files["lenses/system-disk.ts"], /ctx\.units\.bytes/u);
+    assert.equal(
+      /function bytes\b/u.test(files["lenses/system-disk.ts"]),
+      false,
+    );
+    assert.equal(
+      /displayCurrent|displayMax/u.test(files["lenses/system-disk.ts"]),
+      false,
+    );
+    assert.match(files["lenses/system-memory.ts"], /ctx\.units\.bytes/u);
+    assert.equal(
+      /function bytes\b/u.test(files["lenses/system-memory.ts"]),
+      false,
+    );
     assert.match(files["lenses/system-load.ts"], /satisfies LensDefinition/u);
     assert.match(files["lenses/system-uptime.ts"], /satisfies LensDefinition/u);
-    assert.match(files["lenses/network.ts"], /ctx\.table/u);
+    assert.match(files["lenses/network.ts"], /ctx\.series/u);
+    assert.match(files["lenses/network.ts"], /ctx\.units\.bitsPerSec/u);
+    assert.match(files["lenses/network.ts"], /bidirectional/u);
+    assert.match(files["lenses/network.ts"], /scale:\s*8/u);
     assert.match(files["lenses/billing-traffic.ts"], /monthlyResetDayAttr/u);
+    assert.match(files["lenses/billing-traffic.ts"], /ctx\.units\.bytes/u);
+    assert.equal(
+      /function bytes\b/u.test(files["lenses/billing-traffic.ts"]),
+      false,
+    );
     assert.match(files["lenses/billing-expiry.ts"], /untilDays/u);
     const first = (await fleet()).nodes.find(
       (n: { title: string }) => n.title === "Virtual NAS",
@@ -643,12 +658,13 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       .at(-1);
     assert.ok(latest);
     assert.partialDeepStrictEqual(firstDetail.blocks, [
-      { kind: "table", title: "网卡吞吐" },
+      { kind: "series", title: "网卡吞吐", relation: "bidirectional" },
       {
         kind: "meter",
         title: "根分区",
         current: metric(latest, "sys.disk_used_bytes"),
         max: metric(latest, "sys.disk_total_bytes"),
+        unit: lensUnits.bytes,
       },
       {
         kind: "stat",
@@ -662,6 +678,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
           metric(latest, "sys.mem_total_bytes") -
           metric(latest, "sys.mem_avail_bytes"),
         max: metric(latest, "sys.mem_total_bytes"),
+        unit: lensUnits.bytes,
       },
       {
         kind: "stat",
@@ -705,7 +722,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       restarted.blocks.map(({ title }) => title),
       ["网卡吞吐"],
     );
-    // Verify real counter and listMetrics inputs carry provenance and window bounds.
+    // Verify bidirectional throughput lens hydrates cohesive rate points and provenance.
     const networkSingle = lensResultResponseSchema.parse(
       await (
         await fetch(
@@ -719,10 +736,32 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     );
     assert.equal(networkSingle.item.status, "available");
     if (networkSingle.item.status === "available") {
+      assert.equal(networkSingle.item.block.kind, "series");
+      if (networkSingle.item.block.kind === "series") {
+        assert.equal(networkSingle.item.block.relation, "bidirectional");
+        assert.deepEqual(networkSingle.item.block.unit, lensUnits.bitsPerSec);
+        assert.ok(
+          networkSingle.item.block.lines.some(
+            (line) =>
+              line.direction === "in" &&
+              line.transform === "rate" &&
+              line.scale === 8 &&
+              line.status === "available" &&
+              (line.points?.some(([, val]) => val !== null) ?? false),
+          ),
+        );
+        assert.ok(
+          networkSingle.item.block.lines.some(
+            (line) =>
+              line.direction === "out" &&
+              line.transform === "rate" &&
+              line.scale === 8,
+          ),
+        );
+      }
       assert.ok(
         networkSingle.item.inputs.some(
           (input) =>
-            input.kind === "counter" &&
             input.window !== undefined &&
             input.provenance?.collectorId === "builtin:network",
         ),
@@ -983,86 +1022,73 @@ export default {
   });
 });
 
-void it("migrates unmodified v1 default lenses on markLensSeed(2) while keeping user deletions and edits intact", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "enoki-lens-migrate-"));
+void it("seeds default lenses only once on an empty database and preserves user edits and deletions across center restarts", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-lens-seed-once-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const databasePath = join(dir, "center.db");
-  const legacy = new DatabaseSync(databasePath);
+
+  // Boot 1: fresh empty DB seeds all 7 default lenses once.
+  const firstBoot = await startCenter({
+    adminToken: "lens-seed-token",
+    databasePath,
+    port: 0,
+    log() {},
+  });
   try {
-    legacy.exec(`
-      PRAGMA user_version = 1;
-      CREATE TABLE active_lenses (
-        path TEXT PRIMARY KEY,
-        source TEXT NOT NULL,
-        hash TEXT NOT NULL,
-        javascript TEXT NOT NULL,
-        binding TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE lens_seeds (
-        version INTEGER PRIMARY KEY
-      ) STRICT;
-      INSERT INTO lens_seeds VALUES (1);
-    `);
-    const customNetwork = `import type { LensDefinition } from "@enoki/sdk";
+    const request = centerRequest({
+      ...firstBoot,
+      adminToken: "lens-seed-token",
+    });
+    const pulled = await (await request("/api/workspace/pull")).json();
+    assert.equal(Object.keys(pulled.files).length, 7);
+    const editedNetwork = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
   kind: "stat",
-  id: "net",
+  id: "interfaces",
   title: "Custom net",
   project(ctx) { return ctx.stat({ value: "ok" }); }
 } satisfies LensDefinition;`;
-    const insert = legacy.prepare(
-      "INSERT INTO active_lenses VALUES (?, ?, ?, ?, ?)",
-    );
-    insert.run(
-      "lenses/system.ts",
-      "// v1 default system",
-      v1DefaultHashes["lenses/system.ts"],
-      "exports.default = {};",
-      JSON.stringify({ kind: "lens", scope: "node", refs: {} }),
-    );
-    insert.run(
-      "lenses/network.ts",
-      customNetwork,
-      createHash("sha256").update(customNetwork).digest("hex"),
-      'exports.default = { scope: "node", kind: "stat", id: "net", title: "Custom net", project(ctx) { return ctx.stat({ value: "ok" }); } };',
-      JSON.stringify({ kind: "lens", scope: "node", refs: {} }),
-    );
-    // Note: lenses/billing.ts was deleted by the user before upgrade.
+    const nextFiles = { ...pulled.files, "lenses/network.ts": editedNetwork };
+    delete nextFiles["lenses/system-disk.ts"];
+    const pushed = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: nextFiles,
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
   } finally {
-    legacy.close();
+    await firstBoot.close();
   }
 
-  for (let boot = 0; boot < 2; boot++) {
-    const center = await startCenter({
-      adminToken: "lens-migrate-token",
-      databasePath,
-      port: 0,
-      log() {},
+  // Boot 2: restarting must NOT re-seed deleted defaults or overwrite edited defaults.
+  const secondBoot = await startCenter({
+    adminToken: "lens-seed-token",
+    databasePath,
+    port: 0,
+    log() {},
+  });
+  try {
+    const request = centerRequest({
+      ...secondBoot,
+      adminToken: "lens-seed-token",
     });
-    try {
-      const request = centerRequest({
-        ...center,
-        adminToken: "lens-migrate-token",
-      });
-      const catalog = lensCatalogResponseSchema.parse(
-        await (await request("/api/lenses")).json(),
-      );
-      const ids = catalog.lenses.map((l) => l.lensId).sort();
-      assert.deepEqual(ids, [
-        "network",
-        "system-disk",
-        "system-load",
-        "system-memory",
-        "system-uptime",
-      ]);
-      const net = lensDefinitionResponseSchema.parse(
-        await (await request("/api/lenses/network")).json(),
-      );
-      assert.equal(net.title, "Custom net");
-    } finally {
-      await center.close();
-    }
+    const catalog = lensCatalogResponseSchema.parse(
+      await (await request("/api/lenses")).json(),
+    );
+    assert.deepEqual(catalog.lenses.map((l) => l.lensId).sort(), [
+      "billing-expiry",
+      "billing-traffic",
+      "network",
+      "system-load",
+      "system-memory",
+      "system-uptime",
+    ]);
+    const net = lensDefinitionResponseSchema.parse(
+      await (await request("/api/lenses/network")).json(),
+    );
+    assert.equal(net.title, "Custom net");
+  } finally {
+    await secondBoot.close();
   }
 
   const checkDb = new DatabaseSync(databasePath);
@@ -1072,6 +1098,12 @@ export default {
         .user_version,
       1,
     );
+    const seeds = (
+      checkDb
+        .prepare("SELECT version FROM lens_seeds ORDER BY version")
+        .all() as Array<{ version: number }>
+    ).map((row) => row.version);
+    assert.deepEqual(seeds, [1]);
   } finally {
     checkDb.close();
   }
@@ -1367,6 +1399,12 @@ export default {
       assert.deepEqual(partialSeries.presentedMetrics, [
         { nodeId: splitId, key: "lan.upstream_connected" },
       ]);
+      assert.equal(partialSeries.partial?.lines?.[0]?.status, "available");
+      assert.ok(
+        partialSeries.partial?.lines?.[0]?.points?.some(([, v]) => v !== null),
+      );
+      assert.equal(partialSeries.partial?.lines?.[1]?.status, "insufficient");
+      assert.deepEqual(partialSeries.partial?.lines?.[1]?.points, []);
       const hydrated = globalBatch.series?.find(
         (s) => s.blockId === partialSeries.blockId,
       );
@@ -2003,7 +2041,10 @@ export default {
     assert.deepEqual(mixed?.presentedMetrics, [
       { nodeId: "n00000001", key: "net.lan0.rx_bytes" },
     ]);
-    assert.equal(collection.series?.length, 1);
+    assert.ok(
+      collection.series?.some((s) => s.lensId === "mixed-delta"),
+      "expected mixed-delta series to be projected",
+    );
     assert.equal(
       collection.fallbackMetrics?.some((g) =>
         g.series.some((s) =>
@@ -2015,4 +2056,266 @@ export default {
   } finally {
     await center.close();
   }
+});
+
+void it("hydrates cohesive bucketed series and evaluates comparison lenses with provenance, stale status, and partial data", async () => {
+  const start = Date.UTC(2025, 0, 1);
+  const hour = 3_600_000;
+  await (
+    await createTestWorld({ now: start })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const [baseSys] = readScenarioSamples("hybrid-home", {
+      observerId: "nas",
+      collectorId: "builtin:system",
+    });
+    const [baseNet] = readScenarioSamples("hybrid-home", {
+      observerId: "nas",
+      collectorId: "builtin:network",
+    });
+    assert.ok(baseSys && baseNet);
+
+    // Send hourly counter samples across 3 hours (skipping hour 2 as a gap) + gauge samples.
+    for (const [offsetHours, rx, tx, memAvail] of [
+      [0, 1000, 500, 3_000_000],
+      [1, 1900, 950, 2_000_000],
+      // hour 2 intentionally skipped -> null gap bucket!
+      [3, 3700, 1850, 1_000_000],
+    ] as const) {
+      const t = start + offsetHours * hour;
+      world.clock.advance(Math.max(0, t - world.clock.now()));
+      const sysEnv = structuredClone(baseSys);
+      sysEnv.observedAt = t;
+      sysEnv.envelopeId = `sys-${offsetHours}`;
+      sysEnv.output.metrics = [
+        {
+          key: "sys.mem_total_bytes",
+          kind: "gauge",
+          unit: "bytes",
+          value: 4_000_000,
+        },
+        {
+          key: "sys.mem_avail_bytes",
+          kind: "gauge",
+          unit: "bytes",
+          value: memAvail,
+        },
+      ];
+      await send(sysEnv);
+
+      const netEnv = structuredClone(baseNet);
+      netEnv.observedAt = t;
+      netEnv.envelopeId = `net-${offsetHours}`;
+      netEnv.output.metrics = [
+        { key: "net.lan0.rx_bytes", kind: "counter", unit: "bytes", value: rx },
+        { key: "net.lan0.tx_bytes", kind: "counter", unit: "bytes", value: tx },
+      ];
+      await send(netEnv);
+    }
+
+    const at = world.clock.now();
+    const request = centerRequest(world);
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+
+    // Reject legacy mode field and invalid bidirectional / bucket configurations via push.
+    for (const [label, badSource] of [
+      [
+        "mode",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "series", title: "Bad mode",
+  project(ctx) {
+    return ctx.series({ unit: "count", mode: "area" as never, lines: [{ label: "x", node: ctx.self.id, metricKey: "sys.mem_avail_bytes" }] });
+  }
+} satisfies LensDefinition;`,
+      ],
+      [
+        "bucket > window",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "series", title: "Bad bucket",
+  project(ctx) {
+    return ctx.series({ unit: "count", windowSeconds: 60, bucketSeconds: 120, lines: [{ label: "x", node: ctx.self.id, metricKey: "sys.mem_avail_bytes" }] });
+  }
+} satisfies LensDefinition;`,
+      ],
+      [
+        "bidirectional without direction",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "series", title: "Bad bi",
+  project(ctx) {
+    return ctx.series({ unit: ctx.units.bitsPerSec, relation: "bidirectional", lines: [{ label: "x", node: ctx.self.id, metricKey: "net.lan0.rx_bytes" } as never] });
+  }
+} satisfies LensDefinition;`,
+      ],
+    ] as const) {
+      const badPush = await request("/api/workspace/push", "POST", {
+        state,
+        files: { ...files, "lenses/bad.ts": badSource },
+      });
+      assert.equal(badPush.status, 422, `Expected 422 for ${label}`);
+    }
+
+    const push = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "lenses/hourly-traffic.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "series",
+  id: "hourly-traffic",
+  title: "Hourly traffic",
+  project(ctx) {
+    return ctx.series({
+      unit: ctx.units.bitsPerSec,
+      windowSeconds: 3 * 3600,
+      bucketSeconds: 3600,
+      relation: "bidirectional",
+      capacity: { value: 1000, label: "1 kbps" },
+      lines: [
+        { label: "RX", node: ctx.self.id, metricKey: "net.lan0.rx_bytes", transform: "delta", scale: 8, direction: "in" },
+        { label: "TX", node: ctx.self.id, metricKey: "net.lan0.tx_bytes", transform: "delta", scale: 8, direction: "out" },
+      ],
+    });
+  }
+} satisfies LensDefinition;`,
+        "lenses/mem-parts.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "comparison",
+  id: "mem-parts",
+  title: "Memory parts",
+  project(ctx) {
+    const nas = ctx.nodes().find((n) => n.title === "nas");
+    if (!nas) return ctx.insufficient();
+    const total = nas.metric("sys.mem_total_bytes");
+    const avail = nas.metric("sys.mem_avail_bytes");
+    const missing = nas.metric("sys.mem_cached_bytes");
+    if (total !== undefined && avail !== undefined && missing === undefined) {
+      return ctx.comparison({
+        unit: ctx.units.bytes,
+        composition: "parts",
+        total,
+        items: [
+          { label: "Used", value: total - avail },
+          { label: "Available", value: avail },
+        ],
+      });
+    }
+    return ctx.insufficient();
+  }
+} satisfies LensDefinition;`,
+        "lenses/partial-comp.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "comparison",
+  id: "partial-comp",
+  title: "Partial comparison",
+  project(ctx) {
+    const nas = ctx.nodes().find((n) => n.title === "nas");
+    if (!nas) return ctx.insufficient();
+    const total = nas.metric("sys.mem_total_bytes");
+    const missing = nas.metric("nonexistent.mem_cache");
+    if (missing === undefined && total !== undefined) {
+      return ctx.insufficient({
+        unit: ctx.units.bytes,
+        composition: "parts",
+        total,
+        items: [{ label: "Known free", value: nas.metric("sys.mem_avail_bytes") ?? 0 }],
+      });
+    }
+    return ctx.insufficient();
+  }
+} satisfies LensDefinition;`,
+      },
+      allowUnobserved: true,
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const { nodes } = await (await request("/api/nodes")).json();
+    const nasId = nodes[0]!.nodeId as string;
+
+    // Cohesive bucketed series directly in LensCardOutcome AND projected to top-level series without extra query.
+    const seriesRes = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/hourly-traffic/result?node=${encodeURIComponent(nasId)}&at=${at}&include=series`,
+        )
+      ).json(),
+    );
+    assert.equal(seriesRes.item.status, "available");
+    if (
+      seriesRes.item.status === "available" &&
+      seriesRes.item.block.kind === "series"
+    ) {
+      assert.equal(seriesRes.item.block.from, at - 3 * hour);
+      assert.equal(seriesRes.item.block.to, at);
+      assert.equal(seriesRes.item.block.bucketSeconds, 3600);
+      assert.deepEqual(seriesRes.item.block.capacity, {
+        value: 1000,
+        label: "1 kbps",
+      });
+      assert.deepEqual(seriesRes.item.block.lines[0]?.buckets, [
+        [start, start + hour, 7200],
+        [start + hour, start + 2 * hour, null],
+        [start + 2 * hour, start + 3 * hour, 14400],
+      ]);
+      assert.deepEqual(seriesRes.item.block.lines[1]?.buckets, [
+        [start, start + hour, 3600],
+        [start + hour, start + 2 * hour, null],
+        [start + 2 * hour, start + 3 * hour, 7200],
+      ]);
+      assert.equal(seriesRes.series?.lines[0]?.points[0]?.[1], 7200);
+    }
+
+    const globalFresh = lensResultsCollectionSchema.parse(
+      await (await request(`/api/lens-results?scope=global&at=${at}`)).json(),
+    );
+    const memParts = globalFresh.items.find((i) => i.lensId === "mem-parts");
+    assert.equal(memParts?.status, "available");
+    if (
+      memParts?.status === "available" &&
+      memParts.block.kind === "comparison"
+    ) {
+      assert.equal(memParts.block.stale, false);
+      assert.equal(memParts.block.total, 4_000_000);
+      assert.deepEqual(memParts.block.items, [
+        { label: "Used", value: 3_000_000 },
+        { label: "Available", value: 1_000_000 },
+      ]);
+      assert.ok(
+        memParts.inputs.some(
+          (inp) =>
+            inp.key === "sys.mem_total_bytes" &&
+            inp.provenance?.observerId === "nas",
+        ),
+      );
+    }
+
+    const partialComp = globalFresh.items.find(
+      (i) => i.lensId === "partial-comp",
+    );
+    assert.equal(partialComp?.status, "insufficient");
+    if (partialComp?.status === "insufficient") {
+      assert.equal(partialComp.partial?.total, 4_000_000);
+      assert.deepEqual(partialComp.partial?.items, [
+        { label: "Known free", value: 1_000_000 },
+      ]);
+    }
+
+    // Advancing clock beyond 300s makes comparison lens inherit stale: true from scalar reads.
+    world.clock.advance(301_000);
+    const globalStale = lensResultsCollectionSchema.parse(
+      await (await request("/api/lens-results?scope=global")).json(),
+    );
+    const staleComp = globalStale.items.find((i) => i.lensId === "mem-parts");
+    assert.equal(staleComp?.status, "available");
+    if (staleComp?.status === "available") {
+      assert.equal(staleComp.block.stale, true);
+    }
+  });
 });

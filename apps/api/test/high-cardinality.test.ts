@@ -167,6 +167,258 @@ void it(
           unknown: 0,
         });
       }
+      // Exercise default node-scoped series lenses and push high-cardinality global
+      // bucketed series, multi-series, and 40+ node comparison lenses before advancing the clock.
+      const defaultNodeSeries = lensResultsCollectionSchema.parse(
+        await read(`/api/lens-results?scope=node&at=${at}&kinds=series`),
+      );
+      assert.ok(defaultNodeSeries.items.length > 0);
+      t.diagnostic(
+        `defaultNodeSeries evaluated ${defaultNodeSeries.items.length} applicable node cards`,
+      );
+      const pullRes = await fetch(new URL("/api/workspace/pull", world.url), {
+        headers: { Authorization: "Bearer " + world.adminToken },
+      });
+      assert.equal(pullRes.status, 200);
+      const pulled = (await pullRes.json()) as {
+        state: unknown;
+        files: Record<string, string>;
+      };
+      const pushRes = await fetch(new URL("/api/workspace/push", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + world.adminToken,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          state: pulled.state,
+          allowUnobserved: true,
+          files: {
+            ...pulled.files,
+            "lenses/hc-billing-daily.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  title: "High-cardinality 30d daily billing throughput",
+  project(ctx) {
+    return ctx.series({
+      unit: ctx.units.bitsPerSec,
+      windowSeconds: 30 * 86_400,
+      bucketSeconds: 86_400,
+      lines: [
+        {
+          label: ${JSON.stringify(meter.title)},
+          node: ${JSON.stringify(meter.nodeId)},
+          metricKey: "net.lan0.rx_bytes",
+          transform: "delta",
+          scale: 8,
+        },
+      ],
+    });
+  },
+} satisfies LensDefinition;`,
+            "lenses/hc-billing-hourly.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  title: "High-cardinality hourly multi-transform series",
+  project(ctx) {
+    return ctx.series({
+      unit: ctx.units.bitsPerSec,
+      windowSeconds: 86_400,
+      bucketSeconds: 3600,
+      lines: [
+        {
+          label: "Hourly RX delta",
+          node: ${JSON.stringify(meter.nodeId)},
+          metricKey: "net.lan0.rx_bytes",
+          transform: "delta",
+          scale: 8,
+        },
+        {
+          label: "Hourly RX rate",
+          node: ${JSON.stringify(meter.nodeId)},
+          metricKey: "net.lan0.rx_bytes",
+          transform: "rate",
+          scale: 8,
+        },
+      ],
+    });
+  },
+} satisfies LensDefinition;`,
+            "lenses/hc-multi-series.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  title: "High-cardinality multi-node memory series",
+  project(ctx) {
+    const active = ctx
+      .nodes()
+      .filter(
+        (node) =>
+          node.onlineState === "up" &&
+          node.metric("sys.mem_avail_bytes") !== undefined,
+      );
+    if (active.length === 0) return ctx.notApplicable();
+    return ctx.series({
+      unit: ctx.units.bytes,
+      windowSeconds: 86_400,
+      bucketSeconds: 3600,
+      lines: active.map((node) => ({
+        label: node.title,
+        node: node.id,
+        metricKey: "sys.mem_avail_bytes",
+        transform: "raw",
+      })),
+    });
+  },
+} satisfies LensDefinition;`,
+            "lenses/hc-fleet-comparison.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "comparison",
+  title: "High-cardinality fleet memory comparison",
+  project(ctx) {
+    const missing = [];
+    const items = [];
+    for (const node of ctx.nodes()) {
+      const val = node.metric("sys.mem_avail_bytes");
+      if (val === undefined) {
+        missing.push(node.id);
+        items.push({ label: node.title });
+      } else {
+        items.push({ label: node.title, value: val });
+      }
+    }
+    if (missing.length > 0) {
+      return ctx.insufficient({
+        unit: ctx.units.bytes,
+        composition: "independent",
+        items,
+      });
+    }
+    return ctx.comparison({
+      unit: ctx.units.bytes,
+      composition: "independent",
+      items: items.map((item) => ({
+        label: item.label,
+        value: item.value!,
+      })),
+    });
+  },
+} satisfies LensDefinition;`,
+          },
+        }),
+      });
+      assert.equal(pushRes.status, 200, await pushRes.clone().text());
+
+      const hcGlobal = lensResultsCollectionSchema.parse(
+        await read(`/api/lens-results?scope=global&at=${at}&include=series`),
+      );
+      const dailyCard = hcGlobal.items.find(
+        (item) => item.lensId === "hc-billing-daily",
+      );
+      assert.ok(dailyCard && dailyCard.status === "available");
+      assert.equal(dailyCard.block.kind, "series");
+      if (dailyCard.block.kind === "series") {
+        assert.equal(dailyCard.block.bucketSeconds, 86_400);
+        assert.equal(dailyCard.block.lines.length, 1);
+        const [line] = dailyCard.block.lines;
+        assert.ok(line && line.status === "available" && line.buckets);
+        assert.equal(line.buckets.length, 30);
+        const dayMs = 86_400_000;
+        const winFrom = at - 30 * dayMs;
+        for (const [idx, bucket] of line.buckets.entries()) {
+          const expected =
+            idx === 21 ? 955 * 8 : idx === 25 ? 953 * 8 : 960 * 8;
+          assert.deepEqual(bucket, [
+            winFrom + idx * dayMs,
+            winFrom + (idx + 1) * dayMs,
+            expected,
+          ]);
+        }
+      }
+      const projectedDaily = hcGlobal.series?.find(
+        (s) => s.lensId === "hc-billing-daily",
+      );
+      assert.ok(projectedDaily && projectedDaily.lines[0]);
+      assert.equal(projectedDaily.lines[0].points.length, 30);
+      assert.deepEqual(projectedDaily.lines[0].points[21], [
+        at - 9 * 86_400_000,
+        955 * 8,
+      ]);
+      assert.deepEqual(projectedDaily.lines[0].points[25], [
+        at - 5 * 86_400_000,
+        953 * 8,
+      ]);
+
+      const hourlyCard = hcGlobal.items.find(
+        (item) => item.lensId === "hc-billing-hourly",
+      );
+      assert.ok(hourlyCard && hourlyCard.status === "available");
+      assert.equal(hourlyCard.block.kind, "series");
+      if (hourlyCard.block.kind === "series") {
+        assert.equal(hourlyCard.block.lines.length, 2);
+        const [deltaLine, rateLine] = hourlyCard.block.lines;
+        assert.equal(deltaLine?.buckets?.length, 24);
+        assert.equal(rateLine?.buckets?.length, 24);
+        for (const bucket of deltaLine.buckets) {
+          assert.equal(bucket[2], 40 * 8);
+        }
+        for (const bucket of rateLine.buckets) {
+          assert.equal(bucket[2], (40 * 8) / 3600);
+        }
+      }
+
+      const multiCard = hcGlobal.items.find(
+        (item) => item.lensId === "hc-multi-series",
+      );
+      assert.ok(
+        multiCard &&
+          (multiCard.status === "available" ||
+            multiCard.status === "insufficient"),
+      );
+      const multiLines =
+        multiCard.status === "available"
+          ? multiCard.block.kind === "series"
+            ? multiCard.block.lines
+            : []
+          : (multiCard.partial?.lines ?? []);
+      assert.ok(
+        multiLines.length >= 10,
+        `Expected >= 10 active memory lines, got ${multiLines.length}`,
+      );
+      for (const line of multiLines) {
+        assert.equal(line.buckets?.length, 24);
+      }
+      t.diagnostic(
+        `hc-multi-series hydrated ${multiLines.length} node lines x 24 hourly buckets (status=${multiCard.status})`,
+      );
+
+      const comparisonCard = hcGlobal.items.find(
+        (item) => item.lensId === "hc-fleet-comparison",
+      );
+      assert.ok(comparisonCard);
+      const fleetItems =
+        comparisonCard.status === "available"
+          ? comparisonCard.block.kind === "comparison"
+            ? comparisonCard.block.items
+            : []
+          : comparisonCard.status === "insufficient"
+            ? (comparisonCard.partial?.items ?? [])
+            : [];
+      assert.ok(
+        fleetItems.length >= 40,
+        `Expected >= 40 fleet comparison items, got ${fleetItems.length}`,
+      );
+      assert.ok(
+        fleetItems.filter(
+          (entry) => "value" in entry && typeof entry.value === "number",
+        ).length >= 10,
+      );
+      t.diagnostic(
+        `hc-fleet-comparison evaluated ${fleetItems.length} nodes (status=${comparisonCard.status})`,
+      );
       // Run a maintenance sweep six days later with the full fleet and all checks installed.
       // All 30 days of billing samples remain lossless raw under the 365-day retention policy.
       const sweepStarted = performance.now();

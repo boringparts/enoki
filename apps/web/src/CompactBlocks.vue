@@ -3,7 +3,7 @@ import type { LensCardOutcome, ViewBlock } from "@enoki/core";
 import { computed } from "vue";
 
 import LensInspector from "./LensInspector.vue";
-import { compactBlocks, meterCurrent, metricValue } from "./view-blocks.ts";
+import { compactBlocks, metricValue } from "./view-blocks.ts";
 
 const props = defineProps<{
   blocks: ViewBlock[];
@@ -52,17 +52,16 @@ function partialMeterValues(
   const partial = outcome.partial;
   if (partial === undefined) return undefined;
   const current =
-    partial.displayCurrent ??
-    (partial.current !== undefined
+    partial.current !== undefined
       ? metricValue(partial.current, partial.unit)
-      : undefined);
+      : undefined;
   const max =
-    partial.displayMax ??
-    (partial.max !== undefined
+    partial.max !== undefined
       ? metricValue(partial.max, partial.unit)
-      : undefined);
-  if (current === undefined && max === undefined) return undefined;
-  return `${current ?? "—"} / ${max ?? "—"}`;
+      : undefined;
+  if (current === undefined && max === undefined) return partial.detail;
+  const ratioText = `${current ?? "—"} / ${max ?? "—"}`;
+  return partial.detail ? `${ratioText} · ${partial.detail}` : ratioText;
 }
 </script>
 
@@ -111,11 +110,11 @@ function partialMeterValues(
             v-if="item.status === 'available' && item.block.kind === 'meter'"
             class="text-muted tabular-nums"
           >
-            {{ meterCurrent(item.block) }} /
-            {{
-              item.block.displayMax ??
-              metricValue(item.block.max, item.block.unit)
-            }}
+            {{ metricValue(item.block.current, item.block.unit) }} /
+            {{ metricValue(item.block.max, item.block.unit)
+            }}<template v-if="item.block.detail">
+              · {{ item.block.detail }}</template
+            >
           </span>
           <span
             v-else-if="
@@ -145,7 +144,7 @@ function partialMeterValues(
           role="progressbar"
           :aria-label="item.block.title"
           :aria-valuenow="Math.round(item.block.ratio * 100)"
-          :aria-valuetext="`${meterCurrent(item.block)} / ${item.block.displayMax ?? metricValue(item.block.max, item.block.unit)}${item.block.stale ? '，数据过期' : ''}`"
+          :aria-valuetext="`${metricValue(item.block.current, item.block.unit)} / ${metricValue(item.block.max, item.block.unit)}${item.block.detail ? ` · ${item.block.detail}` : ''}${item.block.stale ? '，数据过期' : ''}`"
           class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-line"
         >
           <div

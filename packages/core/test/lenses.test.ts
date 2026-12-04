@@ -2,14 +2,23 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import {
+  buildEmptySeriesBuckets,
+  createSeriesBucketAggregator,
   fallbackSeriesResponseSchema,
+  formatUnitValue,
+  lensCardOutcomeSchema,
   lensResultsCollectionSchema,
+  lensUnits,
   nodeSurfaceSchema,
   projectLensSurface,
   projectNodeSurface,
   projectTopologySurface,
+  seriesPoints,
+  unitFormatSchema,
   unobservedAddressNode,
+  viewBlockSchema,
   type LensCardOutcome,
+  type MetricWindow,
 } from "@enoki/core";
 
 void it("validates batch lens results, fallback series, input windows, and optional surface lens outcomes", () => {
@@ -167,4 +176,359 @@ void it("keeps non-available lens outcomes on projected surfaces without marking
     projected.consumed.get("n00000001")?.has("sys.disk_total_bytes") ?? false,
     false,
   );
+});
+
+void it("validates and formats declarative UnitFormat rules and lensUnits presets", () => {
+  for (const valid of [
+    "",
+    "%",
+    "req/s",
+    lensUnits.bytes,
+    lensUnits.bytesPerSec,
+    lensUnits.bitsPerSec,
+    lensUnits.duration,
+  ]) {
+    assert.equal(unitFormatSchema.safeParse(valid).success, true);
+  }
+  for (const invalid of [
+    { base: 1, units: ["B"] },
+    { base: 0, units: ["B"] },
+    { base: Number.POSITIVE_INFINITY, units: ["B"] },
+    { base: 1024, units: [] },
+    { steps: [] },
+    { steps: [[0, "ms"]] },
+    {
+      steps: [
+        [60, "min"],
+        [60, "h"],
+      ],
+    },
+    {
+      steps: [
+        [60, "min"],
+        [30, "s"],
+      ],
+    },
+    { base: 1024, units: ["B"], extra: true },
+  ]) {
+    assert.equal(unitFormatSchema.safeParse(invalid).success, false);
+  }
+
+  assert.equal(formatUnitValue(0, lensUnits.bytes), "0 B");
+  assert.equal(formatUnitValue(-0, lensUnits.bytes), "0 B");
+  assert.equal(formatUnitValue(1536, lensUnits.bytes), "1.5 KiB");
+  assert.equal(formatUnitValue(-2048, lensUnits.bytes), "-2 KiB");
+  assert.equal(formatUnitValue(1_500_000, lensUnits.bitsPerSec), "1.5 Mbit/s");
+  assert.equal(formatUnitValue(0.5, lensUnits.duration), "0.5 s");
+  assert.equal(formatUnitValue(90, lensUnits.duration), "1.5 min");
+  assert.equal(formatUnitValue(86400, lensUnits.duration), "1 d");
+  assert.equal(formatUnitValue(42, "%"), "42%");
+  assert.equal(formatUnitValue(12.345, "req/s"), "12.35 req/s");
+  assert.equal(formatUnitValue(12, ""), "12");
+  assert.equal(formatUnitValue(Number.NaN, lensUnits.bytes), "—");
+});
+
+void it("validates pure-data meter, table, bucketed series, and comparison block contracts", () => {
+  const validMeter = viewBlockSchema.safeParse({
+    kind: "meter",
+    blockId: "m1",
+    title: "Disk",
+    current: 512,
+    max: 1024,
+    ratio: 0.5,
+    unit: lensUnits.bytes,
+    detail: "50% free",
+    stale: false,
+  });
+  assert.equal(validMeter.success, true);
+
+  assert.equal(
+    viewBlockSchema.safeParse({
+      kind: "meter",
+      blockId: "m2",
+      title: "Disk",
+      current: 512,
+      max: 1024,
+      ratio: 0.5,
+      displayCurrent: "512 B",
+      stale: false,
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    viewBlockSchema.safeParse({
+      kind: "table",
+      blockId: "t1",
+      title: "Traffic",
+      columns: [
+        { key: "iface", label: "Interface" },
+        { key: "rx", label: "RX", unit: lensUnits.bitsPerSec, align: "right" },
+      ],
+      rows: [{ iface: "eth0", rx: 1000 }],
+      stale: false,
+    }).success,
+    true,
+  );
+
+  const validBucketSeries = viewBlockSchema.safeParse({
+    kind: "series",
+    blockId: "s1",
+    title: "Throughput",
+    unit: lensUnits.bitsPerSec,
+    windowSeconds: 7 * 86_400,
+    bucketSeconds: 3600,
+    relation: "bidirectional",
+    capacity: { value: 1_000_000_000, label: "1G" },
+    from: 0,
+    to: 7 * 86_400_000,
+    stale: false,
+    lines: [
+      {
+        label: "RX",
+        nodeId: "n00000001",
+        metricKey: "net.eth0.rx_bytes",
+        transform: "rate",
+        scale: 8,
+        direction: "in",
+        status: "available",
+        buckets: [[0, 3_600_000, 800]],
+      },
+    ],
+  });
+  assert.equal(validBucketSeries.success, true);
+
+  for (const badSeries of [
+    {
+      kind: "series",
+      blockId: "s-mode",
+      title: "Mode",
+      unit: "count",
+      mode: "area",
+      stale: false,
+      lines: [{ label: "a", nodeId: "n1", metricKey: "k" }],
+    },
+    {
+      kind: "series",
+      blockId: "s-bucket-gt-win",
+      title: "Bucket",
+      unit: "count",
+      windowSeconds: 60,
+      bucketSeconds: 120,
+      stale: false,
+      lines: [{ label: "a", nodeId: "n1", metricKey: "k" }],
+    },
+    {
+      kind: "series",
+      blockId: "s-win-too-big",
+      title: "Win",
+      unit: "count",
+      windowSeconds: 366 * 86_400,
+      stale: false,
+      lines: [{ label: "a", nodeId: "n1", metricKey: "k" }],
+    },
+    {
+      kind: "series",
+      blockId: "s-bad-scale",
+      title: "Scale",
+      unit: "count",
+      stale: false,
+      lines: [{ label: "a", nodeId: "n1", metricKey: "k", scale: 0 }],
+    },
+    {
+      kind: "series",
+      blockId: "s-missing-dir",
+      title: "Bi",
+      unit: "count",
+      relation: "bidirectional",
+      stale: false,
+      lines: [{ label: "a", nodeId: "n1", metricKey: "k" }],
+    },
+    {
+      kind: "series",
+      blockId: "s-extra-dir",
+      title: "Indep",
+      unit: "count",
+      relation: "independent",
+      stale: false,
+      lines: [{ label: "a", nodeId: "n1", metricKey: "k", direction: "in" }],
+    },
+  ]) {
+    assert.equal(viewBlockSchema.safeParse(badSeries).success, false);
+  }
+
+  assert.equal(
+    viewBlockSchema.safeParse({
+      kind: "comparison",
+      blockId: "c1",
+      title: "Memory breakdown",
+      unit: lensUnits.bytes,
+      composition: "parts",
+      total: 1024,
+      items: [
+        { label: "Active", value: 512 },
+        { label: "Cache", value: 256 },
+      ],
+      stale: false,
+    }).success,
+    true,
+  );
+  assert.equal(
+    viewBlockSchema.safeParse({
+      kind: "comparison",
+      blockId: "c2",
+      title: "NIC comparison",
+      unit: lensUnits.bitsPerSec,
+      fields: [
+        { key: "rx", label: "RX", direction: "in" },
+        { key: "tx", label: "TX", direction: "out" },
+      ],
+      items: [{ label: "eth0", values: { rx: 100, tx: 50 }, total: 150 }],
+      stale: false,
+    }).success,
+    true,
+  );
+  assert.equal(
+    viewBlockSchema.safeParse({
+      kind: "comparison",
+      blockId: "c-bad-parts",
+      title: "Bad parts",
+      unit: "count",
+      composition: "parts",
+      items: [{ label: "A", value: -1 }],
+      stale: false,
+    }).success,
+    false,
+  );
+  assert.equal(
+    viewBlockSchema.safeParse({
+      kind: "comparison",
+      blockId: "c-bad-keys",
+      title: "Bad keys",
+      unit: "count",
+      fields: [{ key: "rx", label: "RX" }],
+      items: [{ label: "eth0", values: { tx: 1 } }],
+      stale: false,
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    lensCardOutcomeSchema.safeParse({
+      status: "insufficient",
+      lensId: "mem-comp",
+      blockId: "c-partial",
+      scope: "global",
+      kind: "comparison",
+      title: "Memory breakdown",
+      stale: false,
+      partial: {
+        unit: lensUnits.bytes,
+        composition: "parts",
+        total: 1024,
+        items: [{ label: "Active", value: 512 }],
+      },
+      inputs: [],
+      presentedMetrics: [],
+    }).success,
+    true,
+  );
+});
+
+void it("computes scaled unbucketed delta points and half-open bucketed aggregates across all transforms", () => {
+  const baseWindow: MetricWindow = {
+    key: "net.eth0.rx_bytes",
+    kind: "counter",
+    unit: "bytes",
+    from: 0,
+    to: 30_000,
+    status: "available",
+    latestAt: 30_000,
+    delta: 300,
+    segments: [
+      {
+        granularity: "raw",
+        from: 0,
+        to: 30_000,
+        points: [
+          { sampleRef: "a", observedAt: 0, value: 100 },
+          { sampleRef: "b", observedAt: 10_000, value: 200, delta: 100 },
+          { sampleRef: "c", observedAt: 30_000, value: 400, delta: 200 },
+        ],
+      },
+    ],
+    gaps: [],
+  };
+  assert.deepEqual(seriesPoints(baseWindow, "delta", 8), [
+    [0, null],
+    [10_000, 800],
+    [30_000, 1600],
+  ]);
+
+  assert.deepEqual(buildEmptySeriesBuckets(1_000_000, 6_000_000, 3600), [
+    [1_000_000, 2_400_000, null],
+    [2_400_000, 6_000_000, null],
+  ]);
+
+  // Partial first bucket uses actual duration (1400s vs 3600s) for rate and enforces (bFrom, bTo] boundaries.
+  const rateAgg = createSeriesBucketAggregator({
+    from: 1_000_000,
+    to: 6_000_000,
+    bucketSeconds: 3600,
+    kind: "counter",
+    transform: "rate",
+    scale: 8,
+  });
+  rateAgg.pushSample(1_000_000, 50, 50); // exactly at `from` -> excluded from bucket 0
+  rateAgg.pushSample(2_400_000, 120, 700); // exact bTo of bucket 0 -> bucket 0 (1400s)
+  rateAgg.pushSample(6_000_000, 300, 1800); // exact `to` -> bucket 1 (3600s)
+  const rateResult = rateAgg.finish();
+  assert.equal(rateResult.hasValues, true);
+  assert.equal(rateResult.hasAnyDelta, true);
+  assert.deepEqual(rateResult.buckets, [
+    [1_000_000, 2_400_000, 4],
+    [2_400_000, 6_000_000, 4],
+  ]);
+
+  // Cumulative delta skips gap buckets with null and continues running total across later buckets.
+  const cumAgg = createSeriesBucketAggregator({
+    from: 0,
+    to: 30_000,
+    bucketSeconds: 10,
+    kind: "counter",
+    transform: "cumulative_delta",
+    scale: 2,
+  });
+  cumAgg.pushSample(5_000, 100, undefined); // isolated initial sample -> null in bucket 0 if alone
+  cumAgg.pushSample(9_000, 150, 50);
+  cumAgg.pushSample(25_000, 180, 30);
+  assert.deepEqual(cumAgg.finish().buckets, [
+    [0, 10_000, 100],
+    [10_000, 20_000, null],
+    [20_000, 30_000, 160],
+  ]);
+
+  // Hour summaries aggregate only when bucketSeconds >= 3600.
+  const fineAgg = createSeriesBucketAggregator({
+    from: 0,
+    to: 7_200_000,
+    bucketSeconds: 1800,
+    kind: "gauge",
+    transform: "raw",
+  });
+  fineAgg.pushHour(0, 4, 42);
+  assert.equal(fineAgg.finish().hasValues, false);
+
+  const hourAgg = createSeriesBucketAggregator({
+    from: 0,
+    to: 7_200_000,
+    bucketSeconds: 3600,
+    kind: "gauge",
+    transform: "raw",
+  });
+  hourAgg.pushHour(0, 4, 42);
+  assert.deepEqual(hourAgg.finish().buckets, [
+    [0, 3_600_000, 42],
+    [3_600_000, 7_200_000, null],
+  ]);
 });

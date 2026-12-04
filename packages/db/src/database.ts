@@ -12,6 +12,7 @@ import {
   type DisconnectionReport,
   type EdgeTokenSummary,
   type ObservationEnvelope,
+  type SeriesTransform,
   type TimelineCursor,
   type TimelineEventEntry,
   type TimelineEventKind,
@@ -578,6 +579,27 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         window: { from: number; at: number; now: number },
       ) {
         return metrics.readMetricWindow(nodeId, key, window);
+      },
+      readMetricSeries(
+        nodeId: string,
+        key: string,
+        window: { from: number; at: number; now: number },
+      ) {
+        return metrics.readMetricSeries(nodeId, key, window);
+      },
+      readMetricBuckets(
+        nodeId: string,
+        key: string,
+        options: {
+          from: number;
+          at: number;
+          now: number;
+          bucketSeconds: number;
+          transform?: SeriesTransform;
+          scale?: number;
+        },
+      ) {
+        return metrics.readMetricBuckets(nodeId, key, options);
       },
       nodeIdForObserver: observationsStore.nodeIdForObserver,
       resolveNodeId: (nodeId: string) =>

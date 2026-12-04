@@ -1,9 +1,8 @@
-import type { ViewBlock } from "@enoki/core";
+import { formatUnitValue, type UnitFormat, type ViewBlock } from "@enoki/core";
 
 export type CompactBlock = Extract<ViewBlock, { kind: "meter" | "stat" }>;
 
-const digits = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
-const units = {
+const legacyUnits: Record<string, UnitFormat> = {
   bytes: "B",
   bps: "bit/s",
   s: "s",
@@ -15,15 +14,19 @@ const units = {
   count: "",
 };
 
-export function metricValue(value: number, unit?: keyof typeof units): string {
-  const label = unit === undefined ? "" : units[unit];
-  return label ? `${digits.format(value)} ${label}` : digits.format(value);
+export function metricValue(value: number, unit?: UnitFormat): string {
+  const resolved =
+    typeof unit === "string" && Object.hasOwn(legacyUnits, unit)
+      ? legacyUnits[unit]
+      : unit;
+  return formatUnitValue(value, resolved);
 }
 
 export function meterCurrent(
   block: Extract<CompactBlock, { kind: "meter" }>,
 ): string {
-  return block.displayCurrent ?? metricValue(block.current, block.unit);
+  const formatted = metricValue(block.current, block.unit);
+  return block.detail ? `${formatted} · ${block.detail}` : formatted;
 }
 
 export function compactBlocks(blocks: ViewBlock[]): CompactBlock[] {

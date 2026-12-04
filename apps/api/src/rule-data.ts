@@ -14,11 +14,13 @@ import {
   type CheckVerdict,
   type LanScope,
   type MetricReading,
+  type MetricSeriesData,
   type MetricWindow,
   type NodeSurface,
   type ObservationGraph,
   type Provenance,
   type ScopedAddress,
+  type SeriesTransform,
 } from "@enoki/core";
 import {
   rawRetentionMs,
@@ -660,6 +662,11 @@ export function createQueryContext(
   const metricPointCache = new Map<string, MetricPointDetail | undefined>();
   const metricListCache = new Map<string, MetricListReading[]>();
   const metricWindowCache = new Map<string, MetricWindow | undefined>();
+  const metricSeriesCache = new Map<string, MetricSeriesData | undefined>();
+  const metricBucketsCache = new Map<
+    string,
+    ReturnType<CenterDatabase["readMetricBuckets"]>
+  >();
   const sampleProvenanceCache = new Map<string, Provenance | undefined>();
   const diagnostics: QueryDiagnostics = {
     graphBuilds: 0,
@@ -846,6 +853,55 @@ export function createQueryContext(
     });
     metricWindowCache.set(cacheKey, windowResult);
     return windowResult;
+  }
+
+  function readMetricSeriesCached(
+    nodeId: string,
+    key: string,
+    from: number,
+  ): MetricSeriesData | undefined {
+    const canonical = resolveKnownNodeId(nodeId);
+    const cacheKey = JSON.stringify([canonical, key, from]);
+    if (metricSeriesCache.has(cacheKey)) return metricSeriesCache.get(cacheKey);
+    diagnostics.metricWindowReads++;
+    const seriesResult = database.readMetricSeries(canonical, key, {
+      from,
+      at,
+      now,
+    });
+    metricSeriesCache.set(cacheKey, seriesResult);
+    return seriesResult;
+  }
+
+  function readMetricBucketsCached(
+    nodeId: string,
+    key: string,
+    options: {
+      from: number;
+      bucketSeconds: number;
+      transform?: SeriesTransform;
+      scale?: number;
+    },
+  ): ReturnType<CenterDatabase["readMetricBuckets"]> {
+    const canonical = resolveKnownNodeId(nodeId);
+    const cacheKey = JSON.stringify([
+      canonical,
+      key,
+      options.from,
+      options.bucketSeconds,
+      options.transform ?? "raw",
+      options.scale ?? 1,
+    ]);
+    if (metricBucketsCache.has(cacheKey))
+      return metricBucketsCache.get(cacheKey);
+    diagnostics.metricWindowReads++;
+    const result = database.readMetricBuckets(canonical, key, {
+      ...options,
+      at,
+      now,
+    });
+    metricBucketsCache.set(cacheKey, result);
+    return result;
   }
 
   function readCheckCatalog(nodeFilter?: string): CheckCatalogItem[] {
@@ -1117,6 +1173,8 @@ export function createQueryContext(
     readLatestMetrics: readLatestMetricsCached,
     readMetricSampleProvenance: readMetricSampleProvenanceCached,
     readMetricWindow: readMetricWindowCached,
+    readMetricSeries: readMetricSeriesCached,
+    readMetricBuckets: readMetricBucketsCached,
     readCheckCatalog,
     evaluateCheckRule,
     recordLensRun() {
