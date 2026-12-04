@@ -31,21 +31,16 @@ const valueText = computed(() => {
 
 <template>
   <div
-    v-if="underlay"
-    aria-hidden="true"
-    class="flex h-7 w-full items-center rounded bg-paper px-1.5"
-  >
-    <div class="h-1.5 w-full rounded-full bg-line/80" />
-  </div>
-  <div
-    v-else
-    role="progressbar"
-    :aria-label="title"
-    :aria-valuenow="Math.round(effectiveRatio * 100)"
-    :aria-valuetext="valueText"
-    class="h-1.5 w-full overflow-hidden rounded-full bg-line"
+    :role="underlay ? undefined : 'progressbar'"
+    :aria-hidden="underlay ? true : undefined"
+    :aria-label="underlay ? undefined : title"
+    :aria-valuenow="underlay ? undefined : Math.round(effectiveRatio * 100)"
+    :aria-valuetext="underlay ? undefined : valueText"
+    class="h-1.5 w-full overflow-hidden rounded-full"
+    :class="underlay ? 'bg-[#a8b7c4]' : 'bg-line'"
   >
     <div
+      v-if="!underlay"
       class="h-full rounded-full"
       :class="stale ? 'bg-slate-400' : 'bg-action'"
       :style="{ width: `${effectiveRatio * 100}%` }"

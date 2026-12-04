@@ -45,11 +45,11 @@ const meterReading = computed(() =>
     :is="element"
     :data-block-id="card.blockId"
     :aria-label="element === 'figure' ? card.title : undefined"
-    class="min-w-0 overflow-hidden rounded-xl border border-line bg-panel"
+    class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-panel"
   >
     <component
       :is="element === 'figure' ? 'figcaption' : 'header'"
-      class="flex min-w-0 flex-wrap items-center gap-2 px-4 py-3 text-sm font-semibold"
+      class="flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-4 py-3 text-sm font-semibold"
       :class="card.stale ? 'text-muted' : 'text-ink'"
     >
       <LensInspector
@@ -69,12 +69,15 @@ const meterReading = computed(() =>
         ><span v-if="card.missing">（{{ card.missing }}）</span></span
       >
     </component>
-    <div class="relative min-w-0">
+    <div
+      class="relative isolate flex min-w-0 flex-1 flex-col justify-center"
+      :class="{ 'bg-slate-50': underlay }"
+    >
       <div
         data-block-content
         :class="card.stale ? 'saturate-[0.35] opacity-85 text-muted' : ''"
       >
-        <div v-if="card.kind === 'stat'" class="px-4 pb-4 text-2xl">
+        <div v-if="card.kind === 'stat'" class="px-4 py-4 text-2xl">
           <StatBlock
             v-bind="card.content"
             :observation-at="observationAt"
@@ -83,7 +86,7 @@ const meterReading = computed(() =>
         </div>
         <div
           v-else-if="card.kind === 'meter'"
-          class="space-y-2 px-4 pt-1 pb-4 text-sm"
+          class="space-y-2 px-4 py-4 text-sm"
         >
           <MeterBlock
             v-bind="card.content"
@@ -93,11 +96,15 @@ const meterReading = computed(() =>
             :underlay="underlay"
           />
           <p
-            v-if="meterReading"
-            :title="meterReading.title"
-            class="text-muted tabular-nums"
+            :title="meterReading?.title"
+            :aria-hidden="underlay ? true : undefined"
+            class="flex min-h-[1lh] items-center text-muted tabular-nums"
           >
-            {{ meterReading.text }}
+            <span
+              v-if="underlay"
+              class="h-2 w-16 max-w-full rounded bg-[#a7b7c5]"
+            />
+            <template v-else>{{ meterReading?.text }}</template>
           </p>
         </div>
         <TableBlock
@@ -120,16 +127,12 @@ const meterReading = computed(() =>
       >
         数据不足
       </BlockStateOverlay>
-      <BlockStateOverlay
-        v-else-if="card.state === 'failed'"
-        tone="failed"
-        role="status"
-      >
-        <span class="font-medium">计算失败</span>
+      <BlockStateOverlay v-else-if="card.state === 'failed'" tone="failed">
+        <span>计算失败</span>
         <button
           type="button"
           :disabled="retrying"
-          class="pointer-events-auto cursor-pointer font-medium text-action underline underline-offset-4 disabled:opacity-50"
+          class="pointer-events-auto cursor-pointer font-medium text-[#6c2b3c] underline underline-offset-3 disabled:opacity-50"
           @click="emit('retry')"
         >
           重试

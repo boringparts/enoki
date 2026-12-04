@@ -17,6 +17,7 @@ import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
 import FleetView from "../src/views/FleetView.vue";
 import GlobalView from "../src/views/GlobalView.vue";
+import NodeView from "../src/views/NodeView.vue";
 import TopologyView from "../src/views/TopologyView.vue";
 import {
   directoryWithStatus,
@@ -594,6 +595,21 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
       hash: "d".repeat(64),
       source: "// broken-stat source",
     } satisfies LensDefinitionResponse,
+    [`/api/lenses/broken-meter/result?at=${at}`]: {
+      at,
+      versionScope: "current",
+      item: {
+        status: "insufficient",
+        lensId: "broken-meter",
+        blockId: '["lenses/broken-meter.ts",null,"broken-meter"]',
+        scope: "global",
+        kind: "meter",
+        title: "失败计量条",
+        stale: false,
+        partial: { current: 0, max: 1024, ratio: 0, unit: lensUnits.bytes },
+        inputs: [],
+      },
+    } satisfies LensResultResponse,
   });
 
   // Stale meter keeps its progressbar and formatted duration while desaturating its content.
@@ -639,15 +655,63 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
     .element()
     .querySelector<HTMLElement>("[data-block-overlay]")!;
   expect(getComputedStyle(insuffStatOverlay).backdropFilter).toContain("blur");
+  const statBounds = insuffStatItem.element().getBoundingClientRect();
+  const statHeaderBounds = insuffStatItem
+    .element()
+    .querySelector("header")!
+    .getBoundingClientRect();
+  const statOverlayBounds = insuffStatOverlay.getBoundingClientRect();
+  expect(statBounds.height).toBeCloseTo(
+    durationItem.element().getBoundingClientRect().height,
+    0,
+  );
+  expect(statOverlayBounds.top).toBeCloseTo(statHeaderBounds.bottom, 0);
+  expect(statOverlayBounds.bottom).toBeCloseTo(statBounds.bottom - 1, 0);
+  expect(statOverlayBounds.left).toBeCloseTo(statBounds.left + 1, 0);
+  expect(statOverlayBounds.right).toBeCloseTo(statBounds.right - 1, 0);
+  expect(statOverlayBounds.height).toBeGreaterThan(
+    insuffStatItem
+      .element()
+      .querySelector("[data-block-content]")!
+      .getBoundingClientRect().height,
+  );
+  expect(getComputedStyle(insuffStatOverlay).backgroundImage).toContain(
+    "linear-gradient",
+  );
 
   // Failed meter and stat render centered "计算失败" + retry and keep exposed title clickable.
   const failedMeterItem = page
     .getByRole("listitem")
     .filter({ hasText: "失败计量条" });
   await expect.element(failedMeterItem.getByText("计算失败")).toBeVisible();
+  const failedMeterOverlay = failedMeterItem
+    .element()
+    .querySelector<HTMLElement>("[data-block-overlay]")!;
+  const failedBackground = getComputedStyle(failedMeterOverlay).backgroundImage;
+  expect(failedBackground).toContain("linear-gradient");
+  expect(failedBackground).not.toBe(
+    getComputedStyle(insuffStatOverlay).backgroundImage,
+  );
+  const meterContent = failedMeterItem
+    .element()
+    .querySelector("[data-block-content]")!;
+  const emptyMeterHeight = meterContent.getBoundingClientRect().height;
   await expect
-    .element(failedMeterItem.getByRole("button", { name: "重试" }))
-    .toBeVisible();
+    .element(failedMeterItem.getByRole("progressbar"))
+    .not.toBeInTheDocument();
+  await failedMeterItem.getByRole("button", { name: "重试" }).click();
+  await expect
+    .element(failedMeterItem.getByRole("progressbar"))
+    .toHaveAttribute("aria-valuenow", "0");
+  await expect.element(failedMeterItem.getByText("0 B / 1 KiB")).toBeVisible();
+  await expect.element(failedMeterItem.getByText("数据不足")).toBeVisible();
+  expect(
+    failedMeterItem.element().querySelector("[data-block-overlay]"),
+  ).toBeNull();
+  expect(meterContent.getBoundingClientRect().height).toBeCloseTo(
+    emptyMeterHeight,
+    0,
+  );
 
   const failedStatItem = page
     .getByRole("listitem")
@@ -784,6 +848,128 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
     .element(fleetToast.getByRole("listitem"))
     .not.toBeInTheDocument();
 });
+
+it.each(["node overview", "topology drawer"])(
+  "fits frosted scalar states and retries at the same observation time in the narrow %s",
+  async (view) => {
+    await page.viewport(390, 900);
+    const surface = networkSurface();
+    const at = surface.at;
+    const { nodeId, href, ...node } = surface.nodes.find(
+      (item) => item.nodeId === "west-0",
+    )!;
+    const failed = {
+      status: "failed",
+      lensId: "load",
+      blockId: `load:${nodeId}`,
+      scope: "node",
+      nodeId,
+      kind: "stat",
+      title: "负载",
+      errorCode: "lens_evaluation_failed",
+      error: "timeout",
+    } satisfies LensCardOutcome;
+    const missing = {
+      status: "insufficient",
+      lensId: "relay-expiry",
+      blockId: `relay-expiry:${nodeId}`,
+      scope: "node",
+      nodeId,
+      kind: "stat",
+      title: "中继证书到期",
+      stale: false,
+      inputs: [],
+    } satisfies LensCardOutcome;
+    const inDrawer = view === "topology drawer";
+    await renderSurfaceView(
+      inDrawer
+        ? TopologyView
+        : defineComponent({ setup: () => () => h(NodeView, { nodeId }) }),
+      `${inDrawer ? "/topology" : href}?at=${at}`,
+      {
+        [`/api/topology?at=${at}&include=status%2CcheckLinks`]:
+          topologyWithStatus(surface),
+        [`/api/lens-results?scope=node&at=${at}&kinds=meter%2Cstat`]: {
+          at,
+          scope: "node",
+          versionScope: "current",
+          items: [],
+        } satisfies LensResultsCollection,
+        [`/api${href}?at=${at}`]: {
+          ...node,
+          nodeId,
+          href,
+          at,
+          checks: [],
+          lensOutcomes: [missing, failed],
+        },
+        [`/api/lenses/load/result?at=${at}&node=${nodeId}`]: {
+          at,
+          versionScope: "current",
+          item: {
+            status: "available",
+            lensId: failed.lensId,
+            blockId: failed.blockId,
+            scope: "node",
+            nodeId,
+            kind: "stat",
+            title: failed.title,
+            block: {
+              kind: "stat",
+              lensId: failed.lensId,
+              blockId: failed.blockId,
+              title: failed.title,
+              value: 0,
+              stale: false,
+            },
+            inputs: [],
+          },
+        } satisfies LensResultResponse,
+      },
+    );
+    if (inDrawer) {
+      await page.getByRole("link", { name: node.title, exact: true }).click();
+    }
+
+    const region = inDrawer
+      ? page.getByRole("dialog", { name: node.title })
+      : page;
+    const cards = region.getByRole("listitem");
+    for (const [title, message] of [
+      [missing.title, "数据不足"],
+      [failed.title, "计算失败"],
+    ] as const) {
+      const card = cards.filter({ hasText: title });
+      const label = card.getByText(message, { exact: true });
+      await expect.element(label).toBeVisible();
+      const cardBounds = card.element().getBoundingClientRect();
+      const titleBounds = card
+        .element()
+        .querySelector("header")!
+        .getBoundingClientRect();
+      const overlay = label.element().closest("[data-block-overlay]")!;
+      const bounds = overlay.getBoundingClientRect();
+      expect(bounds.top).toBeCloseTo(titleBounds.bottom, 0);
+      expect(bounds.bottom).toBeCloseTo(cardBounds.bottom - 1, 0);
+      expect(bounds.width).toBeCloseTo(cardBounds.width - 2, 0);
+      expect(cardBounds.right).toBeLessThanOrEqual(390);
+    }
+
+    const failedCard = cards.filter({ hasText: failed.title });
+    const emptyHeight = failedCard.element().getBoundingClientRect().height;
+    await failedCard.getByRole("button", { name: "重试" }).click();
+    await expect
+      .element(failedCard.getByText("0", { exact: true }))
+      .toBeVisible();
+    await expect
+      .element(failedCard.getByText("计算失败"))
+      .not.toBeInTheDocument();
+    expect(failedCard.element().getBoundingClientRect().height).toBeCloseTo(
+      emptyHeight,
+      0,
+    );
+  },
+);
 
 it("keeps non-available compact outcomes on topology micro-tiles with concise insufficient and failed labels", async () => {
   await page.viewport(1100, 820);

@@ -18,16 +18,17 @@ const reading = computed(() =>
 
 <template>
   <div
-    v-if="underlay"
-    aria-hidden="true"
-    class="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded bg-paper px-2"
+    :aria-hidden="underlay ? true : undefined"
+    class="flex min-h-[1lh] min-w-0 items-center"
   >
-    <span class="h-3.5 w-10 rounded bg-line/80" />
-  </div>
-  <div v-else class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+    <span
+      v-if="underlay"
+      class="h-[0.55em] w-13 max-w-full rounded bg-[#a7b7c5]"
+    />
     <strong
+      v-else
       :title="reading.title"
-      class="font-semibold tabular-nums text-ink"
+      class="min-w-0 font-semibold wrap-anywhere tabular-nums text-ink"
       >{{ reading.text }}</strong
     >
   </div>

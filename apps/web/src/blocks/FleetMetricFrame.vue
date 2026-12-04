@@ -64,7 +64,10 @@ const meterReading = computed(() =>
     <div class="relative min-w-0 overflow-hidden rounded">
       <div
         data-block-content
-        :class="card.stale ? 'saturate-[0.35] opacity-85 text-muted' : ''"
+        :class="{
+          'min-h-7 content-center': underlay,
+          'saturate-[0.35] opacity-85 text-muted': card.stale,
+        }"
       >
         <MeterBlock
           v-if="card.kind === 'meter'"
