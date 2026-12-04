@@ -409,7 +409,7 @@ it("renders bidirectional mirror flows with non-negative physical readings, capa
   // Verify toggling outbound series removes pixels from the lower mirror half while keeping capacity visible.
   const ctx = canvas.getContext("2d")!;
   const halfHeight = Math.floor(canvas.height / 2);
-  const midPixelsWithOut = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const pixelsWithOutbound = canvas.toDataURL();
 
   const txButton = region.getByRole("button", { name: /eth0 发送/u });
   await txButton.click();
@@ -417,22 +417,22 @@ it("renders bidirectional mirror flows with non-negative physical readings, capa
     .poll(() => txButton.element().getAttribute("aria-pressed"))
     .toBe("false");
 
-  const pixelsWithoutOut = canvas.toDataURL();
-  expect(pixelsWithoutOut).not.toBe(
-    (() => {
-      const copy = document.createElement("canvas");
-      copy.width = canvas.width;
-      copy.height = canvas.height;
-      copy.getContext("2d")!.putImageData(midPixelsWithOut, 0, 0);
-      return copy.toDataURL();
-    })(),
-  );
+  await expect
+    .poll(() => canvas.toDataURL() !== pixelsWithOutbound, {
+      message: "Hiding outbound should update the ECharts canvas",
+    })
+    .toBe(true);
 
   // Restore outbound series and hover center to confirm non-negative physical readings (never "-25 Mbit/s").
   await txButton.click();
   await expect
     .poll(() => txButton.element().getAttribute("aria-pressed"))
     .toBe("true");
+  await expect
+    .poll(() => canvas.toDataURL() === pixelsWithOutbound, {
+      message: "Restoring outbound should redraw identically",
+    })
+    .toBe(true);
   expect(halfHeight).toBeGreaterThan(50);
 
   // Verify colored trace pixels exist in both the upper half (in) and lower half (out) of the canvas.
