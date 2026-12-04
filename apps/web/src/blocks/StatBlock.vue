@@ -17,6 +17,6 @@ defineProps<{
   </div>
   <div v-else class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
     <strong class="font-semibold tabular-nums text-ink">{{ value }}</strong>
-    <span v-if="subtitle" class="text-muted">{{ subtitle }}</span>
+    <span v-if="subtitle" class="text-xs text-muted">{{ subtitle }}</span>
   </div>
 </template>

@@ -19,39 +19,46 @@ const props = withDefaults(
 </script>
 
 <template>
-  <div
-    v-if="props.state.blockingError.value"
-    role="alert"
-    class="flex w-full flex-1 items-center justify-center p-4"
-    :class="props.size === 'page' ? 'min-h-[50dvh]' : 'min-h-48'"
-  >
-    <div
-      class="w-full max-w-md rounded-xl border border-line bg-panel p-6 text-center shadow-sm"
+  <template v-if="props.state.blockingError.value">
+    <slot
+      name="error"
+      :retry="props.state.reload"
+      :message="props.state.errorMessage.value"
     >
       <div
-        class="mx-auto mb-3 inline-grid size-10 place-items-center rounded-full border border-line bg-paper text-muted"
-        aria-hidden="true"
+        role="alert"
+        class="flex w-full flex-1 items-center justify-center p-4"
+        :class="props.size === 'page' ? 'min-h-[50dvh]' : 'min-h-48'"
       >
-        <AlertCircle :size="18" />
+        <div
+          class="w-full max-w-md rounded-xl border border-line bg-panel p-6 text-center shadow-sm"
+        >
+          <div
+            class="mx-auto mb-3 inline-grid size-10 place-items-center rounded-full border border-line bg-paper text-muted"
+            aria-hidden="true"
+          >
+            <AlertCircle :size="18" />
+          </div>
+          <h2 class="text-base font-semibold text-ink">
+            {{ props.errorTitle }}
+          </h2>
+          <p class="mt-1.5 text-sm text-muted">
+            {{
+              props.state.errorMessage.value ??
+              "暂时无法连接中心或读取数据，请重试。"
+            }}
+          </p>
+          <button
+            type="button"
+            class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+            @click="props.state.reload()"
+          >
+            重试
+          </button>
+        </div>
       </div>
-      <h2 class="text-base font-semibold text-ink">
-        {{ props.errorTitle }}
-      </h2>
-      <p class="mt-1.5 text-sm text-muted">
-        {{
-          props.state.errorMessage.value ??
-          "暂时无法连接中心或读取数据，请重试。"
-        }}
-      </p>
-      <button
-        type="button"
-        class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
-        @click="props.state.reload()"
-      >
-        重试
-      </button>
-    </div>
-  </div>
+    </slot>
+  </template>
   <div
     v-else-if="props.state.initialLoading.value"
     role="status"

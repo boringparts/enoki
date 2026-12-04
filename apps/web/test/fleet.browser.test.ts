@@ -124,9 +124,13 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
   const firstCard = page.getByRole("article", { name: /\bnorth-0\b/u });
   await expect.element(firstCard.getByText("0.42")).toBeVisible();
   await expect.element(firstCard.getByText("12 天")).toBeVisible();
-  await expect
-    .element(firstCard.getByRole("progressbar", { name: "内存" }))
-    .toBeVisible();
+  const memory = firstCard.getByRole("progressbar", { name: "内存" });
+  await expect.element(memory).toBeVisible();
+  for (const title of ["负载", "运行时长", "内存"]) {
+    await expect
+      .element(firstCard.getByRole("button", { name: title, exact: true }))
+      .not.toBeInTheDocument();
+  }
 
   const loadTile = firstCard
     .element()
@@ -136,6 +140,9 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
     .querySelector<HTMLElement>('[data-block-id="uptime:north-0"]')!;
   const loadRect = loadTile.getBoundingClientRect();
   const uptimeRect = uptimeTile.getBoundingClientRect();
+  expect(memory.element().getBoundingClientRect().bottom).toBeLessThan(
+    loadRect.top,
+  );
   expect(Math.abs(loadRect.top - uptimeRect.top)).toBeLessThanOrEqual(1);
   expect(uptimeRect.left).toBeGreaterThanOrEqual(loadRect.right - 1);
   expect(Math.abs(loadRect.width - uptimeRect.width)).toBeLessThanOrEqual(1);

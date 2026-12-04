@@ -503,9 +503,14 @@ it("isolates a single failed global card and recovers it in place while keeping 
 
   await expect.element(page.getByText("42", { exact: true })).toBeVisible();
   await expect.element(page.getByText("数据不足")).toBeVisible();
+  const checksRegion = page.getByRole("region", { name: "检查" });
   await expect
-    .element(page.getByRole("button", { name: "交换机管理页" }))
+    .element(checksRegion.getByRole("button", { name: "交换机管理页" }))
     .toBeVisible();
+  const statTitle = page.getByRole("button", { name: "中继证书剩余天数" });
+  expect(checksRegion.element().getBoundingClientRect().bottom).toBeLessThan(
+    statTitle.element().getBoundingClientRect().top,
+  );
 
   const chartFigure = page.getByRole("figure", { name: "灾备代理流量" });
   await expect
