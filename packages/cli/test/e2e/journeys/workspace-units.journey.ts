@@ -84,8 +84,7 @@ export default {
         "1.25 Mbit/s",
         "12.35 req/s",
         "1.5 kg",
-        "2.5 thousand requests",
-        "—",
+        "2.5 thousand requests | —",
       ]) {
         assert.ok(diff.stdout.includes(reading), diff.stdout);
       }
