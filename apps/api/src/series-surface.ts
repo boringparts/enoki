@@ -20,56 +20,60 @@ export function seriesWindowFrom(at: number): number {
   return Math.max(-8_640_000_000_000_000, at - dayMs);
 }
 
-/** Extracts a hydratable series specification from an available or partial-series lens outcome. */
-export function seriesSpecFromOutcome(
+/** Projects a transitional top-level SeriesSurface directly from an already-hydrated lens outcome with zero DB reads. */
+export function seriesSurfaceFromOutcome(
   outcome: LensCardOutcome,
-): SeriesSpec | undefined {
+): SeriesSurface | undefined {
+  let block: SeriesSpec | undefined;
   if (outcome.status === "available" && outcome.block.kind === "series") {
-    return outcome.block;
-  }
-  if (
+    block = outcome.block;
+  } else if (
     outcome.status === "insufficient" &&
     outcome.kind === "series" &&
     outcome.partial?.lines !== undefined &&
     outcome.partial.lines.length > 0
   ) {
-    return {
+    block = {
       kind: "series",
       lensId: outcome.lensId,
       blockId: outcome.blockId,
       title: outcome.title,
       unit: outcome.partial.unit ?? "count",
       stale: outcome.stale ?? false,
-      ...(outcome.partial.mode === undefined
+      ...(outcome.partial.windowSeconds === undefined
         ? {}
-        : { mode: outcome.partial.mode }),
+        : { windowSeconds: outcome.partial.windowSeconds }),
+      ...(outcome.partial.bucketSeconds === undefined
+        ? {}
+        : { bucketSeconds: outcome.partial.bucketSeconds }),
+      ...(outcome.partial.relation === undefined
+        ? {}
+        : { relation: outcome.partial.relation }),
+      ...(outcome.partial.capacity === undefined
+        ? {}
+        : { capacity: outcome.partial.capacity }),
+      ...(outcome.partial.from === undefined
+        ? {}
+        : { from: outcome.partial.from }),
+      ...(outcome.partial.to === undefined ? {} : { to: outcome.partial.to }),
       lines: outcome.partial.lines,
     };
   }
-  return undefined;
-}
-
-/** Hydrates one series block using the shared 24h metric window and gap rules. */
-export function hydrateSeriesBlock(
-  database: CenterDatabase,
-  block: SeriesSpec,
-  at: number,
-  now: number,
-  query?: QueryContext,
-): SeriesSurface {
-  const from = seriesWindowFrom(at);
-  const windows = new Map<string, MetricWindow | undefined>();
-  for (const { nodeId, metricKey } of block.lines) {
-    const key = JSON.stringify([nodeId, metricKey]);
-    if (!windows.has(key))
-      windows.set(
-        key,
-        query !== undefined
-          ? query.readMetricWindow(nodeId, metricKey, from)
-          : database.readMetricWindow(nodeId, metricKey, { from, at, now }),
-      );
-  }
-  return projectCharts([block], [], windows).series[0]!;
+  if (block === undefined) return undefined;
+  return {
+    ...block,
+    lines: block.lines.map(({ buckets, points, ...line }) => ({
+      ...line,
+      points:
+        points ??
+        (buckets === undefined
+          ? []
+          : buckets.map(([bFrom, _bTo, value]): [number, number | null] => [
+              bFrom,
+              value,
+            ])),
+    })),
+  };
 }
 
 /** Reads each window once, including references shared by lenses and fallback series. */

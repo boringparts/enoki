@@ -1,7 +1,8 @@
 import {
+  buildEmptySeriesBuckets,
   counterWindowStart,
+  hydrateSeriesPoints,
   projectLensSurface,
-  seriesPoints,
   type LensBlockKind,
   type LensCardOutcome,
   type LensCatalogEntry,
@@ -9,10 +10,10 @@ import {
   type LensMetricRef,
   type LensPreview,
   type LensScope,
-  type MetricUnit,
   type NodeSurface,
   type Provenance,
   type TopologySurface,
+  type UnitFormat,
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import {
@@ -24,7 +25,7 @@ import {
 
 import type { Observability } from "./observability.ts";
 import { createQueryContext, type ObservationFrame } from "./rule-data.ts";
-import { seriesWindowFrom, type SeriesSpec } from "./series-surface.ts";
+import type { SeriesSpec } from "./series-surface.ts";
 
 const freshnessMs = 300_000;
 
@@ -201,12 +202,21 @@ export function createLensProjection(
 
   function reconcileSeriesOutcome(
     outcome: Extract<LensCardOutcome, { status: "available" | "insufficient" }>,
-    lines: SeriesSpec["lines"],
-    unit: MetricUnit,
-    mode: "line" | "area" | undefined,
+    spec: {
+      lines: SeriesSpec["lines"];
+      unit: UnitFormat;
+      windowSeconds?: number;
+      bucketSeconds?: number;
+      relation?: SeriesSpec["relation"];
+      capacity?: SeriesSpec["capacity"];
+    },
     initialStale: boolean,
   ): LensCardOutcome {
-    const from = seriesWindowFrom(at);
+    const effectiveWindowSeconds = spec.windowSeconds ?? 86_400;
+    const from = Math.max(
+      -8_640_000_000_000_000,
+      at - effectiveWindowSeconds * 1000,
+    );
     const inputMap = new Map<string, LensInputEvidence>(
       (outcome.inputs ?? []).map((entry) => [
         JSON.stringify([
@@ -221,16 +231,60 @@ export function createLensProjection(
     const presented = new Map<string, LensMetricRef>();
     let stale = initialStale;
     let allAvailable = true;
+    const hydratedLines: SeriesSpec["lines"] = [];
 
-    for (const line of lines) {
-      const window = query.readMetricWindow(line.nodeId, line.metricKey, from);
-      const points =
-        window === undefined ? [] : seriesPoints(window, line.transform);
-      const hasPoints = points.some(([, value]) => value !== null);
-      const lineAvailable =
-        window !== undefined &&
-        hasPoints &&
-        (line.transform === "raw" || window.status === "available");
+    for (const line of spec.lines) {
+      const transform = line.transform ?? "raw";
+      const scale = line.scale ?? 1;
+      let latestAt: number | undefined;
+      let hasValues = false;
+      let lineAvailable = false;
+
+      if (spec.bucketSeconds !== undefined) {
+        const bucketed = query.readMetricBuckets(line.nodeId, line.metricKey, {
+          from,
+          bucketSeconds: spec.bucketSeconds,
+          transform,
+          scale,
+        });
+        const buckets =
+          bucketed === undefined
+            ? buildEmptySeriesBuckets(from, at, spec.bucketSeconds)
+            : bucketed.buckets;
+        latestAt = bucketed?.latestAt;
+        hasValues = bucketed?.hasValues ?? false;
+        lineAvailable =
+          bucketed !== undefined &&
+          hasValues &&
+          (transform === "raw" ||
+            (!bucketed.uncertain && bucketed.hasAnyDelta));
+        hydratedLines.push({
+          ...line,
+          status: lineAvailable ? "available" : "insufficient",
+          buckets,
+        });
+      } else {
+        const seriesData = query.readMetricSeries(
+          line.nodeId,
+          line.metricKey,
+          from,
+        );
+        const points =
+          seriesData === undefined
+            ? []
+            : hydrateSeriesPoints(seriesData, transform, scale);
+        latestAt = seriesData?.latestAt;
+        hasValues = points.some(([, value]) => value !== null);
+        lineAvailable =
+          seriesData !== undefined &&
+          hasValues &&
+          (transform === "raw" || seriesData.status === "available");
+        hydratedLines.push({
+          ...line,
+          status: lineAvailable ? "available" : "insufficient",
+          points,
+        });
+      }
 
       const plainKey = JSON.stringify([
         line.nodeId,
@@ -248,8 +302,8 @@ export function createLensProjection(
       if (existing !== undefined) {
         inputMap.delete(plainKey);
         inputMap.set(windowKey, { ...existing, window: { from, to: at } });
-      } else if (!inputMap.has(windowKey) && window?.latestAt !== undefined) {
-        const lineStale = expired(line.nodeId, window.latestAt);
+      } else if (!inputMap.has(windowKey) && latestAt !== undefined) {
+        const lineStale = expired(line.nodeId, latestAt);
         if (lineStale) stale = true;
         inputMap.set(windowKey, {
           nodeId: line.nodeId,
@@ -260,7 +314,7 @@ export function createLensProjection(
         });
       }
 
-      if (hasPoints) {
+      if (hasValues) {
         presented.set(JSON.stringify([line.nodeId, line.metricKey]), {
           nodeId: line.nodeId,
           key: line.metricKey,
@@ -273,10 +327,33 @@ export function createLensProjection(
 
     const inputs = [...inputMap.values()];
     const presentedMetrics = [...presented.values()];
-    if (outcome.status === "available" && allAvailable) {
+    const sharedMeta = {
+      unit: spec.unit,
+      from,
+      to: at,
+      ...(spec.windowSeconds === undefined
+        ? {}
+        : { windowSeconds: spec.windowSeconds }),
+      ...(spec.bucketSeconds === undefined
+        ? {}
+        : { bucketSeconds: spec.bucketSeconds }),
+      ...(spec.relation === undefined ? {} : { relation: spec.relation }),
+      ...(spec.capacity === undefined ? {} : { capacity: spec.capacity }),
+      lines: hydratedLines,
+    };
+    if (
+      outcome.status === "available" &&
+      outcome.block.kind === "series" &&
+      allAvailable
+    ) {
       return {
         ...outcome,
-        block: { ...outcome.block, stale },
+        block: {
+          ...outcome.block,
+          ...sharedMeta,
+          kind: "series",
+          stale,
+        },
         inputs,
         presentedMetrics,
       };
@@ -290,11 +367,7 @@ export function createLensProjection(
       kind: "series",
       title: outcome.title,
       stale,
-      partial: {
-        unit,
-        ...(mode === undefined ? {} : { mode }),
-        lines: [...lines],
-      },
+      partial: sharedMeta,
       inputs,
       presentedMetrics,
     };
@@ -337,9 +410,22 @@ export function createLensProjection(
     if (outcome.status === "available" && outcome.block.kind === "series") {
       return reconcileSeriesOutcome(
         outcome,
-        outcome.block.lines,
-        outcome.block.unit,
-        outcome.block.mode,
+        {
+          lines: outcome.block.lines,
+          unit: outcome.block.unit,
+          ...(outcome.block.windowSeconds === undefined
+            ? {}
+            : { windowSeconds: outcome.block.windowSeconds }),
+          ...(outcome.block.bucketSeconds === undefined
+            ? {}
+            : { bucketSeconds: outcome.block.bucketSeconds }),
+          ...(outcome.block.relation === undefined
+            ? {}
+            : { relation: outcome.block.relation }),
+          ...(outcome.block.capacity === undefined
+            ? {}
+            : { capacity: outcome.block.capacity }),
+        },
         outcome.block.stale,
       );
     }
@@ -351,9 +437,22 @@ export function createLensProjection(
     ) {
       return reconcileSeriesOutcome(
         outcome,
-        outcome.partial.lines,
-        outcome.partial.unit ?? "count",
-        outcome.partial.mode,
+        {
+          lines: outcome.partial.lines,
+          unit: outcome.partial.unit ?? "count",
+          ...(outcome.partial.windowSeconds === undefined
+            ? {}
+            : { windowSeconds: outcome.partial.windowSeconds }),
+          ...(outcome.partial.bucketSeconds === undefined
+            ? {}
+            : { bucketSeconds: outcome.partial.bucketSeconds }),
+          ...(outcome.partial.relation === undefined
+            ? {}
+            : { relation: outcome.partial.relation }),
+          ...(outcome.partial.capacity === undefined
+            ? {}
+            : { capacity: outcome.partial.capacity }),
+        },
         outcome.stale ?? false,
       );
     }

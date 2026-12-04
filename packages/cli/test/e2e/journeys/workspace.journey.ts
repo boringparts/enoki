@@ -56,7 +56,104 @@ export default {
 } satisfies LensDefinition;
 `;
     await writeFile(join(work, "lenses", "uptime.ts"), lens);
+    await writeFile(
+      join(work, "lenses", "disk-meter.ts"),
+      `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "meter",
+  id: "disk-meter",
+  title: "Disk Meter",
+  project(ctx) {
+    const nas = ctx.nodes().find((n) => n.title === "nas");
+    if (!nas) return ctx.insufficient();
+    return ctx.meter({ current: 512, max: 1024, unit: ctx.units.bytes, detail: "50% free" });
+  }
+} satisfies LensDefinition;
+`,
+    );
+    await writeFile(
+      join(work, "lenses", "table-rates.ts"),
+      `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "table",
+  id: "table-rates",
+  title: "Table Rates",
+  project(ctx) {
+    return ctx.table({
+      columns: [
+        { key: "node", label: "Node" },
+        { key: "rate", label: "Rate", unit: ctx.units.bitsPerSec, align: "right" },
+      ],
+      rows: [{ node: "nas", rate: 1000 }],
+    });
+  }
+} satisfies LensDefinition;
+`,
+    );
+    await writeFile(
+      join(work, "lenses", "bucket-series.ts"),
+      `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "series",
+  id: "bucket-series",
+  title: "Bucket Series",
+  project(ctx) {
+    const nas = ctx.nodes().find((n) => n.title === "nas");
+    if (!nas) return ctx.insufficient();
+    return ctx.series({
+      unit: ctx.units.bitsPerSec,
+      windowSeconds: 7200,
+      bucketSeconds: 3600,
+      relation: "bidirectional",
+      lines: [
+        { label: "RX", node: nas.id, metricKey: "net.lan0.rx_bytes", transform: "rate", scale: 8, direction: "in" },
+        { label: "TX", node: nas.id, metricKey: "net.lan0.tx_bytes", transform: "rate", scale: 8, direction: "out" },
+      ],
+    });
+  }
+} satisfies LensDefinition;
+`,
+    );
+    await writeFile(
+      join(work, "lenses", "fleet-comparison.ts"),
+      `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "comparison",
+  id: "fleet-comparison",
+  title: "Fleet Comparison",
+  project(ctx) {
+    return ctx.comparison({
+      unit: ctx.units.bytes,
+      fields: [
+        { key: "rx", label: "RX" },
+        { key: "tx", label: "TX" },
+      ],
+      items: [{ label: "nas", values: { rx: 100, tx: 50 } }],
+    });
+  }
+} satisfies LensDefinition;
+`,
+    );
     const base = await readFile(join(work, ".enoki", "state.json"), "utf8");
+    const previewText = await command([
+      "push",
+      work,
+      "--dry-run",
+      "--at",
+      new Date(world.clock.now()).toISOString(),
+    ]);
+    assert.equal(previewText.exitCode, 0, previewText.stderr);
+    assert.match(previewText.stdout, /Disk Meter 512 B\/1 KiB \(50% free\)/u);
+    assert.match(previewText.stdout, /Table Rates \(1 rows\)/u);
+    assert.match(
+      previewText.stdout,
+      /Bucket Series \(2 series, 2 buckets @ 3600s\)/u,
+    );
+    assert.match(previewText.stdout, /Fleet Comparison \(1 items, 2 fields\)/u);
     const preview = await command([
       "push",
       work,

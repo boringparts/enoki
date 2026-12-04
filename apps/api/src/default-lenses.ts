@@ -4,23 +4,10 @@ import type { LensBlockKind, LensScope } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import { compileRuleWorkspace, createRuleSdk } from "@enoki/engine";
 
-const bytes = `function bytes(value: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let size = value;
-  let index = 0;
-  while (size >= 1024 && index < units.length - 1) {
-    size /= 1024;
-    index++;
-  }
-  return size.toFixed(index === 0 ? 0 : 1) + " " + units[index];
-}
-`;
-
 const sources = new Map(
   Object.entries({
     "lenses/system-disk.ts": `import type { LensDefinition } from "@enoki/sdk";
 
-${bytes}
 export default {
   scope: "node",
   kind: "meter",
@@ -40,7 +27,7 @@ export default {
         return ctx.notApplicable();
       return ctx.insufficient(
         diskUsed !== undefined && diskTotal !== undefined
-          ? { current: diskUsed, max: diskTotal, unit: "bytes", displayMax: bytes(diskTotal) }
+          ? { current: diskUsed, max: diskTotal, unit: ctx.units.bytes }
           : undefined,
       );
     }
@@ -48,16 +35,16 @@ export default {
     return ctx.meter({
       current: diskUsed,
       max: diskTotal,
-      unit: "bytes",
-      displayCurrent: bytes(diskUsed) + " 已用 · " + bytes(diskAvailable) + " 可用",
-      displayMax: bytes(diskTotal),
+      unit: ctx.units.bytes,
+      ...(diskTotal > 0
+        ? { detail: Math.round((diskAvailable / diskTotal) * 100) + "% 可用" }
+        : {}),
     });
   },
 } satisfies LensDefinition;
 `,
     "lenses/system-memory.ts": `import type { LensDefinition } from "@enoki/sdk";
 
-${bytes}
 export default {
   scope: "node",
   kind: "meter",
@@ -76,9 +63,7 @@ export default {
     return ctx.meter({
       current: used,
       max: memoryTotal,
-      unit: "bytes",
-      displayCurrent: bytes(used),
-      displayMax: bytes(memoryTotal),
+      unit: ctx.units.bytes,
     });
   },
 } satisfies LensDefinition;
@@ -129,44 +114,63 @@ export default {
 `,
     "lenses/network.ts": `import type { LensDefinition } from "@enoki/sdk";
 
-const windowSeconds = 60;
-
 export default {
   scope: "node",
-  kind: "table",
+  kind: "series",
   id: "interfaces",
   title: "网卡吞吐",
   project(ctx) {
+    const keys = new Set<string>();
     const interfaces = new Set<string>();
     for (const { key, kind } of ctx.self.listMetrics("net.")) {
+      if (kind !== "counter") continue;
+      keys.add(key);
       const device = /^net\\.(.+)\\.(?:rx|tx)_bytes$/u.exec(key)?.[1];
-      if (kind === "counter" && device !== undefined) interfaces.add(device);
+      if (device !== undefined) interfaces.add(device);
     }
     if (interfaces.size === 0) return ctx.notApplicable();
-    const columns = [
-      { key: "device" as const, label: "接口" },
-      { key: "rx" as const, label: "接收 (bit/s)", align: "right" as const },
-      { key: "tx" as const, label: "发送 (bit/s)", align: "right" as const },
-    ];
-    const rows = [...interfaces].sort().flatMap((device) => {
-      const rx = ctx.self.counterDelta("net." + device + ".rx_bytes", { windowSeconds });
-      const tx = ctx.self.counterDelta("net." + device + ".tx_bytes", { windowSeconds });
-      return rx === undefined || tx === undefined
-        ? []
-        : [{
-            device,
-            rx: Math.round((rx * 8) / windowSeconds),
-            tx: Math.round((tx * 8) / windowSeconds),
-          }];
+    const nonLoopback = [...interfaces].filter((device) => device !== "lo");
+    const selected = (nonLoopback.length > 0 ? nonLoopback : [...interfaces]).sort();
+    const lines: Array<{
+      label: string;
+      node: typeof ctx.self.id;
+      metricKey: string;
+      transform: "rate";
+      scale: number;
+      direction: "in" | "out";
+    }> = [];
+    for (const device of selected) {
+      if (keys.has("net." + device + ".rx_bytes")) {
+        lines.push({
+          label: device + " 接收",
+          node: ctx.self.id,
+          metricKey: "net." + device + ".rx_bytes",
+          transform: "rate",
+          scale: 8,
+          direction: "in",
+        });
+      }
+      if (keys.has("net." + device + ".tx_bytes")) {
+        lines.push({
+          label: device + " 发送",
+          node: ctx.self.id,
+          metricKey: "net." + device + ".tx_bytes",
+          transform: "rate",
+          scale: 8,
+          direction: "out",
+        });
+      }
+    }
+    return ctx.series({
+      unit: ctx.units.bitsPerSec,
+      relation: "bidirectional",
+      lines,
     });
-    if (rows.length === 0) return ctx.insufficient({ columns });
-    return ctx.table({ columns, rows });
   },
 } satisfies LensDefinition;
 `,
     "lenses/billing-traffic.ts": `import type { LensDefinition } from "@enoki/sdk";
 
-${bytes}
 export default {
   scope: "node",
   kind: "meter",
@@ -205,19 +209,17 @@ export default {
           ? "net."
           : undefined;
     if (prefix === undefined)
-      return ctx.insufficient({ max: quota, unit: "bytes", displayMax: bytes(quota) });
+      return ctx.insufficient({ max: quota, unit: ctx.units.bytes });
     const traffic = self.counterDelta(
       [prefix + "rx_bytes", prefix + "tx_bytes"],
       { monthlyResetDayAttr: "billing.reset_day" },
     );
     if (traffic === undefined)
-      return ctx.insufficient({ max: quota, unit: "bytes", displayMax: bytes(quota) });
+      return ctx.insufficient({ max: quota, unit: ctx.units.bytes });
     return ctx.meter({
       current: traffic,
       max: quota,
-      unit: "bytes",
-      displayCurrent: bytes(traffic),
-      displayMax: bytes(quota),
+      unit: ctx.units.bytes,
     });
   },
 } satisfies LensDefinition;
@@ -242,34 +244,6 @@ export default {
 `,
   }),
 );
-
-// SHA-256 digests of the v1 multi-card defaults so unmodified defaults upgrade smoothly
-// without restoring lenses that a user intentionally edited or deleted.
-const v1Migrations = [
-  {
-    legacyPath: "lenses/system.ts",
-    legacyHash:
-      "485621e6ca967f0f7540c2c3a60e385687241818552be9f55b6819b2d4fa364e",
-    replacements: [
-      "lenses/system-disk.ts",
-      "lenses/system-memory.ts",
-      "lenses/system-load.ts",
-      "lenses/system-uptime.ts",
-    ],
-  },
-  {
-    legacyPath: "lenses/network.ts",
-    legacyHash:
-      "cdebf737d2208f53f88716dc58fd353acaeded6d8e9067bf74cb4d6639258b91",
-    replacements: ["lenses/network.ts"],
-  },
-  {
-    legacyPath: "lenses/billing.ts",
-    legacyHash:
-      "d9febb6454fb99590c0a0e7f3cd1a76ff382764ea58a3a15d612b4b05af7379a",
-    replacements: ["lenses/billing-traffic.ts", "lenses/billing-expiry.ts"],
-  },
-] as const;
 
 let compiledDefaults: ReadonlyMap<string, LensActivation> | undefined;
 
@@ -303,7 +277,7 @@ const defaultMeta: Record<
   },
   "lenses/network.ts": {
     scope: "node",
-    blockKind: "table",
+    blockKind: "series",
     id: "interfaces",
     title: "网卡吞吐",
   },
@@ -357,32 +331,14 @@ function buildDefaultActivations(): ReadonlyMap<string, LensActivation> {
   return entries;
 }
 
-/** Installs the defaults once per SQLite file. Their subsequent lifetime belongs to the workspace. */
+/** Installs the defaults once per empty SQLite file. Their subsequent lifetime belongs to the workspace. */
 export function seedDefaultLenses(database: CenterDatabase): void {
   database.transact(() => {
-    const fresh = database.markLensSeed(1);
-    if (!database.markLensSeed(2)) return;
+    if (!database.markLensSeed(1)) return;
+    if (database.readLenses().length > 0) return;
     const defaults = buildDefaultActivations();
-    if (fresh) {
-      for (const [path, activation] of defaults) {
-        database.activateLens(path, activation);
-      }
-      return;
-    }
-
-    const existing = new Map(
-      database.readLenses().map((entry) => [entry.path, entry]),
-    );
-    for (const { legacyPath, legacyHash, replacements } of v1Migrations) {
-      if (existing.get(legacyPath)?.hash !== legacyHash) continue;
-      if (!replacements.includes(legacyPath as never)) {
-        database.activateLens(legacyPath, undefined);
-      }
-      for (const nextPath of replacements) {
-        if (nextPath === legacyPath || !existing.has(nextPath)) {
-          database.activateLens(nextPath, defaults.get(nextPath));
-        }
-      }
+    for (const [path, activation] of defaults) {
+      database.activateLens(path, activation);
     }
   });
 }

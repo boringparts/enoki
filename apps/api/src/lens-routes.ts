@@ -30,8 +30,7 @@ import { createLensProjection, lensMetadata } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
 import { createQueryContext, observationFrame } from "./rule-data.ts";
 import {
-  hydrateSeriesBlock,
-  seriesSpecFromOutcome,
+  seriesSurfaceFromOutcome,
   seriesWindowFrom,
 } from "./series-surface.ts";
 import { readNodeAt } from "./surface-routes.ts";
@@ -236,12 +235,8 @@ function evaluateCollection(
   const series: SeriesSurface[] = [];
   if (includeSeries) {
     for (const item of items) {
-      const spec = seriesSpecFromOutcome(item);
-      if (spec !== undefined) {
-        series.push(
-          hydrateSeriesBlock(database, spec, effectiveAt, now, query),
-        );
-      }
+      const projected = seriesSurfaceFromOutcome(item);
+      if (projected !== undefined) series.push(projected);
     }
   }
 
@@ -384,19 +379,9 @@ export function lensRouter(
               performance.now(),
             );
           }
-          const spec = include.values.has("series")
-            ? seriesSpecFromOutcome(item)
+          const series = include.values.has("series")
+            ? seriesSurfaceFromOutcome(item)
             : undefined;
-          const series =
-            spec === undefined
-              ? undefined
-              : hydrateSeriesBlock(
-                  database,
-                  spec,
-                  resolved.effectiveAt,
-                  now,
-                  resolved.query,
-                );
           const body: LensResultResponse = {
             at,
             versionScope: "current",

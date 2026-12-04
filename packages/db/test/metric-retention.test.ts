@@ -584,3 +584,118 @@ void it("migrates legacy rowid metric tables and replays pre-existing metric_hou
   assert.equal(expiredHour?.status, "insufficient");
   assert.deepEqual(expiredHour?.segments, []);
 });
+
+void it("reads lightweight metric series and bucketed aggregates inside read snapshots across resets, gaps, and legacy hours", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "enoki-metric-buckets-"));
+  const dbPath = join(directory, "buckets.db");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+
+  const start = Date.UTC(2025, 0, 1);
+  const db = openDatabase(dbPath, () => start + 4 * hour);
+  t.after(() => db.close());
+
+  const pushCounter = (at: number, value: number, id = String(at)) =>
+    db.appendObservation(
+      sample(
+        at,
+        { key: "net.rx", kind: "counter", unit: "bytes", value },
+        { envelopeId: id },
+      ),
+      at,
+    );
+  const pushGauge = (at: number, value: number, id = String(at)) =>
+    db.appendObservation(
+      sample(
+        at,
+        { key: "cpu.temp", kind: "gauge", unit: "celsius", value },
+        { envelopeId: id },
+      ),
+      at,
+    );
+
+  // Baseline at exact window start (excluded from bucket 0) + samples across 4 hours with a gap in hour 2 and reset in hour 3.
+  pushCounter(start, 1000, "c0");
+  pushCounter(start + 30 * 60_000, 1300, "c1"); // +300 in bucket 0
+  pushCounter(start + hour, 1600, "c2"); // +300 in bucket 0 (boundary at bTo)
+  // Bucket 1 (hour..2h): gap!
+  pushCounter(start + 2.5 * hour, 200, "c3"); // reset -> delta 200 in bucket 2
+  pushCounter(start + 3 * hour, 350, "c4"); // +150 in bucket 2 -> total 350
+  pushCounter(start + 4 * hour, 950, "c5"); // +600 in bucket 3
+
+  pushGauge(start + 0.5 * hour, 40, "g1");
+  pushGauge(start + 0.75 * hour, 60, "g2"); // bucket 0 avg = 50
+  pushGauge(start + 3.5 * hour, 0, "g3"); // true zero in bucket 3
+
+  const node = db.nodeIdForObserver("router");
+  assert.ok(node);
+
+  const at = start + 4 * hour;
+  const results = db.withReadSnapshot(() => {
+    const rawSeries = db.readMetricSeries(node, "net.rx", {
+      from: start,
+      at,
+      now: at,
+    });
+    const deltaBuckets = db.readMetricBuckets(node, "net.rx", {
+      from: start,
+      at,
+      now: at,
+      bucketSeconds: 3600,
+      transform: "delta",
+      scale: 8,
+    });
+    const rateBuckets = db.readMetricBuckets(node, "net.rx", {
+      from: start,
+      at,
+      now: at,
+      bucketSeconds: 3600,
+      transform: "rate",
+      scale: 8,
+    });
+    const cumBuckets = db.readMetricBuckets(node, "net.rx", {
+      from: start,
+      at,
+      now: at,
+      bucketSeconds: 3600,
+      transform: "cumulative_delta",
+      scale: 1,
+    });
+    const gaugeBuckets = db.readMetricBuckets(node, "cpu.temp", {
+      from: start,
+      at,
+      now: at,
+      bucketSeconds: 3600,
+      transform: "raw",
+      scale: 1,
+    });
+    return { rawSeries, deltaBuckets, rateBuckets, cumBuckets, gaugeBuckets };
+  });
+
+  assert.equal(results.rawSeries?.samples.length, 6);
+  assert.equal(results.rawSeries?.delta, 1550);
+  assert.deepEqual(results.deltaBuckets?.buckets, [
+    [start, start + hour, 4800],
+    [start + hour, start + 2 * hour, null],
+    [start + 2 * hour, start + 3 * hour, 2800],
+    [start + 3 * hour, start + 4 * hour, 4800],
+  ]);
+  assert.deepEqual(results.rateBuckets?.buckets, [
+    [start, start + hour, (600 / 3600) * 8],
+    [start + hour, start + 2 * hour, null],
+    [start + 2 * hour, start + 3 * hour, (350 / 3600) * 8],
+    [start + 3 * hour, start + 4 * hour, (600 / 3600) * 8],
+  ]);
+  assert.deepEqual(results.cumBuckets?.buckets, [
+    [start, start + hour, 600],
+    [start + hour, start + 2 * hour, null],
+    [start + 2 * hour, start + 3 * hour, 950],
+    [start + 3 * hour, start + 4 * hour, 1550],
+  ]);
+  assert.deepEqual(results.gaugeBuckets?.buckets, [
+    [start, start + hour, 50],
+    [start + hour, start + 2 * hour, null],
+    [start + 2 * hour, start + 3 * hour, null],
+    [start + 3 * hour, start + 4 * hour, 0],
+  ]);
+  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 1);
+});
