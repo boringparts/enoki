@@ -8,7 +8,7 @@ import {
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { cdp, page } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import {
@@ -26,7 +26,24 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
 }) => {
   await page.viewport(1280, 960);
   const start = Date.UTC(2025, 0, 1, 0, 0);
-  const at = start + 120_000;
+  const at = start + 600_000;
+  const emptyBuckets: [number, number, null][] = Array.from(
+    { length: 10 },
+    (_, index) => [start + index * 60_000, start + (index + 1) * 60_000, null],
+  );
+  const drawChartText = vi.spyOn(
+    CanvasRenderingContext2D.prototype,
+    "fillText",
+  );
+  const chartText = (canvas: HTMLCanvasElement) => {
+    const context = canvas.getContext("2d");
+    return new Set(
+      drawChartText.mock.calls.flatMap(([label], index) =>
+        drawChartText.mock.contexts[index] === context ? [label] : [],
+      ),
+    );
+  };
+  onTestFinished(() => drawChartText.mockRestore());
 
   const emptySeriesId = '["lenses/empty-series.ts",null,"empty-series"]';
   const partialSeriesId = '["lenses/partial-series.ts",null,"partial-series"]';
@@ -48,16 +65,24 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
         unit: lensUnits.bitsPerSec,
         from: start,
         to: at,
+        bucketSeconds: 60,
+        relation: "bidirectional",
         lines: [
           {
             label: "接收",
             nodeId: "n1",
             metricKey: "net.rx",
+            direction: "in",
             status: "insufficient",
-            points: [
-              [start, null],
-              [at, null],
-            ],
+            buckets: emptyBuckets,
+          },
+          {
+            label: "发送",
+            nodeId: "n1",
+            metricKey: "net.tx",
+            direction: "out",
+            status: "insufficient",
+            buckets: emptyBuckets,
           },
         ],
       },
@@ -75,26 +100,28 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
         unit: lensUnits.bitsPerSec,
         from: start,
         to: at,
+        bucketSeconds: 60,
+        relation: "bidirectional",
         lines: [
           {
             label: "接收",
             nodeId: "n1",
             metricKey: "net.rx",
+            direction: "in",
             status: "available",
-            points: [
-              [start, 1_000_000],
-              [at, 2_000_000],
-            ],
+            buckets: emptyBuckets.map(([from, to], index) => [
+              from,
+              to,
+              index === 4 ? 2_000_000 : 1_000_000,
+            ]),
           },
           {
             label: "发送",
             nodeId: "n1",
             metricKey: "net.tx",
+            direction: "out",
             status: "insufficient",
-            points: [
-              [start, null],
-              [at, null],
-            ],
+            buckets: emptyBuckets,
           },
         ],
       },
@@ -111,7 +138,7 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
       partial: {
         unit: lensUnits.bytes,
         composition: "parts",
-        items: [],
+        items: [{ label: "活跃" }, { label: "缓存" }],
       },
       inputs: [],
     },
@@ -126,7 +153,7 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
       partial: {
         unit: lensUnits.duration,
         composition: "independent",
-        items: [{ label: "node-1" }],
+        items: [{ label: "node-1" }, { label: "node-2" }],
       },
       inputs: [],
     },
@@ -226,7 +253,32 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   // Whole-block insufficient series shows underlay + frosted "数据不足" and keeps title clickable.
   const emptySeriesFig = page.getByRole("figure", { name: "整块缺数序列" });
   await expect.element(emptySeriesFig.getByText("数据不足")).toBeVisible();
-  expect(emptySeriesFig.element().querySelector("canvas")).toBeNull();
+  await expect
+    .poll(
+      () => emptySeriesFig.element().querySelector("canvas")?.clientHeight ?? 0,
+    )
+    .toBeGreaterThan(0);
+  const emptySeriesCanvas = emptySeriesFig.element().querySelector("canvas")!;
+  await expect.poll(() => chartText(emptySeriesCanvas).size).toBeGreaterThan(0);
+  const isTimeTick = (label: string) => /^\d{2}:\d{2}$/u.test(label);
+  const emptyTicks = [...chartText(emptySeriesCanvas)].filter(isTimeTick);
+  expect(emptyTicks.length).toBeGreaterThan(1);
+  expect(
+    emptyTicks.every(
+      (tick) => tick.startsWith("00:") && Number(tick.slice(3)) <= 10,
+    ),
+  ).toBe(true);
+  expect(
+    [...chartText(emptySeriesCanvas)].some((label) => label.includes("bit/s")),
+  ).toBe(false);
+
+  await expect.element(emptySeriesFig.getByText("接收")).toBeVisible();
+  const coveredLegend = emptySeriesFig
+    .getByText("接收")
+    .element()
+    .closest("button");
+  coveredLegend?.focus();
+  expect(document.activeElement).not.toBe(coveredLegend);
   expect(
     emptySeriesFig.element().querySelector("[data-block-overlay]"),
   ).not.toBeNull();
@@ -246,7 +298,34 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   // Whole-block insufficient donut & rank comparison show underlays + frosted "数据不足" + clickable source.
   const emptyDonutFig = page.getByRole("figure", { name: "整块缺数环形图" });
   await expect.element(emptyDonutFig.getByText("数据不足")).toBeVisible();
-  expect(emptyDonutFig.element().querySelector(".rounded-full")).not.toBeNull();
+  await expect
+    .poll(
+      () => emptyDonutFig.element().querySelector("canvas")?.clientHeight ?? 0,
+    )
+    .toBeGreaterThan(0);
+  const emptyDonutCanvas = emptyDonutFig.element().querySelector("canvas")!;
+  const ringEdges = (canvas: HTMLCanvasElement) => {
+    // A vertical slice away from the segment seams crosses both edges of the ring twice.
+    const column = canvas
+      .getContext("2d")!
+      .getImageData(
+        Math.floor(canvas.width / 2) + 10,
+        0,
+        1,
+        canvas.height,
+      ).data;
+    const edges: number[] = [];
+    let previousOpaque = false;
+    for (let y = 0; y < canvas.height; y += 1) {
+      const opaque = column[y * 4 + 3]! >= 128;
+      if (opaque !== previousOpaque) edges.push(y);
+      previousOpaque = opaque;
+    }
+    return edges;
+  };
+  await expect.poll(() => ringEdges(emptyDonutCanvas).length).toBe(4);
+  const emptyRingEdges = ringEdges(emptyDonutCanvas);
+  await expect.element(emptyDonutFig.getByText("活跃")).toBeVisible();
   await emptyDonutFig.getByRole("button", { name: "整块缺数环形图" }).click();
   await expect
     .element(
@@ -262,11 +341,22 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
 
   const emptyRankFig = page.getByRole("figure", { name: "整块缺数排行图" });
   await expect.element(emptyRankFig.getByText("数据不足")).toBeVisible();
+  emptyRankFig.element().scrollIntoView({ block: "center" });
+  await expect
+    .poll(
+      () => emptyRankFig.element().querySelector("canvas")?.clientHeight ?? 0,
+    )
+    .toBeGreaterThan(0);
   expect(
     emptyRankFig.element().querySelector("[data-block-overlay]"),
   ).not.toBeNull();
 
-  // Partial series renders canvas without overlay, annotates missing line in legend & header.
+  const rankCanvas = emptyRankFig.element().querySelector("canvas")!;
+  await expect
+    .poll(() => chartText(rankCanvas))
+    .toEqual(new Set(["node-1", "node-2"]));
+
+  // Partial series keeps the same time axis and legend slot, with interactive real readings.
   const partialSeriesFig = page.getByRole("figure", { name: "部分缺数序列" });
   await expect
     .element(partialSeriesFig.element().querySelector("canvas")!)
@@ -278,12 +368,41 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   await expect
     .element(partialSeriesFig.getByText("无样本", { exact: true }))
     .toBeVisible();
+  const partialSeriesCanvas = partialSeriesFig
+    .element()
+    .querySelector("canvas")!;
+  await expect
+    .poll(() => [...chartText(partialSeriesCanvas)].filter(isTimeTick).sort())
+    .toEqual([...emptyTicks].sort());
+  expect(partialSeriesCanvas.clientHeight).toBe(emptySeriesCanvas.clientHeight);
+  expect(partialSeriesCanvas.clientWidth).toBe(emptySeriesCanvas.clientWidth);
+  const receiveLegend = partialSeriesFig.getByRole("button", { name: "接收" });
+  const legendGap = (label: Element, canvas: HTMLCanvasElement) =>
+    label.getBoundingClientRect().top - canvas.getBoundingClientRect().bottom;
+  expect(
+    Math.abs(
+      legendGap(
+        partialSeriesFig.getByText("接收").element(),
+        partialSeriesCanvas,
+      ) -
+        legendGap(
+          emptySeriesFig.getByText("接收").element(),
+          emptySeriesCanvas,
+        ),
+    ),
+  ).toBeLessThanOrEqual(1);
+  (receiveLegend.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard(" ");
+  await expect.element(receiveLegend).toHaveAttribute("aria-pressed", "false");
 
   // Partial comparison renders canvas without overlay and marks missing label in header.
   const partialCmpFig = page.getByRole("figure", { name: "部分缺数对比" });
+  partialCmpFig.element().scrollIntoView({ block: "center" });
   await expect
-    .element(partialCmpFig.element().querySelector("canvas")!)
-    .toBeVisible();
+    .poll(
+      () => partialCmpFig.element().querySelector("canvas")?.clientHeight ?? 0,
+    )
+    .toBeGreaterThan(0);
   expect(
     partialCmpFig.element().querySelector("[data-block-overlay]"),
   ).toBeNull();
@@ -292,13 +411,33 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   // Failed comparison shows rose overlay + retry and recovers in place to donut canvas.
   const failedCmpFig = page.getByRole("figure", { name: "失败对比卡片" });
   await expect.element(failedCmpFig.getByText("计算失败")).toBeVisible();
+  failedCmpFig.element().scrollIntoView({ block: "center" });
+  await expect
+    .poll(
+      () => failedCmpFig.element().querySelector("canvas")?.clientHeight ?? 0,
+    )
+    .toBeGreaterThan(0);
+  const genericCanvas = failedCmpFig.element().querySelector("canvas")!;
+  expect(chartText(genericCanvas).size).toBe(0);
   await failedCmpFig.getByRole("button", { name: "重试" }).click();
+  await expect
+    .element(failedCmpFig.getByText("计算失败"))
+    .not.toBeInTheDocument();
   await expect
     .element(failedCmpFig.element().querySelector("canvas")!)
     .toBeVisible();
   await expect
     .element(failedCmpFig.getByRole("button", { name: /未分配/u }))
     .toBeVisible();
+  const recoveredDonutCanvas = failedCmpFig.element().querySelector("canvas")!;
+  await expect.poll(() => ringEdges(recoveredDonutCanvas).length).toBe(4);
+  expect(recoveredDonutCanvas.clientHeight).toBe(emptyDonutCanvas.clientHeight);
+  expect(recoveredDonutCanvas.clientWidth).toBe(emptyDonutCanvas.clientWidth);
+  for (const [index, edge] of ringEdges(recoveredDonutCanvas).entries()) {
+    expect(Math.abs(edge - emptyRingEdges[index]!)).toBeLessThanOrEqual(
+      (2 * recoveredDonutCanvas.height) / recoveredDonutCanvas.clientHeight,
+    );
+  }
 });
 
 it("preserves canvas instance, legend toggles, and desktop zoom range across 30s background poll updates", async ({

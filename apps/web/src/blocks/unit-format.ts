@@ -22,7 +22,7 @@ export function formatReading(
   };
 }
 
-/** Formats meter endpoints for the visible readout and its ARIA value text. */
+/** Formats both meter endpoints, or uses a supplied status for missing readings. */
 export function formatMeterReading(
   {
     current,
@@ -34,9 +34,12 @@ export function formatMeterReading(
     unit?: UnitFormat | undefined;
   },
   at?: number,
+  missingText?: string,
 ): { text: string; title?: string | undefined } {
-  const start = formatReading(current, unit, at);
-  const end = formatReading(max, unit, at);
+  if (missingText !== undefined && current === undefined && max === undefined)
+    return { text: missingText };
+  const start = formatReading(current ?? missingText, unit, at);
+  const end = formatReading(max ?? missingText, unit, at);
   return {
     text: `${start.text} / ${end.text}`,
     title:
