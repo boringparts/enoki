@@ -101,6 +101,14 @@ const maxVisibleCount = computed(() =>
 const visibleEvaluations = computed(() =>
   recent.value.evaluations.slice(-maxVisibleCount.value),
 );
+const isInsufficientStrip = computed(
+  () =>
+    visibleEvaluations.value.length === 0 &&
+    (Boolean(recent.value.outOfRetention) ||
+      recent.value.hasLegacyGap ||
+      summary.value.status === "insufficient" ||
+      check.status === "insufficient"),
+);
 
 const hoveredId = ref<string>();
 const focusedId = ref<string>();
@@ -388,21 +396,25 @@ function utcDayLabel(from: number): string {
 
       <div class="w-full min-w-0">
         <div ref="dotsTrackRef" class="flex w-full items-center justify-start">
-          <span
-            v-if="
-              visibleEvaluations.length === 0 &&
-              (recent.outOfRetention || summary.status === 'insufficient')
-            "
-            class="text-xs text-muted"
+          <div
+            v-if="isInsufficientStrip"
+            class="relative w-fit min-w-20 max-w-full overflow-hidden rounded-sm"
           >
-            超出保留期，数据不足
-          </span>
-          <span
-            v-else-if="visibleEvaluations.length === 0 && recent.hasLegacyGap"
-            class="text-xs text-muted"
-          >
-            早期汇总缺少逐次记录
-          </span>
+            <div aria-hidden="true" class="flex items-center gap-0.5">
+              <span
+                v-for="slot in maxVisibleCount"
+                :key="slot"
+                data-check-underlay-slot
+                class="h-6 w-1.5 shrink-0 rounded-xs bg-line/70"
+              />
+            </div>
+            <div
+              data-block-overlay
+              class="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-200/65 px-2 text-xs font-medium text-muted backdrop-blur-[2px]"
+            >
+              数据不足
+            </div>
+          </div>
           <span
             v-else-if="visibleEvaluations.length === 0"
             class="text-xs text-muted"
@@ -586,11 +598,12 @@ function utcDayLabel(from: number): string {
             </PopoverPortal>
           </PopoverRoot>
         </div>
-        <p
-          v-if="visibleEvaluations.length > 0 && recent.hasLegacyGap"
-          class="mt-1 text-xs text-muted"
-        >
-          更早区间为早期汇总，缺少逐次记录
+        <p v-if="recent.hasLegacyGap" class="mt-1 text-xs text-muted">
+          {{
+            visibleEvaluations.length > 0
+              ? "更早区间为早期汇总，缺少逐次记录"
+              : "早期汇总缺少逐次记录"
+          }}
         </p>
       </div>
     </div>

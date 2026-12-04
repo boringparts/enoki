@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { ViewBlock } from "@enoki/core";
 import { AlertCircle, Scan } from "@lucide/vue";
 import {
   computed,
@@ -12,6 +11,7 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
+import type { NodeCompactTileRow } from "./blocks/node-compact-cards.ts";
 import { checkLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import {
@@ -24,11 +24,10 @@ import {
   type TopologyRenderNode,
   type TopologyRenderSurface,
 } from "./topology-layout.ts";
-import { compactBlocks, meterCurrent } from "./view-blocks.ts";
 
 const props = defineProps<{
   topology?: TopologyRenderSurface | undefined;
-  compactBlocks?: ReadonlyMap<string, readonly ViewBlock[]> | undefined;
+  compactTiles?: ReadonlyMap<string, readonly NodeCompactTileRow[]> | undefined;
   networkLoading?: boolean;
   networkError?: string | undefined;
   slowTimeSwitch?: boolean;
@@ -132,8 +131,8 @@ const showStatusOverlay = computed(
 );
 
 watch(
-  [() => props.topology, () => props.compactBlocks, aspectRatio, layoutAttempt],
-  async ([surface, blocks, ratio], previous, cleanup) => {
+  [() => props.topology, () => props.compactTiles, aspectRatio, layoutAttempt],
+  async ([surface, compactTiles, ratio], previous, cleanup) => {
     if (surface === undefined || surface.nodes.length === 0) {
       layout.value = undefined;
       layoutError.value = false;
@@ -152,7 +151,7 @@ watch(
         surface,
         ratio,
         controller.signal,
-        blocks,
+        compactTiles,
       );
       if (controller.signal.aborted) return;
       layout.value = drawing;
@@ -507,15 +506,23 @@ function linkStrokeClass(link: TopologyPath): string {
               </span>
             </span>
             <span
-              v-for="block in compactBlocks(tile.blocks).slice(0, 2)"
-              :key="block.blockId"
+              v-for="row in tile.compactRows.slice(0, 2)"
+              :key="row.blockId"
               class="flex min-w-0 items-baseline justify-between gap-1 pl-4 text-[11px] leading-3.5 tabular-nums"
-              :class="block.stale ? 'text-slate-500' : 'text-muted'"
+              :class="row.stale ? 'text-slate-500' : 'text-muted'"
             >
-              <span class="truncate">{{ block.title }}</span>
-              <span class="min-w-0 shrink-0 max-w-20 truncate font-medium">{{
-                block.kind === "meter" ? meterCurrent(block) : block.value
-              }}</span>
+              <span class="truncate">{{ row.title }}</span>
+              <span
+                class="min-w-0 max-w-20 shrink-0 truncate font-medium"
+                :class="
+                  row.status === 'failed'
+                    ? 'text-rose-700'
+                    : row.status === 'insufficient'
+                      ? 'text-slate-500'
+                      : ''
+                "
+                >{{ row.summary }}</span
+              >
             </span>
           </a>
         </RouterLink>

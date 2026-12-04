@@ -1,9 +1,5 @@
 <script setup lang="ts">
-import type {
-  NodeSurface,
-  TopologyNodeWithStatus,
-  ViewBlock,
-} from "@enoki/core";
+import type { NodeSurface, TopologyNodeWithStatus } from "@enoki/core";
 import { Maximize2, X } from "@lucide/vue";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "reka-ui";
 import {
@@ -17,7 +13,7 @@ import {
 import { RouterLink } from "vue-router";
 
 import { readLensResults, readNode, readTopology } from "./api.ts";
-import { groupNodeCompactCards } from "./node-compact-cards.ts";
+import { groupNodeCompactTileRows } from "./blocks/node-compact-cards.ts";
 import NodeOverview from "./NodeOverview.vue";
 import { useObservationTime } from "./observation-time.ts";
 import TopologyCanvas from "./TopologyCanvas.vue";
@@ -52,15 +48,9 @@ const nodeQuery = screen.query(
 );
 const node = nodeQuery.data;
 
-const compactBlocksByNode = computed(() => {
-  const blocks = new Map<string, ViewBlock[]>();
-  for (const [nodeId, group] of groupNodeCompactCards(
-    lensResults.value?.items,
-  )) {
-    blocks.set(nodeId, group.blocks);
-  }
-  return blocks;
-});
+const compactTilesByNode = computed(() =>
+  groupNodeCompactTileRows(lensResults.value?.items),
+);
 
 const selection = computed(() => {
   if (selectedNodeId.value === undefined) return undefined;
@@ -159,7 +149,7 @@ onUnmounted(() => layoutObserver?.disconnect());
     >
       <TopologyCanvas
         :topology="topology"
-        :compact-blocks="compactBlocksByNode"
+        :compact-tiles="compactTilesByNode"
         :network-loading="screen.initialLoading.value"
         :network-error="
           screen.blockingError.value

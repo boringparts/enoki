@@ -608,7 +608,7 @@ it("displays an explicit legacy summary notice and coverage gap when per-evaluat
   expect(dialog.element().textContent).not.toContain("四态");
 });
 
-it("distinguishes out-of-retention check gaps from empty evaluation history without internal storage wording", async () => {
+it("distinguishes out-of-retention and insufficient check gaps from empty evaluation history without internal storage wording", async () => {
   await page.viewport(1024, 768);
   const at = Date.UTC(2025, 0, 10, 12, 0, 0);
   const expiredRow = makeCheckRow(
@@ -625,6 +625,38 @@ it("distinguishes out-of-retention check gaps from empty evaluation history with
       },
     },
   );
+  const historyInsufficientRow = makeCheckRow(
+    at,
+    "history-gap",
+    "Insufficient history check",
+    { up: 0, degraded: 0, down: 0, unknown: 0 },
+    [],
+    {
+      uptimeOverrides: {
+        status: "insufficient",
+        gaps: [{ from: at - 89 * dayMs, to: at }],
+      },
+    },
+  );
+  const pendingRow = makeCheckRow(
+    at,
+    "pending-new",
+    "Pending new check",
+    { up: 0, degraded: 0, down: 0, unknown: 0 },
+    [],
+  );
+  const populatedRow = makeCheckRow(
+    at,
+    "populated",
+    "Populated check",
+    { up: 1, degraded: 0, down: 0, unknown: 0 },
+    Array.from({ length: 60 }, (_entry, idx) =>
+      makeEval("populated", at - (59 - idx) * 30_000, {
+        status: "evaluated",
+        verdict: { state: "up", detail: `ok-${idx}` },
+      }),
+    ),
+  );
   const base = networkSurface().nodes[0]!;
   const node: NodeSurface = {
     ...base,
@@ -632,7 +664,7 @@ it("distinguishes out-of-retention check gaps from empty evaluation history with
     href: "/nodes/n00000001",
     title: "Gateway",
     checks: [],
-    uptime: [expiredRow],
+    uptime: [expiredRow, historyInsufficientRow, pendingRow, populatedRow],
     blocks: [],
   };
   await renderSurfaceView(
@@ -643,8 +675,50 @@ it("distinguishes out-of-retention check gaps from empty evaluation history with
     },
   );
 
-  await expect.element(page.getByText("超出保留期，数据不足")).toBeVisible();
-  await expect.element(page.getByText("暂无求值记录")).not.toBeInTheDocument();
+  const expiredItem = page
+    .getByRole("listitem")
+    .filter({ hasText: "Expired check" });
+  await expect.element(expiredItem.getByText("数据不足")).toBeVisible();
+  await expect
+    .element(expiredItem.getByText("暂无求值记录"))
+    .not.toBeInTheDocument();
+  const expiredOverlay = expiredItem
+    .element()
+    .querySelector<HTMLElement>("[data-block-overlay]")!;
+  expect(getComputedStyle(expiredOverlay).backdropFilter).toContain("blur");
+  const populatedStrip = page
+    .getByRole("listitem")
+    .filter({ hasText: "Populated check" })
+    .getByRole("group", { name: "近期求值记录" })
+    .element();
+  const expiredUnderlaySlots = expiredItem
+    .element()
+    .querySelectorAll("[data-check-underlay-slot]");
+  expect(expiredUnderlaySlots.length).toBe(
+    populatedStrip.querySelectorAll("button").length,
+  );
+  expect(
+    Math.abs(
+      expiredOverlay.getBoundingClientRect().width -
+        populatedStrip.getBoundingClientRect().width,
+    ),
+  ).toBeLessThanOrEqual(4);
+
+  const insufficientItem = page
+    .getByRole("listitem")
+    .filter({ hasText: "Insufficient history check" });
+  await expect.element(insufficientItem.getByText("数据不足")).toBeVisible();
+
+  const pendingItem = page
+    .getByRole("listitem")
+    .filter({ hasText: "Pending new check" });
+  await expect.element(pendingItem.getByText("暂无求值记录")).toBeVisible();
+  expect(
+    pendingItem.element().querySelector("[data-block-overlay]"),
+  ).toBeNull();
+  expect(
+    pendingItem.element().querySelectorAll("[data-check-underlay-slot]").length,
+  ).toBe(0);
 });
 
 it("expands and collapses check evaluation details via real touch tap events", async () => {

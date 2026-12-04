@@ -3,11 +3,8 @@ import { computed } from "vue";
 import { RouterLink } from "vue-router";
 
 import { readFleet, readLensResults } from "./api.ts";
-import CompactBlocks from "./CompactBlocks.vue";
-import {
-  groupNodeCompactCards,
-  type NodeCompactCardGroup,
-} from "./node-compact-cards.ts";
+import CompactBlocks from "./blocks/CompactBlocks.vue";
+import { groupNodeCompactCards } from "./blocks/node-compact-cards.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import { useObservationTime } from "./observation-time.ts";
 import AsyncRegion from "./ui/AsyncRegion.vue";
@@ -36,21 +33,9 @@ const { overrides, retrying, retryOutcome } = useLensCardRetries(
   () => lensResults.value?.at,
 );
 
-const cardsByNode = computed(() => {
-  const grouped = groupNodeCompactCards(lensResults.value?.items);
-  if (overrides.value.size === 0) return grouped;
-  const resolved = new Map<string, NodeCompactCardGroup>();
-  for (const [nodeId, group] of grouped) {
-    const outcomes = group.outcomes
-      .map((item) => overrides.value.get(item.blockId)?.item ?? item)
-      .filter((item) => item.status !== "not_applicable");
-    const blocks = outcomes.flatMap((item) =>
-      item.status === "available" ? [item.block] : [],
-    );
-    resolved.set(nodeId, { outcomes, blocks });
-  }
-  return resolved;
-});
+const cardsByNode = computed(() =>
+  groupNodeCompactCards(lensResults.value?.items, overrides.value),
+);
 </script>
 
 <template>
@@ -86,8 +71,8 @@ const cardsByNode = computed(() => {
               </p>
             </RouterLink>
             <CompactBlocks
-              :blocks="cardsByNode.get(node.nodeId)?.blocks ?? []"
-              :outcomes="cardsByNode.get(node.nodeId)?.outcomes"
+              :blocks="[]"
+              :outcomes="cardsByNode.get(node.nodeId)"
               :retrying="retrying"
               @retry="retryOutcome"
             />
