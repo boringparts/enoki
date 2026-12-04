@@ -17,6 +17,7 @@ import {
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import { displayObservationTime } from "../state/observation-time.ts";
+import BlockStateOverlay from "../ui/BlockStateOverlay.vue";
 import { checkLabels } from "../views/node-indicator.ts";
 import {
   availabilityToneClasses,
@@ -29,8 +30,13 @@ import CheckInspector from "./CheckInspector.vue";
 const { check } = defineProps<{ check: CheckRowItem }>();
 
 const maxStripPoints = 60;
-const slotWidthPx = 8;
-const gapWidthPx = 2;
+const dotWidthPx = 6;
+const dotGapPx = 2;
+const dotsTrackStyle = {
+  "--check-dot-width": `${dotWidthPx}px`,
+  "--check-dot-gap": `${dotGapPx}px`,
+};
+const dotLayoutClass = "h-6 w-(--check-dot-width) shrink-0 rounded-xs";
 
 const dotsTrackRef = ref<HTMLElement>();
 const dotsGroupRef = ref<HTMLElement>();
@@ -93,7 +99,7 @@ const maxVisibleCount = computed(() =>
         1,
         Math.min(
           maxStripPoints,
-          Math.floor((stripWidth.value + gapWidthPx) / slotWidthPx),
+          Math.floor((stripWidth.value + dotGapPx) / (dotWidthPx + dotGapPx)),
         ),
       )
     : maxStripPoints,
@@ -395,28 +401,13 @@ function utcDayLabel(from: number): string {
       </div>
 
       <div class="w-full min-w-0">
-        <div ref="dotsTrackRef" class="flex w-full items-center justify-start">
-          <div
-            v-if="isInsufficientStrip"
-            class="relative w-fit min-w-20 max-w-full overflow-hidden rounded-sm"
-          >
-            <div aria-hidden="true" class="flex items-center gap-0.5">
-              <span
-                v-for="slot in maxVisibleCount"
-                :key="slot"
-                data-check-underlay-slot
-                class="h-6 w-1.5 shrink-0 rounded-xs bg-line/70"
-              />
-            </div>
-            <div
-              data-block-overlay
-              class="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-200/65 px-2 text-xs font-medium text-muted backdrop-blur-[2px]"
-            >
-              数据不足
-            </div>
-          </div>
+        <div
+          ref="dotsTrackRef"
+          class="flex w-full items-center justify-start"
+          :style="dotsTrackStyle"
+        >
           <span
-            v-else-if="visibleEvaluations.length === 0"
+            v-if="!isInsufficientStrip && visibleEvaluations.length === 0"
             class="text-xs text-muted"
           >
             暂无求值记录
@@ -443,17 +434,33 @@ function utcDayLabel(from: number): string {
             >
               <div
                 ref="dotsGroupRef"
-                role="group"
-                aria-label="近期求值记录"
-                class="flex items-center gap-0.5"
+                :role="isInsufficientStrip ? undefined : 'group'"
+                :aria-label="isInsufficientStrip ? undefined : '近期求值记录'"
+                class="relative flex items-center gap-(--check-dot-gap)"
+                :class="{ 'overflow-hidden rounded-sm': isInsufficientStrip }"
               >
+                <template v-if="isInsufficientStrip">
+                  <span
+                    v-for="slot in maxVisibleCount"
+                    :key="slot"
+                    aria-hidden="true"
+                    data-check-underlay-slot
+                    class="bg-line/70"
+                    :class="dotLayoutClass"
+                  />
+                  <BlockStateOverlay tone="insufficient" compact>
+                    数据不足
+                  </BlockStateOverlay>
+                </template>
                 <button
                   v-for="evaluation in visibleEvaluations"
+                  v-else
                   :key="evaluation.evaluationId"
                   :ref="(el) => setDotRef(evaluation.evaluationId, el)"
                   type="button"
-                  class="h-6 w-1.5 shrink-0 cursor-pointer rounded-xs outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
+                  class="cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-1"
                   :class="[
+                    dotLayoutClass,
                     dotClass(evaluation.outcome),
                     activeEvaluation?.evaluationId === evaluation.evaluationId
                       ? 'ring-2 ring-ink ring-offset-1'
