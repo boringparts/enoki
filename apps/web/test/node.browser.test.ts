@@ -365,6 +365,10 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   onTestFinished,
 }) => {
   await page.viewport(1280, 900);
+  const drawChartText = vi.spyOn(
+    CanvasRenderingContext2D.prototype,
+    "fillText",
+  );
   vi.useFakeTimers({
     toFake: ["Date", "setInterval", "clearInterval"],
     shouldAdvanceTime: false,
@@ -488,10 +492,10 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
           unit: "celsius",
           from: at - 86_400_000,
           to: at,
-          status: "available",
+          status: "insufficient",
           latestAt: at - 10_000,
           segments: [],
-          gaps: [],
+          gaps: [{ from: at - 86_400_000, to: at - 120_000 }],
           series: {
             kind: "series",
             blockId: JSON.stringify([nodeId, "sys.cpu_temp", "window"]),
@@ -549,6 +553,7 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
     });
 
   onTestFinished(() => {
+    drawChartText.mockRestore();
     clearToasts();
     transport.mockRestore();
     visibility.mockRestore();
@@ -624,12 +629,26 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   await expect
     .element(page.getByRole("alert").getByText("加载失败", { exact: true }))
     .toBeVisible();
-  await page.getByRole("button", { name: "重试" }).click();
-
   const tempFigure = page.getByRole("figure", { name: "sys.cpu_temp" });
   await expect
-    .element(tempFigure.element().querySelector("canvas")!)
-    .toBeVisible();
+    .poll(() => tempFigure.element().querySelector("canvas")?.clientHeight ?? 0)
+    .toBeGreaterThan(0);
+  const failedCanvas = tempFigure.element().querySelector("canvas")!;
+  const failedHeight = failedCanvas.clientHeight;
+  const failedWidth = failedCanvas.clientWidth;
+  await tempFigure.getByRole("button", { name: "重试" }).click();
+
+  await expect
+    .element(tempFigure.getByText("加载失败"))
+    .not.toBeInTheDocument();
+  await expect.element(tempFigure.getByText("数据不足")).toBeVisible();
+  expect(tempFigure.element().querySelector("[data-block-overlay]")).toBeNull();
+  await expect
+    .poll(() => tempFigure.element().querySelector("canvas")?.clientHeight ?? 0)
+    .toBe(failedHeight);
+  expect(tempFigure.element().querySelector("canvas")?.clientWidth).toBe(
+    failedWidth,
+  );
   expect(
     page.getByText("sys.cpu_temp", { exact: true }).elements(),
   ).toHaveLength(1);
@@ -643,7 +662,19 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   expect(
     page.getByText("net.lan0.tx_bytes", { exact: true }).elements(),
   ).toHaveLength(1);
-  expect(txFigure.element().querySelector("canvas")).toBeNull();
+  await expect
+    .poll(() => txFigure.element().querySelector("canvas")?.clientHeight ?? 0)
+    .toBe(failedHeight);
+  const txCanvas = txFigure.element().querySelector("canvas")!;
+  await expect
+    .poll(() =>
+      drawChartText.mock.calls.some(
+        ([text], index) =>
+          drawChartText.mock.contexts[index] === txCanvas.getContext("2d") &&
+          /^\d{2}:\d{2}$/u.test(text),
+      ),
+    )
+    .toBe(true);
 
   // Foreground 30s poll keeps expanded items open and surfaces deduplicated toast on chart refresh failure.
   latestTemp = 52.0;

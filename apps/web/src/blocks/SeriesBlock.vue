@@ -22,7 +22,7 @@ const { hiddenKeys, legendItems, toggleKey } = useChartLegend(
     if (
       items.length === 1 &&
       items[0]!.label === props.block.title &&
-      !items[0]!.missing
+      (props.underlay || !items[0]!.missing)
     ) {
       return [];
     }
@@ -30,41 +30,25 @@ const { hiddenKeys, legendItems, toggleKey } = useChartLegend(
   },
 );
 
-const renderSpec = computed<ChartRenderSpec | undefined>(() =>
-  props.block === undefined ? undefined : { kind: "series", data: props.block },
-);
+const renderSpec = computed<ChartRenderSpec>(() => ({
+  kind: "series",
+  data: props.block ?? { blockId: "", title: "", stale: false, lines: [] },
+}));
 </script>
 
 <template>
   <div
-    v-if="underlay"
-    aria-hidden="true"
-    class="flex h-52 w-full flex-col justify-between px-4 py-4"
-  >
-    <div
-      class="flex flex-1 flex-col justify-between border-b border-l border-line/80 pb-2 pl-2"
-    >
-      <div class="border-t border-dashed border-line/60" />
-      <div class="border-t border-dashed border-line/60" />
-      <div class="border-t border-dashed border-line/60" />
-      <div class="border-t border-dashed border-line/60" />
-    </div>
-    <div class="mt-2 flex justify-between px-2">
-      <span class="h-2.5 w-10 rounded bg-line/60" />
-      <span class="h-2.5 w-10 rounded bg-line/60" />
-      <span class="h-2.5 w-10 rounded bg-line/60" />
-    </div>
-  </div>
-  <div
-    v-else-if="block && renderSpec"
+    v-if="block || underlay"
+    :inert="underlay"
     role="region"
-    :aria-label="block.title"
+    :aria-label="block?.title"
     class="min-w-0 space-y-2 px-2 pb-3 sm:px-4"
   >
     <EChartsCanvas
       :spec="renderSpec"
+      :underlay="underlay"
       :hidden-keys="hiddenKeys"
-      enable-zoom
+      :enable-zoom="!underlay"
       height-class="h-52"
     />
     <div

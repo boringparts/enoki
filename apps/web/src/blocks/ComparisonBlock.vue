@@ -7,7 +7,6 @@ import {
   hasIncompleteParts,
   useChartLegend,
   resolveComparisonMode,
-  type ChartRenderSpec,
   type ComparisonChartInput,
 } from "../charts/index.ts";
 
@@ -24,15 +23,12 @@ const { hiddenKeys, legendItems, toggleKey } = useChartLegend(
       : getComparisonLegendItems(props.block, theme),
 );
 
-const mode = computed(() =>
-  props.block === undefined ? undefined : resolveComparisonMode(props.block),
-);
+const renderSpec = computed(() => ({
+  kind: "comparison" as const,
+  data: props.block ?? { blockId: "", title: "", stale: false, items: [] },
+}));
 
-const renderSpec = computed<ChartRenderSpec | undefined>(() =>
-  props.block === undefined
-    ? undefined
-    : { kind: "comparison", data: props.block },
-);
+const mode = computed(() => resolveComparisonMode(renderSpec.value.data));
 
 const canvasHeightPx = computed<number | undefined>(() => {
   if (props.block === undefined || mode.value === "parts-donut") {
@@ -50,23 +46,7 @@ const canvasHeightPx = computed<number | undefined>(() => {
 
 <template>
   <div
-    v-if="underlay"
-    aria-hidden="true"
-    class="flex h-52 w-full items-center justify-center px-4 py-4"
-  >
-    <div
-      v-if="mode === 'parts-donut'"
-      class="size-36 rounded-full border-[16px] border-line/60"
-    />
-    <div v-else class="flex h-full w-full flex-col justify-between py-2">
-      <div class="h-3.5 w-3/4 rounded bg-line/60" />
-      <div class="h-3.5 w-1/2 rounded bg-line/60" />
-      <div class="h-3.5 w-5/6 rounded bg-line/60" />
-      <div class="h-3.5 w-2/3 rounded bg-line/60" />
-    </div>
-  </div>
-  <div
-    v-else-if="block && block.items.length === 0"
+    v-if="!underlay && block && block.items.length === 0"
     role="region"
     :aria-label="block.title"
     class="px-4 py-8 text-center text-xs text-muted"
@@ -74,14 +54,16 @@ const canvasHeightPx = computed<number | undefined>(() => {
     暂无记录
   </div>
   <div
-    v-else-if="block && renderSpec"
+    v-else-if="block || underlay"
+    :inert="underlay"
     role="region"
-    :aria-label="block.title"
+    :aria-label="block?.title"
     :data-comparison-mode="mode"
     class="min-w-0 space-y-2 px-2 pb-3 sm:px-4"
   >
     <EChartsCanvas
       :spec="renderSpec"
+      :underlay="underlay"
       :hidden-keys="hiddenKeys"
       :height-class="mode === 'parts-donut' ? 'h-56' : 'h-52'"
       :height-px="canvasHeightPx"
