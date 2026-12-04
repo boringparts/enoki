@@ -74,29 +74,60 @@ function unallocatedColor(stale: boolean): string {
   return stale ? "#b2bac4" : "#cbd5e1";
 }
 
-function singleItemValue(item: ComparisonChartItem): number | undefined {
-  if (isMultiMetricItem(item)) return undefined;
-  return item.value !== undefined && Number.isFinite(item.value)
-    ? item.value
-    : undefined;
+function isFiniteNumber(value: number | null | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
-function singlePartsEntries(spec: ComparisonChartInput): Array<{
-  readonly key: string;
-  readonly label: string;
-  readonly value: number;
-  readonly isUnallocated: boolean;
-}> {
+function singleItemValue(item: ComparisonChartItem): number | undefined {
+  if (isMultiMetricItem(item)) return undefined;
+  return isFiniteNumber(item.value) ? item.value : undefined;
+}
+
+/** Returns true when a comparison block or any declared field has missing data. */
+export function hasIncompleteParts(spec: ComparisonChartInput): boolean {
+  if (spec.partial) return true;
+  const fields = spec.fields ?? [];
+  if (fields.length > 0) {
+    return spec.items.some(
+      (item) =>
+        isMultiMetricItem(item) &&
+        fields.some((field) => !isFiniteNumber(item.values[field.key])),
+    );
+  }
+  return spec.items.some(
+    (item) => !isMultiMetricItem(item) && !isFiniteNumber(item.value),
+  );
+}
+
+function singlePartsEntries(spec: ComparisonChartInput): {
+  readonly entries: Array<{
+    readonly key: string;
+    readonly label: string;
+    readonly value: number | undefined;
+    readonly isUnallocated: boolean;
+  }>;
+  readonly denominator: number | undefined;
+  readonly incomplete: boolean;
+} {
+  const incomplete = hasIncompleteParts(spec);
   const entries: Array<{
     readonly key: string;
     readonly label: string;
-    readonly value: number;
+    readonly value: number | undefined;
     readonly isUnallocated: boolean;
   }> = [];
   let sum = 0;
   for (const [index, item] of spec.items.entries()) {
     const value = singleItemValue(item);
-    if (value === undefined) continue;
+    if (value === undefined) {
+      entries.push({
+        key: `${index}:${item.label}`,
+        label: item.label,
+        value: undefined,
+        isUnallocated: false,
+      });
+      continue;
+    }
     const clamped = Math.max(0, value);
     sum += clamped;
     entries.push({
@@ -106,15 +137,23 @@ function singlePartsEntries(spec: ComparisonChartInput): Array<{
       isUnallocated: false,
     });
   }
-  if (spec.total !== undefined && spec.total > sum) {
+  // Never synthesize an "unallocated" slice from `total - sum` while parts are partial or missing.
+  if (!incomplete && spec.total !== undefined && spec.total > sum) {
+    const remainder = spec.total - sum;
     entries.push({
       key: unallocatedKey,
       label: "未分配",
-      value: spec.total - sum,
+      value: remainder,
       isUnallocated: true,
     });
+    sum += remainder;
   }
-  return entries;
+  const denominator = incomplete
+    ? spec.total !== undefined && spec.total > 0
+      ? Math.max(spec.total, sum)
+      : undefined
+    : sum;
+  return { entries, denominator, incomplete };
 }
 
 function computeMultiItemRemainder(
@@ -128,14 +167,14 @@ function computeMultiItemRemainder(
   let sum = 0;
   for (const field of fields) {
     const val = item.values[field.key];
-    if (val !== null && val !== undefined && Number.isFinite(val)) {
-      sum += Math.max(0, val);
-    }
+    if (!isFiniteNumber(val)) return 0;
+    sum += Math.max(0, val);
   }
   return Math.max(0, item.total - sum);
 }
 
 function multiPartsHasUnallocated(spec: ComparisonChartInput): boolean {
+  if (hasIncompleteParts(spec)) return false;
   const fields = spec.fields ?? [];
   return spec.items.some(
     (item) =>
@@ -149,28 +188,45 @@ export function getComparisonLegendItems(
 ): ChartLegendItem[] {
   const mode = resolveComparisonMode(spec);
   if (mode === "parts-donut") {
-    const entries = singlePartsEntries(spec);
-    const sum = entries.reduce((acc, entry) => acc + entry.value, 0);
+    const { entries, denominator } = singlePartsEntries(spec);
     return entries.map((entry, index) => {
-      const pct =
-        sum > 0 ? percentFormat.format((entry.value / sum) * 100) : "0";
+      if (entry.value === undefined) {
+        return {
+          key: entry.key,
+          label: entry.label,
+          color: pickChartColor(index, spec.stale, theme),
+          missing: true,
+        };
+      }
+      const valueText = formatBlockUnit(entry.value, spec.unit);
+      const detail =
+        denominator !== undefined && denominator > 0
+          ? `${valueText} (${percentFormat.format((entry.value / denominator) * 100)}%)`
+          : valueText;
       return {
         key: entry.key,
         label: entry.label,
         color: entry.isUnallocated
           ? unallocatedColor(spec.stale)
           : pickChartColor(index, spec.stale, theme),
-        detail: `${formatBlockUnit(entry.value, spec.unit)} (${pct}%)`,
+        detail,
       };
     });
   }
   if (mode === "multi-independent" || mode === "multi-parts") {
     const fields = spec.fields ?? [];
-    const items: ChartLegendItem[] = fields.map((field, index) => ({
-      key: field.key,
-      label: field.label,
-      color: pickChartColor(index, spec.stale, theme),
-    }));
+    const multiItems = spec.items.filter(isMultiMetricItem);
+    const items: ChartLegendItem[] = fields.map((field, index) => {
+      const allMissing =
+        multiItems.length > 0 &&
+        multiItems.every((item) => !isFiniteNumber(item.values[field.key]));
+      return {
+        key: field.key,
+        label: field.label,
+        color: pickChartColor(index, spec.stale, theme),
+        ...(allMissing ? { missing: true } : {}),
+      };
+    });
     if (mode === "multi-parts" && multiPartsHasUnallocated(spec)) {
       items.push({
         key: unallocatedKey,
@@ -214,18 +270,31 @@ function buildSingleBarOption(
     if (b.value === undefined) return -1;
     return b.value - a.value;
   });
-  if (showPercentages && spec.total !== undefined && spec.total > sum) {
+  const incompleteParts = showPercentages && hasIncompleteParts(spec);
+  if (
+    showPercentages &&
+    !incompleteParts &&
+    spec.total !== undefined &&
+    spec.total > sum
+  ) {
     entries.push({
       label: "未分配",
       value: spec.total - sum,
       isUnallocated: true,
     });
   }
-  const denominator =
-    spec.total !== undefined && spec.total > sum ? spec.total : sum;
+  const denominator = incompleteParts
+    ? spec.total !== undefined && spec.total > 0
+      ? Math.max(spec.total, sum)
+      : undefined
+    : spec.total !== undefined && spec.total > sum
+      ? spec.total
+      : sum;
   const barColor = pickChartColor(0, spec.stale, theme);
-  const pctFor = (value: number | undefined): string => {
-    if (value === undefined || denominator <= 0) return "0%";
+  const pctFor = (value: number | undefined): string | undefined => {
+    if (value === undefined || denominator === undefined || denominator <= 0) {
+      return undefined;
+    }
     return `${percentFormat.format((Math.max(0, value) / denominator) * 100)}%`;
   };
 
@@ -254,11 +323,14 @@ function buildSingleBarOption(
         const entry =
           first?.dataIndex !== undefined ? entries[first.dataIndex] : undefined;
         if (!entry) return "";
+        const pct = pctFor(entry.value);
         const valueText =
           entry.value === undefined
-            ? "—"
-            : showPercentages
-              ? `${formatBlockUnit(entry.value, spec.unit)} (${pctFor(entry.value)})`
+            ? showPercentages
+              ? "无样本"
+              : "—"
+            : showPercentages && pct !== undefined
+              ? `${formatBlockUnit(entry.value, spec.unit)} (${pct})`
               : formatBlockUnit(entry.value, spec.unit);
         return buildTooltipCard(
           entry.label,
@@ -324,8 +396,11 @@ function buildSingleBarOption(
                 fontSize: 11,
                 formatter: (params: { dataIndex: number }) => {
                   const entry = entries[params.dataIndex];
-                  if (entry?.value === undefined) return "—";
-                  return `${formatBlockUnit(entry.value, spec.unit)} (${pctFor(entry.value)})`;
+                  if (entry?.value === undefined) return "无样本";
+                  const pct = pctFor(entry.value);
+                  return pct !== undefined
+                    ? `${formatBlockUnit(entry.value, spec.unit)} (${pct})`
+                    : formatBlockUnit(entry.value, spec.unit);
                 },
               },
             }
@@ -340,8 +415,7 @@ function buildDonutOption(
   theme: ChartThemePalette,
   hiddenKeys: ReadonlySet<string>,
 ): EnokiChartOption {
-  const allEntries = singlePartsEntries(spec);
-  const fullSum = allEntries.reduce((acc, entry) => acc + entry.value, 0);
+  const { entries: allEntries, denominator } = singlePartsEntries(spec);
   const visibleData = allEntries
     .map((entry, index) => ({
       ...entry,
@@ -349,7 +423,10 @@ function buildDonutOption(
         ? unallocatedColor(spec.stale)
         : pickChartColor(index, spec.stale, theme),
     }))
-    .filter((entry) => !hiddenKeys.has(entry.key));
+    .filter(
+      (entry): entry is typeof entry & { readonly value: number } =>
+        entry.value !== undefined && !hiddenKeys.has(entry.key),
+    );
 
   const seriesOption: PieSeriesOption = {
     id: "comparison-donut",
@@ -389,16 +466,16 @@ function buildDonutOption(
         };
         if (param.name === undefined) return "";
         const val = typeof param.value === "number" ? param.value : 0;
-        const pct =
-          fullSum > 0
-            ? percentFormat.format((val / fullSum) * 100)
-            : percentFormat.format(param.percent ?? 0);
+        const label =
+          denominator !== undefined && denominator > 0
+            ? `${percentFormat.format((val / denominator) * 100)}%`
+            : spec.title;
         return buildTooltipCard(
           param.name,
           [
             {
               color: typeof param.color === "string" ? param.color : undefined,
-              label: `${pct}%`,
+              label,
               valueText: formatBlockUnit(val, spec.unit),
             },
           ],

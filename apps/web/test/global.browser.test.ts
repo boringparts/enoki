@@ -1,5 +1,6 @@
 import {
   encodeCheckEvaluationId,
+  lensUnits,
   type CheckResultCollectionItem,
   type CheckResultsCollection,
   type LensCardOutcome,
@@ -429,7 +430,7 @@ it("isolates a single failed global card and recovers it in place while keeping 
     lensId: "proxy-traffic",
     blockId: chartBlockId,
     title: "灾备代理流量",
-    unit: "bytes",
+    unit: lensUnits.bytes,
     stale: false,
     from: at - 60_000,
     to: at,

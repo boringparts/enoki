@@ -4,6 +4,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import {
   EChartsCanvas,
   getComparisonLegendItems,
+  hasIncompleteParts,
   observeThemeTokens,
   resolveChartTheme,
   resolveComparisonMode,
@@ -60,9 +61,11 @@ const canvasHeightPx = computed<number | undefined>(() => {
   if (props.block === undefined || mode.value === "parts-donut") {
     return undefined;
   }
-  const rows =
-    props.block.items.length +
-    (mode.value === "parts-bar" && props.block.total !== undefined ? 1 : 0);
+  const hasUnallocatedRow =
+    mode.value === "parts-bar" &&
+    props.block.total !== undefined &&
+    !hasIncompleteParts(props.block);
+  const rows = props.block.items.length + (hasUnallocatedRow ? 1 : 0);
   if (rows <= 6) return undefined;
   return Math.min(480, Math.max(208, rows * 30 + 36));
 });
@@ -137,7 +140,12 @@ function toggleKey(key: string): void {
           aria-hidden="true"
         />
         <span class="wrap-anywhere">{{ item.label }}</span>
-        <span v-if="item.detail" class="text-muted tabular-nums">{{
+        <span
+          v-if="item.missing"
+          class="rounded bg-paper px-1 text-[10px] text-muted"
+          >无样本</span
+        >
+        <span v-else-if="item.detail" class="text-muted tabular-nums">{{
           item.detail
         }}</span>
       </button>

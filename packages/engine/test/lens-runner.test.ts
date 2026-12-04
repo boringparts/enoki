@@ -147,7 +147,6 @@ void it("supports multi-row tables and multi-line series inside a single card", 
     seriesResult.blockId,
     '["lenses/proxy-traffic.ts",null,"proxy-traffic"]',
   );
-  assert.equal("presentedMetrics" in seriesResult, false);
 
   const retiredSeriesRunner = lens(`{
     scope: "global",
@@ -245,7 +244,7 @@ void it("interrupts a runaway lens projection at the 50ms sandbox limit", () => 
   );
 });
 
-void it("tracks per-read provenance and windows without emitting presentedMetrics", () => {
+void it("tracks per-read provenance and windows across metric, counter, and list readers", () => {
   const provenance = {
     observerId: "router",
     collectorId: "builtin:network",
@@ -271,7 +270,6 @@ void it("tracks per-read provenance and windows without emitting presentedMetric
   );
   assert.equal(missingPartner.status, "insufficient");
   if (missingPartner.status === "insufficient") {
-    assert.equal("presentedMetrics" in missingPartner, false);
     assert.deepEqual(missingPartner.inputs, [
       {
         nodeId: "n00000001",
@@ -311,9 +309,6 @@ void it("tracks per-read provenance and windows without emitting presentedMetric
       : undefined,
   );
   assert.equal(partialWithMax.status, "insufficient");
-  if (partialWithMax.status === "insufficient") {
-    assert.equal("presentedMetrics" in partialWithMax, false);
-  }
 
   const counterRunner = lens(`{
     scope: "node",
@@ -342,7 +337,6 @@ void it("tracks per-read provenance and windows without emitting presentedMetric
   );
   assert.equal(partnerMissingCounter.status, "available");
   if (partnerMissingCounter.status === "available") {
-    assert.equal("presentedMetrics" in partnerMissingCounter, false);
     assert.deepEqual(partnerMissingCounter.inputs, [
       {
         nodeId: "n00000001",

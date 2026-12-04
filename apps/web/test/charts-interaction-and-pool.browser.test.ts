@@ -1,5 +1,9 @@
-import type { LensCardOutcome } from "@enoki/core";
-import { expect, it } from "vitest";
+import type {
+  CheckResultsCollection,
+  LensCardOutcome,
+  LensResultsCollection,
+} from "@enoki/core";
+import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { cdp, page } from "vitest/browser";
 import { defineComponent, h, ref } from "vue";
@@ -8,6 +12,8 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import SeriesBlock from "../src/blocks/SeriesBlock.vue";
 import WhiteboardBlocks from "../src/blocks/WhiteboardBlocks.vue";
 import type { SeriesChartInput } from "../src/charts/index.ts";
+import { lockSession } from "../src/state/api.ts";
+import GlobalView from "../src/views/GlobalView.vue";
 
 import "../src/style.css";
 
@@ -453,4 +459,243 @@ it("keeps touch pan-y vertical scroll unblocked and displays bounded tooltip on 
   expect(tipRect.right).toBeLessThanOrEqual(hostRect.right + 1);
   expect(tipRect.top).toBeGreaterThanOrEqual(hostRect.top - 1);
   expect(tipRect.bottom).toBeLessThanOrEqual(hostRect.bottom + 1);
+});
+
+it("keeps synced reference cursor visible after touch tap, scrub, and touch pointerleave until outside tap or blur", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(390, 844);
+  const t0 = Date.UTC(2025, 0, 1, 11, 0);
+  const t1 = t0 + 360_000;
+
+  const TouchBoard = defineComponent({
+    setup() {
+      return () =>
+        h("div", { class: "space-y-4 p-3" }, [
+          h("button", { type: "button" }, "图表外部区域"),
+          h(WhiteboardBlocks, {
+            outcomes: [
+              makeSeriesOutcome("touch-a", "触屏同窗 A", t0, t1),
+              makeSeriesOutcome("touch-b", "触屏同窗 B", t0, t1),
+            ],
+          }),
+        ]);
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: TouchBoard }],
+  });
+  await router.push("/");
+  await render(TouchBoard, { global: { plugins: [router] } });
+
+  const session = cdp();
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  onTestFinished(async () => {
+    await cdp().send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  });
+
+  const figA = page.getByRole("figure", { name: "触屏同窗 A" });
+  const figB = page.getByRole("figure", { name: "触屏同窗 B" });
+  const canvasA = figA.element().querySelector("canvas")!;
+  await expect.element(canvasA).toBeVisible();
+  await expect.element(figB.element().querySelector("canvas")!).toBeVisible();
+
+  const rect = canvasA.getBoundingClientRect();
+  const tapX = Math.round(rect.left + rect.width * 0.45);
+  const tapY = Math.round(rect.top + rect.height * 0.45);
+
+  // Tap chart A -> peer chart B displays synced cursor line.
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: tapX, y: tapY }],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await expect
+    .poll(() => figB.element().querySelector("[data-sync-cursor]"))
+    .not.toBeNull();
+
+  // Touch browsers often fire pointerout / pointerleave with pointerType="touch" right after lift; cursor must remain visible.
+  const chartHostA = canvasA.closest(".relative")!;
+  canvasA.dispatchEvent(
+    new PointerEvent("pointerout", { pointerType: "touch", bubbles: true }),
+  );
+  chartHostA.dispatchEvent(
+    new PointerEvent("pointerleave", { pointerType: "touch", bubbles: false }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(figB.element().querySelector("[data-sync-cursor]")).not.toBeNull();
+
+  // Horizontal touch scrub shifts the cursor and still keeps it pinned after finger lift + touch leave.
+  const firstLeft = figB
+    .element()
+    .querySelector<HTMLElement>("[data-sync-cursor]")!.style.left;
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: tapX, y: tapY }],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ x: Math.round(rect.left + rect.width * 0.72), y: tapY }],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  chartHostA.dispatchEvent(
+    new PointerEvent("pointerleave", { pointerType: "touch", bubbles: false }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const movedCursor = figB
+    .element()
+    .querySelector<HTMLElement>("[data-sync-cursor]");
+  expect(movedCursor).not.toBeNull();
+  expect(movedCursor!.style.left).not.toBe(firstLeft);
+
+  // Tapping outside the chart clears both the synced cursor and chart tooltip.
+  const outsideBtn = page.getByRole("button", { name: "图表外部区域" });
+  const outsideRect = outsideBtn.element().getBoundingClientRect();
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      {
+        x: Math.round(outsideRect.left + outsideRect.width * 0.5),
+        y: Math.round(outsideRect.top + outsideRect.height * 0.5),
+      },
+    ],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await expect
+    .poll(() => figB.element().querySelector("[data-sync-cursor]"))
+    .toBeNull();
+
+  // Re-tap to pin again, then window blur clears the cursor cleanly.
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: tapX, y: tapY }],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await expect
+    .poll(() => figB.element().querySelector("[data-sync-cursor]"))
+    .not.toBeNull();
+  window.dispatchEvent(new Event("blur"));
+  await expect
+    .poll(() => figB.element().querySelector("[data-sync-cursor]"))
+    .toBeNull();
+});
+
+it("reuses mounted viewport-pool canvases in place while keeping offscreen buffered charts unmounted across 30s polling updates", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1280, 800);
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval"],
+    shouldAdvanceTime: false,
+  });
+  const baseAt = Date.UTC(2025, 0, 1, 14, 0, 0);
+  vi.setSystemTime(baseAt);
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+
+  let round = 1;
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/check-results") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at")),
+            items: [],
+          } satisfies CheckResultsCollection),
+        );
+      }
+      if (url.pathname === "/api/lens-results") {
+        const at = Number(url.searchParams.get("at"));
+        const delta = round === 1 ? 0 : 30_000;
+        const from = baseAt - 300_000 + delta;
+        const to = baseAt + delta;
+        const roundStat: LensCardOutcome = {
+          status: "available",
+          lensId: "pool-round",
+          blockId: '["lenses/pool-round.ts",null,"pool-round"]',
+          scope: "global",
+          kind: "stat",
+          title: "池轮询轮次",
+          block: {
+            kind: "stat",
+            lensId: "pool-round",
+            blockId: '["lenses/pool-round.ts",null,"pool-round"]',
+            title: "池轮询轮次",
+            value: round === 1 ? "R1" : "R2",
+            stale: false,
+          },
+          inputs: [],
+        };
+        const seriesOutcomes = Array.from({ length: 40 }, (_, index) =>
+          makeSeriesOutcome(`pool-${index}`, `视口池轮询图 ${index}`, from, to),
+        );
+        return Promise.resolve(
+          Response.json({
+            at,
+            scope: "global",
+            versionScope: "current",
+            items: [roundStat, ...seriesOutcomes],
+          } satisfies LensResultsCollection),
+        );
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: GlobalView }],
+  });
+  await router.push("/");
+  await render(GlobalView, { global: { plugins: [router] } });
+
+  await expect.element(page.getByText("R1", { exact: true })).toBeVisible();
+  const firstFig = page.getByRole("figure", { name: "视口池轮询图 0" });
+  const lastFig = page.getByRole("figure", { name: "视口池轮询图 39" });
+  const initialFirstCanvas = firstFig.element().querySelector("canvas");
+  expect(initialFirstCanvas).not.toBeNull();
+  expect(document.querySelectorAll("canvas").length).toBeLessThan(20);
+  expect(lastFig.element().querySelector("canvas")).toBeNull();
+
+  // Trigger 30s polling tick.
+  round = 2;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByText("R2", { exact: true })).toBeVisible();
+
+  // Mounted chart reuses its exact <canvas> node in place, while unvisited far offscreen cards stay unmounted.
+  expect(firstFig.element().querySelector("canvas")).toBe(initialFirstCanvas);
+  expect(lastFig.element().querySelector("canvas")).toBeNull();
+  expect(document.querySelectorAll("canvas").length).toBeLessThan(20);
+
+  // Scrolling down to the last card lazily instantiates its canvas cleanly after polling.
+  lastFig.element().scrollIntoView({ block: "center" });
+  await expect
+    .poll(() => lastFig.element().querySelector("canvas"))
+    .not.toBeNull();
 });

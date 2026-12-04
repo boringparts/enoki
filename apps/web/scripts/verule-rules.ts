@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
 
 import {
@@ -10,15 +10,15 @@ import {
   type RuleContext,
   type SyntaxNodeResult,
   type SyntaxRef,
+  type TypeRef,
   type ValuePropagationPath,
 } from "@boringparts/verule";
 import ts from "typescript";
 
 const loadingMemberNames = new Set(["initialLoading", "loading"]);
 const failureMemberNames = new Set(["blockingError", "refreshError", "failed"]);
-const queryHookNames = new Set(["useScreenQuery", "useScreenGroup"]);
 const outcomePayloadMemberNames = new Set(["block", "partial"]);
-const outcomeSourceFunctionNames = new Set([
+const builtinOutcomeSourceFunctions = new Set([
   "readLensResult",
   "readLensResults",
   "readNode",
@@ -30,6 +30,17 @@ const outcomeTypeNames = new Set([
   "NodeSurface",
   "ViewBlock",
   "LensPartial",
+]);
+
+const collectionItemCallbackMethods = new Set([
+  "map",
+  "forEach",
+  "filter",
+  "flatMap",
+  "find",
+  "findLast",
+  "some",
+  "every",
 ]);
 
 const htmlVoidTags = new Set([
@@ -58,9 +69,17 @@ type VueScriptBlock = {
   readonly bodyOffset: number;
 };
 
+type DestructuredPayloadRef = {
+  readonly key: "block" | "partial";
+  readonly startOffset: number;
+  readonly endOffset: number;
+};
+
 type VForScope = {
   readonly bindings: readonly string[];
   readonly source: string;
+  readonly destructuredPayloads: readonly DestructuredPayloadRef[];
+  readonly attrOffset: number;
 };
 
 type VueTemplateExpression = {
@@ -77,6 +96,13 @@ type VueSfcBlocks = {
     readonly expr: string;
     readonly offset: number;
   }>;
+};
+
+type HookKind = "group" | "handle";
+
+type DiscoveredProjectFunctions = {
+  readonly wrapperHookKinds: ReadonlyMap<string, HookKind>;
+  readonly outcomeSourceFunctions: ReadonlySet<string>;
 };
 
 function buildLineIndex(content: string): TextLineIndex {
@@ -255,25 +281,142 @@ function parseAttributes(
   return attrs;
 }
 
+function getStaticStringKey(
+  node: ts.Expression | ts.PropertyName | undefined,
+): string | undefined {
+  if (node === undefined) return undefined;
+  if (ts.isIdentifier(node)) return node.text;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  if (ts.isComputedPropertyName(node)) {
+    return getStaticStringKey(node.expression);
+  }
+  return undefined;
+}
+
+function getBindingPropertyKey(el: ts.BindingElement): string | undefined {
+  if (el.propertyName !== undefined) {
+    return getStaticStringKey(el.propertyName);
+  }
+  return ts.isIdentifier(el.name) ? el.name.text : undefined;
+}
+
+function isBindingPatternName(
+  node: ts.BindingName,
+): node is ts.ObjectBindingPattern | ts.ArrayBindingPattern {
+  return ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node);
+}
+
+function collectBindingIdentifiers(
+  binding: ts.BindingName,
+  out: Set<string>,
+): void {
+  if (ts.isIdentifier(binding)) {
+    out.add(binding.text);
+    return;
+  }
+  for (const el of binding.elements) {
+    if (ts.isOmittedExpression(el)) continue;
+    collectBindingIdentifiers(el.name, out);
+  }
+}
+
+function collectDestructuredPayloadKeys(
+  binding: ts.BindingName,
+  sf: ts.SourceFile,
+  offsetAdjust: number,
+  out: DestructuredPayloadRef[],
+): void {
+  if (ts.isIdentifier(binding)) return;
+  for (const el of binding.elements) {
+    if (ts.isOmittedExpression(el)) continue;
+    const key = getBindingPropertyKey(el);
+    if (key === "block" || key === "partial") {
+      out.push({
+        key,
+        startOffset: Math.max(0, el.getStart(sf) + offsetAdjust),
+        endOffset: Math.max(0, el.getEnd() + offsetAdjust),
+      });
+    }
+    collectDestructuredPayloadKeys(el.name, sf, offsetAdjust, out);
+  }
+}
+
 function parseVForClause(expr: string): {
   readonly lhsBindings: readonly string[];
+  readonly destructuredPayloads: readonly DestructuredPayloadRef[];
   readonly rhs: string;
   readonly rhsOffsetInExpr: number;
 } {
-  const match = /^\s*(.+?)\s+(?:in|of)\s+([\s\S]+)$/u.exec(expr);
+  const match = /^(\s*)([\s\S]+?)\s+(?:in|of)\s+([\s\S]+)$/u.exec(expr);
   if (!match) {
-    return { lhsBindings: [], rhs: expr, rhsOffsetInExpr: 0 };
+    return {
+      lhsBindings: [],
+      destructuredPayloads: [],
+      rhs: expr,
+      rhsOffsetInExpr: 0,
+    };
   }
-  const lhsRaw = match[1]!;
-  const rhs = match[2]!;
+  const leadingWs = match[1]!;
+  const lhsRaw = match[2]!;
+  const rhs = match[3]!;
   const rhsOffsetInExpr = expr.lastIndexOf(rhs);
-  const cleanedLhs = lhsRaw.replace(/^\(|\)$/gu, "");
-  const firstPart = cleanedLhs.split(",")[0] ?? "";
-  const bindings: string[] = [];
-  for (const token of firstPart.matchAll(/[A-Za-z_$][A-Za-z0-9_$]*/gu)) {
-    bindings.push(token[0]);
+  const lhsTrimmed = lhsRaw.trim();
+  const lhsTrimStart =
+    leadingWs.length + (lhsRaw.length - lhsRaw.trimStart().length);
+
+  const isParenthesizedTuple =
+    lhsTrimmed.startsWith("(") && lhsTrimmed.endsWith(")");
+  const prefix = isParenthesizedTuple ? "const [" : "const ";
+  const inner = isParenthesizedTuple ? lhsTrimmed.slice(1, -1) : lhsTrimmed;
+  const suffix = isParenthesizedTuple
+    ? "] = [] as any;"
+    : " = undefined as any;";
+  const synthetic = `${prefix}${inner}${suffix}`;
+  const sf = ts.createSourceFile(
+    "v-for-lhs.ts",
+    synthetic,
+    ts.ScriptTarget.ESNext,
+    true,
+    ts.ScriptKind.TS,
+  );
+  // Map synthetic offsets back to `expr` offsets.
+  const offsetAdjust =
+    lhsTrimStart + (isParenthesizedTuple ? 1 : 0) - prefix.length;
+
+  const bindings = new Set<string>();
+  const destructuredPayloads: DestructuredPayloadRef[] = [];
+  const stmt = sf.statements[0];
+  if (stmt && ts.isVariableStatement(stmt)) {
+    const decl = stmt.declarationList.declarations[0];
+    if (decl !== undefined) {
+      let itemBinding: ts.BindingName | undefined = decl.name;
+      if (isParenthesizedTuple && ts.isArrayBindingPattern(decl.name)) {
+        const firstEl = decl.name.elements[0];
+        itemBinding =
+          firstEl && !ts.isOmittedExpression(firstEl)
+            ? firstEl.name
+            : undefined;
+      }
+      if (itemBinding !== undefined) {
+        collectBindingIdentifiers(itemBinding, bindings);
+        collectDestructuredPayloadKeys(
+          itemBinding,
+          sf,
+          offsetAdjust,
+          destructuredPayloads,
+        );
+      }
+    }
   }
-  return { lhsBindings: bindings, rhs, rhsOffsetInExpr };
+
+  return {
+    lhsBindings: [...bindings],
+    destructuredPayloads,
+    rhs,
+    rhsOffsetInExpr,
+  };
 }
 
 function extractVueSfc(content: string): VueSfcBlocks {
@@ -423,6 +566,8 @@ function extractVueSfc(content: string): VueSfcBlocks {
           elementVForScope = {
             bindings: [...parsed.lhsBindings],
             source: parsed.rhs,
+            destructuredPayloads: parsed.destructuredPayloads,
+            attrOffset: attr.valueOffset,
           };
           templateExpressions.push({
             kind: "v-for-rhs",
@@ -547,6 +692,160 @@ function isRootIdentifier(
   return false;
 }
 
+function extractFunctionReturnTypeText(typeText: string): string | undefined {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let angleDepth = 0;
+  for (let i = 0; i < typeText.length - 1; i += 1) {
+    const ch = typeText[i]!;
+    const next = typeText[i + 1]!;
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === "{") braceDepth += 1;
+    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === "<") angleDepth += 1;
+    else if (ch === ">" && (i === 0 || typeText[i - 1] !== "=")) {
+      angleDepth = Math.max(0, angleDepth - 1);
+    } else if (
+      ch === "=" &&
+      next === ">" &&
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      braceDepth === 0 &&
+      angleDepth === 0
+    ) {
+      return typeText.slice(i + 2).trim();
+    }
+  }
+  return undefined;
+}
+
+function isQueryHandleTypeText(typeText: string): boolean {
+  return (
+    typeText.includes("ScreenQueryHandle") ||
+    typeText.includes("ScreenGroup") ||
+    typeText.includes("AsyncSurfaceHandle")
+  );
+}
+
+function textMentionsOutcomeType(typeText: string): boolean {
+  for (const name of outcomeTypeNames) {
+    if (typeText.includes(name)) return true;
+  }
+  return false;
+}
+
+async function discoverProjectFunctions(
+  ctx: RuleContext,
+): Promise<DiscoveredProjectFunctions> {
+  const wrapperHookKinds = new Map<string, HookKind>();
+  const outcomeSourceFunctions = new Set(builtinOutcomeSourceFunctions);
+
+  const tsFiles = ctx.project.sourceFiles.filter(
+    (file) =>
+      file.startsWith("src/") &&
+      file !== "src/state/use-surface.ts" &&
+      !file.endsWith(".d.ts"),
+  );
+  if (tsFiles.length === 0) {
+    return { wrapperHookKinds, outcomeSourceFunctions };
+  }
+
+  const [fnDecls, varDecls] = await Promise.all([
+    ctx.findSyntax({ kinds: ["FunctionDeclaration"], files: tsFiles }),
+    ctx.findSyntax({ kinds: ["VariableDeclaration"], files: tsFiles }),
+  ]);
+
+  const candidates: Array<{ readonly name: string; readonly ref: SyntaxRef }> =
+    [];
+  for (const fn of fnDecls) {
+    const match =
+      /^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)/u.exec(
+        fn.text,
+      );
+    if (match) {
+      candidates.push({ name: match[1]!, ref: fn.ref });
+    }
+  }
+  for (const decl of varDecls) {
+    if (decl.initializer === undefined) continue;
+    const match = /^([A-Za-z_$][A-Za-z0-9_$]*)\b/u.exec(decl.text.trimStart());
+    if (match) {
+      candidates.push({ name: match[1]!, ref: decl.initializer });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { wrapperHookKinds, outcomeSourceFunctions };
+  }
+
+  const types = await ctx.typeAt(candidates.map((c) => c.ref));
+  const typeByHandle = new Map(
+    types.map((entry) => [entry.target.handleId, entry.typeText]),
+  );
+
+  for (const candidate of candidates) {
+    const typeText = typeByHandle.get(candidate.ref.handleId);
+    if (typeText === undefined) continue;
+    const returnType = extractFunctionReturnTypeText(typeText);
+    if (returnType === undefined) continue;
+    if (returnType.includes("ScreenGroup")) {
+      wrapperHookKinds.set(candidate.name, "group");
+    } else if (isQueryHandleTypeText(returnType)) {
+      wrapperHookKinds.set(candidate.name, "handle");
+    }
+    if (textMentionsOutcomeType(returnType)) {
+      outcomeSourceFunctions.add(candidate.name);
+    }
+  }
+
+  return { wrapperHookKinds, outcomeSourceFunctions };
+}
+
+function collectOutputStateIdentifiers(
+  expr: ts.Expression,
+  out: Set<string>,
+): void {
+  if (ts.isIdentifier(expr)) {
+    out.add(expr.text);
+    return;
+  }
+  if (
+    ts.isParenthesizedExpression(expr) ||
+    ts.isAsExpression(expr) ||
+    ts.isNonNullExpression(expr) ||
+    ts.isTypeAssertionExpression(expr) ||
+    ts.isSatisfiesExpression(expr)
+  ) {
+    collectOutputStateIdentifiers(expr.expression, out);
+    return;
+  }
+  if (ts.isConditionalExpression(expr)) {
+    // Only the yielded handle branches are passed as `:state`; the condition is not consumed.
+    collectOutputStateIdentifiers(expr.whenTrue, out);
+    collectOutputStateIdentifiers(expr.whenFalse, out);
+    return;
+  }
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (
+      op === ts.SyntaxKind.BarBarToken ||
+      op === ts.SyntaxKind.QuestionQuestionToken
+    ) {
+      collectOutputStateIdentifiers(expr.left, out);
+      collectOutputStateIdentifiers(expr.right, out);
+    } else if (
+      op === ts.SyntaxKind.AmpersandAmpersandToken ||
+      op === ts.SyntaxKind.CommaToken
+    ) {
+      collectOutputStateIdentifiers(expr.right, out);
+    }
+  }
+}
+
 function collectAsyncRegionTargetsFromBinding(
   expr: string,
   out: Set<string>,
@@ -554,42 +853,53 @@ function collectAsyncRegionTargetsFromBinding(
   const { sf } = createExprSourceFile("template", expr);
   visitTsAst(sf, (node) => {
     if (ts.isPropertyAssignment(node)) {
-      const propName = ts.isIdentifier(node.name)
-        ? node.name.text
-        : ts.isStringLiteral(node.name)
-          ? node.name.text
-          : undefined;
-      if (propName === "state" && ts.isIdentifier(node.initializer)) {
-        out.add(node.initializer.text);
+      const propName = getStaticStringKey(node.name);
+      if (propName === "state") {
+        collectOutputStateIdentifiers(node.initializer, out);
       }
+    } else if (
+      ts.isShorthandPropertyAssignment(node) &&
+      node.name.text === "state"
+    ) {
+      out.add("state");
     }
   });
 }
 
-function inspectAliasAndMemberReadsInAst(
+function collectLocalAliasesInAst(
+  sf: ts.SourceFile,
+  handleNames: Set<string>,
+): void {
+  let changed = true;
+  while (changed) {
+    changed = false;
+    visitTsAst(sf, (node) => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer !== undefined &&
+        isRootIdentifier(node.initializer, handleNames) &&
+        !handleNames.has(node.name.text)
+      ) {
+        handleNames.add(node.name.text);
+        changed = true;
+      }
+    });
+  }
+}
+
+function inspectMemberReadsInAst(
   sf: ts.SourceFile,
   baseOffset: number,
   file: string,
   lineIndex: TextLineIndex,
-  handleNames: Set<string>,
+  handleNames: ReadonlySet<string>,
   summary: {
     readsLoading: boolean;
     readsFailure: boolean;
     readsDataOnlyEvidence: Evidence[];
   },
 ): void {
-  // Expand local identifier aliases (`const alias = handle`) once in source order.
-  visitTsAst(sf, (node) => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer !== undefined &&
-      isRootIdentifier(node.initializer, handleNames)
-    ) {
-      handleNames.add(node.name.text);
-    }
-  });
-
   visitTsAst(sf, (node) => {
     if (
       ts.isPropertyAccessExpression(node) &&
@@ -620,13 +930,7 @@ function inspectAliasAndMemberReadsInAst(
       isRootIdentifier(node.initializer, handleNames)
     ) {
       for (const element of node.name.elements) {
-        const key = element.propertyName
-          ? ts.isIdentifier(element.propertyName)
-            ? element.propertyName.text
-            : undefined
-          : ts.isIdentifier(element.name)
-            ? element.name.text
-            : undefined;
+        const key = getBindingPropertyKey(element);
         if (key === undefined) continue;
         if (loadingMemberNames.has(key)) summary.readsLoading = true;
         else if (failureMemberNames.has(key)) summary.readsFailure = true;
@@ -647,25 +951,56 @@ function inspectAliasAndMemberReadsInAst(
   });
 }
 
+function collectVueHookAliases(
+  sf: ts.SourceFile,
+  baseHookKinds: ReadonlyMap<string, HookKind>,
+): Map<string, HookKind> {
+  const effective = new Map<string, HookKind>(baseHookKinds);
+  visitTsAst(sf, (node) => {
+    if (!ts.isImportDeclaration(node) || node.importClause === undefined)
+      return;
+    const bindings = node.importClause.namedBindings;
+    if (bindings === undefined || !ts.isNamedImports(bindings)) return;
+    for (const spec of bindings.elements) {
+      const imported = spec.propertyName?.text ?? spec.name.text;
+      const kind = baseHookKinds.get(imported);
+      if (kind !== undefined) {
+        effective.set(spec.name.text, kind);
+      }
+    }
+  });
+  return effective;
+}
+
 function inspectVueHandleConsumption(
   vueFile: string,
   content: string,
   sfc: VueSfcBlocks,
+  wrapperHookKinds: ReadonlyMap<string, HookKind>,
   ctx: RuleContext,
 ): void {
   const lineIndex = buildLineIndex(content);
   const asyncRegionStates = new Set<string>();
   for (const stateBinding of sfc.asyncRegionStateExprs) {
     const { sf } = createExprSourceFile(vueFile, stateBinding.expr);
-    visitTsAst(sf, (node) => {
-      if (ts.isIdentifier(node)) asyncRegionStates.add(node.text);
-    });
+    if (sf.statements[0] && ts.isExpressionStatement(sf.statements[0])) {
+      collectOutputStateIdentifiers(
+        sf.statements[0].expression,
+        asyncRegionStates,
+      );
+    }
   }
   for (const tplExpr of sfc.templateExpressions) {
     if (tplExpr.kind === "v-bind-object") {
       collectAsyncRegionTargetsFromBinding(tplExpr.text, asyncRegionStates);
     }
   }
+
+  const baseHooks = new Map<string, HookKind>([
+    ["useScreenGroup", "group"],
+    ["useScreenQuery", "handle"],
+    ...wrapperHookKinds,
+  ]);
 
   for (const script of sfc.scripts) {
     const sf = ts.createSourceFile(
@@ -675,6 +1010,7 @@ function inspectVueHandleConsumption(
       true,
       ts.ScriptKind.TS,
     );
+    const effectiveHooks = collectVueHookAliases(sf, baseHooks);
 
     const groupVars = new Set<string>();
     const trackedHandles: Array<{
@@ -688,8 +1024,9 @@ function inspectVueHandleConsumption(
     visitTsAst(sf, (node) => {
       if (!ts.isCallExpression(node)) return;
       const calleeName = getCalleeName(node.expression);
-      const isDirectHook =
-        calleeName !== undefined && queryHookNames.has(calleeName);
+      const hookKind =
+        calleeName !== undefined ? effectiveHooks.get(calleeName) : undefined;
+      const isDirectHook = hookKind !== undefined;
       const isGroupQuery =
         calleeName === "query" &&
         ts.isPropertyAccessExpression(node.expression) &&
@@ -706,7 +1043,7 @@ function inspectVueHandleConsumption(
         parent.initializer === node &&
         ts.isIdentifier(parent.name)
       ) {
-        if (calleeName === "useScreenGroup") {
+        if (hookKind === "group") {
           groupVars.add(parent.name.text);
         }
         trackedHandles.push({
@@ -726,13 +1063,7 @@ function inspectVueHandleConsumption(
       ) {
         const keys: string[] = [];
         for (const el of parent.name.elements) {
-          const prop = el.propertyName
-            ? ts.isIdentifier(el.propertyName)
-              ? el.propertyName.text
-              : undefined
-            : ts.isIdentifier(el.name)
-              ? el.name.text
-              : undefined;
+          const prop = getBindingPropertyKey(el);
           if (prop !== undefined) keys.push(prop);
         }
         trackedHandles.push({
@@ -806,6 +1137,12 @@ function inspectVueHandleConsumption(
       }
 
       const handleNames = new Set(entry.bindingNames);
+      collectLocalAliasesInAst(sf, handleNames);
+      for (const tplExpr of sfc.templateExpressions) {
+        const { sf: exprSf } = createExprSourceFile(vueFile, tplExpr.text);
+        collectLocalAliasesInAst(exprSf, handleNames);
+      }
+
       const passedToAsyncRegion = [...handleNames].some((name) =>
         asyncRegionStates.has(name),
       );
@@ -821,7 +1158,7 @@ function inspectVueHandleConsumption(
         readsDataOnlyEvidence: [],
       };
 
-      inspectAliasAndMemberReadsInAst(
+      inspectMemberReadsInAst(
         sf,
         script.bodyOffset,
         vueFile,
@@ -835,7 +1172,7 @@ function inspectVueHandleConsumption(
           vueFile,
           tplExpr.text,
         );
-        inspectAliasAndMemberReadsInAst(
+        inspectMemberReadsInAst(
           exprSf,
           tplExpr.offset - prefixLen,
           vueFile,
@@ -867,14 +1204,6 @@ function inspectVueHandleConsumption(
       }
     }
   }
-}
-
-function isQueryHandleTypeText(typeText: string): boolean {
-  return (
-    typeText.includes("ScreenQueryHandle") ||
-    typeText.includes("ScreenGroup") ||
-    typeText.includes("AsyncSurfaceHandle")
-  );
 }
 
 function checkQueryHandlePathSummary(
@@ -935,7 +1264,10 @@ function checkQueryHandlePathSummary(
   };
 }
 
-async function checkTsQueryHandles(ctx: RuleContext): Promise<void> {
+async function checkTsQueryHandles(
+  ctx: RuleContext,
+  wrapperHookKinds: ReadonlyMap<string, HookKind>,
+): Promise<void> {
   const tsFiles = ctx.project.sourceFiles.filter(
     (file) =>
       file.startsWith("src/") &&
@@ -947,7 +1279,12 @@ async function checkTsQueryHandles(ctx: RuleContext): Promise<void> {
   const calls = await ctx.findSyntax({
     kinds: ["CallExpression"],
     files: tsFiles,
-    calleeNames: ["useScreenQuery", "useScreenGroup", "query"],
+    calleeNames: [
+      "useScreenQuery",
+      "useScreenGroup",
+      "query",
+      ...wrapperHookKinds.keys(),
+    ],
   });
   if (calls.length === 0) return;
 
@@ -1108,15 +1445,16 @@ async function checkTsQueryHandles(ctx: RuleContext): Promise<void> {
 export const queryHandleStatusConsumedRule: Rule = defineRule({
   id: "web/query-handle-status-consumed",
   description:
-    "Query handles from useScreenQuery/useScreenGroup (and detail slots) must be consumed by AsyncRegion or read both loading and failure states.",
+    "Query handles from useScreenQuery/useScreenGroup (and detail slots or wrapper composables) must be consumed by AsyncRegion or read both loading and failure states.",
   async run(ctx) {
-    await checkTsQueryHandles(ctx);
+    const { wrapperHookKinds } = await discoverProjectFunctions(ctx);
+    await checkTsQueryHandles(ctx, wrapperHookKinds);
 
     for (const vueFile of listProjectVueFiles(ctx)) {
       if (vueFile === "src/ui/AsyncRegion.vue") continue;
       const content = ctx.readAdditionalInput(vueFile);
       const sfc = extractVueSfc(content);
-      inspectVueHandleConsumption(vueFile, content, sfc, ctx);
+      inspectVueHandleConsumption(vueFile, content, sfc, wrapperHookKinds, ctx);
     }
   },
 });
@@ -1143,6 +1481,42 @@ function isLensCardOutcomeShape(
   return hasCoreIdentity && hasPayloadField;
 }
 
+async function isLensCardOutcomeTypeRef(
+  ctx: RuleContext,
+  typeRef: TypeRef,
+  typeText: string,
+): Promise<boolean> {
+  if (typeText.includes("LensCardOutcome")) return true;
+  const [meta] = await ctx.projectTypes([typeRef], {
+    select: {
+      typeText: true,
+      properties: true,
+      unionMemberTypes: true,
+    },
+  });
+  if (meta === undefined) return false;
+  if (
+    isLensCardOutcomeShape(
+      meta.typeText,
+      meta.properties.map((p) => p.name),
+    )
+  ) {
+    return true;
+  }
+  if (meta.unionMemberTypes.length > 0) {
+    const members = await ctx.projectTypes(meta.unionMemberTypes, {
+      select: { typeText: true, properties: true },
+    });
+    return members.some((m) =>
+      isLensCardOutcomeShape(
+        m.typeText,
+        m.properties.map((p) => p.name),
+      ),
+    );
+  }
+  return false;
+}
+
 async function checkTsOutcomeBypass(ctx: RuleContext): Promise<void> {
   const tsFiles = ctx.project.sourceFiles.filter(
     (file) =>
@@ -1152,110 +1526,142 @@ async function checkTsOutcomeBypass(ctx: RuleContext): Promise<void> {
   );
   if (tsFiles.length === 0) return;
 
-  const [propReads, varDecls, params] = await Promise.all([
-    ctx.findSyntax({
-      kinds: ["PropertyAccessExpression"],
-      files: tsFiles,
-      textIncludes: [".block", ".partial"],
-    }),
-    ctx.findSyntax({
-      kinds: ["VariableDeclaration"],
-      files: tsFiles,
-      textIncludes: ["block", "partial"],
-    }),
-    ctx.findSyntax({
-      kinds: ["Parameter"],
-      files: tsFiles,
-      textIncludes: ["block", "partial"],
-    }),
-  ]);
-
-  const candidates: Array<{
-    readonly node: SyntaxNodeResult;
-    readonly typeTarget: SyntaxRef;
+  const projectRoot = dirname(ctx.project.configFile);
+  type RawTsCandidate = {
+    readonly file: string;
+    readonly loc: DiagnosticLocation;
+    readonly targetStart: number;
+    readonly targetEnd: number;
+    readonly preferredKind: string | undefined;
     readonly member: string;
     readonly description: string;
-  }> = [];
+  };
+  const rawCandidates: RawTsCandidate[] = [];
 
-  for (const prop of propReads) {
-    const match = /\.(block|partial)$/u.exec(prop.text);
-    if (!match || prop.expression === undefined) continue;
-    candidates.push({
-      node: prop,
-      typeTarget: prop.expression,
-      member: match[1]!,
-      description: `Direct property read '.${match[1]!}'`,
+  for (const file of tsFiles) {
+    const content = readFileSync(resolve(projectRoot, file), "utf8");
+    if (!content.includes("block") && !content.includes("partial")) continue;
+    const lineIndex = buildLineIndex(content);
+    const sf = ts.createSourceFile(
+      file,
+      content,
+      ts.ScriptTarget.ESNext,
+      true,
+      ts.ScriptKind.TS,
+    );
+
+    visitTsAst(sf, (node) => {
+      if (
+        ts.isPropertyAccessExpression(node) &&
+        outcomePayloadMemberNames.has(node.name.text)
+      ) {
+        rawCandidates.push({
+          file,
+          loc: makeLocation(file, lineIndex, node.getStart(sf), node.getEnd()),
+          targetStart: node.expression.getStart(sf),
+          targetEnd: node.expression.getEnd(),
+          preferredKind: undefined,
+          member: node.name.text,
+          description: `Direct property read '.${node.name.text}'`,
+        });
+        return;
+      }
+
+      if (ts.isElementAccessExpression(node)) {
+        const key = getStaticStringKey(node.argumentExpression);
+        if (key !== undefined && outcomePayloadMemberNames.has(key)) {
+          rawCandidates.push({
+            file,
+            loc: makeLocation(
+              file,
+              lineIndex,
+              node.getStart(sf),
+              node.getEnd(),
+            ),
+            targetStart: node.expression.getStart(sf),
+            targetEnd: node.expression.getEnd(),
+            preferredKind: undefined,
+            member: key,
+            description: `Element access '["${key}"]'`,
+          });
+        }
+        return;
+      }
+
+      if (ts.isBindingElement(node)) {
+        const key = getBindingPropertyKey(node);
+        if (key === undefined || !outcomePayloadMemberNames.has(key)) return;
+        // Querying the enclosing ObjectBindingPattern gives TypeScript's exact resolved object type at any nesting depth.
+        rawCandidates.push({
+          file,
+          loc: makeLocation(file, lineIndex, node.getStart(sf), node.getEnd()),
+          targetStart: node.parent.getStart(sf),
+          targetEnd: node.parent.getEnd(),
+          preferredKind: "ObjectBindingPattern",
+          member: key,
+          description: `Object destructuring of '${key}'`,
+        });
+      }
     });
   }
 
-  for (const decl of varDecls) {
-    if (!decl.text.trimStart().startsWith("{")) continue;
-    const match = /\b(block|partial)\b/u.exec(decl.text.split("=")[0] ?? "");
-    if (!match || decl.initializer === undefined) continue;
-    candidates.push({
-      node: decl,
-      typeTarget: decl.initializer,
-      member: match[1]!,
-      description: `Object destructuring of '${match[1]!}'`,
-    });
-  }
+  if (rawCandidates.length === 0) return;
 
-  for (const param of params) {
-    if (!param.text.trimStart().startsWith("{")) continue;
-    const match = /\b(block|partial)\b/u.exec(param.text.split(":")[0] ?? "");
-    if (!match) continue;
-    candidates.push({
-      node: param,
-      typeTarget: param.ref,
-      member: match[1]!,
-      description: `Parameter destructuring of '${match[1]!}'`,
-    });
-  }
-
-  if (candidates.length === 0) return;
-
-  const targetTypes = await ctx.typeAt(candidates.map((c) => c.typeTarget));
-  const typeRefByTarget = new Map(
-    targetTypes.map((entry) => [entry.target.handleId, entry]),
+  const rangeLookups = await Promise.all(
+    rawCandidates.map((candidate) =>
+      ctx.findSyntax({
+        files: [candidate.file],
+        range: {
+          file: candidate.file,
+          start: candidate.targetStart,
+          end: candidate.targetEnd,
+          match: "within",
+        },
+      }),
+    ),
   );
-  const uniqueTypeRefs = [
+
+  const matchedCandidates: Array<
+    RawTsCandidate & { readonly targetRef: SyntaxRef }
+  > = [];
+  for (let i = 0; i < rawCandidates.length; i += 1) {
+    const candidate = rawCandidates[i]!;
+    const spanNodes = rangeLookups[i]!.filter(
+      (n) =>
+        n.location.start === candidate.targetStart &&
+        n.location.end === candidate.targetEnd,
+    );
+    const targetNode =
+      (candidate.preferredKind !== undefined
+        ? spanNodes.find((n) => n.kind === candidate.preferredKind)
+        : undefined) ?? spanNodes[0];
+    if (targetNode !== undefined) {
+      matchedCandidates.push({ ...candidate, targetRef: targetNode.ref });
+    }
+  }
+
+  if (matchedCandidates.length === 0) return;
+
+  const uniqueRefs = [
     ...new Map(
-      targetTypes.map((entry) => [entry.ref.handleId, entry.ref]),
+      matchedCandidates.map((c) => [c.targetRef.handleId, c.targetRef]),
     ).values(),
   ];
-  const projectedTypes =
-    uniqueTypeRefs.length > 0
-      ? await ctx.projectTypes(uniqueTypeRefs, {
-          select: {
-            typeText: true,
-            properties: true,
-            unionMemberTypes: true,
-          },
-        })
-      : [];
-  const typeMetaById = new Map(
-    projectedTypes.map((row) => [row.type.handleId, row]),
+  const targetTypes = await ctx.typeAt(uniqueRefs);
+  const typeByHandle = new Map(
+    targetTypes.map((entry) => [entry.target.handleId, entry]),
   );
 
-  for (const candidate of candidates) {
-    const typeAtResult = typeRefByTarget.get(candidate.typeTarget.handleId);
+  for (const candidate of matchedCandidates) {
+    const typeAtResult = typeByHandle.get(candidate.targetRef.handleId);
     if (typeAtResult === undefined) continue;
-    const typeMeta = typeMetaById.get(typeAtResult.ref.handleId);
-    const propNames = typeMeta?.properties.map((p) => p.name) ?? [];
-    let isOutcome = isLensCardOutcomeShape(typeAtResult.typeText, propNames);
-    if (!isOutcome && typeMeta?.unionMemberTypes.length) {
-      const unionRows = await ctx.projectTypes(typeMeta.unionMemberTypes, {
-        select: { typeText: true, properties: true },
-      });
-      isOutcome = unionRows.some((member) =>
-        isLensCardOutcomeShape(
-          member.typeText,
-          member.properties.map((p) => p.name),
-        ),
-      );
-    }
+    const isOutcome = await isLensCardOutcomeTypeRef(
+      ctx,
+      typeAtResult.ref,
+      typeAtResult.typeText,
+    );
 
-    ctx.checkpoint("ts-outcome-access", candidate.node.ref, "info", () => ({
+    ctx.checkpoint("ts-outcome-access", candidate.loc, "info", () => ({
       member: candidate.member,
       typeText: typeAtResult.typeText,
       isOutcome,
@@ -1264,14 +1670,13 @@ async function checkTsOutcomeBypass(ctx: RuleContext): Promise<void> {
     if (!isOutcome) continue;
 
     ctx.report({
-      at: candidate.node.location,
+      at: candidate.loc,
       message: `${candidate.description} on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
       basis: [
-        candidate.node,
         {
           kind: "type",
           message: `Expression has LensCardOutcome type (${typeAtResult.typeText}).`,
-          at: candidate.node.location,
+          at: candidate.loc,
         },
       ],
     });
@@ -1281,6 +1686,7 @@ async function checkTsOutcomeBypass(ctx: RuleContext): Promise<void> {
 function expressionContainsOutcomeSource(
   node: ts.Node,
   taintedNames: ReadonlySet<string>,
+  outcomeSourceFunctions: ReadonlySet<string>,
 ): boolean {
   let matched = false;
   visitTsAst(node, (child) => {
@@ -1298,8 +1704,21 @@ function expressionContainsOutcomeSource(
     }
     if (ts.isCallExpression(child)) {
       const callee = getCalleeName(child.expression);
-      if (callee !== undefined && outcomeSourceFunctionNames.has(callee)) {
+      if (callee !== undefined && outcomeSourceFunctions.has(callee)) {
         matched = true;
+        return;
+      }
+      // Passing a reader function by reference (e.g., `useScreenQuery(() => "global", readLensResults)`).
+      for (const arg of child.arguments) {
+        const argName = ts.isIdentifier(arg)
+          ? arg.text
+          : ts.isPropertyAccessExpression(arg)
+            ? arg.name.text
+            : undefined;
+        if (argName !== undefined && outcomeSourceFunctions.has(argName)) {
+          matched = true;
+          return;
+        }
       }
     }
   });
@@ -1308,11 +1727,7 @@ function expressionContainsOutcomeSource(
 
 function typeNodeMentionsOutcome(typeNode: ts.TypeNode | undefined): boolean {
   if (typeNode === undefined) return false;
-  const text = typeNode.getText();
-  for (const name of outcomeTypeNames) {
-    if (text.includes(name)) return true;
-  }
-  return false;
+  return textMentionsOutcomeType(typeNode.getText());
 }
 
 function unwrapExpr(expr: ts.Expression): ts.Expression {
@@ -1321,7 +1736,9 @@ function unwrapExpr(expr: ts.Expression): ts.Expression {
     ts.isParenthesizedExpression(cur) ||
     ts.isNonNullExpression(cur) ||
     ts.isAsExpression(cur) ||
-    ts.isAwaitExpression(cur)
+    ts.isAwaitExpression(cur) ||
+    ts.isTypeAssertionExpression(cur) ||
+    ts.isSatisfiesExpression(cur)
   ) {
     cur = cur.expression;
   }
@@ -1331,13 +1748,18 @@ function unwrapExpr(expr: ts.Expression): ts.Expression {
 function isOutcomePayloadExpression(
   expr: ts.Expression,
   taintedNames: ReadonlySet<string>,
+  outcomeSourceFunctions: ReadonlySet<string>,
 ): boolean {
   const inner = unwrapExpr(expr);
   if (ts.isIdentifier(inner)) {
     return taintedNames.has(inner.text);
   }
   if (ts.isElementAccessExpression(inner)) {
-    return isOutcomePayloadExpression(inner.expression, taintedNames);
+    return isOutcomePayloadExpression(
+      inner.expression,
+      taintedNames,
+      outcomeSourceFunctions,
+    );
   }
   if (ts.isPropertyAccessExpression(inner)) {
     const prop = inner.name.text;
@@ -1347,35 +1769,113 @@ function isOutcomePayloadExpression(
     ) {
       return true;
     }
-    if (
-      prop === "lensOutcomes" ||
-      prop === "lensResults" ||
-      (prop === "items" &&
-        isOutcomePayloadExpression(inner.expression, taintedNames)) ||
-      (prop === "item" &&
-        isOutcomePayloadExpression(inner.expression, taintedNames)) ||
-      (prop === "value" &&
-        isOutcomePayloadExpression(inner.expression, taintedNames)) ||
-      (prop === "data" &&
-        isOutcomePayloadExpression(inner.expression, taintedNames))
-    ) {
+    if (prop === "lensOutcomes" || prop === "lensResults") {
       return true;
     }
-    return isOutcomePayloadExpression(inner.expression, taintedNames);
+    return isOutcomePayloadExpression(
+      inner.expression,
+      taintedNames,
+      outcomeSourceFunctions,
+    );
   }
   if (ts.isCallExpression(inner)) {
     const callee = getCalleeName(inner.expression);
-    if (callee !== undefined && outcomeSourceFunctionNames.has(callee)) {
+    if (callee !== undefined && outcomeSourceFunctions.has(callee)) {
       return true;
     }
     if (
       ts.isPropertyAccessExpression(inner.expression) &&
-      isOutcomePayloadExpression(inner.expression.expression, taintedNames)
+      isOutcomePayloadExpression(
+        inner.expression.expression,
+        taintedNames,
+        outcomeSourceFunctions,
+      )
     ) {
       return true;
     }
+    for (const arg of inner.arguments) {
+      const argName = ts.isIdentifier(arg)
+        ? arg.text
+        : ts.isPropertyAccessExpression(arg)
+          ? arg.name.text
+          : undefined;
+      if (argName !== undefined && outcomeSourceFunctions.has(argName)) {
+        return true;
+      }
+    }
   }
   return false;
+}
+
+function isCallbackItemParameter(
+  param: ts.ParameterDeclaration,
+  taintedNames: ReadonlySet<string>,
+  outcomeSourceFunctions: ReadonlySet<string>,
+): boolean {
+  if (
+    !ts.isArrowFunction(param.parent) &&
+    !ts.isFunctionExpression(param.parent)
+  ) {
+    return false;
+  }
+  const fn = param.parent;
+  const paramIdx = fn.parameters.indexOf(param);
+  const call = fn.parent;
+  if (
+    !ts.isCallExpression(call) ||
+    !ts.isPropertyAccessExpression(call.expression)
+  ) {
+    return false;
+  }
+  const method = call.expression.name.text;
+  const expectedParamIdx =
+    method === "reduce" || method === "reduceRight" ? 1 : 0;
+  if (
+    !collectionItemCallbackMethods.has(method) &&
+    method !== "reduce" &&
+    method !== "reduceRight"
+  ) {
+    return false;
+  }
+  if (paramIdx !== expectedParamIdx) return false;
+  return isOutcomePayloadExpression(
+    call.expression.expression,
+    taintedNames,
+    outcomeSourceFunctions,
+  );
+}
+
+function reportNestedDestructuredPayloads(
+  binding: ts.BindingName,
+  sf: ts.SourceFile,
+  baseOffset: number,
+  file: string,
+  lineIndex: TextLineIndex,
+  sourceDesc: string,
+  reportedSpans: Set<string>,
+  ctx: RuleContext,
+): void {
+  const refs: DestructuredPayloadRef[] = [];
+  collectDestructuredPayloadKeys(binding, sf, 0, refs);
+  for (const ref of refs) {
+    const absStart = baseOffset + ref.startOffset;
+    const absEnd = baseOffset + ref.endOffset;
+    const spanKey = `${file}:${absStart}:${absEnd}:${ref.key}`;
+    if (reportedSpans.has(spanKey)) continue;
+    reportedSpans.add(spanKey);
+    const loc = makeLocation(file, lineIndex, absStart, absEnd);
+    ctx.report({
+      at: loc,
+      message: `Destructuring '${ref.key}' from LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+      basis: [
+        {
+          kind: "source",
+          message: `Destructures '${ref.key}' from outcome-derived ${sourceDesc}.`,
+          at: loc,
+        },
+      ],
+    });
+  }
 }
 
 function scanOutcomeReadsInAst(
@@ -1384,159 +1884,216 @@ function scanOutcomeReadsInAst(
   file: string,
   lineIndex: TextLineIndex,
   taintedNames: Set<string>,
+  outcomeSourceFunctions: ReadonlySet<string>,
+  reportedSpans: Set<string>,
   ctx: RuleContext,
 ): void {
-  // Propagate taint from typed variables, API callers, array callbacks, and `for..of` loops.
+  // Collect local type aliases / interfaces that mention LensCardOutcome for `defineProps<Props>()`.
+  const outcomeTypeAliases = new Set<string>(outcomeTypeNames);
   visitTsAst(sf, (node) => {
-    if (ts.isVariableDeclaration(node)) {
-      if (typeNodeMentionsOutcome(node.type) && ts.isIdentifier(node.name)) {
-        taintedNames.add(node.name.text);
-      } else if (
-        node.initializer !== undefined &&
-        expressionContainsOutcomeSource(node.initializer, taintedNames)
-      ) {
-        if (ts.isIdentifier(node.name)) {
-          taintedNames.add(node.name.text);
-        } else if (ts.isObjectBindingPattern(node.name)) {
-          for (const el of node.name.elements) {
-            if (ts.isIdentifier(el.name)) taintedNames.add(el.name.text);
-          }
-        }
-      }
-    } else if (ts.isParameter(node)) {
-      if (typeNodeMentionsOutcome(node.type) && ts.isIdentifier(node.name)) {
-        taintedNames.add(node.name.text);
-      } else if (
-        ts.isArrowFunction(node.parent) ||
-        ts.isFunctionExpression(node.parent)
-      ) {
-        const call = node.parent.parent;
-        if (
-          ts.isCallExpression(call) &&
-          ts.isPropertyAccessExpression(call.expression) &&
-          isOutcomePayloadExpression(
-            call.expression.expression,
-            taintedNames,
-          ) &&
-          ts.isIdentifier(node.name)
-        ) {
-          taintedNames.add(node.name.text);
-        }
-      }
-    } else if (
-      ts.isForOfStatement(node) &&
-      expressionContainsOutcomeSource(node.expression, taintedNames) &&
-      ts.isVariableDeclarationList(node.initializer)
-    ) {
-      for (const decl of node.initializer.declarations) {
-        if (ts.isIdentifier(decl.name)) taintedNames.add(decl.name.text);
-      }
-    } else if (ts.isTypeLiteralNode(node)) {
-      // Catch `defineProps<{ outcome: LensCardOutcome }>()` prop names and `props.outcome`.
-      let propsHolder: string | undefined;
-      let cursor: ts.Node | undefined = node.parent;
-      while (cursor !== undefined) {
-        if (ts.isVariableDeclaration(cursor) && ts.isIdentifier(cursor.name)) {
-          propsHolder = cursor.name.text;
-          break;
-        }
-        cursor = cursor.parent;
-      }
-      for (const member of node.members) {
-        if (
-          ts.isPropertySignature(member) &&
-          typeNodeMentionsOutcome(member.type) &&
-          ts.isIdentifier(member.name)
-        ) {
-          taintedNames.add(member.name.text);
-          if (propsHolder !== undefined) {
-            taintedNames.add(`${propsHolder}.${member.name.text}`);
-          }
-        }
+    if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) {
+      if (textMentionsOutcomeType(node.getText(sf))) {
+        outcomeTypeAliases.add(node.name.text);
       }
     }
   });
+
+  // Fixed-point taint propagation across declarations, callbacks, `for..of`, and props.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const addTaint = (name: string): void => {
+      if (!taintedNames.has(name)) {
+        taintedNames.add(name);
+        changed = true;
+      }
+    };
+    const addBindingTaint = (binding: ts.BindingName): void => {
+      const names = new Set<string>();
+      collectBindingIdentifiers(binding, names);
+      for (const n of names) addTaint(n);
+    };
+
+    visitTsAst(sf, (node) => {
+      if (ts.isVariableDeclaration(node)) {
+        if (
+          typeNodeMentionsOutcome(node.type) ||
+          (node.initializer !== undefined &&
+            expressionContainsOutcomeSource(
+              node.initializer,
+              taintedNames,
+              outcomeSourceFunctions,
+            ))
+        ) {
+          addBindingTaint(node.name);
+        }
+      } else if (ts.isParameter(node)) {
+        if (
+          typeNodeMentionsOutcome(node.type) ||
+          isCallbackItemParameter(node, taintedNames, outcomeSourceFunctions)
+        ) {
+          addBindingTaint(node.name);
+        }
+      } else if (
+        ts.isForOfStatement(node) &&
+        expressionContainsOutcomeSource(
+          node.expression,
+          taintedNames,
+          outcomeSourceFunctions,
+        ) &&
+        ts.isVariableDeclarationList(node.initializer)
+      ) {
+        for (const decl of node.initializer.declarations) {
+          addBindingTaint(decl.name);
+        }
+      } else if (ts.isTypeLiteralNode(node)) {
+        let propsHolder: string | undefined;
+        let cursor: ts.Node | undefined = node.parent;
+        while (cursor !== undefined) {
+          if (
+            ts.isVariableDeclaration(cursor) &&
+            ts.isIdentifier(cursor.name)
+          ) {
+            propsHolder = cursor.name.text;
+            break;
+          }
+          cursor = cursor.parent;
+        }
+        for (const member of node.members) {
+          if (
+            ts.isPropertySignature(member) &&
+            member.type !== undefined &&
+            [...outcomeTypeAliases].some((t) =>
+              member.type!.getText(sf).includes(t),
+            ) &&
+            ts.isIdentifier(member.name)
+          ) {
+            addTaint(member.name.text);
+            if (propsHolder !== undefined) {
+              addTaint(`${propsHolder}.${member.name.text}`);
+            }
+          }
+        }
+      }
+    });
+  }
 
   visitTsAst(sf, (node) => {
     if (
       ts.isPropertyAccessExpression(node) &&
       outcomePayloadMemberNames.has(node.name.text) &&
-      isOutcomePayloadExpression(node.expression, taintedNames)
+      isOutcomePayloadExpression(
+        node.expression,
+        taintedNames,
+        outcomeSourceFunctions,
+      )
     ) {
-      const loc = makeLocation(
-        file,
-        lineIndex,
-        baseOffset + node.getStart(sf),
-        baseOffset + node.getEnd(),
-      );
-      ctx.report({
-        at: loc,
-        message: `Direct read of '.${node.name.text}' on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
-        basis: [
-          {
-            kind: "source",
-            message: `Reads '.${node.name.text}' from outcome-derived expression '${node.expression.getText(sf)}'.`,
-            at: loc,
-          },
-        ],
-      });
-    } else if (
-      ts.isElementAccessExpression(node) &&
-      ts.isStringLiteral(node.argumentExpression) &&
-      outcomePayloadMemberNames.has(node.argumentExpression.text) &&
-      isOutcomePayloadExpression(node.expression, taintedNames)
-    ) {
-      const key = node.argumentExpression.text;
-      const loc = makeLocation(
-        file,
-        lineIndex,
-        baseOffset + node.getStart(sf),
-        baseOffset + node.getEnd(),
-      );
-      ctx.report({
-        at: loc,
-        message: `Direct read of '["${key}"]' on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
-        basis: [
-          {
-            kind: "source",
-            message: `Reads '["${key}"]' from outcome-derived expression '${node.expression.getText(sf)}'.`,
-            at: loc,
-          },
-        ],
-      });
-    } else if (
-      ts.isVariableDeclaration(node) &&
-      ts.isObjectBindingPattern(node.name) &&
-      node.initializer !== undefined &&
-      isOutcomePayloadExpression(node.initializer, taintedNames)
-    ) {
-      for (const el of node.name.elements) {
-        const key = el.propertyName
-          ? ts.isIdentifier(el.propertyName)
-            ? el.propertyName.text
-            : undefined
-          : ts.isIdentifier(el.name)
-            ? el.name.text
-            : undefined;
-        if (key !== undefined && outcomePayloadMemberNames.has(key)) {
-          const loc = makeLocation(
-            file,
-            lineIndex,
-            baseOffset + el.getStart(sf),
-            baseOffset + el.getEnd(),
-          );
+      const absStart = baseOffset + node.getStart(sf);
+      const absEnd = baseOffset + node.getEnd();
+      const spanKey = `${file}:${absStart}:${absEnd}:prop:${node.name.text}`;
+      if (!reportedSpans.has(spanKey)) {
+        reportedSpans.add(spanKey);
+        const loc = makeLocation(file, lineIndex, absStart, absEnd);
+        ctx.report({
+          at: loc,
+          message: `Direct read of '.${node.name.text}' on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+          basis: [
+            {
+              kind: "source",
+              message: `Reads '.${node.name.text}' from outcome-derived expression '${node.expression.getText(sf)}'.`,
+              at: loc,
+            },
+          ],
+        });
+      }
+    } else if (ts.isElementAccessExpression(node)) {
+      const key = getStaticStringKey(node.argumentExpression);
+      if (
+        key !== undefined &&
+        outcomePayloadMemberNames.has(key) &&
+        isOutcomePayloadExpression(
+          node.expression,
+          taintedNames,
+          outcomeSourceFunctions,
+        )
+      ) {
+        const absStart = baseOffset + node.getStart(sf);
+        const absEnd = baseOffset + node.getEnd();
+        const spanKey = `${file}:${absStart}:${absEnd}:elem:${key}`;
+        if (!reportedSpans.has(spanKey)) {
+          reportedSpans.add(spanKey);
+          const loc = makeLocation(file, lineIndex, absStart, absEnd);
           ctx.report({
             at: loc,
-            message: `Destructuring '${key}' from LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+            message: `Direct read of '["${key}"]' on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
             basis: [
               {
                 kind: "source",
-                message: `Destructures '${key}' from outcome-derived expression '${node.initializer.getText(sf)}'.`,
+                message: `Reads '["${key}"]' from outcome-derived expression '${node.expression.getText(sf)}'.`,
                 at: loc,
               },
             ],
           });
         }
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      isBindingPatternName(node.name)
+    ) {
+      if (
+        node.initializer !== undefined &&
+        (typeNodeMentionsOutcome(node.type) ||
+          expressionContainsOutcomeSource(
+            node.initializer,
+            taintedNames,
+            outcomeSourceFunctions,
+          ))
+      ) {
+        reportNestedDestructuredPayloads(
+          node.name,
+          sf,
+          baseOffset,
+          file,
+          lineIndex,
+          `expression '${node.initializer.getText(sf)}'`,
+          reportedSpans,
+          ctx,
+        );
+      } else if (
+        ts.isVariableDeclarationList(node.parent) &&
+        ts.isForOfStatement(node.parent.parent) &&
+        expressionContainsOutcomeSource(
+          node.parent.parent.expression,
+          taintedNames,
+          outcomeSourceFunctions,
+        )
+      ) {
+        reportNestedDestructuredPayloads(
+          node.name,
+          sf,
+          baseOffset,
+          file,
+          lineIndex,
+          `for..of iterable '${node.parent.parent.expression.getText(sf)}'`,
+          reportedSpans,
+          ctx,
+        );
+      }
+    } else if (ts.isParameter(node) && isBindingPatternName(node.name)) {
+      if (
+        typeNodeMentionsOutcome(node.type) ||
+        isCallbackItemParameter(node, taintedNames, outcomeSourceFunctions)
+      ) {
+        reportNestedDestructuredPayloads(
+          node.name,
+          sf,
+          baseOffset,
+          file,
+          lineIndex,
+          `parameter '${node.name.getText(sf)}'`,
+          reportedSpans,
+          ctx,
+        );
       }
     }
   });
@@ -1547,6 +2104,7 @@ export const outcomeViaBlockFrameRule: Rule = defineRule({
   description:
     "Code outside src/ui/**, src/blocks/**, and src/state/api.ts must not read LensCardOutcome.block or .partial directly.",
   async run(ctx) {
+    const { outcomeSourceFunctions } = await discoverProjectFunctions(ctx);
     await checkTsOutcomeBypass(ctx);
 
     for (const vueFile of listProjectVueFiles(ctx)) {
@@ -1555,6 +2113,8 @@ export const outcomeViaBlockFrameRule: Rule = defineRule({
       const sfc = extractVueSfc(content);
       const lineIndex = buildLineIndex(content);
       const taintedNames = new Set<string>();
+      const reportedSpans = new Set<string>();
+      const effectiveSourceFunctions = new Set<string>(outcomeSourceFunctions);
 
       for (const script of sfc.scripts) {
         const sf = ts.createSourceFile(
@@ -1564,12 +2124,31 @@ export const outcomeViaBlockFrameRule: Rule = defineRule({
           true,
           ts.ScriptKind.TS,
         );
+        // Track aliased imports of outcome readers (`import { readLensResults as fetchLenses }`).
+        visitTsAst(sf, (node) => {
+          if (
+            !ts.isImportDeclaration(node) ||
+            node.importClause === undefined
+          ) {
+            return;
+          }
+          const bindings = node.importClause.namedBindings;
+          if (bindings === undefined || !ts.isNamedImports(bindings)) return;
+          for (const spec of bindings.elements) {
+            const imported = spec.propertyName?.text ?? spec.name.text;
+            if (outcomeSourceFunctions.has(imported)) {
+              effectiveSourceFunctions.add(spec.name.text);
+            }
+          }
+        });
         scanOutcomeReadsInAst(
           sf,
           script.bodyOffset,
           vueFile,
           lineIndex,
           taintedNames,
+          effectiveSourceFunctions,
+          reportedSpans,
           ctx,
         );
       }
@@ -1581,7 +2160,33 @@ export const outcomeViaBlockFrameRule: Rule = defineRule({
             vueFile,
             vForScope.source,
           );
-          if (expressionContainsOutcomeSource(sourceSf, exprTainted)) {
+          if (
+            expressionContainsOutcomeSource(
+              sourceSf,
+              exprTainted,
+              effectiveSourceFunctions,
+            )
+          ) {
+            for (const ref of vForScope.destructuredPayloads) {
+              const absStart = vForScope.attrOffset + ref.startOffset;
+              const absEnd = vForScope.attrOffset + ref.endOffset;
+              const spanKey = `${vueFile}:${absStart}:${absEnd}:vfor:${ref.key}`;
+              if (!reportedSpans.has(spanKey)) {
+                reportedSpans.add(spanKey);
+                const loc = makeLocation(vueFile, lineIndex, absStart, absEnd);
+                ctx.report({
+                  at: loc,
+                  message: `Destructuring '${ref.key}' in v-for on LensCardOutcome outside src/ui/** and src/blocks/** bypasses BlockFrame/CompactBlockFrame.`,
+                  basis: [
+                    {
+                      kind: "source",
+                      message: `v-for destructures '${ref.key}' from outcome-derived collection '${vForScope.source}'.`,
+                      at: loc,
+                    },
+                  ],
+                });
+              }
+            }
             for (const binding of vForScope.bindings) {
               exprTainted.add(binding);
             }
@@ -1594,6 +2199,8 @@ export const outcomeViaBlockFrameRule: Rule = defineRule({
           vueFile,
           lineIndex,
           exprTainted,
+          effectiveSourceFunctions,
+          reportedSpans,
           ctx,
         );
       }

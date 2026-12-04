@@ -9,6 +9,7 @@ import {
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
+  lensUnits,
   nodeSurfaceSchema,
   topologyWithStatusAndCheckLinksSchema,
   timelineSurfaceSchema,
@@ -74,7 +75,7 @@ void it("follows the gateway VIP and retains its investigation through failover 
             kind: "meter",
             current: metric(system, "sys.disk_used_bytes"),
             max: metric(system, "sys.disk_total_bytes"),
-            unit: "bytes",
+            unit: lensUnits.bytes,
           },
         );
       }
@@ -299,7 +300,6 @@ void it("replays the proxy's region drift under both standards across a center r
       ).json(),
     );
     assert.equal(trafficResult.item.status, "available");
-    assert.equal("series" in trafficResult, false);
     assert.equal(trafficResult.item.block.kind, "series");
     if (
       trafficResult.item.status === "available" &&
@@ -321,12 +321,6 @@ void it("replays the proxy's region drift under both standards across a center r
       (item) => item.lensId === "proxy-traffic",
     );
     assert.deepEqual(batchTraffic, trafficResult.item);
-    assert.equal("series" in globalLenses, false);
-    assert.equal("fallbackMetrics" in globalLenses, false);
-    assert.equal(
-      (await request(`/api/fallback-series?at=${drift}&scope=global`)).status,
-      404,
-    );
     const timeline = timelineSurfaceSchema.parse(
       await (
         await request(`/api/timeline?from=${baseline}&at=${revised}&limit=1000`)

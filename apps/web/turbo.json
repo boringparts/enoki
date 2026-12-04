@@ -74,12 +74,7 @@
       "dependsOn": ["^build"],
       "outputs": [],
       "tags": ["quality:light"],
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "verule.config.ts",
-        "scripts/**",
-        "../../packages/tooling-config/base.json"
-      ]
+      "inputs": ["$TURBO_DEFAULT$", "verule.config.ts", "scripts/**"]
     }
   }
 }

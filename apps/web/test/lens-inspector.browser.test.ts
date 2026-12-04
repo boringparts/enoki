@@ -1,10 +1,11 @@
-import type {
-  CheckResultsCollection,
-  LensCardOutcome,
-  LensDefinitionResponse,
-  LensResultsCollection,
-  NodeSurface,
-  ViewBlock,
+import {
+  lensUnits,
+  type CheckResultsCollection,
+  type LensCardOutcome,
+  type LensDefinitionResponse,
+  type LensResultsCollection,
+  type NodeSurface,
+  type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -38,7 +39,7 @@ function sampleOutcomes(
       current: 512,
       max: 1024,
       ratio: 0.5,
-      unit: "bytes",
+      unit: lensUnits.bytes,
       stale: false,
     },
     {
@@ -54,7 +55,7 @@ function sampleOutcomes(
       lensId: "traffic-chart",
       blockId: '["lenses/traffic-chart.ts",null,"traffic"]',
       title: "灾备代理流量",
-      unit: "bytes",
+      unit: lensUnits.bytes,
       stale: false,
       from: Date.UTC(2025, 0, 1, 0, 0),
       to: Date.UTC(2025, 0, 1, 0, 1),

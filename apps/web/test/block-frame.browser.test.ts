@@ -47,6 +47,8 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
           { key: "qps", label: "吞吐", unit: "req/s" },
           { key: "traffic", label: "流量", unit: lensUnits.bytes },
           { key: "uptime", label: "时长", unit: lensUnits.duration },
+          { key: "packets", label: "报文", unit: "count" },
+          { key: "rawLabel", label: "原样后缀", unit: "bytes" },
           {
             key: "loss",
             label: "丢包",
@@ -60,6 +62,8 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
             qps: 0,
             traffic: 0,
             uptime: 0,
+            packets: 0,
+            rawLabel: 0,
             loss: 0,
           },
           {
@@ -67,6 +71,8 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
             qps: 12.345,
             traffic: 1536,
             uptime: 90,
+            packets: 12,
+            rawLabel: 12,
             loss: 2.5,
           },
         ],
@@ -144,6 +150,12 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .element(zeroRow.getByRole("cell", { name: "0 s", exact: true }))
     .toBeVisible();
   await expect
+    .element(zeroRow.getByRole("cell", { name: "0 count", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(zeroRow.getByRole("cell", { name: "0 bytes", exact: true }))
+    .toBeVisible();
+  await expect
     .element(zeroRow.getByRole("cell", { name: "0%", exact: true }))
     .toBeVisible();
 
@@ -162,6 +174,12 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .toBeVisible();
   await expect
     .element(busyRow.getByRole("cell", { name: "1.5 min", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(busyRow.getByRole("cell", { name: "12 count", exact: true }))
+    .toBeVisible();
+  await expect
+    .element(busyRow.getByRole("cell", { name: "12 bytes", exact: true }))
     .toBeVisible();
   await expect
     .element(busyRow.getByRole("cell", { name: "2.5%", exact: true }))

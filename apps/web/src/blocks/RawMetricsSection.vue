@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { MetricUnit } from "@enoki/core";
+import { metricUnitFormat, type MetricUnit } from "@enoki/core";
 import { ChevronDown } from "@lucide/vue";
 import { ref, watch } from "vue";
 
@@ -9,7 +9,7 @@ import { displayObservationTime } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import RawMetricWindow from "./RawMetricWindow.vue";
-import { formatBlockUnit, resolveUnitFormat } from "./unit-format.ts";
+import { formatBlockUnit } from "./unit-format.ts";
 
 const props = defineProps<{ nodeId: string }>();
 
@@ -40,10 +40,12 @@ function kindLabel(kind: "gauge" | "counter"): string {
 }
 
 function unitLabel(unit: MetricUnit): string {
-  const resolved = resolveUnitFormat(unit);
-  return typeof resolved === "string" && resolved.length > 0
-    ? resolved
-    : "计数";
+  const resolved = metricUnitFormat(unit);
+  if (typeof resolved === "string") {
+    return resolved.length > 0 ? resolved : "计数";
+  }
+  if ("base" in resolved) return resolved.units[0];
+  return resolved.steps[0][1];
 }
 </script>
 
@@ -127,7 +129,12 @@ function unitLabel(unit: MetricUnit): string {
                   v-if="entry.latest"
                   class="font-medium text-ink tabular-nums"
                 >
-                  {{ formatBlockUnit(entry.latest.value, entry.unit) }}
+                  {{
+                    formatBlockUnit(
+                      entry.latest.value,
+                      metricUnitFormat(entry.unit),
+                    )
+                  }}
                 </span>
                 <span v-else class="text-xs text-muted">暂无近期读数</span>
                 <ChevronDown

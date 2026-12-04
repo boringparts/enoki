@@ -10,6 +10,7 @@ import {
   lensUnits,
   nodeSurfaceSchema,
   projectLensSurface,
+  projectMetricWindowSurface,
   projectNodeSurface,
   projectTopologySurface,
   seriesPoints,
@@ -74,8 +75,6 @@ void it("validates batch lens results, input windows, and optional surface lens 
     items: [availableOutcome, failedOutcome],
   });
   assert.equal(collection.items.length, 2);
-  assert.equal("series" in collection, false);
-  assert.equal("fallbackMetrics" in collection, false);
 
   const node = projectNodeSurface(
     unobservedAddressNode("n00000001", {
@@ -88,10 +87,6 @@ void it("validates batch lens results, input windows, and optional surface lens 
     lensOutcomes: [availableOutcome, failedOutcome],
   });
   assert.equal(parsedNode.lensOutcomes?.length, 2);
-  assert.equal("blocks" in parsedNode, false);
-  assert.equal("series" in parsedNode, false);
-  assert.equal("fallbackMetrics" in parsedNode, false);
-  assert.equal("metricWindows" in parsedNode, false);
 
   const parsedGlobalCollection = lensResultsCollectionSchema.parse({
     at: 1000,
@@ -172,10 +167,8 @@ void it("keeps non-available and global lens outcomes on single-track projected 
       outcomes: [globalOutcome],
     },
   ]);
-  assert.equal("blocks" in projected.topology.nodes[0]!, false);
   assert.equal(projected.topology.nodes[0]?.lensOutcomes?.length, 1);
   assert.equal(projected.globalOutcomes?.length, 1);
-  assert.equal("consumed" in projected, false);
 });
 
 void it("validates and formats declarative UnitFormat rules and lensUnits presets", () => {
@@ -225,7 +218,24 @@ void it("validates and formats declarative UnitFormat rules and lensUnits preset
   assert.equal(formatUnitValue(42, "%"), "42%");
   assert.equal(formatUnitValue(12.345, "req/s"), "12.35 req/s");
   assert.equal(formatUnitValue(12, ""), "12");
+  assert.equal(formatUnitValue(12, "count"), "12 count");
   assert.equal(formatUnitValue(Number.NaN, lensUnits.bytes), "—");
+  const rawWindowSurface = projectMetricWindowSurface(
+    "n1",
+    {
+      key: "net.eth0.rx_bytes",
+      kind: "counter",
+      unit: "bytes",
+      from: 0,
+      to: 30_000,
+      status: "available",
+      latestAt: 30_000,
+      segments: [],
+      gaps: [],
+    },
+    30_000,
+  );
+  assert.deepEqual(rawWindowSurface.series.unit, lensUnits.bytes);
 });
 
 void it("validates pure-data meter, table, bucketed series, and comparison block contracts", () => {

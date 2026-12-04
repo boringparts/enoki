@@ -61,6 +61,7 @@ export type ComparisonChartInput = {
   readonly title: string;
   readonly unit: UnitFormat;
   readonly stale: boolean;
+  readonly partial?: boolean | undefined;
   readonly composition?: ComparisonComposition | undefined;
   readonly total?: number | undefined;
   readonly fields?: readonly ComparisonChartField[] | undefined;

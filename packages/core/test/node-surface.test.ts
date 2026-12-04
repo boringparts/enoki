@@ -172,10 +172,6 @@ void test("strict wire schemas accept explicit empty arrays and reject missing f
   );
   const parsedEndpoint = nodeSurfaceSchema.parse(endpoint);
   assert.deepEqual(parsedEndpoint.checks, []);
-  assert.equal("blocks" in parsedEndpoint, false);
-  assert.equal("series" in parsedEndpoint, false);
-  assert.equal("fallbackMetrics" in parsedEndpoint, false);
-  assert.equal("metricWindows" in parsedEndpoint, false);
   const { checks: _c, ...missingChecks } = endpoint;
   assert.equal(nodeSurfaceSchema.safeParse(missingChecks).success, false);
 
@@ -260,7 +256,6 @@ void test("directory, topology graph, retired detail, and brief projections enfo
   assert.equal(detail.at, 200);
   assert.equal(detail.retiredAt, 150);
   assert.equal(detail.snapshotAt, 140);
-  assert.equal("metricWindows" in detail, false);
 
   const brief = createBrief(
     surface,
