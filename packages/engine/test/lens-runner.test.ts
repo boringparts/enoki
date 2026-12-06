@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
-import { createLensRunner, type LensContext } from "@enoki/engine";
+import {
+  createLensRunner,
+  type LensContext,
+  type LensRead,
+} from "@enoki/engine";
 
 type LensObservations = Omit<LensContext, "header">;
 
@@ -593,4 +597,62 @@ void it("validates UnitFormat presets, rejects visual fields and invalid series 
     assert.equal(fullComp.block.total, 1024);
     assert.deepEqual(fullComp.block.items, [{ label: "Used", value: 256 }]);
   }
+});
+
+void it("marks series lines that target the projected self node as relative reads", () => {
+  const peer = {
+    id: "n00000002",
+    title: "peer",
+    onlineState: "up",
+    nodeCheckState: "up",
+  } as const;
+  const context: LensObservations = {
+    ...nodeContext,
+    nodes: [...nodeContext.nodes, peer],
+    refs: {
+      ...nodeContext.refs,
+      peer: "n00000002",
+      n00000002: "n00000002",
+    },
+  };
+  const reads: Array<Pick<LensRead, "nodeId" | "relative">> = [];
+  const read = (request: LensRead) => {
+    reads.push({ nodeId: request.nodeId, relative: request.relative });
+    return { value: 1, observedAt: 1000, stale: false };
+  };
+
+  const available = lens(`{
+    scope: "node",
+    kind: "series",
+    title: "Self series",
+    project(ctx) {
+      return ctx.series({
+        lines: [
+          { label: "Self", node: ctx.self.id, metricKey: "sys.load_1m" },
+          { label: "Peer", node: "peer", metricKey: "sys.load_1m" },
+        ],
+      });
+    }
+  }`).project(1000, context, read);
+  assert.equal(available.status, "available");
+  assert.deepEqual(reads, [
+    { nodeId: "n00000001", relative: true },
+    { nodeId: "n00000002", relative: false },
+  ]);
+
+  reads.length = 0;
+  const partial = lens(`{
+    scope: "node",
+    kind: "series",
+    title: "Self partial",
+    project(ctx) {
+      return ctx.insufficient({
+        lines: [
+          { label: "Self", node: ctx.self.id, metricKey: "sys.load_1m" },
+        ],
+      });
+    }
+  }`).project(1000, context, read);
+  assert.equal(partial.status, "insufficient");
+  assert.deepEqual(reads, [{ nodeId: "n00000001", relative: true }]);
 });

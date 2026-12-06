@@ -88,7 +88,7 @@ function failureMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Could not preview the rule.";
 }
 
-function warningOrder(left: RuleDiagnostic, right: RuleDiagnostic): number {
+function diagnosticOrder(left: RuleDiagnostic, right: RuleDiagnostic): number {
   return (
     (left.path ?? "").localeCompare(right.path ?? "") ||
     left.message.localeCompare(right.message)
@@ -267,21 +267,23 @@ export function pushWorkspace(
       entry.kinds.add(read.kind);
       nodeLensReads.set(id, entry);
     }
-    function retiredWarning(
+    function retiredWarnings(
       path: string,
       binding: RuleActivation["binding"],
-    ): RuleDiagnostic | undefined {
-      for (const id of [binding.sourceId, binding.targetId]) {
-        if (id === undefined) continue;
-        const nodeId = database.resolveNodeId(id);
-        const retirement = database.readRetirement(nodeId, at);
+    ): void {
+      // The push applies live configuration, so retirement is checked against
+      // the live frame even when previews observe an earlier --at time.
+      const nodeIds = new Set<string>();
+      for (const id of [binding.sourceId, binding.targetId])
+        if (id !== undefined) nodeIds.add(database.resolveNodeId(id));
+      for (const nodeId of nodeIds) {
+        const retirement = database.readRetirement(nodeId, now);
         if (retirement !== undefined)
-          return {
+          addWarning({
             path,
             message: `Check references retired node ${JSON.stringify(retirement.title)} (${nodeId}).`,
-          };
+          });
       }
-      return undefined;
     }
 
     for (const path of [...sources.keys()].sort()) {
@@ -355,7 +357,7 @@ export function pushWorkspace(
           binding: resolveCheckBinding(header, live, previousRevision),
         };
         candidates.set(path, candidate);
-        addWarning(retiredWarning(path, candidate.binding));
+        retiredWarnings(path, candidate.binding);
         let before: CheckVerdict | null = null;
         if (changedPath && previous?.binding.kind === "check") {
           try {
@@ -443,10 +445,10 @@ export function pushWorkspace(
       return {
         status: 422,
         code: "preview_failed",
-        diagnostics: failures.toSorted(warningOrder),
+        diagnostics: failures.toSorted(diagnosticOrder),
       };
 
-    const allWarnings = warnings.toSorted(warningOrder);
+    const allWarnings = warnings.toSorted(diagnosticOrder);
     const changedWarnings = allWarnings.some(
       ({ path }) => path !== undefined && changed.has(path),
     );

@@ -47,13 +47,29 @@ const nodeQuery = screen.query(
   { role: "detail", sourceKey: "topology:node-drawer" },
 );
 const node = nodeQuery.data;
-const inspectedCheck = shallowRef<CheckLink>();
+// Keep the clicked check's identity stable while deriving its outcome from the
+// latest topology surface, so live refreshes and ?at= changes update the pill.
+const inspectedCheck = shallowRef<Pick<CheckLink, "checkId" | "name">>();
+const inspectedOutcome = computed(() => {
+  const inspected = inspectedCheck.value;
+  if (inspected === undefined) return undefined;
+  return topology.value?.checkLinks.find(
+    ({ checkId }) => checkId === inspected.checkId,
+  );
+});
 const inspectorOpen = computed({
   get: () => inspectedCheck.value !== undefined,
   set: (open) => {
     if (!open) inspectedCheck.value = undefined;
   },
 });
+
+function inspectCheck(link: CheckLink): void {
+  inspectedCheck.value = {
+    checkId: link.checkId,
+    name: link.name,
+  };
+}
 
 const selection = computed(() => {
   if (selectedNodeId.value === undefined) return undefined;
@@ -162,7 +178,7 @@ onUnmounted(() => layoutObserver?.disconnect());
         :selected="selection?.nodeId"
         :exposed-inset="exposedInset"
         @select="selectNode"
-        @inspect-check="inspectedCheck = $event"
+        @inspect-check="inspectCheck"
         @retry-network="screen.reload()"
       />
       <!-- Leave the upper canvas available for touch selection. -->
@@ -207,11 +223,11 @@ onUnmounted(() => layoutObserver?.disconnect());
     </DialogRoot>
     <CheckInspector
       v-if="inspectedCheck"
-      :key="inspectedCheck.linkId"
+      :key="inspectedCheck.checkId"
       v-model:open="inspectorOpen"
       :check-id="inspectedCheck.checkId"
       :name="inspectedCheck.name"
-      :outcome="inspectedCheck"
+      :outcome="inspectedOutcome"
       hide-trigger
     />
   </div>

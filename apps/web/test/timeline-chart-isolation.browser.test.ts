@@ -7,7 +7,7 @@ import { createMemoryHistory, createRouter } from "vue-router";
 
 import SeriesBlock from "../src/blocks/SeriesBlock.vue";
 import {
-  findChartInstance,
+  observeThemeTokens,
   type SeriesChartInput,
 } from "../src/charts/index.ts";
 import { lockSession } from "../src/state/api.ts";
@@ -41,16 +41,33 @@ function makeSeries(id: string, title: string): SeriesChartInput {
   };
 }
 
-function mountedChart(canvas: HTMLCanvasElement) {
-  const instance = findChartInstance(canvas);
-  if (instance === undefined)
-    throw new Error("Mounted chart instance not found");
-  return instance;
+/** Counts CanvasRenderingContext2D draw calls made for canvases inside the chart host. */
+function observeChartRedraws(host: HTMLElement) {
+  const spies = [
+    vi.spyOn(CanvasRenderingContext2D.prototype, "clearRect"),
+    vi.spyOn(CanvasRenderingContext2D.prototype, "save"),
+  ];
+  return {
+    get count() {
+      let count = 0;
+      for (const spy of spies)
+        for (const context of spy.mock.contexts as CanvasRenderingContext2D[])
+          if (host.contains(context.canvas)) count += 1;
+      return count;
+    },
+    reset() {
+      for (const spy of spies) spy.mockClear();
+    },
+    restore() {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
 }
 
 it("opening the timeline drawer does not reconfigure mounted charts for scrollbar style changes", async ({
   onTestFinished,
 }) => {
+  await page.viewport(1100, 820);
   const originalFetch = window.fetch.bind(window);
   const transport = vi
     .spyOn(window, "fetch")
@@ -94,10 +111,23 @@ it("opening the timeline drawer does not reconfigure mounted charts for scrollba
   await render(Harness, { global: { plugins: [router] } });
 
   const region = page.getByRole("region", { name: "时间线隔离测试图" });
-  const canvas = region.element().querySelector("canvas")!;
-  await expect.element(canvas).toBeVisible();
-  const setOption = vi.spyOn(mountedChart(canvas), "setOption");
-  setOption.mockClear();
+  const host = region
+    .element()
+    .querySelector<HTMLElement>("[role='group'][aria-label='图表读数']")!;
+  await expect.element(host).toBeVisible();
+
+  const themeChanges: string[] = [];
+  onTestFinished(
+    observeThemeTokens(() => {
+      themeChanges.push(
+        document.documentElement.style.getPropertyValue("--color-ink"),
+      );
+    }),
+  );
+  const redraws = observeChartRedraws(host);
+  onTestFinished(() => redraws.restore());
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  redraws.reset();
 
   await page.getByRole("button", { name: "时间线" }).click();
   await expect
@@ -106,16 +136,19 @@ it("opening the timeline drawer does not reconfigure mounted charts for scrollba
   // Reka writes scrollbar width variables to the root while locking page scroll.
   document.documentElement.style.setProperty("--scrollbar-width", "15px");
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(setOption).not.toHaveBeenCalled();
+  expect(themeChanges).toEqual([]);
+  expect(redraws.count).toBe(0);
 
   await page.getByRole("button", { name: "关闭" }).click();
   await expect
     .element(page.getByRole("dialog", { name: "观察时间线" }))
     .not.toBeInTheDocument();
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(setOption).not.toHaveBeenCalled();
+  expect(themeChanges).toEqual([]);
+  expect(redraws.count).toBe(0);
 
-  // The observer still reacts to an actual theme token change.
+  // Actual theme token changes still notify observers and repaint the chart.
   document.documentElement.style.setProperty("--color-ink", "#123456");
-  await expect.poll(() => setOption.mock.calls.length).toBeGreaterThan(0);
+  await expect.poll(() => themeChanges.length).toBeGreaterThan(0);
+  await expect.poll(() => redraws.count).toBeGreaterThan(0);
 });

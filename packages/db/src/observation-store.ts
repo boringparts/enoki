@@ -1125,12 +1125,6 @@ export function createObservationStore(
     return { ...event, eventRef: encodeTimelineEventRef(event) };
   }
 
-  function disconnectionSummaryTimelineEntry(
-    row: DisconnectionSummaryRow,
-  ): DisconnectionRecordSummary {
-    return disconnectionSummary(row);
-  }
-
   function canonicalNodeNumericId(nodeId: string): string | undefined {
     const canonical = /^n[0-9]{8,}$/u.test(nodeId)
       ? (findAlias(nodeId.slice(1)) ?? nodeId)
@@ -1305,7 +1299,7 @@ export function createObservationStore(
       }
       return collectTimelineSlice(
         rows,
-        disconnectionSummaryTimelineEntry,
+        disconnectionSummary,
         limit,
         options?.cursor,
       );

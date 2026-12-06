@@ -1,3 +1,4 @@
+import type { CheckLink } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page, userEvent } from "vitest/browser";
@@ -1248,6 +1249,124 @@ it("opens the check inspector from a check link with the current verdict or exec
   await expect
     .element(failedDialog.getByText(/throw new Error/u))
     .toBeVisible();
+});
+
+it("updates an open check inspector outcome when the observation time changes", async () => {
+  await page.viewport(1100, 820);
+  const surface = networkSurface();
+  surface.checkLinks = [
+    {
+      linkId: "check:current",
+      checkId: "current",
+      name: "Current probe",
+      sourceId: "north-0",
+      targetId: "south-0",
+      status: "evaluated",
+      verdict: { state: "down", detail: "old failure" },
+    },
+  ];
+  const firstAt = surface.at;
+  const secondAt = firstAt + 60_000;
+  const recovered: CheckLink = {
+    linkId: "check:current",
+    checkId: "current",
+    name: "Current probe",
+    sourceId: "north-0",
+    targetId: "south-0",
+    status: "evaluated",
+    verdict: { state: "up", detail: "recovered" },
+  };
+  const history = (at: number, source: string) => ({
+    checkId: "current",
+    revisions: [{ revisionId: 1, activatedAt: at - 1_000, source }],
+  });
+  const router = await renderSurfaceView(
+    TopologyView,
+    `/topology?at=${firstAt}`,
+    {
+      [`/api/topology?at=${firstAt}&include=status%2CcheckLinks`]:
+        topologyWithStatus(surface),
+      [`/api/topology?at=${secondAt}&include=status%2CcheckLinks`]:
+        topologyWithStatus({
+          ...surface,
+          at: secondAt,
+          checkLinks: [recovered],
+        }),
+      [`/api/checks/current?at=${firstAt}`]: history(
+        firstAt,
+        "export default check((ctx) => ctx.down('old failure'));",
+      ),
+      [`/api/checks/current?at=${secondAt}`]: history(
+        secondAt,
+        "export default check((ctx) => ctx.up('recovered'));",
+      ),
+    },
+  );
+
+  await page.getByRole("button", { name: "显示检查连线" }).click();
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const route = canvas.getByRole("img", {
+    name: "north-0 → south-0 · Current probe",
+  });
+  route.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const dialog = page.getByRole("dialog", { name: "Current probe" });
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByText("故障", { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText("old failure")).toBeVisible();
+
+  await router.push(`/topology?at=${secondAt}`);
+  await expect.element(dialog.getByText("通过", { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText("recovered")).toBeVisible();
+  await expect
+    .element(dialog.getByText("故障", { exact: true }))
+    .not.toBeInTheDocument();
+  await expect.element(dialog.getByText("old failure")).not.toBeInTheDocument();
+});
+
+it("clears the check link tooltip when opening the check inspector from the canvas", async () => {
+  await page.viewport(1100, 820);
+  const surface = networkSurface();
+  surface.checkLinks = [
+    {
+      linkId: "check:current",
+      checkId: "current",
+      name: "Current probe",
+      sourceId: "north-0",
+      targetId: "south-0",
+      status: "evaluated",
+      verdict: { state: "up", detail: "healthy" },
+    },
+  ];
+  await renderSurfaceView(TopologyView, `/topology?at=${surface.at}`, {
+    [`/api/topology?at=${surface.at}&include=status%2CcheckLinks`]:
+      topologyWithStatus(surface),
+    [`/api/checks/current?at=${surface.at}`]: {
+      checkId: "current",
+      revisions: [
+        {
+          revisionId: 1,
+          activatedAt: surface.at - 1_000,
+          source: "export default check((ctx) => ctx.up('healthy'));",
+        },
+      ],
+    },
+  });
+
+  await page.getByRole("button", { name: "显示检查连线" }).click();
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const route = canvas.getByRole("img", {
+    name: "north-0 → south-0 · Current probe",
+  });
+  showLinkTooltip(route.element());
+  const tooltip = page.getByRole("tooltip");
+  await expect.element(tooltip).toBeVisible();
+  expect(document.querySelector("[role='tooltip']")).not.toBeNull();
+  route.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await expect
+    .element(page.getByRole("dialog", { name: "Current probe" }))
+    .toBeVisible();
+  await new Promise(requestAnimationFrame);
+  expect(document.querySelector("[role='tooltip']")).toBeNull();
 });
 
 it("does not overflow the viewport or redraw the topology when opening, switching, closing, and reopening the node drawer", async () => {

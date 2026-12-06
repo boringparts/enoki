@@ -9,7 +9,6 @@ export {
   type ComparisonVisualMode,
 } from "./comparison-options.ts";
 export {
-  findChartInstance,
   observeThemeTokens,
   resolveChartTheme,
   type ChartThemePalette,

@@ -36,6 +36,7 @@ apps/web/vitest.config.ts
 packages/core/test
 packages/db/test
 packages/engine/test
+packages/test-scenarios/test
 scripts
 
 # The center build graph resolves the scenario library through workspace dev

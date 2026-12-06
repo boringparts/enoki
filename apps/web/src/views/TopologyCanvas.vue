@@ -275,6 +275,7 @@ function enterLink(event: PointerEvent, link: TopologyPath): void {
 
 function activateLink(link: TopologyPath): void {
   if ("checkId" in link) {
+    clearLinkHint();
     emit("inspectCheck", link);
     return;
   }

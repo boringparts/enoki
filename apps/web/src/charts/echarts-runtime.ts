@@ -17,7 +17,6 @@ import {
   type TooltipComponentOption,
 } from "echarts/components";
 import {
-  getInstanceByDom,
   init,
   registerAction,
   use,
@@ -205,21 +204,6 @@ export function createEChart(container: HTMLElement): EChartsType {
     renderer: "canvas",
     useDirtyRect: true,
   });
-}
-
-/** Returns the chart instance mounted on an element or its nearest initialized ancestor. */
-export function findChartInstance(
-  element: HTMLElement | null,
-): EnokiChartInstance | undefined {
-  for (
-    let current = element;
-    current !== null;
-    current = current.parentElement
-  ) {
-    const instance = getInstanceByDom(current);
-    if (instance !== undefined) return instance;
-  }
-  return undefined;
 }
 
 // Singleton ResizeObserver that batches all container resizes into one rAF pass.

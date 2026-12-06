@@ -674,6 +674,7 @@ function runLens(
 
   const { header, self, nodes, refs, path } = context;
   const { scope, kind: headerKind, title: headerTitle } = header;
+  const selfNodeId = self?.id;
   const lensId = path.replace(/^lenses\//u, "").replace(/\.ts$/u, "");
   const blockId = JSON.stringify([path, self?.id ?? null, header.id ?? lensId]);
 
@@ -975,7 +976,7 @@ function runLens(
         nodeId: line.nodeId,
         kind: "metric",
         key: line.metricKey,
-        relative: false,
+        relative: selfNodeId !== undefined && line.nodeId === selfNodeId,
       });
     }
     return {
@@ -998,7 +999,12 @@ function runLens(
       const { nodeId, metricKey } = line;
       if (nodeId === null) continue;
       visible.push({ ...line, nodeId });
-      scalar({ nodeId, kind: "metric", key: metricKey, relative: false });
+      scalar({
+        nodeId,
+        kind: "metric",
+        key: metricKey,
+        relative: selfNodeId !== undefined && nodeId === selfNodeId,
+      });
     }
     if (lines.length > 0 && visible.length === 0)
       return { ...base, status: "not_applicable" };

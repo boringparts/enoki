@@ -271,14 +271,21 @@ export function observationFrame(
   // Retired identifiers remain valid rule references so editing a bound check
   // can be classified as a warning instead of an unknown-node hard error.
   const retiredRefs: Record<string, string> = {};
+  const retiredTitleOwners = new Map<string, Set<string>>();
   for (const nodeId of retired) {
     retiredRefs[nodeId] = nodeId;
     const retirement = database.readRetirement(nodeId, at);
-    if (
-      retirement !== undefined &&
-      database.readRetiredNodeIdByTitle(retirement.title, at) === nodeId
-    )
-      retiredRefs[retirement.title] = nodeId;
+    if (retirement === undefined) continue;
+    const owners =
+      retiredTitleOwners.get(retirement.title) ?? new Set<string>();
+    owners.add(nodeId);
+    retiredTitleOwners.set(retirement.title, owners);
+  }
+  for (const [title, owners] of retiredTitleOwners) {
+    // A live node with this title, unique or ambiguous, owns the name now; an
+    // ambiguous retired title must not silently pick one of its nodes either.
+    if (owners.size !== 1 || references.has(title)) continue;
+    retiredRefs[title] = [...owners][0]!;
   }
   function retiredRef(ref: string): string | undefined {
     const direct = retiredRefs[ref];
