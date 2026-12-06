@@ -39,7 +39,7 @@ jobs:
       - name: Check source
         env:
           ENOKI_EDGE_RELEASE_ARCHIVE_DIR: ${{ runner.temp }}/enoki-edge
-          TURBO_CONCURRENCY: 2
+          TURBO_CONCURRENCY: 1
         run: pnpm run check:full
       - name: Upload the static edge archives and checksums
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

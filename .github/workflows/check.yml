@@ -39,7 +39,7 @@ jobs:
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
       - name: Run Light Check
         env:
-          TURBO_CONCURRENCY: 2
+          TURBO_CONCURRENCY: 1
         run: node --conditions=source scripts/task-gates.ts check
       - uses: ./.github/actions/setup-edge-release
       - name: Run Heavy Check

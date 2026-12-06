@@ -158,9 +158,10 @@ export function createMetricStore(sqlite: DatabaseSync) {
   const seriesForNode = sqlite.prepare(`
     SELECT s.id, s.key, s.kind, s.unit, s.observer_id AS observerId,
       s.collector_id AS collectorId, s.first_at AS firstAt
-    FROM metric_series s
-    JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
-    WHERE i.node_id = ? AND s.first_at <= ? AND (? IS NULL OR key = ?)
+    FROM topology_identities i
+    JOIN metric_series s
+      ON substr(i.identity, 1, 9) = 'observer:' AND s.observer_id = substr(i.identity, 10)
+    WHERE i.node_id = ? AND s.first_at <= ? AND (? IS NULL OR s.key = ?)
     ORDER BY s.key, s.observer_id, s.collector_id, s.kind, s.unit
   `);
   const addSample = sqlite.prepare(
