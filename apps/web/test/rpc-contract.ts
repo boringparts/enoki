@@ -54,13 +54,56 @@ import type {
   TopologyWithCheckLinks,
   TopologyWithStatus,
   TopologyWithStatusAndCheckLinks,
+} from "@enoki/core";
+import {
+  caseSurfaceSchema,
   checkHistorySchema,
+  checkResultsCollectionSchema,
+  lensDefinitionResponseSchema,
+  lensResultResponseSchema,
+  lensResultsCollectionSchema,
+  metricWindowSurfaceSchema,
+  nodeDirectoryWithStatusSchema,
+  nodeMetricsResponseSchema,
+  nodeSurfaceSchema,
   timelineSurfaceSchema,
+  topologyWithStatusAndCheckLinksSchema,
 } from "@enoki/core";
 import type { hc } from "hono/client";
 import { expectTypeOf } from "vitest";
 
 import type { RpcWireContract } from "../src/state/api.ts";
+
+type ResponseSchema = { parse(value: unknown): unknown };
+
+const responseSchemas: readonly (readonly [RegExp, ResponseSchema])[] = [
+  [/^\/api\/topology$/u, topologyWithStatusAndCheckLinksSchema],
+  [/^\/api\/nodes$/u, nodeDirectoryWithStatusSchema],
+  [/^\/api\/nodes\/[^/]+$/u, nodeSurfaceSchema],
+  [/^\/api\/nodes\/[^/]+\/metrics$/u, nodeMetricsResponseSchema],
+  [/^\/api\/nodes\/[^/]+\/metrics\/[^/]+$/u, metricWindowSurfaceSchema],
+  [/^\/api\/cases$/u, caseSurfaceSchema],
+  [/^\/api\/checks\/[^/]+$/u, checkHistorySchema],
+  [/^\/api\/check-results$/u, checkResultsCollectionSchema],
+  [/^\/api\/lenses\/[^/]+$/u, lensDefinitionResponseSchema],
+  [/^\/api\/lenses\/[^/]+\/result$/u, lensResultResponseSchema],
+  [/^\/api\/lens-results$/u, lensResultsCollectionSchema],
+  [/^\/api\/timeline$/u, timelineSurfaceSchema],
+];
+
+/** Shared response schema for a Web API path, or undefined when the path is read-only metadata. */
+export function responseSchemaFor(
+  pathname: string,
+): ResponseSchema | undefined {
+  return responseSchemas.find(([pattern]) => pattern.test(pathname))?.[1];
+}
+
+/** Lens definitions accept no observation time; every other Web read forwards one. */
+export function requireObservationAt(pathname: string): boolean {
+  return (
+    pathname !== "/api/session" && !/^\/api\/lenses\/[^/]+$/u.test(pathname)
+  );
+}
 
 // Checked by vue-tsc against the API package's built declarations.
 export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {

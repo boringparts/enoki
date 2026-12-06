@@ -30,7 +30,9 @@ it("retries incomplete node detail at the same encoded path and observation time
   const responses: Record<string, unknown> = {
     [`/api${path}`]: { ...node, topologyConflicts: undefined },
   };
-  await renderSurfaceView(() => h(NodeView, { nodeId }), path, responses);
+  await renderSurfaceView(() => h(NodeView, { nodeId }), path, responses, {
+    invalidResponses: [`/api${path}`],
+  });
   const retry = page.getByRole("button", { name: "重试" });
   await expect.element(retry).toBeVisible();
   responses[`/api${path}`] = { ...node, checks: undefined };

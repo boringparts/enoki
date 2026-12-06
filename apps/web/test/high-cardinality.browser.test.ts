@@ -1,15 +1,19 @@
-import { expect, inject, it } from "vitest";
+import { topologyWithStatusAndCheckLinksSchema } from "@enoki/core";
+import { expect, it } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import TopologyCanvas from "../src/views/TopologyCanvas.vue";
+import { largeNetworkSurface, topologyWithStatus } from "./network-surface.ts";
 
 import "../src/style.css";
 
-it("lays out every captured LAN, guest, node and check route in Chromium", async () => {
+it("lays out every dense LAN, guest, node and check route in Chromium", async () => {
   const started = performance.now();
-  const surface = inject("recordedTopology");
+  const surface = topologyWithStatusAndCheckLinksSchema.parse(
+    topologyWithStatus(largeNetworkSurface()),
+  );
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: "/:pathMatch(.*)*", component: TopologyCanvas }],

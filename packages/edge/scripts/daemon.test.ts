@@ -1,0 +1,592 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  createServer,
+  type RequestListener,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import {
+  observationBatchSchema,
+  observationEnvelopeSchema,
+  type DisconnectionReport,
+  type ObservationEnvelope,
+} from "@enoki/core";
+
+const runCommand = promisify(execFile);
+const binary = fileURLToPath(import.meta.resolve("@enoki/enoki-edge/binary"));
+
+type EdgeOptions = {
+  readonly observerId: string;
+  readonly token: string;
+  readonly center: string;
+  readonly name: string;
+  readonly announce?: string;
+  readonly buffer?: string;
+  readonly capacity?: number;
+  readonly interval?: number;
+  readonly extra?: string;
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+type IngestBatch = {
+  readonly envelopes: ObservationEnvelope[];
+  readonly disconnectionRecord?: DisconnectionReport | undefined;
+};
+
+const token = "a".repeat(43);
+
+async function waitFor(
+  predicate: () => boolean,
+  message: string,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(message);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+async function listen(server: Server): Promise<string> {
+  const ready = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  await ready;
+  const address = server.address();
+  if (typeof address === "object" && address !== null) {
+    return `http://127.0.0.1:${address.port}`;
+  }
+  throw new Error("The server has no TCP address");
+}
+
+async function stopServer(server: Server): Promise<void> {
+  if (!server.listening) return;
+  const stopped = once(server, "close");
+  server.close();
+  server.closeAllConnections();
+  await stopped;
+}
+
+async function startEdge(directory: string, options: EdgeOptions) {
+  const path = join(directory, `${options.name}.toml`);
+  const triggerSocket = join(directory, `${options.name}.sock`);
+  await writeFile(
+    path,
+    [
+      `observer_id = ${JSON.stringify(options.observerId)}`,
+      `edge_token = ${JSON.stringify(options.token)}`,
+      `center_url = ${JSON.stringify(options.center)}`,
+      `buffer_path = ${JSON.stringify(join(directory, options.buffer ?? `${options.name}.json`))}`,
+      `tailscale_socket = ${JSON.stringify(join(directory, "absent.sock"))}`,
+      `socket_path = ${JSON.stringify(triggerSocket)}`,
+      `interval_ms = ${options.interval ?? 200}`,
+      "request_timeout_ms = 400",
+      `buffer_capacity = ${options.capacity ?? 24}`,
+      ...(options.announce === undefined
+        ? []
+        : [`announce_addresses = ${JSON.stringify([options.announce])}`]),
+      "[attributes]",
+      `"sys.name" = ${JSON.stringify(options.name)}`,
+      ...(options.extra === undefined ? [] : [options.extra]),
+    ].join("\n"),
+    { mode: 0o600 },
+  );
+  const child = spawn(binary, ["run", "--config", path], {
+    env: { ...process.env, ...options.env },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const lines: string[] = [];
+  createInterface({ input: child.stderr }).on("line", (line: string) =>
+    lines.push(line),
+  );
+  child.on("error", (error) => {
+    lines.push(error.message);
+  });
+  const exited = new Promise<number | null>((resolve) => {
+    child.once("close", (code) => resolve(code));
+  });
+  return {
+    lines,
+    exited,
+    path,
+    triggerSocket,
+    reload() {
+      child.kill("SIGHUP");
+    },
+    async trigger(id?: string) {
+      await runCommand(binary, [
+        "trigger",
+        ...(id === undefined ? [] : [id]),
+        "--config",
+        path,
+      ]);
+    },
+    async stop() {
+      child.kill("SIGTERM");
+      await exited;
+    },
+  };
+}
+
+function ingestServer(
+  handle: (
+    batch: IngestBatch,
+    ...rest: Parameters<RequestListener>
+  ) => Promise<void>,
+): Server {
+  return createServer((request, response) => {
+    void (async () => {
+      const parts: Buffer[] = [];
+      for await (const part of request)
+        parts.push(Buffer.from(part as Uint8Array));
+      const payload: unknown = JSON.parse(
+        Buffer.concat(parts).toString("utf8"),
+      );
+      const single = observationEnvelopeSchema.safeParse(payload);
+      const batch = single.success
+        ? { envelopes: [single.data] }
+        : observationBatchSchema.parse(payload);
+      await handle(batch, request, response);
+    })().catch((error: unknown) => {
+      if (!response.destroyed && !response.headersSent) {
+        response.writeHead(422).end(String(error));
+      } else {
+        response.destroy();
+      }
+    });
+  });
+}
+
+function accept(response: ServerResponse): void {
+  response.writeHead(202, { "Content-Type": "application/json" });
+  response.end('{"ok":true}');
+}
+
+void test("retries the same committed observation and replays older samples after a real process restart", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  try {
+    const observerId = "restarting-edge";
+    const oldName = "Before restart";
+    const currentName = "After restart";
+    const oldAddress = "previous.example";
+    const currentAddress = "current.example";
+    let mode: "lose-ack" | "offline" | "recover" = "lose-ack";
+    let oldCutoff = 0;
+    const attempted: IngestBatch[] = [];
+    const forwarded: ObservationEnvelope[] = [];
+    const recoveries: DisconnectionReport[] = [];
+    const gateway = ingestServer(async (batch, _request, response) => {
+      attempted.push(batch);
+      if (mode === "lose-ack") {
+        mode = "offline";
+        forwarded.push(...batch.envelopes);
+        // The server has the data but never acknowledges it.
+        return;
+      }
+      if (mode === "offline") {
+        response.destroy();
+        return;
+      }
+      const fresh = batch.envelopes.filter(
+        ({ observedAt }) => observedAt > oldCutoff,
+      );
+      const late = batch.envelopes.filter(
+        ({ observedAt }) => observedAt <= oldCutoff,
+      );
+      if (
+        late.length > 0 &&
+        (!fresh.some(({ collectorId }) => collectorId === "builtin:network") ||
+          !fresh.some(({ collectorId }) => collectorId === "builtin:system"))
+      ) {
+        // Wait for the restarted agent's fresh observations before acknowledging late buffer entries.
+        response.destroy();
+        return;
+      }
+      if (fresh.length > 0 && late.length > 0) forwarded.push(...fresh);
+      const remaining =
+        fresh.length > 0 && late.length > 0
+          ? { ...batch, envelopes: late }
+          : batch;
+      forwarded.push(...remaining.envelopes);
+      if (remaining.disconnectionRecord !== undefined) {
+        recoveries.push(remaining.disconnectionRecord);
+      }
+      accept(response);
+    });
+    const center = await listen(gateway);
+    const options = {
+      observerId,
+      token,
+      center,
+      buffer: "replay.json",
+    };
+    try {
+      const oldAgent = await startEdge(directory, {
+        ...options,
+        name: oldName,
+        announce: oldAddress,
+      });
+      let accepted: ObservationEnvelope | undefined;
+      try {
+        await waitFor(
+          () => forwarded[0]?.collectorId === "builtin:system",
+          "The center did not receive the first system observation",
+        );
+        accepted = forwarded[0];
+        await waitFor(
+          () =>
+            oldAgent.lines.some((line) =>
+              line.includes('"errorCode":"upload_timeout"'),
+            ),
+          `The old agent never timed out:\n${oldAgent.lines.join("\n")}`,
+        );
+        await waitFor(
+          () =>
+            attempted
+              .slice(1)
+              .some(
+                ({ envelopes }) =>
+                  envelopes.some(
+                    ({ envelopeId }) => envelopeId === accepted?.envelopeId,
+                  ) &&
+                  envelopes.some(
+                    ({ collectorId, envelopeId }) =>
+                      collectorId === "builtin:system" &&
+                      envelopeId !== accepted?.envelopeId,
+                  ),
+              ),
+          `The old agent never retried the unacknowledged observation:\n${oldAgent.lines.join("\n")}`,
+        );
+      } finally {
+        await oldAgent.stop();
+      }
+      if (accepted === undefined)
+        throw new Error("Missing acknowledged center commit");
+      oldCutoff = Date.now();
+      mode = "recover";
+      const currentAgent = await startEdge(directory, {
+        ...options,
+        name: currentName,
+        announce: currentAddress,
+      });
+      try {
+        await waitFor(
+          () => recoveries.length === 1,
+          `The restarted agent never reported its recovery:\n${currentAgent.lines.join("\n")}`,
+        );
+        await currentAgent.stop();
+        const report = recoveries[0];
+        if (report === undefined) throw new Error("Missing recovery report");
+        assert.ok(report.startedAt >= accepted.observedAt);
+        assert.ok(report.recoveredAt > oldCutoff);
+        const snapshot = JSON.parse(JSON.stringify(report.frozenSnapshot)) as {
+          reason?: string;
+          recent?: { observedAt: number; collectorId: string }[];
+        };
+        assert.equal(snapshot.reason, "upload_timeout");
+        assert.ok(
+          snapshot.recent?.some(
+            ({ observedAt, collectorId }) =>
+              observedAt === accepted.observedAt &&
+              collectorId === "builtin:system",
+          ),
+        );
+        const later = forwarded.findIndex(
+          ({ output }) => output.attributes?.["sys.name"] === currentName,
+        );
+        const repeated = forwarded.findIndex(
+          ({ envelopeId }, index) =>
+            index > 0 && envelopeId === accepted?.envelopeId,
+        );
+        assert.ok(later > 0);
+        assert.ok(repeated > later);
+        assert.deepEqual(forwarded[repeated], accepted);
+        assert.ok(
+          forwarded.some(
+            ({ observedAt, collectorId }, index) =>
+              index > later &&
+              observedAt < oldCutoff &&
+              collectorId === "builtin:network",
+          ),
+          "The restarted agent did not replay an older buffered sample",
+        );
+        assert.ok(
+          forwarded.every(
+            ({ collectorId }) => collectorId !== "builtin:tailscale",
+          ),
+        );
+      } finally {
+        await currentAgent.stop();
+      }
+    } finally {
+      await stopServer(gateway);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("logs eviction while the disconnected agent's ring is full", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  try {
+    const gateway = createServer((_request, response) =>
+      response.writeHead(503).end(),
+    );
+    const center = await listen(gateway);
+    try {
+      const agent = await startEdge(directory, {
+        observerId: "small-disconnection-ring",
+        token,
+        center,
+        name: "Small ring",
+        capacity: 3,
+      });
+      try {
+        await waitFor(
+          () =>
+            agent.lines.some((line) =>
+              line.includes('"errorCode":"buffer_eviction"'),
+            ),
+          `The agent never evicted while disconnected:\n${agent.lines.join("\n")}`,
+        );
+      } finally {
+        await agent.stop();
+      }
+    } finally {
+      await stopServer(gateway);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("ignores proxy environment variables and never follows ingest redirects", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  let reached = 0;
+  const target = createServer((_request, response) => {
+    reached++;
+    response.writeHead(202).end('{"ok":true}');
+  });
+  const destination = await listen(target);
+  const authorizations: (string | undefined)[] = [];
+  const redirector = createServer((request, response) => {
+    if (request.url === "/api/ingest") {
+      authorizations.push(request.headers.authorization);
+      response.writeHead(307, { Location: "/outside-ingest" }).end();
+    } else {
+      reached++;
+      response.writeHead(202).end('{"ok":true}');
+    }
+  });
+  const redirectUrl = await listen(redirector);
+  try {
+    const agent = await startEdge(directory, {
+      observerId: "cleartext-guard",
+      token,
+      center: redirectUrl,
+      name: "Redirect test",
+      env: { HTTP_PROXY: destination, ALL_PROXY: destination, NO_PROXY: "" },
+    });
+    try {
+      await waitFor(
+        () => authorizations.length > 1,
+        "The agent did not retry the rejected redirect",
+      );
+      await waitFor(
+        () =>
+          agent.lines.some((line) =>
+            line.includes('"errorCode":"upload_rejected"'),
+          ),
+        `The agent never rejected the redirect:\n${agent.lines.join("\n")}`,
+      );
+      assert.ok(
+        authorizations.every(
+          (authorization) => authorization === `Bearer ${token}`,
+        ),
+      );
+      assert.equal(reached, 0);
+    } finally {
+      await agent.stop();
+    }
+  } finally {
+    await Promise.all([stopServer(redirector), stopServer(target)]);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("hot reloads local collectors, isolates failures and replays the original buffer", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  try {
+    const observerId = "script-edge";
+    const name = "js-local";
+    const primary = join(directory, "primary.js");
+    const source = `export async function collect(ctx) {
+    return { attributes: { "script.result": "first", "script.cursor": ctx.meta.lastRunAt } };
+  }`;
+    await writeFile(primary, source);
+    await writeFile(join(directory, "primary.js.bak"), "invalid javascript");
+    await writeFile(
+      join(directory, "fault.js"),
+      "export async function collect() { for (;;) {} }",
+    );
+    await writeFile(
+      join(directory, "healthy.js"),
+      `export async function collect() {
+    return { attributes: { "script.healthy": true } };
+  }`,
+    );
+    await writeFile(
+      join(directory, "invalid.js"),
+      `export async function collect() {
+      return {
+        metrics: [{ key: "net.packet_count", kind: "counter", unit: "count", value: -1 }],
+        topology: { anchors: ["machine:invalid"] },
+      };
+    }`,
+    );
+    let connected = false;
+    const attempted = new Map<string, ObservationEnvelope>();
+    const accepted = new Map<string, ObservationEnvelope>();
+    const recovered: DisconnectionReport[] = [];
+    const gateway = ingestServer(async (batch, _request, response) => {
+      for (const envelope of batch.envelopes)
+        attempted.set(envelope.envelopeId, envelope);
+      if (!connected) {
+        response.writeHead(503).end();
+        return;
+      }
+      for (const envelope of batch.envelopes)
+        accepted.set(envelope.envelopeId, envelope);
+      if (batch.disconnectionRecord !== undefined)
+        recovered.push(batch.disconnectionRecord);
+      accept(response);
+    });
+    const center = await listen(gateway);
+    const agent = await startEdge(directory, {
+      observerId,
+      token,
+      center,
+      name,
+      capacity: 30,
+      interval: 60_000,
+      extra: `[[collectors]]
+id = "primary"
+path = "primary.js"
+
+[[collectors]]
+id = "fault"
+path = "fault.js"
+timeout_ms = 80
+
+[[collectors]]
+id = "invalid"
+path = "invalid.js"`,
+    });
+    try {
+      const first = () =>
+        [...attempted.values()].find((item) => item.collectorId === "primary");
+      await waitFor(
+        () => Boolean(first()),
+        `The initial script output was not captured:\n${agent.lines.join("\n")}`,
+      );
+      assert.equal((await stat(agent.triggerSocket)).mode & 0o777, 0o600);
+      await assert.rejects(agent.trigger("unknown"));
+      const updated = `export async function collect(ctx) {
+      return { attributes: { "script.result": "updated script", "script.cursor": ctx.meta.lastRunAt } };
+    }`;
+      await writeFile(primary, updated);
+      await agent.trigger("primary");
+
+      const config = await readFile(agent.path, "utf8");
+      await writeFile(
+        agent.path,
+        `${config}
+
+[[collectors]]
+id = "healthy"
+path = "healthy.js"`,
+      );
+      agent.reload();
+      connected = true;
+
+      const initial = first();
+      if (initial === undefined)
+        throw new Error("The initial script output was not captured");
+      await waitFor(
+        () =>
+          [...accepted.values()].filter(
+            (item) =>
+              item.output.attributes?.["script.healthy"] === true ||
+              item.output.attributes?.["script.result"] === "updated script" ||
+              item.collectorId === "fault" ||
+              item.collectorId === "invalid",
+          ).length >= 4,
+        `The accepted collector outputs did not arrive:\n${agent.lines.join("\n")}`,
+      );
+      const invalid = [...accepted.values()].find(
+        (item) => item.collectorId === "invalid",
+      );
+      assert.equal(invalid?.output.attributes?.["script.result"], undefined);
+      assert.match(
+        String(
+          invalid?.output.attributes?.["edge.collector.invalid.last_error"],
+        ),
+        /output\.metrics\[0\]\.value.+nonnegative/u,
+      );
+      assert.deepEqual(accepted.get(initial.envelopeId), initial);
+      assert.equal(
+        initial.collectorVersion,
+        createHash("sha256").update(source).digest("hex"),
+      );
+      const latest = [...accepted.values()].find(
+        (item) =>
+          item.output.attributes?.["script.result"] === "updated script",
+      );
+      assert.equal(
+        latest?.collectorVersion,
+        createHash("sha256").update(updated).digest("hex"),
+      );
+      assert.equal(
+        Date.parse(String(latest?.output.attributes?.["script.cursor"])),
+        initial.observedAt,
+      );
+      await waitFor(
+        () => recovered.length === 1,
+        `The agent did not report recovery:\n${agent.lines.join("\n")}`,
+      );
+
+      const recoveredSource = `export async function collect() {
+      return { attributes: { "script.recovered": true } };
+    }`;
+      await writeFile(join(directory, "fault.js"), recoveredSource);
+      await agent.trigger();
+      const cleared = () =>
+        [...accepted.values()].find(
+          (item) => item.output.attributes?.["script.recovered"] === true,
+        );
+      await waitFor(
+        () => Boolean(cleared()),
+        `The recovered collector did not publish:\n${agent.lines.join("\n")}`,
+      );
+      assert.equal(
+        cleared()?.output.attributes?.["edge.collector.fault.last_error"],
+        null,
+      );
+    } finally {
+      await agent.stop();
+      await stopServer(gateway);
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

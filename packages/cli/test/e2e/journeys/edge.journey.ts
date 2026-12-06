@@ -6,7 +6,6 @@ import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "edge",
-  modes: ["source", "packed"],
   async run({ command, world }) {
     const help = await command(["edge", "--help"]);
     assert.equal(help.exitCode, 0);

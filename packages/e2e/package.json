@@ -11,20 +11,17 @@
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
     "browser:prepare": "playwright install chromium",
     "test:e2e": "playwright test",
-    "preview:scenarios": "node scripts/preview.ts",
     "lab:up": "node scripts/lab.ts up",
     "lab:clean": "node scripts/lab.ts clean",
     "lab:images:prepare": "node scripts/prepare-images.ts",
     "lab:snapshots:refresh": "node scripts/refresh-snapshots.ts"
   },
   "devDependencies": {
-    "@enoki/api": "workspace:*",
     "@enoki/core": "workspace:*",
     "@enoki/enoki": "workspace:*",
     "@enoki/enoki-edge": "workspace:*",
     "@enoki/test-scenarios": "workspace:*",
     "@enoki/tooling-config": "workspace:*",
-    "@enoki/web": "workspace:*",
     "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "oxfmt": "catalog:",
@@ -32,5 +29,15 @@
     "playwright": "catalog:",
     "tsrs": "catalog:",
     "typescript-7": "catalog:"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "26.13.1",
+      "onFail": "download"
+    }
+  },
+  "engines": {
+    "node": ">=26.13.1"
   }
 }

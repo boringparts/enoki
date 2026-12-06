@@ -13,7 +13,6 @@ import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "high-cardinality",
-  modes: ["packed"],
   async run({ world, command }) {
     const at = await loadHighCardinalityNetwork(world);
     const response = await fetch(

@@ -17,7 +17,6 @@ import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "timeline",
-  modes: ["source", "packed"],
   async run({ command, world }) {
     const samples = readScenarioSamples(
       "all-in-one",

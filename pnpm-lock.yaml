@@ -336,6 +336,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      node:
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -406,6 +409,9 @@ importers:
       '@vue/tsconfig':
         specifier: 'catalog:'
         version: 0.9.1(@typescript/typescript6@6.0.2)(vue@3.5.46)
+      node:
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -489,6 +495,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      node:
+        specifier: runtime:24.0.0
+        version: runtime:24.0.0
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -515,11 +524,11 @@ importers:
         specifier: workspace:*
         version: link:../tooling-config
       '@types/node':
-        specifier: catalog:node-24
-        version: 24.0.15
+        specifier: 'catalog:'
+        version: 26.6.11
       node:
-        specifier: runtime:24.0.0
-        version: runtime:24.0.0
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -535,9 +544,6 @@ importers:
 
   packages/e2e:
     devDependencies:
-      '@enoki/api':
-        specifier: workspace:*
-        version: link:../../apps/api
       '@enoki/core':
         specifier: workspace:*
         version: link:../core
@@ -553,15 +559,15 @@ importers:
       '@enoki/tooling-config':
         specifier: workspace:*
         version: link:../tooling-config
-      '@enoki/web':
-        specifier: workspace:*
-        version: link:../../apps/web
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.64.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      node:
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -589,6 +595,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      node:
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -615,11 +624,11 @@ importers:
         specifier: workspace:*
         version: link:../tooling-config
       '@types/node':
-        specifier: catalog:node-24
-        version: 24.0.15
+        specifier: 'catalog:'
+        version: 26.6.11
       node:
-        specifier: runtime:24.0.0
-        version: runtime:24.0.0
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -643,11 +652,11 @@ importers:
         specifier: workspace:*
         version: link:../tooling-config
       '@types/node':
-        specifier: catalog:node-24
-        version: 24.0.15
+        specifier: 'catalog:'
+        version: 26.6.11
       node:
-        specifier: runtime:24.0.0
-        version: runtime:24.0.0
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0
@@ -666,6 +675,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
+      node:
+        specifier: runtime:26.13.1
+        version: runtime:26.13.1
       oxfmt:
         specifier: 'catalog:'
         version: 0.79.0

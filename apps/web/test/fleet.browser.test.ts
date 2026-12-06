@@ -450,7 +450,9 @@ it.each([
       [statusPath]: { at: directory.at, nodes: [{ ...node, [field]: value }] },
       [lensesPath]: emptyNodeLensResults(directory.at),
     };
-    await renderSurfaceView(FleetView, `/nodes?at=${directory.at}`, responses);
+    await renderSurfaceView(FleetView, `/nodes?at=${directory.at}`, responses, {
+      invalidResponses: [statusPath],
+    });
     const retry = page.getByRole("button", { name: "重试" });
     await expect.element(retry).toBeVisible();
     responses[statusPath] = { at: directory.at, nodes: [node] };

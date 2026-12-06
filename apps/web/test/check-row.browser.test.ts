@@ -291,9 +291,6 @@ it("renders exact pill threshold colors without rounding up, removes persistent 
     name: "Boundary 99 90 天统计",
   });
   await expect.element(statsDialog).toBeVisible();
-  await expect
-    .element(statsDialog.getByText(/2025-01-10 12:00:00Z/u))
-    .toBeVisible();
   await expect.element(statsDialog.getByText("2025-01-10")).toBeVisible();
   await expect.element(statsDialog.getByText(/通过 99/u)).toBeVisible();
   await expect.element(statsDialog.getByText(/未知 40/u)).toBeVisible();

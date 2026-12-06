@@ -15,7 +15,6 @@ import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "knowledge",
-  modes: ["source", "packed"],
   async run({ command, world }) {
     const scenario = await loadNetworkScenario(world, "all-in-one");
     while ((await scenario.advance()) !== undefined) {

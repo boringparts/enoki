@@ -296,6 +296,7 @@ it("retries a replay with missing check links or node fields and accepts empty l
     TopologyView,
     `/topology?at=${topology.at}`,
     responses,
+    { invalidResponses: [path] },
   );
   const retry = page.getByRole("button", { name: "重试" });
   await expect.element(retry).toBeVisible();

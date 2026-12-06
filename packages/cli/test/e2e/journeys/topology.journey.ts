@@ -11,7 +11,6 @@ import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "topology",
-  modes: ["source", "packed"],
   async run({ command, world, workDir }) {
     const scenario = await loadNetworkScenario(world, "hybrid-home");
     const rules = join(workDir, "peer-check");
