@@ -44,7 +44,7 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
           .batches.at(-1)!.receivedAt;
         await page.goto(lab.center.url + "/topology?at=" + drift);
         const canvas = page.getByRole("group", { name: "网络拓扑" });
-        await page.getByRole("checkbox", { name: "显示检查" }).check();
+        await page.getByRole("button", { name: "显示检查连线" }).click();
         const cross = canvas.getByRole("img", { name: /主力代理出口地区/u });
         await expect(cross).toBeVisible();
         await expect(cross.locator("title")).toContainText("IPv4 CN，IPv6 CN");

@@ -50,7 +50,7 @@ test("draws nested guests and charts their separate memory readings below the ho
         ).toHaveCount(0);
         const upstream = canvas.getByRole("img", { name: /宿主机上游通路/u });
         await expect(upstream).toHaveCount(0);
-        await page.getByRole("checkbox", { name: "显示检查" }).check();
+        await page.getByRole("button", { name: "显示检查连线" }).click();
         await expect(upstream).toBeVisible();
         for (const name of ["软路由来宾在线", "存储来宾在线"])
           await expect(

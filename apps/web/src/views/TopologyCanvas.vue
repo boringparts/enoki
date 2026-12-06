@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { AlertCircle, Scan } from "@lucide/vue";
+import type { CheckLink } from "@enoki/core";
+import { AlertCircle, LocateFixed, ShieldCheck } from "@lucide/vue";
+import { Toggle } from "reka-ui";
 import {
   computed,
   onMounted,
@@ -11,7 +13,6 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import type { NodeCardBlockRow } from "../blocks/node-card-blocks.ts";
 import {
   displayObservationTime,
   useObservationTime,
@@ -28,7 +29,6 @@ import {
 
 const props = defineProps<{
   topology?: TopologyRenderSurface | undefined;
-  compactTiles?: ReadonlyMap<string, readonly NodeCardBlockRow[]> | undefined;
   networkLoading?: boolean;
   networkError?: string | undefined;
   slowTimeSwitch?: boolean;
@@ -37,6 +37,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   select: [node: TopologyRenderNode, trigger: HTMLAnchorElement];
+  inspectCheck: [check: CheckLink];
   retryNetwork: [];
 }>();
 function openNode(event: MouseEvent, node: TopologyRenderNode): void {
@@ -66,6 +67,9 @@ let hasFitted = false;
 let userAdjustedCamera = false;
 const hoveredNode = ref<string>();
 const hoveredLink = ref<TopologyPath>();
+const pinnedLink = ref<TopologyPath>();
+const linkHint = ref<{ label: string; x: number; y: number }>();
+const activeLink = computed(() => hoveredLink.value ?? pinnedLink.value);
 const showChecks = ref(false);
 const paths = computed(
   () =>
@@ -73,9 +77,14 @@ const paths = computed(
       (path) => showChecks.value || !("checkId" in path),
     ) ?? [],
 );
+function clearLinkHint(): void {
+  hoveredLink.value = undefined;
+  linkHint.value = undefined;
+}
 watch(showChecks, () => {
-  if (hoveredLink.value && "checkId" in hoveredLink.value)
-    hoveredLink.value = undefined;
+  if (hoveredLink.value && "checkId" in hoveredLink.value) clearLinkHint();
+  if (pinnedLink.value && "checkId" in pinnedLink.value)
+    pinnedLink.value = undefined;
 });
 const drag = shallowRef<{
   id: number;
@@ -132,8 +141,8 @@ const showStatusOverlay = computed(
 );
 
 watch(
-  [() => props.topology, () => props.compactTiles, aspectRatio, layoutAttempt],
-  async ([surface, compactTiles, ratio], previous, cleanup) => {
+  [() => props.topology, aspectRatio, layoutAttempt],
+  async ([surface, ratio], previous, cleanup) => {
     if (surface === undefined || surface.nodes.length === 0) {
       layout.value = undefined;
       layoutError.value = false;
@@ -142,18 +151,13 @@ watch(
     if (ratio === undefined) return;
     const controller = new AbortController();
     cleanup(() => controller.abort());
-    const ratioChanged = previous?.[2] !== undefined && ratio !== previous[2];
+    const ratioChanged = previous?.[1] !== undefined && ratio !== previous[1];
     // Clear stale tiles across aspect-ratio changes so controls match the active viewport,
     // while keeping the existing drawing and camera across same-viewport data refreshes.
     if (ratioChanged) layout.value = undefined;
     layoutError.value = false;
     try {
-      const drawing = await layoutTopology(
-        surface,
-        ratio,
-        controller.signal,
-        compactTiles,
-      );
+      const drawing = await layoutTopology(surface, ratio, controller.signal);
       if (controller.signal.aborted) return;
       layout.value = drawing;
       if (
@@ -166,7 +170,13 @@ watch(
         hoveredLink.value !== undefined &&
         !drawing.paths.some((path) => path.linkId === hoveredLink.value?.linkId)
       ) {
-        hoveredLink.value = undefined;
+        clearLinkHint();
+      }
+      if (
+        pinnedLink.value !== undefined &&
+        !drawing.paths.some((path) => path.linkId === pinnedLink.value?.linkId)
+      ) {
+        pinnedLink.value = undefined;
       }
       if (!hasFitted || ratioChanged) {
         userAdjustedCamera = false;
@@ -248,14 +258,38 @@ function endPan(event: PointerEvent): void {
   if (drag.value?.id === event.pointerId) drag.value = undefined;
 }
 
+function enterLink(event: PointerEvent, link: TopologyPath): void {
+  hoveredLink.value = link;
+  if (event.pointerType === "touch") return;
+  const host =
+    event.currentTarget instanceof Element
+      ? event.currentTarget.closest("[data-topology-canvas]")
+      : null;
+  const bounds = host?.getBoundingClientRect();
+  linkHint.value = {
+    label: linkTooltip(link),
+    x: event.clientX - (bounds?.left ?? 0),
+    y: event.clientY - (bounds?.top ?? 0),
+  };
+}
+
+function activateLink(link: TopologyPath): void {
+  if ("checkId" in link) {
+    emit("inspectCheck", link);
+    return;
+  }
+  pinnedLink.value =
+    pinnedLink.value?.linkId === link.linkId ? undefined : link;
+}
+
 function linkOpacity(link: TopologyPath): number {
   if (hoveredNode.value !== undefined)
     return link.sourceId === hoveredNode.value ||
       link.targetId === hoveredNode.value
       ? 1
       : 0.2;
-  if (hoveredLink.value !== undefined)
-    return link.linkId === hoveredLink.value.linkId ? 1 : 0.2;
+  if (activeLink.value !== undefined)
+    return link.linkId === activeLink.value.linkId ? 1 : 0.2;
   return 0.8;
 }
 
@@ -268,31 +302,35 @@ function tileOpacity(nodeId: string): number {
     );
     return hoveredNode.value === nodeId || nearby ? 1 : 0.32;
   }
-  if (hoveredLink.value !== undefined)
-    return hoveredLink.value.sourceId === nodeId ||
-      hoveredLink.value.targetId === nodeId
+  if (activeLink.value !== undefined)
+    return activeLink.value.sourceId === nodeId ||
+      activeLink.value.targetId === nodeId
       ? 1
       : 0.32;
   return 1;
 }
 
 function linkTooltip(link: TopologyPath): string {
-  if (!("checkId" in link)) return link.label;
+  if (!("checkId" in link)) {
+    return link.kind === "gateway"
+      ? `默认网关（${link.sourceTitle} → ${link.targetTitle}）`
+      : `拓扑邻居（${link.sourceTitle} ↔ ${link.targetTitle}）`;
+  }
   if (link.status === "evaluated") {
     return [
-      link.label,
+      link.name,
       checkLabels[link.verdict.state],
       ...(link.verdict.detail ? [link.verdict.detail] : []),
     ].join(" · ");
   }
   if (link.status === "insufficient") {
-    return `${link.label} · 数据不足 · 保留起点 ${displayObservationTime(link.coverage.retainedFrom)}`;
+    return `${link.name} · 数据不足 · 保留起点 ${displayObservationTime(link.coverage.retainedFrom)}`;
   }
   const confirmed =
     link.lastConfirmed === undefined
       ? ""
       : `（上次确认：${checkLabels[link.lastConfirmed.verdict.state]} · ${displayObservationTime(link.lastConfirmed.confirmedAt)}）`;
-  return `${link.label} · 执行失败 · ${link.error}${confirmed}`;
+  return `${link.name} · 检查执行失败 · ${link.error}${confirmed}`;
 }
 
 function linkStrokeClass(link: TopologyPath): string {
@@ -304,7 +342,7 @@ function linkStrokeClass(link: TopologyPath): string {
     return "stroke-purple-700";
   }
   if (
-    hoveredLink.value?.linkId === link.linkId ||
+    activeLink.value?.linkId === link.linkId ||
     (hoveredNode.value !== undefined && linkOpacity(link) === 1)
   ) {
     return "stroke-action stroke-2";
@@ -315,27 +353,30 @@ function linkStrokeClass(link: TopologyPath): string {
 
 <template>
   <div data-topology-canvas class="absolute inset-0 overflow-hidden bg-panel">
-    <label
-      v-if="layout && topology?.checkLinks.length"
-      class="absolute top-3 left-15 z-1 flex h-10 items-center gap-2 rounded-lg border border-line bg-panel px-3 text-sm shadow-sm"
-    >
-      <input
-        v-model="showChecks"
-        type="checkbox"
-        class="size-4 accent-action"
-      />
-      显示检查
-    </label>
-    <IconTooltip v-if="layout" label="适应画布">
-      <button
-        type="button"
-        aria-label="适应画布"
-        class="icon-button absolute top-3 left-3 z-1 bg-panel shadow-sm"
-        @click="resetCamera"
-      >
-        <Scan :size="18" />
-      </button>
-    </IconTooltip>
+    <div v-if="layout" class="absolute top-3 left-3 z-1 flex gap-2">
+      <IconTooltip label="适应画布">
+        <button
+          type="button"
+          aria-label="适应画布"
+          class="icon-button bg-panel shadow-sm"
+          @click="resetCamera"
+        >
+          <LocateFixed :size="18" />
+        </button>
+      </IconTooltip>
+      <IconTooltip v-if="topology?.checkLinks.length" label="显示检查连线">
+        <Toggle
+          v-model="showChecks"
+          aria-label="显示检查连线"
+          class="icon-button shadow-sm"
+          :class="
+            showChecks ? 'border-action bg-action/10 text-action' : 'bg-panel'
+          "
+        >
+          <ShieldCheck :size="18" />
+        </Toggle>
+      </IconTooltip>
+    </div>
     <div
       v-if="showStatusOverlay"
       data-topology-status-overlay
@@ -448,10 +489,10 @@ function linkStrokeClass(link: TopologyPath): string {
         :aria-label="link.label"
         :opacity="linkOpacity(link)"
         data-topology-link
-        @pointerenter="hoveredLink = link"
-        @pointerleave="hoveredLink = undefined"
+        @pointerenter="enterLink($event, link)"
+        @pointerleave="clearLinkHint()"
+        @click="activateLink(link)"
       >
-        <title>{{ linkTooltip(link) }}</title>
         <path
           :d="link.d"
           vector-effect="non-scaling-stroke"
@@ -485,7 +526,7 @@ function linkStrokeClass(link: TopologyPath): string {
             :href="href"
             :aria-label="tile.node.title"
             :aria-expanded="selected === tile.node.nodeId"
-            class="flex h-full w-full flex-col justify-center gap-0.5 rounded-lg border bg-panel px-3 text-ink outline-none hover:border-action focus-visible:border-action focus-visible:ring-2 focus-visible:ring-action/50 focus-visible:ring-inset"
+            class="flex h-full w-full items-center gap-2 rounded-lg border bg-panel px-3 text-ink outline-none hover:border-action focus-visible:border-action focus-visible:ring-2 focus-visible:ring-action/50 focus-visible:ring-inset"
             :class="
               selected === tile.node.nodeId ? 'border-action' : 'border-line'
             "
@@ -495,38 +536,20 @@ function linkStrokeClass(link: TopologyPath): string {
             @focus="hoveredNode = tile.node.nodeId"
             @blur="hoveredNode = undefined"
           >
-            <span class="flex min-w-0 items-center gap-2">
-              <NodeIndicatorDot :indicator="tile.node.nodeIndicator" />
-              <span
-                class="truncate text-sm font-semibold"
-                :title="tile.node.title"
-              >
-                {{ tile.node.title }}
-              </span>
-            </span>
-            <span
-              v-for="row in tile.compactRows.slice(0, 2)"
-              :key="row.blockId"
-              class="flex min-w-0 items-baseline justify-between gap-1 pl-4 text-[11px] leading-3.5 tabular-nums"
-              :class="row.stale ? 'text-slate-500' : 'text-muted'"
-            >
-              <span class="truncate">{{ row.title }}</span>
-              <span
-                :title="row.readingTitle"
-                class="min-w-0 max-w-20 shrink-0 truncate font-medium"
-                :class="
-                  row.status === 'failed'
-                    ? 'text-rose-700'
-                    : row.status === 'insufficient'
-                      ? 'text-slate-500'
-                      : ''
-                "
-                >{{ row.summary }}</span
-              >
+            <NodeIndicatorDot :indicator="tile.node.nodeIndicator" />
+            <span class="min-w-0 truncate text-sm font-semibold">
+              {{ tile.node.title }}
             </span>
           </a>
         </RouterLink>
       </foreignObject>
     </svg>
+    <IconTooltip v-if="linkHint" :label="linkHint.label" open>
+      <span
+        aria-hidden="true"
+        class="pointer-events-none absolute z-1 size-px"
+        :style="{ left: `${linkHint.x}px`, top: `${linkHint.y}px` }"
+      />
+    </IconTooltip>
   </div>
 </template>

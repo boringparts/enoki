@@ -1,6 +1,8 @@
+import type { CheckLink } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page, userEvent } from "vitest/browser";
+import { defineComponent, h, nextTick, ref } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import CheckInspector from "../src/checks/CheckInspector.vue";
@@ -75,6 +77,80 @@ it("selects revisions with the keyboard and keeps the active source or diff view
   await userEvent.keyboard("{Enter}");
   await expect.element(source).toHaveAttribute("aria-pressed", "true");
   await expect.element(dialog.getByText("second revision")).toBeVisible();
+});
+
+it("shows the caller's current check outcome under the title when opened externally", async ({
+  onTestFinished,
+}) => {
+  const checkId = "current";
+  const revisions = [
+    { revisionId: 1, activatedAt: 0, source: "current source" },
+  ];
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === `/api/checks/${checkId}`)
+        return Promise.resolve(Response.json({ checkId, revisions }));
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => transport.mockRestore());
+
+  const outcome = ref<CheckLink>({
+    linkId: "check:current",
+    checkId,
+    name: "Current",
+    sourceId: "a",
+    targetId: "b",
+    status: "evaluated",
+    verdict: { state: "down", detail: "probe refused" },
+  });
+  const Harness = defineComponent({
+    setup() {
+      return () =>
+        h(CheckInspector, {
+          checkId,
+          name: "Current",
+          outcome: outcome.value,
+          hideTrigger: true,
+          open: true,
+        });
+    },
+  });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: Harness }],
+  });
+  await router.push("/?at=0");
+  await render(Harness, { global: { plugins: [router] } });
+
+  const dialog = page.getByRole("dialog", { name: "Current" });
+  await expect.element(dialog.getByText("current source")).toBeVisible();
+  await expect.element(dialog.getByText("故障", { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText("probe refused")).toBeVisible();
+  expect(page.getByRole("button", { name: "Current" }).query()).toBeNull();
+
+  outcome.value = {
+    ...outcome.value,
+    status: "failed",
+    errorCode: "check_evaluation_failed",
+    error: "execution exploded",
+    lastConfirmed: {
+      verdict: { state: "up", detail: "healthy" },
+      revisionId: 1,
+      confirmedAt: 0,
+    },
+  } as CheckLink;
+  await nextTick();
+  await expect
+    .element(dialog.getByText("检查执行失败", { exact: true }))
+    .toBeVisible();
+  await expect.element(dialog.getByText("execution exploded")).toBeVisible();
+  await expect.element(dialog.getByText(/上次确认：通过/u)).toBeVisible();
 });
 
 it("loads check revisions on demand, retries invalid responses and cancels a replay when closed", async ({

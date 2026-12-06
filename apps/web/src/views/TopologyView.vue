@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import type { NodeSurface, TopologyNodeWithStatus } from "@enoki/core";
+import type {
+  CheckLink,
+  NodeSurface,
+  TopologyNodeWithStatus,
+} from "@enoki/core";
 import { Maximize2, X } from "@lucide/vue";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "reka-ui";
 import {
@@ -12,8 +16,8 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import { groupNodeCardBlockRows } from "../blocks/node-card-blocks.ts";
-import { readLensResults, readNode, readTopology } from "../state/api.ts";
+import CheckInspector from "../checks/CheckInspector.vue";
+import { readNode, readTopology } from "../state/api.ts";
 import { useObservationTime } from "../state/observation-time.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
@@ -37,21 +41,19 @@ const { data: topology } = screen.query(
   () => true,
   (_sel, at, signal) => readTopology(at, signal),
 );
-const { data: lensResults } = screen.query(
-  () => true,
-  (_sel, at, signal) =>
-    readLensResults({ scope: "node", kinds: ["meter", "stat"], at }, signal),
-);
 const nodeQuery = screen.query(
   () => selectedNodeId.value,
   (nodeId, at, signal) => readNode(nodeId, at, signal),
   { role: "detail", sourceKey: "topology:node-drawer" },
 );
 const node = nodeQuery.data;
-
-const compactTilesByNode = computed(() =>
-  groupNodeCardBlockRows(lensResults.value),
-);
+const inspectedCheck = shallowRef<CheckLink>();
+const inspectorOpen = computed({
+  get: () => inspectedCheck.value !== undefined,
+  set: (open) => {
+    if (!open) inspectedCheck.value = undefined;
+  },
+});
 
 const selection = computed(() => {
   if (selectedNodeId.value === undefined) return undefined;
@@ -150,7 +152,6 @@ onUnmounted(() => layoutObserver?.disconnect());
     >
       <TopologyCanvas
         :topology="topology"
-        :compact-tiles="compactTilesByNode"
         :network-loading="screen.initialLoading.value"
         :network-error="
           screen.blockingError.value
@@ -161,6 +162,7 @@ onUnmounted(() => layoutObserver?.disconnect());
         :selected="selection?.nodeId"
         :exposed-inset="exposedInset"
         @select="selectNode"
+        @inspect-check="inspectedCheck = $event"
         @retry-network="screen.reload()"
       />
       <!-- Leave the upper canvas available for touch selection. -->
@@ -203,5 +205,14 @@ onUnmounted(() => layoutObserver?.disconnect());
         </div>
       </DialogContent>
     </DialogRoot>
+    <CheckInspector
+      v-if="inspectedCheck"
+      :key="inspectedCheck.linkId"
+      v-model:open="inspectorOpen"
+      :check-id="inspectedCheck.checkId"
+      :name="inspectedCheck.name"
+      :outcome="inspectedCheck"
+      hide-trigger
+    />
   </div>
 </template>

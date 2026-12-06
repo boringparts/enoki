@@ -14,11 +14,6 @@ import ELK, {
 } from "elkjs/lib/elk-api.js";
 import workerUrl from "elkjs/lib/elk-worker.min.js?url";
 
-import {
-  resolveNodeCardBlockRows,
-  type NodeCardBlockRow,
-} from "../blocks/node-card-blocks.ts";
-
 const tileHeight = 36;
 
 export type TopologyRenderNode = TopologyNodeWithStatus | NodeSurface;
@@ -27,15 +22,13 @@ export type TopologyRenderSurface =
   | TopologySurface;
 
 type Bounds = ElkPoint & { width: number; height: number };
-type Tile = Bounds & {
-  id: string;
-  node: TopologyRenderNode;
-  compactRows: NodeCardBlockRow[];
-};
+type Tile = Bounds & { id: string; node: TopologyRenderNode };
 type Frame = Bounds & { id: string; kind: "lan" | "host"; title: string };
 export type TopologyPath = (TopologyLink | CheckLink) & {
   d: string;
   label: string;
+  sourceTitle: string;
+  targetTitle: string;
 };
 type Layout = {
   width: number;
@@ -183,7 +176,6 @@ export async function layoutTopology(
   surface: TopologyRenderSurface,
   aspectRatio: number,
   signal: AbortSignal,
-  compactTilesByNode?: ReadonlyMap<string, readonly NodeCardBlockRow[]>,
 ): Promise<Layout> {
   const portrait = aspectRatio < 1;
   const tileWidth = portrait ? 148 : 172;
@@ -202,10 +194,7 @@ export async function layoutTopology(
     children.push(node);
     hosted.set(node.parentId, children);
   }
-  const tileNodes = new Map<
-    string,
-    { node: TopologyRenderNode; compactRows: NodeCardBlockRow[] }
-  >();
+  const tileNodes = new Map<string, TopologyRenderNode>();
   const frameLabels = new Map<string, { kind: Frame["kind"]; title: string }>();
   const primary = new Map<string, string | undefined>();
   function compound(
@@ -226,17 +215,8 @@ export async function layoutTopology(
   }
   function tile(node: TopologyRenderNode, extraScope?: string): ElkNode {
     const id = tileId(node.nodeId, extraScope);
-    const compactRows = resolveNodeCardBlockRows(
-      node,
-      surface.at,
-      compactTilesByNode,
-    );
-    tileNodes.set(id, { node, compactRows });
-    return {
-      id,
-      width: tileWidth,
-      height: tileHeight + Math.min(2, compactRows.length) * 17,
-    };
+    tileNodes.set(id, node);
+    return { id, width: tileWidth, height: tileHeight };
   }
   function nodeGroup(node: TopologyRenderNode, scope?: string): ElkNode {
     primary.set(node.nodeId, scope);
@@ -322,14 +302,9 @@ export async function layoutTopology(
         height: item.height ?? 0,
       };
       const frame = frameLabels.get(item.id);
-      const entry = tileNodes.get(item.id);
+      const node = tileNodes.get(item.id);
       if (frame !== undefined) frames.push({ ...bounds, ...frame });
-      if (entry !== undefined)
-        tiles.push({
-          ...bounds,
-          node: entry.node,
-          compactRows: entry.compactRows,
-        });
+      if (node !== undefined) tiles.push({ ...bounds, node });
       collect(item.children ?? []);
     }
   }
@@ -340,11 +315,15 @@ export async function layoutTopology(
     .flatMap((edge) => {
       const link = linkById.get(edge.id);
       if (link === undefined || !edge.sections?.length) return [];
+      const sourceTitle = nodeById.get(link.sourceId)?.title ?? link.sourceId;
+      const targetTitle = nodeById.get(link.targetId)?.title ?? link.targetId;
       return [
         {
           ...link,
           d: edge.sections.map(roundedPath).join(" "),
-          label: `${nodeById.get(link.sourceId)?.title} → ${nodeById.get(link.targetId)?.title}${"checkId" in link ? ` · ${link.name}` : ""}`,
+          label: `${sourceTitle} → ${targetTitle}${"checkId" in link ? ` · ${link.name}` : ""}`,
+          sourceTitle,
+          targetTitle,
         },
       ];
     });

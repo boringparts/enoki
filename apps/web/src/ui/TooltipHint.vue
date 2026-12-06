@@ -6,11 +6,17 @@ import {
   TooltipTrigger,
 } from "reka-ui";
 
-defineProps<{ label: string }>();
+withDefaults(defineProps<{ label: string; open?: boolean | undefined }>(), {
+  // Keep the tooltip uncontrolled unless a caller explicitly drives it.
+  open: undefined,
+});
 </script>
 
 <template>
-  <TooltipRoot ignore-non-keyboard-focus>
+  <TooltipRoot
+    ignore-non-keyboard-focus
+    v-bind="open === undefined ? {} : { open }"
+  >
     <TooltipTrigger as-child>
       <slot />
     </TooltipTrigger>

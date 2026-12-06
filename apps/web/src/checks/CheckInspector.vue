@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CheckLink } from "@enoki/core";
 import { Check, ChevronDown, X } from "@lucide/vue";
 import {
   DialogClose,
@@ -29,13 +30,22 @@ import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import CodeInspectorSkeleton from "../ui/skeletons/CodeInspectorSkeleton.vue";
+import { checkLabels } from "../views/node-indicator.ts";
 
-const { checkId, name, revisionId } = defineProps<{
+const { checkId, name, revisionId, outcome, hideTrigger } = defineProps<{
   checkId: string;
   name: string;
   revisionId?: number | undefined;
+  /**
+   * The check's outcome at the selected observation time. Callers that already
+   * hold it show the current verdict or execution failure under the title so
+   * touch users can read the reason without hovering.
+   */
+  outcome?: CheckLink | undefined;
+  /** Hide the built-in name trigger when the caller opens the dialog itself. */
+  hideTrigger?: boolean | undefined;
 }>();
-const open = ref(false);
+const open = defineModel<boolean>("open", { default: false });
 const mode = ref<"source" | "diff">("source");
 const selected = ref<number>();
 const historyQuery = useScreenQuery(
@@ -83,6 +93,39 @@ const index = computed(
 const revision = computed(() => data.value?.revisions[index.value]);
 const previous = computed(() => data.value?.revisions[index.value + 1]);
 
+const outcomeLabel = computed(() => {
+  if (outcome === undefined) return "";
+  if (outcome.status === "failed") return "检查执行失败";
+  if (outcome.status === "insufficient") return "数据不足";
+  return checkLabels[outcome.verdict.state];
+});
+const outcomeTone = computed(() => {
+  if (outcome === undefined) return "";
+  if (outcome.status === "failed")
+    return "border-purple-300 bg-purple-100 text-purple-900";
+  if (outcome.status === "insufficient")
+    return "border-line bg-paper text-muted";
+  switch (outcome.verdict.state) {
+    case "up":
+      return "border-emerald-200 bg-emerald-50 text-emerald-800";
+    case "degraded":
+      return "border-amber-200 bg-amber-50 text-amber-800";
+    case "down":
+      return "border-rose-200 bg-rose-50 text-rose-800";
+    case "unknown":
+      return "border-line bg-paper text-muted";
+  }
+});
+const evaluatedDetail = computed(() =>
+  outcome?.status === "evaluated" ? outcome.verdict.detail : undefined,
+);
+const failure = computed(() =>
+  outcome?.status === "failed" ? outcome : undefined,
+);
+const insufficient = computed(() =>
+  outcome?.status === "insufficient" ? outcome : undefined,
+);
+
 const difference = computed(() => {
   const before = previous.value?.source.split("\n") ?? [];
   const after = revision.value?.source.split("\n") ?? [];
@@ -120,6 +163,7 @@ const difference = computed(() => {
 <template>
   <DialogRoot v-model:open="open">
     <DialogTrigger
+      v-if="!hideTrigger"
       class="min-w-0 text-left font-medium wrap-anywhere hover:text-action hover:underline focus-visible:outline-2 focus-visible:outline-action"
     >
       {{ name }}
@@ -139,6 +183,43 @@ const difference = computed(() => {
               <X :size="18" />
             </DialogClose>
           </IconTooltip>
+        </div>
+        <div
+          v-if="outcome"
+          class="mt-3 flex flex-wrap items-start gap-x-3 gap-y-1 text-sm"
+        >
+          <span
+            class="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-semibold"
+            :class="outcomeTone"
+          >
+            {{ outcomeLabel }}
+          </span>
+          <p
+            v-if="evaluatedDetail !== undefined"
+            class="min-w-0 text-sm text-ink wrap-anywhere"
+          >
+            {{ evaluatedDetail || "无补充输出" }}
+          </p>
+          <div v-else-if="failure" class="min-w-0 space-y-1">
+            <p class="text-sm text-purple-950 wrap-anywhere">
+              {{ failure.error }}
+            </p>
+            <p
+              v-if="failure.lastConfirmed"
+              class="text-xs text-muted wrap-anywhere"
+            >
+              上次确认：{{ checkLabels[failure.lastConfirmed.verdict.state] }}
+              ·
+              {{ displayObservationTime(failure.lastConfirmed.confirmedAt)
+              }}<template v-if="failure.lastConfirmed.verdict.detail">
+                · {{ failure.lastConfirmed.verdict.detail }}</template
+              >
+            </p>
+          </div>
+          <p v-else-if="insufficient" class="min-w-0 text-sm text-muted">
+            保留起点
+            {{ displayObservationTime(insufficient.coverage.retainedFrom) }}
+          </p>
         </div>
         <AsyncRegion :state="historyQuery" size="panel">
           <template #skeleton>

@@ -25,7 +25,7 @@ it("lays out every dense LAN, guest, node and check route in Chromium", async ()
     global: { plugins: [router] },
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("checkbox", { name: "显示检查" });
+  const toggle = page.getByRole("button", { name: "显示检查连线" });
   await expect.element(toggle).toBeVisible();
   await toggle.click();
 

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
@@ -18,6 +18,23 @@ import {
   topologyWithStatus,
 } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
+
+function showLinkTooltip(element: Element): void {
+  const bounds = element.getBoundingClientRect();
+  element.dispatchEvent(
+    new PointerEvent("pointerenter", {
+      pointerType: "mouse",
+      clientX: bounds.left + bounds.width / 2,
+      clientY: bounds.top + bounds.height / 2,
+    }),
+  );
+}
+
+function hideLinkTooltip(element: Element): void {
+  element.dispatchEvent(
+    new PointerEvent("pointerleave", { pointerType: "mouse" }),
+  );
+}
 
 it("fits nested LAN and host frames and routes the dense graph around its tiles", async () => {
   await page.viewport(1100, 820);
@@ -37,8 +54,9 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("checkbox", { name: "显示检查" });
+  const toggle = page.getByRole("button", { name: "显示检查连线" });
   await expect.element(toggle).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   const tiles = canvas.getByRole("link");
   expect(tiles.elements()).toHaveLength(24);
   await expect
@@ -91,6 +109,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   expect(routes.elements()).toHaveLength(21);
   await expect.element(probe).not.toBeInTheDocument();
   await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await expect.element(probe).toBeVisible();
   expect(positions()).toEqual(before);
   expect(routes.elements()).toHaveLength(22);
@@ -167,8 +186,111 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   }
   expect(roundedTurn).toBe(true);
   await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   await expect.element(probe).not.toBeInTheDocument();
   expect(positions()).toEqual(before);
+});
+
+it("renders uniform single-line tiles without fetching node lens results", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(1100, 820);
+  const topology = topologyWithStatus(networkSurface());
+  const lensRequests: string[] = [];
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/topology")
+        return Promise.resolve(Response.json(topology));
+      if (url.pathname === "/api/lens-results") {
+        lensRequests.push(url.pathname + url.search);
+        return Promise.resolve(
+          Response.json(emptyNodeLensResults(topology.at)),
+        );
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => transport.mockRestore());
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/topology", component: TopologyView },
+      { path: "/nodes/:nodeId", component: { render: () => null } },
+    ],
+  });
+  await router.push("/topology");
+  await render(TopologyView, { global: { plugins: [router] } });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const tiles = canvas.getByRole("link");
+  await expect.element(tiles.first()).toBeVisible();
+  expect(lensRequests).toEqual([]);
+  const heights = tiles
+    .elements()
+    .map((tile) => tile.closest("foreignObject")!.getAttribute("height"));
+  expect(heights).toHaveLength(topology.nodes.length);
+  expect(new Set(heights).size).toBe(1);
+  expect(Number(heights[0])).toBeLessThan(50);
+  // Each tile holds only the indicator and title, with no metric rows.
+  for (const tile of tiles.elements()) expect(tile.children).toHaveLength(2);
+});
+
+it("renders an equal-size fit and check-link icon toolbar with shared tooltips", async () => {
+  await page.viewport(1100, 820);
+  const topology = topologyWithStatus(networkSurface());
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/:pathMatch(.*)*", component: TopologyCanvas }],
+  });
+  await router.push("/topology");
+  await render(TopologyCanvas, {
+    props: { topology, selected: undefined },
+    global: { plugins: [router] },
+  });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const fit = page.getByRole("button", { name: "适应画布" });
+  const toggle = page.getByRole("button", { name: "显示检查连线" });
+  await expect.element(fit).toBeVisible();
+  await expect.element(toggle).toBeVisible();
+  const fitBox = fit.element().getBoundingClientRect();
+  const toggleBox = toggle.element().getBoundingClientRect();
+  expect(fitBox.width).toBeCloseTo(toggleBox.width, 1);
+  expect(fitBox.height).toBeCloseTo(toggleBox.height, 1);
+  expect(fitBox.width).toBeCloseTo(fitBox.height, 1);
+
+  await userEvent.tab();
+  expect(document.activeElement).toBe(fit.element());
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("适应画布");
+  await userEvent.tab();
+  expect(document.activeElement).toBe(toggle.element());
+  await expect
+    .element(page.getByRole("tooltip"))
+    .toHaveTextContent("显示检查连线");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+
+  const svg = canvas.element() as unknown as SVGSVGElement;
+  const initialViewBox = svg.getAttribute("viewBox");
+  const rect = canvas.element().getBoundingClientRect();
+  canvas.element().dispatchEvent(
+    new WheelEvent("wheel", {
+      deltaY: -240,
+      clientX: rect.left + 80,
+      clientY: rect.top + 80,
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  await nextTick();
+  expect(svg.getAttribute("viewBox")).not.toBe(initialViewBox);
+  await fit.click();
+  expect(svg.getAttribute("viewBox")).toBe(initialViewBox);
 });
 
 it("spotlights direct paths and opens the selected node's detail drawer", async () => {
@@ -176,31 +298,6 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
   const topology = topologyWithStatus(networkSurface());
   await renderSurfaceView(TopologyView, "/topology", {
     "/api/topology?include=status%2CcheckLinks": topology,
-    "/api/lens-results?scope=node&kinds=meter%2Cstat": {
-      at: topology.at,
-      scope: "node",
-      versionScope: "current",
-      items: [
-        {
-          status: "available",
-          lensId: "load",
-          blockId: "load:west-0",
-          scope: "node",
-          nodeId: "west-0",
-          kind: "stat",
-          title: "负载",
-          block: {
-            kind: "stat",
-            lensId: "load",
-            blockId: "load:west-0",
-            title: "负载",
-            value: "0.75",
-            stale: false,
-          },
-          inputs: [],
-        },
-      ],
-    },
     "/api/nodes/west-0": {
       ...networkSurface().nodes.find(({ nodeId }) => nodeId === "west-0")!,
       role: "Site gateway",
@@ -224,7 +321,6 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
     Number(getComputedStyle(element).opacity);
 
   await gatewayTile.hover();
-  await expect.element(gatewayTile.getByText("0.75")).toBeVisible();
   expect(tileOpacity(host.element())).toBeGreaterThan(
     tileOpacity(remote.element()),
   );
@@ -281,6 +377,63 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
   await expect.element(gatewayTile).toHaveFocus();
 });
 
+it("labels skeleton links as gateway or neighbor tooltips and spotlights them on click without opening a drawer", async () => {
+  await page.viewport(1100, 820);
+  const surface = networkSurface();
+  surface.links.push({
+    linkId: "neighbor:west-7:west-1",
+    sourceId: "west-7",
+    targetId: "west-1",
+    kind: "neighbor",
+  });
+  await renderSurfaceView(TopologyView, "/topology", {
+    "/api/topology?include=status%2CcheckLinks": topologyWithStatus(surface),
+  });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const route = (name: string) =>
+    canvas.getByRole("img", { name, exact: true });
+  const gateway = route("west-1 → west-0");
+  const neighbor = route("west-7 → west-1");
+  const other = route("west-2 → west-0");
+  await expect
+    .element(canvas.getByRole("link", { name: "west-0", exact: true }))
+    .toBeVisible();
+  const opacity = (element: Element) =>
+    Number(getComputedStyle(element).opacity);
+  const tile = (name: string) =>
+    canvas.getByRole("link", { name, exact: true });
+  const tileOpacity = (element: Element) =>
+    Number(getComputedStyle(element.closest("foreignObject")!).opacity);
+  const tooltip = page.getByRole("tooltip");
+
+  showLinkTooltip(gateway.element());
+  await expect
+    .element(tooltip)
+    .toHaveTextContent("默认网关（west-1 → west-0）");
+  hideLinkTooltip(gateway.element());
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  showLinkTooltip(neighbor.element());
+  await expect
+    .element(tooltip)
+    .toHaveTextContent("拓扑邻居（west-7 ↔ west-1）");
+  hideLinkTooltip(neighbor.element());
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  gateway.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await nextTick();
+  expect(page.getByRole("dialog").query()).toBeNull();
+  expect(opacity(gateway.element())).toBe(1);
+  expect(opacity(other.element())).toBe(0.2);
+  expect(tileOpacity(tile("west-1").element())).toBe(1);
+  expect(tileOpacity(tile("south-0").element())).toBe(0.32);
+
+  gateway.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await nextTick();
+  expect(opacity(gateway.element())).toBe(0.8);
+});
+
 it("retries a replay with missing check links or node fields and accepts empty links", async () => {
   const topology = topologyWithStatus(networkSurface());
   const node = topology.nodes[0]!;
@@ -291,10 +444,8 @@ it("retries a replay with missing check links or node fields and accepts empty l
     nodes: [node],
   };
   const path = `/api/topology?at=${topology.at}&include=status%2CcheckLinks`;
-  const lensesPath = `/api/lens-results?scope=node&at=${topology.at}&kinds=meter%2Cstat`;
   const responses: Record<string, unknown> = {
     [path]: minimal,
-    [lensesPath]: emptyNodeLensResults(topology.at),
   };
   await renderSurfaceView(
     TopologyView,
@@ -343,8 +494,6 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
           return Promise.resolve(
             Response.json({ ...topologyWithStatus(topology), at: 0 }),
           );
-        case "/api/lens-results?scope=node&at=0&kinds=meter%2Cstat":
-          return Promise.resolve(Response.json(emptyNodeLensResults(0)));
         case "/api/nodes/west-0?at=0": {
           const { promise, resolve } = Promise.withResolvers<Response>();
           pending.push({ signal: init?.signal, resolve });
@@ -576,14 +725,6 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
           }),
         );
       }
-      if (url.pathname === "/api/lens-results") {
-        requests.push({ path: url.pathname, at: url.searchParams.get("at") });
-        return Promise.resolve(
-          Response.json(
-            emptyNodeLensResults(Number(url.searchParams.get("at") ?? t0)),
-          ),
-        );
-      }
       if (url.pathname === "/api/nodes/west-0") {
         requests.push({ path: url.pathname, at: url.searchParams.get("at") });
         if (failNextRefresh) {
@@ -621,11 +762,11 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await render(Harness, { global: { plugins: [router] } });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("checkbox", { name: "显示检查" });
+  const toggle = page.getByRole("button", { name: "显示检查连线" });
   const tile = canvas.getByRole("link", { name: "west-0", exact: true });
   await expect.element(tile).toBeVisible();
   await toggle.click();
-  await expect.element(toggle).toBeChecked();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 
   // Zoom and pan away from default fitted camera.
   const rect = canvas.element().getBoundingClientRect();
@@ -665,10 +806,9 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await vi.advanceTimersByTimeAsync(30_000);
   const t2 = Number(requests.at(-1)!.at);
   expect(t2).toBeGreaterThanOrEqual(t0 + 30_000);
-  // Topology, compact card lenses, and open drawer all used the exact same `at`.
-  expect(requests.slice(-3)).toEqual([
+  // Topology and the open drawer both used the exact same `at`.
+  expect(requests.slice(-2)).toEqual([
     { path: "/api/topology", at: String(t2) },
-    { path: "/api/lens-results", at: String(t2) },
     { path: "/api/nodes/west-0", at: String(t2) },
   ]);
 
@@ -693,7 +833,7 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   expect(afterBox.width).toBeCloseTo(zoomedBox.width, 1);
   expect(afterBox.x).toBeCloseTo(zoomedBox.x, 1);
   expect(afterBox.y).toBeCloseTo(zoomedBox.y, 1);
-  await expect.element(toggle).toBeChecked();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await expect.element(tile).toHaveAttribute("aria-expanded", "true");
   expect(scrollContainer.scrollTop).toBe(savedScrollTop);
   await expect
@@ -749,13 +889,6 @@ it("centers layout progress and error retry in the exposed canvas area and updat
             ...topologyWithStatus(topology),
             at: Number(url.searchParams.get("at") ?? 1000),
           }),
-        );
-      }
-      if (url.pathname === "/api/lens-results") {
-        return Promise.resolve(
-          Response.json(
-            emptyNodeLensResults(Number(url.searchParams.get("at") ?? 1000)),
-          ),
         );
       }
       if (url.pathname === "/api/nodes/west-0") {
@@ -886,13 +1019,6 @@ it("centers layout error retry in the upper exposed canvas on narrow viewports w
           }),
         );
       }
-      if (url.pathname === "/api/lens-results") {
-        return Promise.resolve(
-          Response.json(
-            emptyNodeLensResults(Number(url.searchParams.get("at") ?? 1000)),
-          ),
-        );
-      }
       if (url.pathname === "/api/nodes/west-0") {
         return Promise.resolve(Response.json(west0));
       }
@@ -982,33 +1108,146 @@ it("renders failed and insufficient check link tooltips with Chinese status with
   ];
   await renderSurfaceView(TopologyView, "/topology", {
     "/api/topology?include=status%2CcheckLinks": topologyWithStatus(surface),
-    "/api/lens-results?scope=node&kinds=meter%2Cstat": emptyNodeLensResults(
-      surface.at,
-    ),
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("checkbox", { name: "显示检查" });
+  const toggle = page.getByRole("button", { name: "显示检查连线" });
   await expect.element(toggle).toBeVisible();
   await toggle.click();
 
   const failedRoute = canvas
     .getByRole("img", { name: "north-0 → south-0 · Failed cross probe" })
     .element();
-  const failedTitle = failedRoute.querySelector("title")?.textContent ?? "";
-  expect(failedTitle).toContain("执行失败");
-  expect(failedTitle).toContain("timeout 50ms");
-  expect(failedTitle).toContain("上次确认：通过");
-  expect(failedTitle).not.toContain("The check could not be evaluated.");
-  expect(failedTitle).not.toContain("· 未知 ·");
+  showLinkTooltip(failedRoute);
+  const tooltip = page.getByRole("tooltip");
+  await expect
+    .element(tooltip)
+    .toHaveTextContent(
+      `Failed cross probe · 检查执行失败 · timeout 50ms（上次确认：通过 · ${displayObservationTime(surface.at - 60_000)}）`,
+    );
+  const failedText = tooltip.element().textContent ?? "";
+  expect(failedText).toContain("检查执行失败");
+  expect(failedText).toContain("timeout 50ms");
+  expect(failedText).toContain("上次确认：通过");
+  expect(failedText).not.toContain("The check could not be evaluated.");
+  expect(failedText).not.toContain("· 未知 ·");
+
+  hideLinkTooltip(failedRoute);
+  await expect.element(tooltip).not.toBeInTheDocument();
 
   const insuffRoute = canvas
     .getByRole("img", {
       name: "north-1 → south-1 · Insufficient cross probe",
     })
     .element();
-  const insuffTitle = insuffRoute.querySelector("title")?.textContent ?? "";
-  expect(insuffTitle).toContain("数据不足");
-  expect(insuffTitle).toContain("保留起点");
+  showLinkTooltip(insuffRoute);
+  await expect
+    .element(tooltip)
+    .toHaveTextContent(
+      `Insufficient cross probe · 数据不足 · 保留起点 ${displayObservationTime(surface.at - 30_000)}`,
+    );
+  const insuffText = tooltip.element().textContent ?? "";
+  expect(insuffText).toContain("数据不足");
+  expect(insuffText).toContain("保留起点");
+});
+
+it("opens the check inspector from a check link with the current verdict or execution failure", async () => {
+  await page.viewport(1100, 820);
+  const surface = networkSurface();
+  surface.checkLinks = [
+    {
+      linkId: "check:south-check",
+      checkId: "south-check",
+      name: "South reachability",
+      sourceId: "north-0",
+      targetId: "south-0",
+      status: "evaluated",
+      verdict: { state: "down", detail: "IPv4 unreachable" },
+    },
+    {
+      linkId: "check:failed-link",
+      checkId: "failed-link",
+      name: "Failed cross probe",
+      sourceId: "north-1",
+      targetId: "south-1",
+      status: "failed",
+      errorCode: "check_evaluation_failed",
+      error: "timeout 50ms",
+      lastConfirmed: {
+        verdict: { state: "up", detail: "healthy before timeout" },
+        revisionId: 1,
+        confirmedAt: surface.at - 60_000,
+      },
+    },
+  ];
+  const history = (checkId: string, source: string) => ({
+    checkId,
+    revisions: [{ revisionId: 1, activatedAt: surface.at - 1_000, source }],
+  });
+  await renderSurfaceView(TopologyView, `/topology?at=${surface.at}`, {
+    [`/api/topology?at=${surface.at}&include=status%2CcheckLinks`]:
+      topologyWithStatus(surface),
+    [`/api/checks/south-check?at=${surface.at}`]: history(
+      "south-check",
+      "export default check((ctx) => ctx.down('IPv4 unreachable'));",
+    ),
+    [`/api/checks/failed-link?at=${surface.at}`]: history(
+      "failed-link",
+      "export default check(() => { throw new Error('timeout'); });",
+    ),
+  });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  await page.getByRole("button", { name: "显示检查连线" }).click();
+  const route = (name: string) =>
+    canvas.getByRole("img", { name, exact: true });
+  const tooltip = page.getByRole("tooltip");
+
+  const evaluatedRoute = route("north-0 → south-0 · South reachability");
+  showLinkTooltip(evaluatedRoute.element());
+  await expect
+    .element(tooltip)
+    .toHaveTextContent("South reachability · 故障 · IPv4 unreachable");
+  const evaluatedText = tooltip.element().textContent ?? "";
+  expect(evaluatedText).toContain("故障");
+  expect(evaluatedText).toContain("IPv4 unreachable");
+  hideLinkTooltip(evaluatedRoute.element());
+  await expect.element(tooltip).not.toBeInTheDocument();
+
+  evaluatedRoute
+    .element()
+    .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const evaluatedDialog = page.getByRole("dialog", {
+    name: "South reachability",
+  });
+  await expect.element(evaluatedDialog).toBeVisible();
+  await expect
+    .element(evaluatedDialog.getByText("故障", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(evaluatedDialog.getByText("IPv4 unreachable"))
+    .toBeVisible();
+  await expect
+    .element(evaluatedDialog.getByText(/export default check/u))
+    .toBeVisible();
+  await evaluatedDialog.getByRole("button", { name: "关闭" }).click();
+  await expect.element(evaluatedDialog).not.toBeInTheDocument();
+
+  const failedRoute = route("north-1 → south-1 · Failed cross probe");
+  failedRoute
+    .element()
+    .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const failedDialog = page.getByRole("dialog", {
+    name: "Failed cross probe",
+  });
+  await expect.element(failedDialog).toBeVisible();
+  await expect
+    .element(failedDialog.getByText("检查执行失败", { exact: true }))
+    .toBeVisible();
+  await expect.element(failedDialog.getByText("timeout 50ms")).toBeVisible();
+  await expect.element(failedDialog.getByText(/上次确认：通过/u)).toBeVisible();
+  await expect
+    .element(failedDialog.getByText(/throw new Error/u))
+    .toBeVisible();
 });
 
 it("does not overflow the viewport or redraw the topology when opening, switching, closing, and reopening the node drawer", async () => {
@@ -1018,8 +1257,6 @@ it("does not overflow the viewport or redraw the topology when opening, switchin
   await renderSurfaceView(TopologyView, `/topology?at=${surface.at}`, {
     [`/api/topology?at=${surface.at}&include=status%2CcheckLinks`]:
       topologyWithStatus(surface),
-    [`/api/lens-results?scope=node&at=${surface.at}&kinds=meter%2Cstat`]:
-      emptyNodeLensResults(surface.at),
     [`/api${first!.href}?at=${surface.at}`]: first,
     [`/api${second!.href}?at=${surface.at}`]: second,
   });
