@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  caseFileSchema,
+  caseRecordSchema,
   edgeTokenListResponseSchema,
   issuedEdgeTokenSchema,
   topologyGraphSchema,
@@ -279,16 +279,16 @@ async function verifyPersistentData(
     graph.nodes.some((node) => node.nodeId === expected.nodeId),
     "Observed node must survive the compose restart",
   );
-  const file = caseFileSchema.parse(
+  const record = caseRecordSchema.parse(
     await json(center, "/api/cases/compose-gate"),
   );
-  assert.deepEqual(file.nodeIds, [expected.nodeId]);
+  assert.deepEqual(record.nodeIds, [expected.nodeId]);
   assert.equal(
-    file.verdict,
+    record.verdict,
     "Observation and knowledge data survive a compose restart",
   );
-  assert.equal(file.entries.length, 1);
-  assert.equal(file.entries[0]?.text, "Written before the compose restart");
+  assert.equal(record.entries.length, 1);
+  assert.equal(record.entries[0]?.text, "Written before the compose restart");
 }
 
 async function saveEvidence(center: ComposeCenter, failure: unknown) {
