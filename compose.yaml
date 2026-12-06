@@ -1,0 +1,14 @@
+services:
+  center:
+    image: ${ENOKI_IMAGE:-ghcr.io/boringparts/enoki:latest}
+    build: .
+    restart: unless-stopped
+    environment:
+      ENOKI_ADMIN_TOKEN: ${ENOKI_ADMIN_TOKEN:?set ENOKI_ADMIN_TOKEN in .env}
+    ports:
+      - "${ENOKI_BIND:-127.0.0.1:3000}:3000"
+    volumes:
+      - enoki-data:/data
+
+volumes:
+  enoki-data:
