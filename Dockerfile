@@ -1,8 +1,9 @@
-FROM node:26.13.1-bookworm-slim AS build
+FROM --platform=$BUILDPLATFORM ghcr.io/pnpm/pnpm:12.21.0 AS pnpm
+FROM --platform=$BUILDPLATFORM node:26.13.1-bookworm-slim AS build
 WORKDIR /workspace
 ENV CI=true
 
-COPY --from=ghcr.io/pnpm/pnpm:12.21.0 /opt/pnpm/pnpm /usr/local/bin/pnpm
+COPY --from=pnpm /opt/pnpm/pnpm /usr/local/bin/pnpm
 
 # Install dependencies from workspace manifests alone. Source edits then leave
 # this layer cached, while lockfile or dependency changes still invalidate it.
