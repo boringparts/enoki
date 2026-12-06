@@ -208,7 +208,7 @@ export default {
   evaluate(ctx) {
     const value = ctx.self.metric("sys.uptime_seconds");
     if (value === ${u(s2)} || value === ${u(s7)}) throw new Error("boom-" + value);
-    if (value === ${u(s5)}) { while (true) {} }
+    if (value === ${u(s5)} && ctx.at === "${new Date(s5.observedAt).toISOString()}") { while (true) {} }
     if (value === ${u(s1)} || value === ${u(s3)} || value === ${u(s4)}) return ctx.down("down-" + value);
     return ctx.up("up-" + value);
   },
@@ -313,6 +313,8 @@ export default {
     assert.equal(deliveries.length, 1);
 
     // Adding a down check while guard fails keeps nodeCheckState=down and nodeIndicator=critical.
+    // Move past the pinned timeout second so the full-workspace gate can dry-run the unchanged guard.
+    world.clock.advance(1);
     const pullCrit = await (await request("/api/workspace/pull")).json();
     const pushCrit = await request("/api/workspace/push", "POST", {
       state: pullCrit.state,

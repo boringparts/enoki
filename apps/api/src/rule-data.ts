@@ -13,6 +13,7 @@ import {
   type CheckHeader,
   type CheckVerdict,
   type LanScope,
+  type MetricCatalogEntry,
   type MetricReading,
   type MetricSeriesData,
   type MetricWindow,
@@ -267,9 +268,29 @@ export function observationFrame(
       return ids.size === 1 ? [[ref, [...ids][0]!]] : [];
     }),
   );
+  // Retired identifiers remain valid rule references so editing a bound check
+  // can be classified as a warning instead of an unknown-node hard error.
+  const retiredRefs: Record<string, string> = {};
+  for (const nodeId of retired) {
+    retiredRefs[nodeId] = nodeId;
+    const retirement = database.readRetirement(nodeId, at);
+    if (
+      retirement !== undefined &&
+      database.readRetiredNodeIdByTitle(retirement.title, at) === nodeId
+    )
+      retiredRefs[retirement.title] = nodeId;
+  }
+  function retiredRef(ref: string): string | undefined {
+    const direct = retiredRefs[ref];
+    if (direct !== undefined) return direct;
+    const resolved = database.resolveNodeId(ref);
+    return retired.has(resolved) ? resolved : undefined;
+  }
   return {
     topology,
     retired,
+    retiredRefs,
+    retiredRef,
     retained,
     graphAt,
     boundAddress,
@@ -425,6 +446,7 @@ export function observedCatalog(
   const attributes = new Map<string, Set<string>>();
   const metricKeys = new Set<string>();
   const nodeRefs = new Set(Object.keys(frame.refs));
+  for (const ref of Object.keys(frame.retiredRefs)) nodeRefs.add(ref);
   for (const { binding } of active)
     for (const ref of Object.keys(binding.refs)) nodeRefs.add(ref);
 
@@ -440,6 +462,33 @@ export function observedCatalog(
   return { nodeRefs, attributes, metricKeys };
 }
 
+/** Descriptors plus their latest samples for one node, shared by node detail and the metric catalog endpoint. */
+export function readMetricCatalog(
+  database: CenterDatabase,
+  nodeId: string,
+  at: number,
+  now: number,
+): MetricCatalogEntry[] {
+  const latestByKey = new Map(
+    database
+      .readLatestMetricsWithProvenance(nodeId, at, now)
+      .map((entry) => [entry.key, entry]),
+  );
+  return database.listMetricDescriptors(nodeId, at, now).map((descriptor) => {
+    const latest = latestByKey.get(descriptor.key);
+    return latest === undefined
+      ? descriptor
+      : {
+          ...descriptor,
+          latest: {
+            value: latest.value,
+            observedAt: latest.observedAt,
+            provenance: latest.provenance,
+          },
+        };
+  });
+}
+
 export function resolveCheckBinding(
   header: CheckHeader,
   frame: ObservationFrame,
@@ -448,6 +497,8 @@ export function resolveCheckBinding(
   const previous = revision?.binding;
   function resolve(ref: string): string {
     if (Object.hasOwn(frame.refs, ref)) return frame.refs[ref]!;
+    const retired = frame.retiredRef(ref);
+    if (retired !== undefined) return retired;
     throw new Error(`Unknown or ambiguous node reference: ${ref}.`);
   }
   const sourceId =

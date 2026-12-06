@@ -273,10 +273,16 @@ export default {
       { dryRun: true },
     );
     assert.equal(typo.status, 422);
-    assert.match(
-      (await typo.json()).diagnostics[0].message,
-      /Closest keys: sys\.uptime_seconds/u,
+    const typoBody = (await typo.json()) as {
+      code: string;
+      diagnostics: Array<{ path?: string; message: string }>;
+    };
+    assert.equal(typoBody.code, "workspace_warnings");
+    const typoWarning = typoBody.diagnostics.find(
+      ({ path }) => path === limitPath,
     );
+    assert.ok(typoWarning, JSON.stringify(typoBody.diagnostics));
+    assert.match(typoWarning.message, /Closest keys: sys\.uptime_seconds/u);
     const unknownNode = await push(
       {
         [loadPath]: loadSource.replace(
@@ -1266,7 +1272,7 @@ export default {
   }
 } satisfies LensDefinition;`,
       },
-      allowUnobserved: true,
+      ignoreWarnings: true,
     });
     assert.equal(push.status, 200, await push.clone().text());
 
@@ -2145,7 +2151,7 @@ export default {
   }
 } satisfies LensDefinition;`,
       },
-      allowUnobserved: true,
+      ignoreWarnings: true,
     });
     assert.equal(push.status, 200, await push.clone().text());
 

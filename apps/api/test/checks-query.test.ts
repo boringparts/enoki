@@ -502,7 +502,7 @@ export default {
   ttlSeconds: 600,
   debounce: 2,
   evaluate(ctx) {
-    if (ctx.self.metric("net.lan0.rx_bytes") > ${metric(net1, "net.lan0.rx_bytes")}) {
+    if (ctx.at === "${new Date(net2.observedAt).toISOString()}" && ctx.self.metric("net.lan0.rx_bytes") > ${metric(net1, "net.lan0.rx_bytes")}) {
       throw new Error("boom in check");
     }
     return ctx.up("ok-before-boom");
@@ -722,8 +722,13 @@ export default {
     }
 
     // Delete attr-check -> after deletion returns inactive with latestEndedAt.
+    // The timed-out check must also leave the workspace before the next full-workspace gate.
     const pull4 = await (await request("/api/workspace/pull")).json();
-    const { "checks/attr-check.ts": _drop, ...withoutAttr } = pull4.files;
+    const {
+      "checks/attr-check.ts": _drop,
+      "checks/timeout.ts": _dropTimeout,
+      ...withoutAttr
+    } = pull4.files;
     const push4 = await request("/api/workspace/push", "POST", {
       state: pull4.state,
       files: withoutAttr,

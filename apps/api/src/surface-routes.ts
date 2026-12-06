@@ -18,7 +18,7 @@ import {
 } from "./http.ts";
 import { projectNodeLenses } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
-import { createQueryContext } from "./rule-data.ts";
+import { createQueryContext, readMetricCatalog } from "./rule-data.ts";
 
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */
 export function readNodeAt(
@@ -99,7 +99,7 @@ export function surfaceRouter(
         const projected = lenses.topology.nodes.find(
           ({ nodeId }) => nodeId === node.nodeId,
         )!;
-        const metrics = database.listMetricDescriptors(node.nodeId, at, now);
+        const metrics = readMetricCatalog(database, node.nodeId, at, now);
         const checkItems = node.checks.map((check) => {
           const path = `checks/${check.checkId}.ts`;
           return {

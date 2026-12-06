@@ -40,12 +40,13 @@ ${attributes}
     readonly id: string;
     readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
     attr<K extends keyof A & string>(key: K): A[K];
-    attr<T = unknown>(key: string): T;
+    attr<T = unknown>(key: string & {}): T;
     metric(key: M | (string & {})): number;
-    counterDelta(keys: M | string | readonly string[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
+    counterDelta(key: M | (string & {}), window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
+    counterDelta(keys: readonly (M | (string & {}))[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
     untilDays(key: keyof A & string | (string & {})): number;
     sinceSeconds(key: keyof A & string | (string & {})): number;
-    isFresh(key: string, customTtlSeconds?: number): boolean;
+    isFresh(key: keyof A & string | M | (string & {}), customTtlSeconds?: number): boolean;
   }
   export interface CheckEvalContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
     readonly at: string;
@@ -100,10 +101,11 @@ ${attributes}
     readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
     readonly nodeCheckState: "up" | "degraded" | "down" | "unknown" | "unchecked";
     attr<K extends keyof A & string>(key: K): A[K] | undefined;
-    attr<T = unknown>(key: string): T | undefined;
+    attr<T = unknown>(key: string & {}): T | undefined;
     metric(key: M | (string & {})): number | undefined;
     listMetrics(prefix?: string): Array<{ key: string; kind: "gauge" | "counter"; value: number; unit: MetricUnit }>;
-    counterDelta(keys: M | string | readonly string[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number | undefined;
+    counterDelta(key: M | (string & {}), window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number | undefined;
+    counterDelta(keys: readonly (M | (string & {}))[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number | undefined;
     /** Reads finite epoch milliseconds or a complete ISO date, treating absent time and offset as UTC. */
     timestamp(key: keyof A & string | (string & {})): number | undefined;
   }

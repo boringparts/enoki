@@ -1,7 +1,7 @@
 import type { CheckLink, CheckSurface } from "./checks.ts";
 import type { CaseIndex, CaseNodeSummary, Guardrail } from "./knowledge.ts";
 import type { LensBlockOutcome } from "./lenses.ts";
-import type { MetricDescriptor } from "./metrics.ts";
+import type { MetricCatalogEntry } from "./metrics.ts";
 import {
   projectNodeSurface,
   withCheckIndicators,
@@ -171,7 +171,7 @@ export function projectNodeDetail(
   node: NodeSurface,
   detailAt: number,
   cases: readonly CaseIndex[],
-  metrics: MetricDescriptor[],
+  metrics: MetricCatalogEntry[],
 ) {
   return {
     ...node,

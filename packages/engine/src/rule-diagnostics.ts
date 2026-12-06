@@ -17,6 +17,22 @@ function editDistance(left: string, right: string): number {
   return row[right.length]!;
 }
 
+function closestKeys(key: string, catalog: Iterable<string>): string[] {
+  return [...new Set(catalog)]
+    .filter((known) => known !== key)
+    .map((known) => ({ known, distance: editDistance(known, key) }))
+    .sort(
+      (left, right) =>
+        left.distance - right.distance || left.known.localeCompare(right.known),
+    )
+    .slice(0, 3)
+    .map(({ known }) => known);
+}
+
+function suggestion(nearest: readonly string[]): string {
+  return nearest.length === 0 ? "" : ` Closest keys: ${nearest.join(", ")}.`;
+}
+
 /** Checks a rule read against the observed keys for its target and suggests close matches. */
 export function unobservedKeyDiagnostic(
   path: string,
@@ -25,16 +41,25 @@ export function unobservedKeyDiagnostic(
   catalog: readonly string[],
 ): RuleDiagnostic | undefined {
   if (catalog.includes(key)) return undefined;
-  const nearest = catalog
-    .map((known) => ({ known, distance: editDistance(known, key) }))
-    .sort(
-      (left, right) =>
-        left.distance - right.distance || left.known.localeCompare(right.known),
-    )
-    .slice(0, 3)
-    .map(({ known }) => known);
   return {
     path,
-    message: `Node ${nodeId} has never observed ${JSON.stringify(key)}.${nearest.length === 0 ? "" : ` Closest keys: ${nearest.join(", ")}.`}`,
+    message: `Node ${nodeId} has never observed ${JSON.stringify(key)}.${suggestion(closestKeys(key, catalog))}`,
+  };
+}
+
+/**
+ * Merges node-scoped lens reads by rule path and key so a lens that reads the
+ * same missing key across many nodes reports one warning instead of one per node.
+ */
+export function unobservedLensKeyDiagnostic(
+  path: string,
+  key: string,
+  kind: "attribute" | "metric" | "attribute or metric",
+  nodeCount: number,
+  catalog: Iterable<string>,
+): RuleDiagnostic {
+  return {
+    path,
+    message: `Unobserved ${kind} key ${JSON.stringify(key)} on ${nodeCount} node${nodeCount === 1 ? "" : "s"}.${suggestion(closestKeys(key, catalog))}`,
   };
 }

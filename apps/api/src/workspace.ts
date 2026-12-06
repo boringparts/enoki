@@ -21,6 +21,7 @@ import {
   createLensRunner,
   createRuleSdk,
   unobservedKeyDiagnostic,
+  unobservedLensKeyDiagnostic,
   type CheckRead,
   type LensRead,
   type RuleDiagnostic,
@@ -79,35 +80,29 @@ type WorkspaceFailure = {
   status: 400 | 409 | 422;
   code: string;
   diagnostics: RuleDiagnostic[];
+  changedWarnings?: boolean;
 };
 type WorkspaceResult = { result: WorkspacePushResult } | WorkspaceFailure;
 
-function unseenDiagnostic(
-  database: CenterDatabase,
-  path: string,
-  { nodeId, kind, key }: CheckRead,
-  relativeTo?: readonly string[],
-): RuleDiagnostic | undefined {
-  if (kind === "health") return undefined;
-  const attributes =
-    kind === "attr" || kind === "fresh"
-      ? database.listAttributeKeys(nodeId)
-      : [];
-  const metrics = kind !== "attr" ? database.listMetricKeys(nodeId) : [];
-  const catalog = [...new Set([...attributes, ...metrics])];
-  if (
-    relativeTo?.some((id) =>
-      (kind === "attr"
-        ? database.listAttributeKeys(id)
-        : database.listMetricKeys(id)
-      ).includes(key),
-    )
-  )
-    return undefined;
-  return unobservedKeyDiagnostic(path, nodeId, key, catalog);
+function failureMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Could not preview the rule.";
 }
 
-/** Serializes optimistic merge, compilation, reference validation, and real-data preview with activation. */
+function warningOrder(left: RuleDiagnostic, right: RuleDiagnostic): number {
+  return (
+    (left.path ?? "").localeCompare(right.path ?? "") ||
+    left.message.localeCompare(right.message)
+  );
+}
+
+type NodeLensRead = {
+  path: string;
+  key: string;
+  nodeIds: Set<string>;
+  kinds: Set<CheckRead["kind"]>;
+};
+
+/** Serializes optimistic merge, full-workspace validation, warning gating, and activation. */
 export function pushWorkspace(
   database: CenterDatabase,
   request: WorkspacePush,
@@ -171,105 +166,236 @@ export function pushWorkspace(
 
     const candidates = new Map<string, RuleActivation>();
     const lenses = new Map<string, LensActivation>();
-    const changes: WorkspacePushResult["changes"] = [];
-    const unobserved: RuleDiagnostic[] = [];
-    const rejected: RuleDiagnostic[] = [];
-    function addUnobserved(
-      path: string,
-      read: CheckRead,
-      relativeTo?: readonly string[],
-    ): void {
-      if (request.allowUnobserved === true) return;
-      const diagnostic = unseenDiagnostic(database, path, read, relativeTo);
-      if (
-        diagnostic &&
-        !unobserved.some(
-          ({ path, message }) =>
-            diagnostic.path === path && diagnostic.message === message,
-        )
-      )
-        unobserved.push(diagnostic);
+    const previews = new Map<string, WorkspacePushResult["changes"][number]>();
+    const failures: RuleDiagnostic[] = [];
+    const warnings: RuleDiagnostic[] = [];
+    const warningIds = new Set<string>();
+    const failureIds = new Set<string>();
+    const nodeLensReads = new Map<string, NodeLensRead>();
+    const observedKindKeys = new Map<string, Set<string>>();
+    let projection: ReturnType<typeof createLensProjection> | undefined;
+    let projectionFrame: ReturnType<typeof observationFrame> | undefined;
+
+    function addWarning(diagnostic: RuleDiagnostic | undefined): void {
+      if (diagnostic === undefined) return;
+      const id = JSON.stringify([diagnostic.path ?? null, diagnostic.message]);
+      if (warningIds.has(id)) return;
+      warningIds.add(id);
+      warnings.push(diagnostic);
     }
     function reject(path: string, error: unknown): void {
-      rejected.push({
-        path,
-        message:
-          error instanceof Error
-            ? error.message
-            : "Could not preview the rule.",
-      });
+      const message = failureMessage(error);
+      const id = JSON.stringify([path, message]);
+      if (failureIds.has(id)) return;
+      failureIds.add(id);
+      failures.push({ path, message });
     }
-    let projection: ReturnType<typeof createLensProjection> | undefined;
-    for (const path of changed) {
+    function lensProjection() {
+      if (projection === undefined) {
+        const topology = topologyAt?.(at) ?? observed.topology;
+        projectionFrame = {
+          ...observed,
+          topology,
+          nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
+        };
+        projection = createLensProjection(database, projectionFrame, now);
+      }
+      return projection;
+    }
+    function observedKeys(kind: CheckRead["kind"]): Set<string> {
+      const key = kind === "attr" || kind === "fresh" ? "attr" : "metric";
+      const cached = observedKindKeys.get(key);
+      if (cached !== undefined) return cached;
+      const nodes = (projectionFrame ?? observed).nodes;
+      const keys = new Set<string>();
+      for (const nodeId of nodes.keys())
+        for (const observedKey of key === "attr"
+          ? database.listAttributeKeys(nodeId)
+          : database.listMetricKeys(nodeId))
+          keys.add(observedKey);
+      observedKindKeys.set(key, keys);
+      return keys;
+    }
+    function unseen(
+      path: string,
+      { nodeId, kind, key }: CheckRead,
+    ): RuleDiagnostic | undefined {
+      if (kind === "health") return undefined;
+      const attributes =
+        kind === "attr" || kind === "fresh"
+          ? database.listAttributeKeys(nodeId)
+          : [];
+      const metrics = kind !== "attr" ? database.listMetricKeys(nodeId) : [];
+      return unobservedKeyDiagnostic(path, nodeId, key, [
+        ...new Set([...attributes, ...metrics]),
+      ]);
+    }
+    function collectLensRead(
+      scope: "node" | "global",
+      path: string,
+      read: LensRead,
+    ): void {
+      if (
+        read.kind !== "attr" &&
+        read.kind !== "metric" &&
+        read.kind !== "counter"
+      )
+        return;
+      if (scope === "global") {
+        addWarning(unseen(path, read));
+        return;
+      }
+      // A self read applies to every projected node, so a key observed on any
+      // node is intentional. Other reads stay specific to the node they touch.
+      if (read.relative) {
+        if (observedKeys(read.kind).has(read.key)) return;
+      } else if (
+        (read.kind === "attr"
+          ? database.listAttributeKeys(read.nodeId)
+          : database.listMetricKeys(read.nodeId)
+        ).includes(read.key)
+      )
+        return;
+      const id = JSON.stringify([path, read.key]);
+      const entry = nodeLensReads.get(id) ?? {
+        path,
+        key: read.key,
+        nodeIds: new Set<string>(),
+        kinds: new Set<CheckRead["kind"]>(),
+      };
+      entry.nodeIds.add(read.nodeId);
+      entry.kinds.add(read.kind);
+      nodeLensReads.set(id, entry);
+    }
+    function retiredWarning(
+      path: string,
+      binding: RuleActivation["binding"],
+    ): RuleDiagnostic | undefined {
+      for (const id of [binding.sourceId, binding.targetId]) {
+        if (id === undefined) continue;
+        const nodeId = database.resolveNodeId(id);
+        const retirement = database.readRetirement(nodeId, at);
+        if (retirement !== undefined)
+          return {
+            path,
+            message: `Check references retired node ${JSON.stringify(retirement.title)} (${nodeId}).`,
+          };
+      }
+      return undefined;
+    }
+
+    for (const path of [...sources.keys()].sort()) {
+      const source = sources.get(path)!;
       const previous = current.get(path);
-      const source = sources.get(path);
+      const changedPath = changed.has(path);
       if (path.startsWith("lenses/")) {
-        if (!projection) {
-          const topology = topologyAt?.(at) ?? observed.topology;
-          projection = createLensProjection(
-            database,
-            {
-              ...observed,
-              topology,
-              nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
-            },
-            now,
-          );
-        }
         let before: LensPreview | null = null;
-        let after: LensPreview | null = null;
-        if (previous?.binding.kind === "lens") {
-          try {
-            before = projection.preview(previous as LensActivation);
-          } catch {
-            // A broken active lens remains replaceable and removable.
-          }
-        }
         try {
-          if (source !== undefined) {
-            const javascript = compilation.javascript.get(path)!;
-            const runner = createLensRunner(javascript);
-            const header = runner.header(now);
-            const id = header.id ?? path.slice("lenses/".length, -".ts".length);
-            const candidate: LensActivation = {
-              path,
-              source,
-              hash: hash(source),
-              javascript,
-              binding: {
-                kind: "lens",
-                scope: header.scope,
-                blockKind: header.kind,
-                id,
-                title: header.title,
-                ...(header.description === undefined
-                  ? {}
-                  : { description: header.description }),
-                refs: { ...live.refs, ...previous?.binding.refs },
+          const javascript = compilation.javascript.get(path)!;
+          const runner = createLensRunner(javascript);
+          const header = runner.header(now);
+          const id = header.id ?? path.slice("lenses/".length, -".ts".length);
+          const candidate: LensActivation = {
+            path,
+            source,
+            hash: hash(source),
+            javascript,
+            binding: {
+              kind: "lens",
+              scope: header.scope,
+              blockKind: header.kind,
+              id,
+              title: header.title,
+              ...(header.description === undefined
+                ? {}
+                : { description: header.description }),
+              refs: {
+                ...live.refs,
+                ...(previous?.binding.kind === "lens"
+                  ? previous.binding.refs
+                  : undefined),
               },
-            };
-            const onRead = ({ nodeId, kind, key, relative }: LensRead) => {
-              if (kind === "attr" || kind === "metric" || kind === "counter") {
-                addUnobserved(
-                  path,
-                  { nodeId, kind, key },
-                  relative ? [...observed.nodes.keys()] : undefined,
-                );
-              }
-            };
-            after = projection.preview(candidate, onRead, runner);
-            lenses.set(path, candidate);
+            },
+          };
+          lenses.set(path, candidate);
+          if (changedPath && previous?.binding.kind === "lens") {
+            try {
+              before = lensProjection().preview(previous as LensActivation);
+            } catch {
+              // A broken active lens remains replaceable and removable.
+            }
           }
-          changes.push({ path, before, after });
+          const after = lensProjection().preview(
+            candidate,
+            (request) =>
+              collectLensRead(candidate.binding.scope, path, request),
+            runner,
+          );
+          if (changedPath) previews.set(path, { path, before, after });
         } catch (error) {
           reject(path, error);
         }
         continue;
       }
-      let before: CheckVerdict | null = null;
-      let after: CheckVerdict | null = null;
-      if (previous?.binding.kind === "check") {
-        try {
+      try {
+        const javascript = compilation.javascript.get(path)!;
+        const runner = createCheckRunner(javascript);
+        const header = runner.header(now);
+        const previousRevision =
+          previous !== undefined &&
+          "activatedAt" in previous &&
+          previous.binding.kind === "check"
+            ? previous
+            : undefined;
+        const candidate: RuleActivation = {
+          path,
+          source,
+          hash: hash(source),
+          javascript,
+          binding: resolveCheckBinding(header, live, previousRevision),
+        };
+        candidates.set(path, candidate);
+        addWarning(retiredWarning(path, candidate.binding));
+        let before: CheckVerdict | null = null;
+        if (changedPath && previous?.binding.kind === "check") {
+          try {
+            before = evaluateCheck(
+              database,
+              observed,
+              previous as RuleActivation,
+              now,
+              reportEvaluation,
+            );
+          } catch {
+            before = {
+              state: "unknown",
+              detail: "The previous revision could not be evaluated.",
+            };
+          }
+        }
+        const after = evaluateCheck(
+          database,
+          observed,
+          candidate,
+          now,
+          changedPath ? reportEvaluation : () => {},
+          {
+            onRead: (read) => addWarning(unseen(path, read)),
+            getRunner: () => runner,
+          },
+        );
+        if (changedPath) previews.set(path, { path, before, after });
+      } catch (error) {
+        reject(path, error);
+      }
+    }
+
+    for (const path of [...changed].sort()) {
+      if (sources.has(path)) continue;
+      const previous = current.get(path);
+      let before: CheckVerdict | LensPreview | null = null;
+      try {
+        if (previous?.binding.kind === "check") {
           before = evaluateCheck(
             database,
             observed,
@@ -277,51 +403,65 @@ export function pushWorkspace(
             now,
             reportEvaluation,
           );
-        } catch {
-          // A broken active revision must remain replaceable and removable.
-          before = {
-            state: "unknown",
-            detail: "The previous revision could not be evaluated.",
-          };
+        } else if (previous?.binding.kind === "lens") {
+          before = lensProjection().preview(previous as LensActivation);
         }
+      } catch {
+        // A broken or unresolvable previous revision still disappears.
       }
-      try {
-        if (source !== undefined) {
-          const javascript = compilation.javascript.get(path)!;
-          const runner = createCheckRunner(javascript);
-          const candidate = {
-            path,
-            source,
-            hash: hash(source),
-            javascript,
-            binding: resolveCheckBinding(
-              runner.header(now),
-              live,
-              previous && "activatedAt" in previous ? previous : undefined,
-            ),
-          };
-          candidates.set(path, candidate);
-          after = evaluateCheck(
-            database,
-            observed,
-            candidate,
-            now,
-            reportEvaluation,
-            {
-              onRead: (read) => addUnobserved(path, read),
-              getRunner: () => runner,
-            },
-          );
-        }
-        changes.push({ path, before, after });
-      } catch (error) {
-        reject(path, error);
-      }
+      if (path.startsWith("lenses/"))
+        previews.set(path, {
+          path,
+          before: before as LensPreview | null,
+          after: null,
+        });
+      else
+        previews.set(path, {
+          path,
+          before: before as CheckVerdict | null,
+          after: null,
+        });
     }
-    if (unobserved.length > 0)
-      return { status: 422, code: "unobserved_keys", diagnostics: unobserved };
-    if (rejected.length > 0)
-      return { status: 422, code: "preview_failed", diagnostics: rejected };
+
+    for (const { path, key, nodeIds, kinds } of nodeLensReads.values()) {
+      const kind =
+        kinds.size > 1
+          ? "attribute or metric"
+          : kinds.has("attr")
+            ? "attribute"
+            : "metric";
+      const catalog =
+        kinds.size > 1
+          ? new Set([...observedKeys("attr"), ...observedKeys("metric")])
+          : observedKeys([...kinds][0]!);
+      addWarning(
+        unobservedLensKeyDiagnostic(path, key, kind, nodeIds.size, catalog),
+      );
+    }
+
+    if (failures.length > 0)
+      return {
+        status: 422,
+        code: "preview_failed",
+        diagnostics: failures.toSorted(warningOrder),
+      };
+
+    const allWarnings = warnings.toSorted(warningOrder);
+    const changedWarnings = allWarnings.some(
+      ({ path }) => path !== undefined && changed.has(path),
+    );
+    if (changedWarnings && request.ignoreWarnings !== true)
+      return {
+        status: 422,
+        code: "workspace_warnings",
+        diagnostics: allWarnings,
+        changedWarnings,
+      };
+
+    const changes = [...changed].sort().flatMap((path) => {
+      const preview = previews.get(path);
+      return preview === undefined ? [] : [preview];
+    });
 
     if (request.dryRun !== true) {
       for (const path of changed) {
@@ -333,7 +473,15 @@ export function pushWorkspace(
         activated?.(path, revision);
       }
     }
-    return { result: { state: localState, at, changes } };
+    return {
+      result: {
+        state: localState,
+        at,
+        changes,
+        warnings: allWarnings,
+        changedWarnings,
+      },
+    };
   };
 
   if (request.dryRun === true) {

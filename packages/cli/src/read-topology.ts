@@ -2,6 +2,9 @@ import { text, type DefineCli } from "@boringparts/cli-contract";
 import {
   briefNodeSchema,
   briefSurfaceSchema,
+  formatUnitValue,
+  metricUnitFormat,
+  metricUnitScale,
   metricWindowSchema,
   nodeSurfaceSchema,
   timelineEventKindSchema,
@@ -9,6 +12,7 @@ import {
   type BriefSurface,
   type CheckLink,
   type CheckSurface,
+  type MetricCatalogEntry,
   type MetricWindow,
   type NodeSurface,
 } from "@enoki/core";
@@ -108,6 +112,39 @@ function queryPath(
   if (monthlyResetDayAttr !== undefined)
     query.set("monthlyResetDayAttr", monthlyResetDayAttr);
   return query.size === 0 ? path : `${path}?${query.toString()}`;
+}
+
+/** Lists the node's continuous metric catalog in key order, formatted for the selected observation time. */
+function metricSummaryLines(
+  metrics: readonly MetricCatalogEntry[],
+  at: number | undefined,
+): string[] {
+  if (metrics.length === 0) return [];
+  const rows = metrics
+    .toSorted((left, right) => left.key.localeCompare(right.key))
+    .map(
+      ({ key, kind, unit, latest }) =>
+        [
+          key,
+          kind,
+          latest === undefined
+            ? "—"
+            : formatUnitValue(
+                latest.value * metricUnitScale(unit),
+                metricUnitFormat(unit),
+                { at },
+              ),
+        ] as const,
+    );
+  const keyWidth = Math.max(...rows.map(([key]) => key.length));
+  const kindWidth = Math.max(...rows.map(([, kind]) => kind.length));
+  return [
+    "  Continuous metrics:",
+    ...rows.map(
+      ([key, kind, value]) =>
+        `    ${key.padEnd(keyWidth)}  ${kind.padEnd(kindWidth)}  ${value}`,
+    ),
+  ];
 }
 
 function metricLines(window: MetricWindow): string[] {
@@ -486,6 +523,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                           !Object.hasOwn(node.collectorErrors ?? {}, key),
                       )
                       .map(([key, value]) => `  ${key}: ${String(value)}`),
+                    ...metricSummaryLines(node.metrics ?? [], node.at),
                     ...(node.metricWindow === undefined
                       ? []
                       : metricLines(node.metricWindow)),

@@ -17,4 +17,7 @@ export {
   type LensNode,
   type LensContext,
 } from "./lens-runner.ts";
-export { unobservedKeyDiagnostic } from "./rule-diagnostics.ts";
+export {
+  unobservedKeyDiagnostic,
+  unobservedLensKeyDiagnostic,
+} from "./rule-diagnostics.ts";

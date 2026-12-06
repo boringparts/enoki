@@ -50,6 +50,16 @@ const failures = {
     }),
   },
 };
+function diagnosticText({
+  path,
+  line,
+  column,
+  message,
+}: RuleDiagnostic): string {
+  return path === undefined
+    ? message
+    : `${path}${line === undefined ? "" : `:${line}:${column ?? 1}`}  ${message}`;
+}
 function renderFailure({
   code,
   diagnostics,
@@ -59,11 +69,7 @@ function renderFailure({
 }) {
   return text.lines([
     failureMessages[code],
-    ...(diagnostics ?? []).map(({ path, line, column, message }) =>
-      path === undefined
-        ? message
-        : `${path}${line === undefined ? "" : `:${line}:${column ?? 1}`}  ${message}`,
-    ),
+    ...(diagnostics ?? []).map(diagnosticText),
   ]);
 }
 function centerFailure(error: {
@@ -265,10 +271,10 @@ function previewLines(
 
 const previewFields = {
   dir,
-  allowUnobserved: {
+  ignoreWarnings: {
     kind: "flag",
-    longOption: "--allow-unobserved",
-    description: "Permit reads of keys the center has never observed",
+    longOption: "--ignore-warnings",
+    description: "Publish despite warnings in added or changed rules",
   },
   at: {
     kind: "valueOption",
@@ -279,7 +285,7 @@ const previewFields = {
 } as const;
 const previewInput = z.object({
   dir: z.string().min(1).optional(),
-  allowUnobserved: z.boolean().optional(),
+  ignoreWarnings: z.boolean().optional(),
   at: z.iso.datetime({ offset: true }).optional(),
 });
 const pushForm = {
@@ -299,14 +305,17 @@ const pushForm = {
   examples: [{ input: {} }, { input: { dir: "./rules", dryRun: true } }],
 } as const;
 
-type WorkspacePreviewOutput = Pick<WorkspacePushResult, "at" | "changes"> & {
+type WorkspacePreviewOutput = Pick<
+  WorkspacePushResult,
+  "at" | "changes" | "warnings" | "changedWarnings"
+> & {
   dryRun: boolean;
 };
 const workspacePreviewOutputSchema: z.ZodType<
   WorkspacePreviewOutput,
   WorkspacePreviewOutput
 > = workspacePushResultSchema
-  .pick({ at: true, changes: true })
+  .pick({ at: true, changes: true, warnings: true, changedWarnings: true })
   .extend({ dryRun: z.boolean() });
 
 function publishOutputs<Command extends string, Input extends ContractSchema>(
@@ -343,7 +352,7 @@ function publishOutputs<Command extends string, Input extends ContractSchema>(
             state: local.state,
             files: local.files,
             dryRun,
-            allowUnobserved: input.allowUnobserved,
+            ignoreWarnings: input.ignoreWarnings,
             at: input.at,
           },
           decode: async (response) =>
@@ -356,6 +365,8 @@ function publishOutputs<Command extends string, Input extends ContractSchema>(
           at: remote.value.at,
           dryRun,
           changes: remote.value.changes,
+          warnings: remote.value.warnings,
+          changedWarnings: remote.value.changedWarnings,
         });
       } catch {
         return outcome.failure.workspaceError({ code: "workspace_io" });
@@ -367,14 +378,22 @@ function publishOutputs<Command extends string, Input extends ContractSchema>(
     modes: {
       structured: execution.structured(structured),
       text: execution.text({
-        description: "Rule paths, verdict changes, and lens previews",
+        description: "Rule paths, verdict changes, lens previews, and warnings",
         success: {
-          pushed: ({ at, dryRun, changes }) =>
+          pushed: ({ at, dryRun, changes, warnings }) =>
             text.lines([
               changes.length === 0
                 ? "No rule changes."
                 : `${dryRun ? "Previewed" : "Published"} ${changes.length} rule changes.`,
               ...changes.flatMap((change) => previewLines(change, at)),
+              ...(warnings.length === 0
+                ? []
+                : [
+                    `Workspace warnings (${warnings.length}):`,
+                    ...warnings.map(
+                      (warning) => `  ${diagnosticText(warning)}`,
+                    ),
+                  ]),
             ]),
         },
         failures: { workspaceError: renderFailure },

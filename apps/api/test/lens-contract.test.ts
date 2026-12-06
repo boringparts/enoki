@@ -499,7 +499,7 @@ export default {
         "lenses/date-missing.ts": source(`
           return ctx.stat({ value: ["billing.invalid_date", "billing.invalid_time", "billing.missing_at"].every((key) => ctx.self.timestamp(key) === undefined) });`),
       },
-      allowUnobserved: true,
+      ignoreWarnings: true,
     });
     assert.equal(push.status, 200, await push.clone().text());
     const lensResult = async (id: string, at: number) =>
@@ -601,7 +601,7 @@ export default {
         state: pulled.state,
         files: { ...pulled.files, [path]: source(project) },
         dryRun: true,
-        allowUnobserved: true,
+        ignoreWarnings: true,
       });
       assert.equal(invalid.status, 422, project);
       const problem = await invalid.json();
@@ -921,7 +921,7 @@ export default {
   project(ctx) { ${project} }
 } satisfies LensDefinition;`,
         },
-        allowUnobserved: true,
+        ignoreWarnings: true,
       });
       assert.equal(invalid.status, 422, await invalid.clone().text());
       const problem = await invalid.json();

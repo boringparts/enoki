@@ -212,6 +212,16 @@ export const rulePathSchema = z
   .string()
   .regex(/^(checks|lenses)\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.ts$/u);
 export const ruleSourcesSchema = z.record(rulePathSchema, z.string());
+export const ruleDiagnosticSchema = z.object({
+  path: rulePathSchema.optional(),
+  code: z.number().optional(),
+  line: z.number().optional(),
+  column: z.number().optional(),
+  message: z.string(),
+});
+
+export type RuleDiagnostic = z.infer<typeof ruleDiagnosticSchema>;
+
 export const workspaceStateSchema = z.strictObject({
   version: z.literal(1),
   hashes: z.record(rulePathSchema, z.string().regex(/^[a-f0-9]{64}$/u)),
@@ -229,7 +239,7 @@ export const workspacePushSchema = z.strictObject({
   state: workspaceStateSchema,
   files: ruleSourcesSchema,
   dryRun: z.boolean().optional(),
-  allowUnobserved: z.boolean().optional(),
+  ignoreWarnings: z.boolean().optional(),
   at: z.iso.datetime({ offset: true }).optional(),
 });
 export type WorkspacePush = z.infer<typeof workspacePushSchema>;
@@ -251,6 +261,10 @@ export const workspacePushResultSchema = z.object({
       }),
     ]),
   ),
+  /** Warnings for the whole merged workspace, including unchanged files. */
+  warnings: z.array(ruleDiagnosticSchema),
+  /** Whether files added or content-modified by this push produced a warning. */
+  changedWarnings: z.boolean(),
 });
 export type WorkspacePushResult = z.infer<typeof workspacePushResultSchema>;
 
@@ -552,13 +566,3 @@ export function decodeCheckEvaluationCursor(
 ): DecodedCheckEvaluationKey | undefined {
   return decodeCheckToken("cec_", cursor);
 }
-
-export const ruleDiagnosticSchema = z.object({
-  path: rulePathSchema.optional(),
-  code: z.number().optional(),
-  line: z.number().optional(),
-  column: z.number().optional(),
-  message: z.string(),
-});
-
-export type RuleDiagnostic = z.infer<typeof ruleDiagnosticSchema>;

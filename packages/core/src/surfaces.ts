@@ -20,7 +20,7 @@ import {
   type Guardrail,
 } from "./knowledge.ts";
 import { lensBlockOutcomeSchema } from "./lenses.ts";
-import { metricDescriptorSchema } from "./metrics.ts";
+import { metricCatalogEntrySchema } from "./metrics.ts";
 import {
   attributeValueSchema,
   disconnectionRecordSchema,
@@ -123,7 +123,7 @@ export const nodeSurfaceSchema = z.object({
   collectorErrors: z.record(z.string(), z.string()).optional(),
   lastSelfAt: z.number().optional(),
   lastSeenAt: z.number().optional(),
-  metrics: z.array(metricDescriptorSchema).optional(),
+  metrics: z.array(metricCatalogEntrySchema).optional(),
   lensOutcomes: z.array(lensBlockOutcomeSchema).optional(),
   checks: z.array(checkAvailabilitySchema),
 });

@@ -85,6 +85,46 @@ export default {
     assert.equal(text.stderr, "");
     assert.match(text.stdout, /nas[\s\S]*router/u);
 
+    const nasDetail = await command(["node", ids[0]!, "--output=structured"]);
+    assert.equal(nasDetail.exitCode, 0, nasDetail.stderr);
+    const nasMetrics = (
+      JSON.parse(nasDetail.stdout) as {
+        data: {
+          nodes: Array<{
+            metrics?: Array<{
+              key: string;
+              kind: string;
+              unit: string;
+              latest?: { value: number };
+            }>;
+          }>;
+        };
+      }
+    ).data.nodes[0]?.metrics;
+    assert.ok(nasMetrics && nasMetrics.length > 0);
+    const rxMetric = nasMetrics.find(({ key }) => key === "net.lan0.rx_bytes");
+    assert.ok(rxMetric);
+    assert.equal(rxMetric.kind, "counter");
+    assert.equal(rxMetric.unit, "bytes");
+    assert.equal(typeof rxMetric.latest?.value, "number");
+
+    const nasText = await command(["node", "nas"]);
+    assert.equal(nasText.exitCode, 0, nasText.stderr);
+    const summary = nasText.stdout.slice(
+      nasText.stdout.indexOf("  Continuous metrics:"),
+    );
+    assert.ok(summary.length > 0, nasText.stdout);
+    assert.match(
+      summary,
+      /net\.lan0\.rx_bytes\s+counter\s+\d+(?:\.\d+)? (?:B|KiB|MiB|GiB|TiB)/u,
+    );
+    assert.match(summary, /sys\.uptime_seconds\s+gauge\s+\d+ 天/u);
+    const tableKeys = [
+      ...summary.matchAll(/^ {4}(\S+)\s{2}(?:gauge|counter)\s{2}/gmu),
+    ].map((match) => match[1]!);
+    assert.ok(tableKeys.length > 0, summary);
+    assert.deepEqual(tableKeys, tableKeys.toSorted());
+
     const aliasMetric = await command([
       "node",
       "nas",

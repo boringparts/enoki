@@ -17,6 +17,7 @@ import {
 import type { Observability } from "./observability.ts";
 import {
   observationFrame,
+  readMetricCatalog,
   resolveNodeAt,
   type ObservationFrame,
 } from "./rule-data.ts";
@@ -96,15 +97,11 @@ export function metricRouter(
             { monthlyResetDayAttr: "billing.reset_day" },
             resetDay,
           ) !== undefined;
-        const descriptors = database.listMetricDescriptors(
+        const descriptors = readMetricCatalog(
+          database,
           nodeId,
           effectiveAt,
           now,
-        );
-        const latestByKey = new Map(
-          database
-            .readLatestMetricsWithProvenance(nodeId, effectiveAt, now)
-            .map((entry) => [entry.key, entry]),
         );
         return context.json(
           {
@@ -117,19 +114,7 @@ export function metricRouter(
                   snapshotAt: retirement.snapshotAt,
                 }),
             billingAvailable,
-            metrics: descriptors.map((descriptor) => {
-              const latest = latestByKey.get(descriptor.key);
-              return latest === undefined
-                ? descriptor
-                : {
-                    ...descriptor,
-                    latest: {
-                      value: latest.value,
-                      observedAt: latest.observedAt,
-                      provenance: latest.provenance,
-                    },
-                  };
-            }),
+            metrics: descriptors,
           },
           200,
         );

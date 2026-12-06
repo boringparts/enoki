@@ -28,8 +28,9 @@ export const centerErrorMessages = {
   invalid_workspace: "The center rejected the workspace.",
   workspace_conflict: "The workspace has concurrent changes.",
   typecheck_failed: "The workspace failed TypeScript checking.",
-  unobserved_keys: "The workspace reads unobserved data keys.",
   preview_failed: "The workspace failed its real-data preview.",
+  workspace_warnings:
+    "The changed rules have warnings. Fix them or pass --ignore-warnings to publish.",
   invalid_guardrail: "The center rejected the guardrail.",
   invalid_case: "The center rejected the case.",
   invalid_case_entry: "The center rejected the case entry.",

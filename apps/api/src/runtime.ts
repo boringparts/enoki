@@ -160,9 +160,16 @@ export function createApp(
         checks === undefined ? undefined : (at) => checks.read(at, now),
       );
       if ("status" in result) {
-        const { status, code, diagnostics } = result;
+        const { status, code, diagnostics, changedWarnings } = result;
         context.set("errorCode", code);
-        return context.json({ code, diagnostics }, status);
+        return context.json(
+          {
+            code,
+            diagnostics,
+            ...(changedWarnings === undefined ? {} : { changedWarnings }),
+          },
+          status,
+        );
       }
       if (request.data.dryRun !== true) notifications?.flush();
       return context.json(result.result);

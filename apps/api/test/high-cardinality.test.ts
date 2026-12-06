@@ -192,7 +192,7 @@ void it(
         },
         body: JSON.stringify({
           state: pulled.state,
-          allowUnobserved: true,
+          ignoreWarnings: true,
           files: {
             ...pulled.files,
             "lenses/hc-billing-daily.ts": `import type { LensDefinition } from "@enoki/sdk";
