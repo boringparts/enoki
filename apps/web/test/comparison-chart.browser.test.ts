@@ -6,7 +6,7 @@ import {
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 import ComparisonBlock from "../src/blocks/ComparisonBlock.vue";
 import GlobalView from "../src/views/GlobalView.vue";
@@ -285,6 +285,45 @@ it("renders single-metric parts <= 8 as donut with unallocated remainder and deg
     },
   });
   await expect.element(manyRegion.getByText(/18\.18%/u)).toBeVisible();
+});
+
+it("toggles comparison fields as a multi-select group and keeps hidden choices across refreshes", async () => {
+  await page.viewport(960, 640);
+  const block: Extract<ViewBlock, { kind: "comparison" }> = {
+    kind: "comparison",
+    blockId: "cmp-legend-refresh",
+    title: "对比刷新",
+    unit: lensUnits.bitsPerSec,
+    composition: "independent",
+    stale: false,
+    fields: [
+      { key: "rx", label: "接收", direction: "in" },
+      { key: "tx", label: "发送", direction: "out" },
+    ],
+    items: [{ label: "eth0", values: { rx: 40_000_000, tx: 15_000_000 } }],
+  };
+  const view = await render(ComparisonBlock, { props: { block } });
+  const region = page.getByRole("region", { name: block.title });
+  const legend = region.getByRole("group", { name: "对比图例" });
+  const rx = legend.getByRole("button", { name: "接收" });
+  const tx = legend.getByRole("button", { name: "发送" });
+  await expect.element(rx).toHaveAttribute("aria-pressed", "true");
+  legend.element().focus();
+  expect(document.activeElement).toBe(rx.element());
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(tx.element());
+  await userEvent.keyboard(" ");
+  await expect.element(tx).toHaveAttribute("aria-pressed", "false");
+
+  await view.rerender({
+    block: {
+      ...block,
+      stale: true,
+      items: [{ label: "eth0", values: { rx: 20_000_000, tx: 5_000_000 } }],
+    },
+  });
+  await expect.element(rx).toHaveAttribute("aria-pressed", "true");
+  await expect.element(tx).toHaveAttribute("aria-pressed", "false");
 });
 
 it("renders multi-metric grouped, bidirectional symmetric, stacked parts, stale grayscale, and empty record state", async () => {

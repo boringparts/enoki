@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { computed } from "vue";
 
 import {
@@ -15,7 +16,7 @@ const props = defineProps<{
   underlay?: boolean | undefined;
 }>();
 
-const { hiddenKeys, legendItems, toggleKey } = useChartLegend(
+const { hiddenKeys, legendItems, visibleKeys, setVisibleKeys } = useChartLegend(
   () => props.block?.blockId,
   (theme) =>
     props.block === undefined
@@ -68,24 +69,19 @@ const canvasHeightPx = computed<number | undefined>(() => {
       :height-class="mode === 'parts-donut' ? 'h-56' : 'h-52'"
       :height-px="canvasHeightPx"
     />
-    <div
+    <ToggleGroupRoot
       v-if="legendItems.length > 0"
-      role="group"
+      type="multiple"
+      :model-value="visibleKeys"
       aria-label="对比图例"
       class="flex flex-wrap items-center gap-1.5 px-1"
+      @update:model-value="setVisibleKeys"
     >
-      <button
+      <ToggleGroupItem
         v-for="item in legendItems"
         :key="item.key"
-        type="button"
-        :aria-pressed="!hiddenKeys.has(item.key)"
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-opacity focus-visible:ring-2 focus-visible:ring-action/50"
-        :class="
-          hiddenKeys.has(item.key)
-            ? 'border-line/70 bg-paper text-muted opacity-55'
-            : 'border-line bg-panel text-ink hover:border-ink/30'
-        "
-        @click="toggleKey(item.key)"
+        :value="item.key"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-0.5 text-xs text-ink outline-none transition-opacity hover:border-ink/30 focus-visible:ring-2 focus-visible:ring-action/50 data-[state=off]:border-line/70 data-[state=off]:bg-paper data-[state=off]:text-muted data-[state=off]:opacity-55"
       >
         <span
           data-legend-swatch
@@ -105,7 +101,7 @@ const canvasHeightPx = computed<number | undefined>(() => {
           class="text-muted tabular-nums"
           >{{ item.detail }}</span
         >
-      </button>
-    </div>
+      </ToggleGroupItem>
+    </ToggleGroupRoot>
   </div>
 </template>

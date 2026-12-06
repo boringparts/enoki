@@ -28,12 +28,21 @@ export function useChartLegend(
     return getItems(resolveChartTheme());
   });
 
-  function toggleKey(key: string): void {
-    const next = new Set(hiddenKeys.value);
-    if (next.has(key)) next.delete(key);
-    else next.add(key);
-    hiddenKeys.value = next;
+  const visibleKeys = computed(() =>
+    legendItems.value
+      .filter(({ key }) => !hiddenKeys.value.has(key))
+      .map(({ key }) => key),
+  );
+
+  function setVisibleKeys(keys: unknown): void {
+    if (!Array.isArray(keys)) return;
+    const shown = new Set(keys.filter((key) => typeof key === "string"));
+    hiddenKeys.value = new Set(
+      legendItems.value
+        .filter(({ key }) => !shown.has(key))
+        .map(({ key }) => key),
+    );
   }
 
-  return { hiddenKeys, legendItems, toggleKey };
+  return { hiddenKeys, legendItems, visibleKeys, setVisibleKeys };
 }

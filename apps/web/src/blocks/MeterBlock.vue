@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { UnitFormat } from "@enoki/core";
+import { ProgressIndicator, ProgressRoot } from "reka-ui";
 import { computed } from "vue";
 
 import { formatMeterReading } from "./unit-format.ts";
@@ -23,6 +24,9 @@ const effectiveRatio = computed(() => {
   return 0;
 });
 
+/** Percentage points on the 0-100 track exposed to assistive technology. */
+const percentage = computed(() => Math.round(effectiveRatio.value * 100));
+
 const valueText = computed(() => {
   const { text: summary } = formatMeterReading(props, props.observationAt);
   return props.stale ? `${summary}，数据过期` : summary;
@@ -31,19 +35,22 @@ const valueText = computed(() => {
 
 <template>
   <div
-    :role="underlay ? undefined : 'progressbar'"
-    :aria-hidden="underlay ? true : undefined"
-    :aria-label="underlay ? undefined : title"
-    :aria-valuenow="underlay ? undefined : Math.round(effectiveRatio * 100)"
-    :aria-valuetext="underlay ? undefined : valueText"
-    class="h-1.5 w-full overflow-hidden rounded-full"
-    :class="underlay ? 'bg-[#a8b7c4]' : 'bg-line'"
+    v-if="underlay"
+    aria-hidden="true"
+    class="h-1.5 w-full overflow-hidden rounded-full bg-[#a8b7c4]"
+  />
+  <ProgressRoot
+    v-else
+    :model-value="percentage"
+    :max="100"
+    :get-value-label="() => title ?? '计量条'"
+    :get-value-text="() => valueText"
+    class="h-1.5 w-full overflow-hidden rounded-full bg-line"
   >
-    <div
-      v-if="!underlay"
+    <ProgressIndicator
       class="h-full rounded-full"
       :class="stale ? 'bg-slate-400' : 'bg-action'"
-      :style="{ width: `${effectiveRatio * 100}%` }"
+      :style="{ width: `${percentage}%` }"
     />
-  </div>
+  </ProgressRoot>
 </template>

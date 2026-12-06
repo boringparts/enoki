@@ -268,9 +268,13 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
     .element(drawer.getByRole("heading", { name: "west-0" }))
     .toBeVisible();
   await expect.element(drawer.getByText("Site gateway")).toBeVisible();
+  const maximize = drawer.getByRole("link", { name: "打开完整节点详情" });
+  await expect.element(maximize).toHaveAttribute("href", "/nodes/west-0");
+  expect(maximize.element().getAttribute("title")).toBeNull();
+  await maximize.hover();
   await expect
-    .element(drawer.getByRole("link", { name: "打开完整节点详情" }))
-    .toHaveAttribute("href", "/nodes/west-0");
+    .element(page.getByRole("tooltip"))
+    .toHaveTextContent("打开完整节点详情");
   await expect.element(gatewayTile).toHaveAttribute("aria-expanded", "true");
   await drawer.getByRole("button", { name: "关闭" }).click();
   await expect.element(drawer).not.toBeInTheDocument();
