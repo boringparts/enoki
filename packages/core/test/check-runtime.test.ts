@@ -44,17 +44,20 @@ function verdictFor(
 type Step = {
   now: number;
   revisionId: number;
+  debounce: number;
   result: CheckEvaluationResult;
   observedAt?: number;
   replay: boolean;
   targetId?: string;
+  refresh: boolean;
   evaluateRevision: (revisionId: number) => CheckEvaluationResult | undefined;
 };
 
-type ModelRuntime = {
+type OraclePending = { state: CheckVerdict["state"]; count: number };
+type OracleRuntime = {
   stable?: { revisionId: number; verdict: CheckVerdict; confirmedAt?: number };
   latest: CheckVerdict | { state: "failed"; detail: string };
-  pendingCount: number;
+  pending?: OraclePending;
   lastObservationAt?: number;
   targetId?: string;
   incidentOpen: boolean;
@@ -69,9 +72,11 @@ type ModelTransition = {
   notification?: "alert" | "recovery";
 };
 
-function generateSteps(seed: number): { steps: Step[]; debounce: number } {
+function generateSteps(seed: number): Step[] {
   const random = createRandom(seed);
-  const debounce = 1 + Math.floor(random() * 4);
+  const debounceByRevision = new Map(
+    revisionIds.map((revisionId) => [revisionId, 1 + Math.floor(random() * 4)]),
+  );
   const stepCount = 12 + Math.floor(random() * 36);
   const missingRevisionId = pick(random, revisionIds);
   const failingRevisionId = pick(random, revisionIds);
@@ -95,12 +100,14 @@ function generateSteps(seed: number): { steps: Step[]; debounce: number } {
     steps.push({
       now,
       revisionId,
+      debounce: debounceByRevision.get(revisionId)!,
       result,
       ...(observedAt === undefined ? {} : { observedAt }),
       replay: random() < 0.12,
       ...(random() < 0.5
         ? {}
         : { targetId: `n${1 + Math.floor(random() * 3)}` }),
+      refresh: random() < 0.2,
       evaluateRevision: (priorRevisionId) => {
         if (priorRevisionId === missingRevisionId) return undefined;
         if (priorRevisionId === failingRevisionId)
@@ -112,14 +119,28 @@ function generateSteps(seed: number): { steps: Step[]; debounce: number } {
       },
     });
   }
-  return { steps, debounce };
+  return steps;
 }
 
-function naiveAdvance(
-  previous: ModelRuntime | undefined,
+function transitionCause(
+  previous: NonNullable<OracleRuntime["stable"]>,
   step: Step,
-  debounce: number,
-): { runtime: ModelRuntime; transition?: ModelTransition } {
+  next: CheckVerdict,
+): ModelTransition["transitionCause"] {
+  if (previous.revisionId === step.revisionId) return "realityChange";
+  const prior = step.evaluateRevision(previous.revisionId);
+  if (prior === undefined) return "realityChange";
+  if (prior.status === "failed") return "both";
+  if (prior.verdict.state === next.state) return "realityChange";
+  return prior.verdict.state === previous.verdict.state
+    ? "standardChange"
+    : "both";
+}
+
+function oracleAdvance(
+  previous: OracleRuntime | undefined,
+  step: Step,
+): { runtime: OracleRuntime; transition?: ModelTransition; advanced: boolean } {
   const lastObservationAt =
     step.observedAt === undefined
       ? (previous?.lastObservationAt ??
@@ -128,17 +149,19 @@ function naiveAdvance(
           previous?.lastObservationAt ?? step.observedAt,
           step.observedAt,
         );
+  const incidentOpen = previous?.incidentOpen ?? false;
 
   if (step.result.status === "failed") {
-    const runtime: ModelRuntime = {
-      ...(previous ?? { incidentOpen: false }),
-      latest: { state: "failed", detail: step.result.error },
-      pendingCount: 0,
-      ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
-      ...(step.targetId === undefined ? {} : { targetId: step.targetId }),
+    return {
+      runtime: {
+        ...(previous?.stable === undefined ? {} : { stable: previous.stable }),
+        latest: { state: "failed", detail: step.result.error },
+        ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
+        ...(step.targetId === undefined ? {} : { targetId: step.targetId }),
+        incidentOpen,
+      },
+      advanced: false,
     };
-    if (step.targetId === undefined) delete runtime.targetId;
-    return { runtime };
   }
 
   const verdict = step.result.verdict;
@@ -151,99 +174,118 @@ function naiveAdvance(
           confirmedAt: step.now,
         },
         latest: verdict,
-        pendingCount: 0,
         ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
         ...(step.targetId === undefined ? {} : { targetId: step.targetId }),
-        incidentOpen: previous?.incidentOpen ?? false,
+        incidentOpen,
       },
+      advanced: true,
     };
   }
-
-  const runtime: ModelRuntime = {
-    ...previous,
-    latest: verdict,
-    ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
-    ...(step.targetId === undefined ? {} : { targetId: step.targetId }),
-  };
-  if (step.targetId === undefined) delete runtime.targetId;
 
   const late =
     step.observedAt !== undefined &&
     previous.lastObservationAt !== undefined &&
     step.observedAt < previous.lastObservationAt;
-  if (!((!late && !step.replay) || verdict.state !== previous.latest.state)) {
-    return { runtime };
-  }
-  if (previous.stable.verdict.state === verdict.state) {
-    runtime.stable = {
-      revisionId: step.revisionId,
-      verdict,
-      confirmedAt: step.now,
-    };
-    runtime.pendingCount = 0;
-    return { runtime };
-  }
-
-  runtime.pendingCount =
-    verdict.state === previous.latest.state ? previous.pendingCount + 1 : 1;
-  if (runtime.pendingCount < debounce) return { runtime };
-
-  const prior = previous.stable;
-  let transitionCause: ModelTransition["transitionCause"] = "realityChange";
-  if (prior.revisionId !== step.revisionId) {
-    const priorResult = step.evaluateRevision(prior.revisionId);
-    if (priorResult?.status === "failed") {
-      transitionCause = "both";
-    } else if (
-      priorResult?.status === "evaluated" &&
-      priorResult.verdict.state !== verdict.state
-    ) {
-      transitionCause =
-        priorResult.verdict.state === prior.verdict.state
-          ? "standardChange"
-          : "both";
+  const advanced =
+    (!late && !step.replay) || verdict.state !== previous.latest.state;
+  let stable = previous.stable;
+  let pending = previous.pending;
+  let transition: ModelTransition | undefined;
+  if (advanced) {
+    if (stable.verdict.state === verdict.state) {
+      stable = {
+        revisionId: step.revisionId,
+        verdict,
+        confirmedAt: step.now,
+      };
+      pending = undefined;
+    } else {
+      const count = pending?.state === verdict.state ? pending.count + 1 : 1;
+      if (count >= step.debounce) {
+        const notification =
+          verdict.state === "down" || verdict.state === "degraded"
+            ? "alert"
+            : verdict.state === "up" && previous.incidentOpen
+              ? "recovery"
+              : undefined;
+        transition = {
+          before: stable.verdict,
+          after: verdict,
+          previousRevisionId: stable.revisionId,
+          revisionId: step.revisionId,
+          transitionCause: transitionCause(stable, step, verdict),
+          ...(notification === undefined ? {} : { notification }),
+        };
+        stable = {
+          revisionId: step.revisionId,
+          verdict,
+          confirmedAt: step.now,
+        };
+        pending = undefined;
+        if (notification !== undefined)
+          return {
+            runtime: {
+              stable,
+              latest: verdict,
+              ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
+              ...(step.targetId === undefined
+                ? {}
+                : { targetId: step.targetId }),
+              incidentOpen: notification === "alert",
+            },
+            transition,
+            advanced,
+          };
+      } else {
+        pending = { state: verdict.state, count };
+      }
     }
   }
-  const failed = verdict.state === "down" || verdict.state === "degraded";
-  const notification = failed
-    ? "alert"
-    : verdict.state === "up" && previous.incidentOpen
-      ? "recovery"
-      : undefined;
-  runtime.stable = {
-    revisionId: step.revisionId,
-    verdict,
-    confirmedAt: step.now,
-  };
-  runtime.pendingCount = 0;
-  if (notification !== undefined)
-    runtime.incidentOpen = notification === "alert";
   return {
-    runtime,
-    transition: {
-      before: prior.verdict,
-      after: verdict,
-      previousRevisionId: prior.revisionId,
-      revisionId: step.revisionId,
-      transitionCause,
-      ...(notification === undefined ? {} : { notification }),
+    runtime: {
+      stable,
+      latest: verdict,
+      ...(pending === undefined ? {} : { pending }),
+      ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
+      ...(step.targetId === undefined ? {} : { targetId: step.targetId }),
+      incidentOpen,
     },
+    ...(transition === undefined ? {} : { transition }),
+    advanced,
   };
 }
 
-void it("matches the naive debounce and attribution model across randomized evaluations and revision switches", () => {
+function assertRuntime(
+  actual: CheckRuntime,
+  expected: OracleRuntime,
+  message: string,
+): void {
+  assert.deepEqual(actual.stable, expected.stable, message);
+  assert.deepEqual(actual.latest, expected.latest, message);
+  assert.equal(actual.pendingCount, expected.pending?.count ?? 0, message);
+  assert.equal(actual.lastObservationAt, expected.lastObservationAt, message);
+  assert.equal(actual.targetId, expected.targetId, message);
+  assert.equal(actual.incidentOpen, expected.incidentOpen, message);
+  assert.equal(actual.needsRefresh, undefined, message);
+}
+
+void it("satisfies the debounce, failure-isolation, incident, and attribution contract across randomized evaluations", () => {
   for (let caseIndex = 0; caseIndex < 80; caseIndex++) {
     const seed = defaultSeed + caseIndex;
     try {
-      const { steps, debounce } = generateSteps(seed);
+      const steps = generateSteps(seed);
       let actual: CheckRuntime | undefined;
-      let model: ModelRuntime | undefined;
+      let model: OracleRuntime | undefined;
       for (const [index, step] of steps.entries()) {
+        const previousForCall =
+          actual !== undefined && step.refresh
+            ? { ...actual, needsRefresh: true as const }
+            : actual;
         let priorRevisionCalls = 0;
         const actualResult = advanceCheckRuntime({
-          previous: actual,
+          previous: previousForCall,
           revisionId: step.revisionId,
-          debounce,
+          debounce: step.debounce,
           result: step.result,
           now: step.now,
           ...(step.observedAt === undefined
@@ -256,9 +298,10 @@ void it("matches the naive debounce and attribution model across randomized eval
             return step.evaluateRevision(revisionId);
           },
         });
-        const expected = naiveAdvance(model, step, debounce);
+        const expected = oracleAdvance(model, step);
         const message = `seed=${seed} step=${index}`;
-        assert.deepEqual(actualResult, expected, message);
+        assertRuntime(actualResult.runtime, expected.runtime, message);
+        assert.deepEqual(actualResult.transition, expected.transition, message);
         assert.equal(
           priorRevisionCalls,
           actualResult.transition !== undefined &&
@@ -269,33 +312,80 @@ void it("matches the naive debounce and attribution model across randomized eval
         );
 
         if (step.result.status === "failed") {
-          assert.deepEqual(actualResult.runtime.stable, model?.stable, message);
+          assert.deepEqual(
+            actualResult.runtime.stable,
+            actual?.stable,
+            message,
+          );
           assert.equal(actualResult.runtime.pendingCount, 0, message);
           assert.equal(actualResult.runtime.latest.state, "failed", message);
+          assert.equal(
+            actualResult.runtime.incidentOpen,
+            actual?.incidentOpen ?? false,
+            message,
+          );
           assert.equal(actualResult.transition, undefined, message);
         }
+
         if (actualResult.transition !== undefined) {
-          assert.equal(
+          assert.notEqual(
             actualResult.transition.before.state,
-            model?.stable?.verdict.state,
+            actualResult.transition.after.state,
             message,
           );
-          assert.equal(
-            actualResult.transition.previousRevisionId,
-            model?.stable?.revisionId,
+          assert.deepEqual(
+            actualResult.transition.before,
+            actual?.stable?.verdict,
             message,
           );
+          if (step.result.status === "evaluated")
+            assert.deepEqual(
+              actualResult.transition.after,
+              step.result.verdict,
+              message,
+            );
           assert.equal(
             actualResult.runtime.stable?.revisionId,
             step.revisionId,
             message,
           );
           assert.equal(actualResult.runtime.pendingCount, 0, message);
+          if (actual?.stable !== undefined)
+            assert.equal(
+              actualResult.transition.transitionCause,
+              transitionCause(
+                actual.stable,
+                step,
+                actualResult.transition.after,
+              ),
+              message,
+            );
+          if (actualResult.transition.notification === "alert")
+            assert.equal(actualResult.runtime.incidentOpen, true, message);
+          if (actualResult.transition.notification === "recovery")
+            assert.equal(actualResult.runtime.incidentOpen, false, message);
+        } else if (
+          step.result.status === "evaluated" &&
+          actual?.stable !== undefined
+        ) {
+          if (expected.advanced) {
+            if (step.result.verdict.state === actual.stable.verdict.state) {
+              assert.equal(actualResult.runtime.pendingCount, 0, message);
+            } else {
+              assert.ok(
+                actualResult.runtime.pendingCount > 0 &&
+                  actualResult.runtime.pendingCount < step.debounce,
+                `${message}: pending run must be below the current debounce`,
+              );
+            }
+          } else {
+            assert.equal(
+              actualResult.runtime.pendingCount,
+              actual.pendingCount,
+              message,
+            );
+          }
         }
-        assert.ok(
-          actualResult.runtime.pendingCount < debounce,
-          `${message}: pendingCount must stay below debounce without a transition`,
-        );
         actual = actualResult.runtime;
         model = expected.runtime;
       }
@@ -360,6 +450,85 @@ void it("interrupts pending debounce on failure without advancing the valid conf
   assert.equal(confirmed.transition?.after.state, "down");
   assert.equal(confirmed.runtime.stable?.confirmedAt, 50);
   assert.equal(confirmed.transition?.notification, "alert");
+});
+
+void it("clears needsRefresh on evaluated and failed attempts", () => {
+  const up: CheckVerdict = { state: "up", detail: "ok" };
+  const stale: CheckRuntime = {
+    stable: { revisionId: 1, verdict: up, confirmedAt: 10 },
+    latest: up,
+    pendingCount: 1,
+    needsRefresh: true,
+    lastObservationAt: 10,
+    incidentOpen: false,
+  };
+  const evaluated = advanceCheckRuntime({
+    previous: stale,
+    revisionId: 1,
+    debounce: 3,
+    result: { status: "evaluated", verdict: up },
+    now: 20,
+  });
+  assert.equal(evaluated.runtime.needsRefresh, undefined);
+  assert.equal(evaluated.runtime.pendingCount, 0);
+
+  const failed = advanceCheckRuntime({
+    previous: stale,
+    revisionId: 1,
+    debounce: 3,
+    result: { status: "failed", error: "boom" },
+    now: 20,
+  });
+  assert.equal(failed.runtime.needsRefresh, undefined);
+  assert.equal(failed.runtime.pendingCount, 0);
+  assert.deepEqual(failed.runtime.stable, stale.stable);
+});
+
+void it("honors debounce changes when revisions switch mid-pending", () => {
+  const up: CheckVerdict = { state: "up", detail: "ok" };
+  const down: CheckVerdict = { state: "down", detail: "down" };
+  const run = (
+    previous: CheckRuntime,
+    revisionId: number,
+    debounce: number,
+    verdict: CheckVerdict,
+    now: number,
+  ) =>
+    advanceCheckRuntime({
+      previous,
+      revisionId,
+      debounce,
+      result: { status: "evaluated", verdict },
+      now,
+    });
+  const initial = advanceCheckRuntime({
+    previous: undefined,
+    revisionId: 1,
+    debounce: 3,
+    result: { status: "evaluated", verdict: up },
+    now: 10,
+  }).runtime;
+
+  // Revision 1 presses down once; revision 2 increases debounce to 4 mid-pending.
+  const first = run(initial, 1, 3, down, 20);
+  assert.equal(first.runtime.pendingCount, 1);
+  const second = run(first.runtime, 2, 4, down, 30);
+  assert.equal(second.transition, undefined);
+  assert.equal(second.runtime.pendingCount, 2);
+  const third = run(second.runtime, 2, 4, down, 40);
+  assert.equal(third.transition, undefined);
+  assert.equal(third.runtime.pendingCount, 3);
+  const fourth = run(third.runtime, 2, 4, down, 50);
+  assert.equal(fourth.transition?.after.state, "down");
+  assert.equal(fourth.runtime.pendingCount, 0);
+
+  // Revision 3 lowers debounce to 1 mid-pending, so the next confirmation is immediate.
+  const pendingUp = run(fourth.runtime, 2, 4, up, 60);
+  assert.equal(pendingUp.transition, undefined);
+  assert.equal(pendingUp.runtime.pendingCount, 1);
+  const lowered = run(pendingUp.runtime, 3, 1, up, 70);
+  assert.equal(lowered.transition?.after.state, "up");
+  assert.equal(lowered.runtime.pendingCount, 0);
 });
 
 void it("attributes standard changes, data changes, and both from the previous revision's verdict", () => {

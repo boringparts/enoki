@@ -34,6 +34,18 @@ function shuffle<T>(random: () => number, input: readonly T[]): T[] {
 
 type Point = { observedAt: number; envelopeId: string; value: number };
 
+/** SQLite BINARY collation; localeCompare would disagree on mixed-case envelope IDs. */
+function compareEnvelopeIds(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function comparePoints(left: Point, right: Point): number {
+  return (
+    left.observedAt - right.observedAt ||
+    compareEnvelopeIds(left.envelopeId, right.envelopeId)
+  );
+}
+
 function envelope(point: Point, observedAt: number): ObservationEnvelope {
   return {
     observerId: "router",
@@ -55,7 +67,7 @@ function envelope(point: Point, observedAt: number): ObservationEnvelope {
 }
 
 function generatePoints(random: () => number, start: number): Point[] {
-  const count = 1 + Math.floor(random() * 30);
+  const count = 2 + Math.floor(random() * 29);
   const points: Point[] = [];
   let observedAt = start;
   let value = Math.floor(random() * 1_000);
@@ -71,19 +83,17 @@ function generatePoints(random: () => number, start: number): Point[] {
     }
     points.push({
       observedAt,
-      envelopeId: `env-${String(index).padStart(2, "0")}`,
+      envelopeId: `env-${index % 2 === 0 ? "B" : "a"}-${String(index).padStart(2, "0")}`,
       value,
     });
   }
+  // Force a mixed-case same-millisecond tie to prove BINARY ordering against localeCompare.
+  points[1]!.observedAt = points[0]!.observedAt;
   return points;
 }
 
 function sampleDeltas(points: readonly Point[]): Array<number | undefined> {
-  const sorted = [...points].sort(
-    (left, right) =>
-      left.observedAt - right.observedAt ||
-      left.envelopeId.localeCompare(right.envelopeId),
-  );
+  const sorted = [...points].sort(comparePoints);
   return sorted.map((point, index) => {
     const previous = sorted[index - 1];
     if (previous === undefined) return undefined;
@@ -104,11 +114,7 @@ function referenceWindow(
   delta?: number;
   points: ReferencePoint[];
 } {
-  const sorted = [...points].sort(
-    (left, right) =>
-      left.observedAt - right.observedAt ||
-      left.envelopeId.localeCompare(right.envelopeId),
-  );
+  const sorted = [...points].sort(comparePoints);
   const deltas = sampleDeltas(points);
   const inside: ReferencePoint[] = [];
   for (const [index, point] of sorted.entries()) {
@@ -149,11 +155,7 @@ function referenceBuckets(
   const origin = at - count * bucketMs;
   const values = Array.from({ length: count }, () => 0);
   const counts = Array.from({ length: count }, () => 0);
-  const sorted = [...points].sort(
-    (left, right) =>
-      left.observedAt - right.observedAt ||
-      left.envelopeId.localeCompare(right.envelopeId),
-  );
+  const sorted = [...points].sort(comparePoints);
   const deltas = sampleDeltas(points);
   for (const [index, point] of sorted.entries()) {
     if (point.observedAt <= from || point.observedAt > at) continue;
@@ -216,15 +218,42 @@ void it("matches a naive per-sample counter model for net deltas and time bucket
 
         const nodeId = db.nodeIdForObserver("router");
         assert.ok(nodeId, `seed=${seed}`);
-        const sorted = [...points].sort(
-          (left, right) =>
-            left.observedAt - right.observedAt ||
-            left.envelopeId.localeCompare(right.envelopeId),
+        const sorted = [...points].sort(comparePoints);
+        assert.equal(
+          sorted[0]!.observedAt,
+          sorted[1]!.observedAt,
+          `seed=${seed}: mixed-case tie fixture`,
         );
+        assert.ok(
+          sorted[0]!.envelopeId < sorted[1]!.envelopeId,
+          `seed=${seed}: code-unit order must differ from locale order`,
+        );
+        const lastAt = sorted.at(-1)!.observedAt;
+        const queryRanges: { from: number; at: number }[] = [
+          { from: start - hour, at: lastAt + hour },
+          { from: start, at: lastAt },
+          {
+            from: start,
+            at: sorted[Math.floor(random() * sorted.length)]!.observedAt,
+          },
+        ];
+        for (let queryIndex = 0; queryIndex < 4; queryIndex++) {
+          const boundary =
+            sorted[Math.floor(random() * sorted.length)]!.observedAt;
+          // The first form includes the boundary sample; the second tests a pre-window predecessor.
+          queryRanges.push({ from: boundary, at: lastAt + hour });
+          queryRanges.push({ from: boundary + 1, at: lastAt + hour });
+        }
+        const reboots = sorted.filter(
+          (point, index) => index > 0 && point.value < sorted[index - 1]!.value,
+        );
+        if (reboots.length > 0) {
+          const reboot = pick(random, reboots);
+          queryRanges.push({ from: reboot.observedAt, at: lastAt + hour });
+          queryRanges.push({ from: reboot.observedAt + 1, at: lastAt + hour });
+        }
 
-        for (let queryIndex = 0; queryIndex < 6; queryIndex++) {
-          const from = start - Math.floor(random() * 3) * hour;
-          const at = start + Math.floor(random() * 4 * hour);
+        for (const { from, at } of queryRanges) {
           const window = referenceWindow(points, from, at);
           const actualWindow = db.readMetricWindow(nodeId, "net.rx", {
             from,

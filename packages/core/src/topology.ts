@@ -409,7 +409,14 @@ export function collectObservationGraph(
     if (id === undefined || retired.has(id)) continue;
     const draft = node(id);
     draft.lastSeenAt = Math.max(draft.lastSeenAt ?? -Infinity, lastSelfAt);
-    if (draft.lastSelfAt === undefined || lastSelfAt > draft.lastSelfAt) {
+    // Ties between observers of the same node must not depend on input order.
+    if (
+      draft.lastSelfAt === undefined ||
+      lastSelfAt > draft.lastSelfAt ||
+      (lastSelfAt === draft.lastSelfAt &&
+        draft.observerId !== undefined &&
+        observerId < draft.observerId)
+    ) {
       draft.lastSelfAt = lastSelfAt;
       draft.observerId = observerId;
     }
@@ -450,7 +457,10 @@ export function collectObservationGraph(
   for (const { draft, topology, observedAt } of active) {
     draft.active = true;
     for (const anchor of topology.anchors ?? []) {
-      if (!selfAnchors.has(draft.id)) selfAnchors.set(draft.id, anchor);
+      const selected = selfAnchors.get(draft.id);
+      // Pick from the whole anchor set so interval and anchor order cannot change the display anchor.
+      if (selected === undefined || anchor < selected)
+        selfAnchors.set(draft.id, anchor);
       const owners = anchorOwners.get(anchor) ?? new Set<string>();
       owners.add(draft.id);
       anchorOwners.set(anchor, owners);
@@ -487,9 +497,15 @@ export function collectObservationGraph(
     }
   }
   function nodeIdForNeighbor(anchors: readonly string[]) {
-    return resolveNeighborId(anchors, anchorOwners, () =>
-      observed.identities.get(`anchor:${anchors[0]}`),
-    );
+    // Canonical order keeps both live-owner resolution and the stored-identity fallback permutation invariant.
+    const canonical = [...anchors].sort();
+    return resolveNeighborId(canonical, anchorOwners, () => {
+      for (const anchor of canonical) {
+        const id = observed.identities.get(`anchor:${anchor}`);
+        if (id !== undefined) return id;
+      }
+      return undefined;
+    });
   }
   for (const [anchor, owners] of anchorOwners) {
     if (owners.size > 1)
@@ -532,7 +548,6 @@ export function collectObservationGraph(
   }
   for (const { draft, topology, observedAt } of active) {
     for (const peer of topology.neighbors ?? []) {
-      const anchor = peer.anchors[0];
       const id = nodeIdForNeighbor(peer.anchors);
       if (id === undefined || id === draft.id || retired.has(id)) continue;
       const discovered = node(id);
@@ -540,8 +555,10 @@ export function collectObservationGraph(
         discovered.lastSeenAt ?? -Infinity,
         observedAt,
       );
-      if (anchor !== undefined && discovered.anchor === undefined)
-        discovered.anchor = anchor;
+      for (const anchor of peer.anchors) {
+        if (discovered.anchor === undefined || anchor < discovered.anchor)
+          discovered.anchor = anchor;
+      }
       addLink(draft.id, id, "neighbor");
       if (!discovered.hasSelfGlobal) {
         for (const address of peer.globalAddresses ?? []) {
@@ -678,7 +695,7 @@ export function collectObservationGraph(
   }
   // Trace each unique-parent chain once, removing every edge inside a cycle.
   const visited = new Set<string>();
-  for (const child of parents.keys()) {
+  for (const child of [...parents.keys()].sort()) {
     const path = new Set<string>();
     let current: string | undefined = child;
     while (current !== undefined && !visited.has(current)) {
