@@ -23,7 +23,7 @@ import { lensBlockOutcomeSchema } from "./lenses.ts";
 import { metricDescriptorSchema } from "./metrics.ts";
 import {
   attributeValueSchema,
-  disconnectionRecordSchema,
+  disconnectionRecordSummarySchema,
   provenanceSchema,
   type Provenance,
 } from "./observation-envelope.ts";
@@ -118,7 +118,7 @@ export const nodeSurfaceSchema = z.object({
   attributeHistory: z
     .record(z.string(), z.array(attributeRevisionSchema))
     .optional(),
-  disconnectionRecords: z.array(disconnectionRecordSchema).optional(),
+  disconnectionRecords: z.array(disconnectionRecordSummarySchema).optional(),
   topologyConflicts: z.array(topologyConflictSchema),
   collectorErrors: z.record(z.string(), z.string()).optional(),
   lastSelfAt: z.number().optional(),

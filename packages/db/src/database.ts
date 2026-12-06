@@ -16,6 +16,7 @@ import {
   type TimelineCursor,
   type TimelineEventEntry,
   type TimelineEventKind,
+  type TimelineEventListItem,
 } from "@enoki/core";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-sqlite";
@@ -294,7 +295,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       nodeId?: string | undefined;
       observerId?: string | undefined;
       checkId?: string | undefined;
-    }): { events: TimelineEventEntry[]; nextCursor?: string } {
+    }): { events: TimelineEventListItem[]; nextCursor?: string } {
       if (from > at || limit < 1) return { events: [] };
       if (
         checkId !== undefined &&
@@ -302,7 +303,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         kind !== "transitionEvent"
       )
         return { events: [] };
-      const merged: TimelineEventEntry[] = [];
+      const merged: TimelineEventListItem[] = [];
       if (
         (kind === undefined || kind === "attributeRevision") &&
         checkId === undefined

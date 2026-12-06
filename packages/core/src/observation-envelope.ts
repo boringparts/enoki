@@ -436,6 +436,35 @@ export const disconnectionRecordSchema = disconnectionReportSchema.safeExtend({
 });
 export type DisconnectionRecord = z.infer<typeof disconnectionRecordSchema>;
 
+/** Lightweight statistics that let collections describe a frozen snapshot without loading it. */
+export const disconnectionSnapshotSummarySchema = z.object({
+  /** UTF-8 byte length of the stored snapshot JSON. */
+  bytes: z.number().int().nonnegative(),
+  /** Number of recent diagnostic entries preserved in the snapshot. */
+  entries: z.number().int().nonnegative(),
+});
+export type DisconnectionSnapshotSummary = z.infer<
+  typeof disconnectionSnapshotSummarySchema
+>;
+
+/**
+ * Disconnection metadata returned by collection and node surfaces. The frozen
+ * snapshot itself is available only from the single-event timeline endpoint.
+ */
+export const disconnectionRecordSummarySchema = z.object({
+  kind: z.literal("disconnectionRecord"),
+  observedAt: z.number(),
+  observerId: z.string(),
+  nodeId: z.string().optional(),
+  startedAt: observedAtSchema,
+  recoveredAt: observedAtSchema,
+  eventRef: z.string(),
+  snapshotSummary: disconnectionSnapshotSummarySchema,
+});
+export type DisconnectionRecordSummary = z.infer<
+  typeof disconnectionRecordSummarySchema
+>;
+
 /** A reconnect upload preserves individual envelope IDs and observation times. */
 export const observationBatchSchema = z
   .strictObject({

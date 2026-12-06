@@ -1,7 +1,9 @@
 import {
+  encodeTimelineEventRef,
   lensUnits,
   type MetricWindowSurface,
   type NodeMetricsResponse,
+  type TimelineEvent,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -367,6 +369,79 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await expect
     .element(page.getByRole("heading", { name: "Node Beta" }))
     .toBeVisible();
+});
+
+it("expands a disconnection frozen snapshot on demand under the guardrails and observations tab", async () => {
+  const t0 = Date.UTC(2025, 0, 1, 12, 0, 0);
+  const base = networkSurface().nodes[0]!;
+  const recovery: TimelineEvent = {
+    kind: "disconnectionRecord",
+    observedAt: t0 - 10_000,
+    observerId: "edge-recovery",
+    startedAt: t0 - 30_000,
+    recoveredAt: t0 - 10_000,
+    frozenSnapshot: {
+      reason: "network_change",
+      recent: [
+        {
+          collectorId: "builtin:network",
+          observedAt: t0 - 30_000,
+          detail: "carrier dropped",
+        },
+      ],
+    },
+  };
+  const eventRef = encodeTimelineEventRef(recovery);
+  const node = {
+    ...base,
+    nodeId: "edge-recovery",
+    href: "/nodes/edge-recovery",
+    title: "Recovery Node",
+    at: t0,
+    guardrail: undefined,
+    attributes: {},
+    attributeRevisions: {},
+    attributeHistory: {},
+    disconnectionRecords: [
+      {
+        kind: "disconnectionRecord" as const,
+        observedAt: recovery.observedAt,
+        observerId: recovery.observerId,
+        nodeId: "edge-recovery",
+        startedAt: recovery.startedAt,
+        recoveredAt: recovery.recoveredAt,
+        eventRef,
+        snapshotSummary: { bytes: 128, entries: 1 },
+      },
+    ],
+    lensOutcomes: [],
+    checks: [],
+    metrics: undefined,
+  };
+  await renderSurfaceView(
+    () => h(NodeView, { nodeId: node.nodeId }),
+    `${node.href}?at=${t0}`,
+    {
+      [`/api${node.href}?at=${t0}`]: node,
+      [`/api/timeline/${eventRef}?at=${t0}`]: {
+        at: t0,
+        eventRef,
+        event: { ...recovery, eventRef },
+      },
+    },
+  );
+
+  await expect
+    .element(page.getByRole("heading", { name: "Recovery Node" }))
+    .toBeVisible();
+  await page.getByRole("tab", { name: "护栏与观测" }).click();
+  await expect
+    .element(page.getByRole("heading", { name: "断联恢复" }))
+    .toBeVisible();
+  expect(page.getByText(/carrier dropped/u).query()).toBeNull();
+
+  await page.getByRole("button", { name: /冻存快照/u }).click();
+  await expect.element(page.getByText(/carrier dropped/u)).toBeVisible();
 });
 
 it("lists raw metrics on demand under the guardrails and observations tab, expands inline ECharts windows with AsyncRegion/insufficient feedback, and keeps expanded items across polling", async ({

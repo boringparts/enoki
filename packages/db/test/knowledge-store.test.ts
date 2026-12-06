@@ -5,7 +5,11 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
-import { decodeCaseEntryCursor, type ObservationEnvelope } from "@enoki/core";
+import {
+  decodeCaseEntryCursor,
+  type NodeSurface,
+  type ObservationEnvelope,
+} from "@enoki/core";
 import { openDatabase } from "@enoki/db";
 
 function selfEnvelope(
@@ -247,4 +251,67 @@ void it("stores stable entry IDs, paginates same-millisecond entries, and projec
   assert.equal(db.hasRuleReferenceToNode("address-abc", t0 + 50), true);
   db.activateRule("checks/blackbox.ts", t0 + 150);
   assert.equal(db.hasRuleReferenceToNode("address-abc", t0 + 150), false);
+});
+
+void it("replaces frozen snapshots inside stored retirement evidence with lightweight summaries", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-retirement-snapshot-"));
+  const dbPath = join(dir, "center.db");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const nodeId = "n00000001";
+  const retiredAt = Date.UTC(2025, 0, 1, 12);
+  const legacyFrozenSnapshot = {
+    reason: "network_change",
+    recent: [{ collectorId: "builtin:network" }],
+  };
+  const legacySnapshot = {
+    nodeId,
+    href: `/nodes/${nodeId}`,
+    title: "legacy-router",
+    onlineState: "offline",
+    nodeCheckState: "unchecked",
+    nodeIndicator: "unknown",
+    claimAuthority: "self",
+    lifecycle: "retired",
+    lanScopes: [],
+    addresses: [],
+    attributes: {},
+    attributeRevisions: {},
+    topologyConflicts: [],
+    checks: [],
+    disconnectionRecords: [
+      {
+        kind: "disconnectionRecord",
+        observedAt: retiredAt - 10_000,
+        observerId: "router",
+        nodeId,
+        startedAt: retiredAt - 30_000,
+        recoveredAt: retiredAt - 10_000,
+        frozenSnapshot: legacyFrozenSnapshot,
+      },
+    ],
+  } as unknown as NodeSurface;
+
+  const first = openDatabase(dbPath);
+  first.writeRetirement({
+    nodeId,
+    retiredAt,
+    snapshotAt: retiredAt,
+    title: "legacy-router",
+  });
+  first.freezeRetirementSnapshot(nodeId, legacySnapshot);
+  first.close();
+
+  const reopened = openDatabase(dbPath);
+  t.after(() => reopened.close());
+  const snapshot = reopened.readRetirementSnapshot(nodeId);
+  assert.ok(snapshot?.disconnectionRecords);
+  const [record] = snapshot.disconnectionRecords;
+  assert.ok(record);
+  assert.equal("frozenSnapshot" in record, false);
+  assert.match(record.eventRef, /^te_/u);
+  assert.deepEqual(record.snapshotSummary, {
+    bytes: Buffer.byteLength(JSON.stringify(legacyFrozenSnapshot)),
+    entries: 1,
+  });
 });

@@ -17,6 +17,7 @@ import {
   type TooltipComponentOption,
 } from "echarts/components";
 import {
+  getInstanceByDom,
   init,
   registerAction,
   use,
@@ -206,6 +207,21 @@ export function createEChart(container: HTMLElement): EChartsType {
   });
 }
 
+/** Returns the chart instance mounted on an element or its nearest initialized ancestor. */
+export function findChartInstance(
+  element: HTMLElement | null,
+): EnokiChartInstance | undefined {
+  for (
+    let current = element;
+    current !== null;
+    current = current.parentElement
+  ) {
+    const instance = getInstanceByDom(current);
+    if (instance !== undefined) return instance;
+  }
+  return undefined;
+}
+
 // Singleton ResizeObserver that batches all container resizes into one rAF pass.
 const resizeCallbacks = new Map<Element, () => void>();
 const pendingResizeTargets = new Set<Element>();
@@ -268,22 +284,54 @@ export function observeChartResize(
 const themeListeners = new Set<() => void>();
 let rootThemeObserver: MutationObserver | undefined;
 let colorSchemeQuery: MediaQueryList | undefined;
+let lastThemeSignature: string | undefined;
+
+const observedThemeTokens = [
+  "--color-paper",
+  "--color-panel",
+  "--color-line",
+  "--color-ink",
+  "--color-muted",
+  "--color-action",
+] as const;
+
+function readThemeSignature(): string {
+  const styles = getComputedStyle(document.documentElement);
+  return [
+    ...observedThemeTokens.map((name) => styles.getPropertyValue(name).trim()),
+    styles.fontFamily,
+    styles.fontSize,
+  ].join("\u0000");
+}
 
 function notifyThemeListeners(): void {
   for (const listener of themeListeners) listener();
 }
 
+/**
+ * Reconfigures charts only when resolved theme tokens actually change. Modal
+ * scroll locking mutates root inline styles (for example `--scrollbar-width`),
+ * which must not invalidate every mounted chart.
+ */
+function notifyThemeChange(): void {
+  const next = readThemeSignature();
+  if (next === lastThemeSignature) return;
+  lastThemeSignature = next;
+  notifyThemeListeners();
+}
+
 export function observeThemeTokens(listener: () => void): () => void {
   themeListeners.add(listener);
   if (typeof document !== "undefined" && rootThemeObserver === undefined) {
-    rootThemeObserver = new MutationObserver(notifyThemeListeners);
+    lastThemeSignature = readThemeSignature();
+    rootThemeObserver = new MutationObserver(notifyThemeChange);
     rootThemeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["style", "class", "data-theme"],
     });
     if (typeof window !== "undefined" && "matchMedia" in window) {
       colorSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-      colorSchemeQuery.addEventListener("change", notifyThemeListeners);
+      colorSchemeQuery.addEventListener("change", notifyThemeChange);
     }
   }
   return () => {
@@ -291,8 +339,9 @@ export function observeThemeTokens(listener: () => void): () => void {
     if (themeListeners.size === 0) {
       rootThemeObserver?.disconnect();
       rootThemeObserver = undefined;
-      colorSchemeQuery?.removeEventListener("change", notifyThemeListeners);
+      colorSchemeQuery?.removeEventListener("change", notifyThemeChange);
       colorSchemeQuery = undefined;
+      lastThemeSignature = undefined;
     }
   };
 }

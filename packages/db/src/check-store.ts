@@ -915,7 +915,7 @@ export function createCheckStore(sqlite: DatabaseSync) {
         checkId?: string | undefined;
         resolveNodeId?: ((id: string) => string) | undefined;
       },
-    ): TimelineEventEntry[] {
+    ): Extract<TimelineEventEntry, { kind: "transitionEvent" }>[] {
       const upperAt =
         options?.cursor === undefined
           ? at

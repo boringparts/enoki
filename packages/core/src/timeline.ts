@@ -9,7 +9,9 @@ import { transitionEventSchema } from "./checks.ts";
 import { retirementEventSchema } from "./knowledge.ts";
 import {
   disconnectionRecordSchema,
+  disconnectionRecordSummarySchema,
   observedAtSchema,
+  type DisconnectionRecord,
 } from "./observation-envelope.ts";
 import { decodeTaggedRef, encodeTaggedRef } from "./ref-encoding.ts";
 
@@ -49,6 +51,7 @@ export const timelineEventSchema = z.discriminatedUnion("kind", [
 ]);
 export type TimelineEvent = z.infer<typeof timelineEventSchema>;
 
+/** Full timeline event with its stable reference, returned by the single-event detail endpoint. */
 export const timelineEventEntrySchema = z.discriminatedUnion("kind", [
   disconnectionRecordSchema.safeExtend({ eventRef: z.string() }),
   attributeEventSchema.extend({ eventRef: z.string() }),
@@ -57,6 +60,16 @@ export const timelineEventEntrySchema = z.discriminatedUnion("kind", [
   caseArchivedEventSchema.extend({ eventRef: z.string() }),
 ]);
 export type TimelineEventEntry = z.infer<typeof timelineEventEntrySchema>;
+
+/** Timeline collection item; disconnection records carry only summary metadata. */
+export const timelineEventListItemSchema = z.discriminatedUnion("kind", [
+  disconnectionRecordSummarySchema,
+  attributeEventSchema.extend({ eventRef: z.string() }),
+  transitionEventSchema.extend({ eventRef: z.string() }),
+  retirementEventSchema.extend({ eventRef: z.string() }),
+  caseArchivedEventSchema.extend({ eventRef: z.string() }),
+]);
+export type TimelineEventListItem = z.infer<typeof timelineEventListItemSchema>;
 
 export const timelineCoverageGapSchema = z.object({
   from: z.number(),
@@ -74,7 +87,7 @@ export type TimelineCoverage = z.infer<typeof timelineCoverageSchema>;
 
 export const timelineSurfaceSchema = z.object({
   at: z.number(),
-  events: z.array(timelineEventEntrySchema),
+  events: z.array(timelineEventListItemSchema),
   nextCursor: z.string().optional(),
   coverage: timelineCoverageSchema.optional(),
 });
@@ -109,6 +122,21 @@ export type DecodedTimelineEventRef =
 
 const transitionEventRefPattern = /^transition-([1-9]\d*)$/u;
 
+/**
+ * Encodes the stable reference for a disconnection record from the lightweight
+ * fields shared by collection summaries and the full event.
+ */
+export function encodeDisconnectionRecordRef(
+  record: Pick<DisconnectionRecord, "observerId" | "startedAt" | "recoveredAt">,
+): string {
+  return encodeTaggedRef("te_", [
+    "disconnectionRecord",
+    record.observerId,
+    record.startedAt,
+    record.recoveredAt,
+  ]);
+}
+
 /** Encodes a stable URL-safe reference for any of the five timeline event kinds. */
 export function encodeTimelineEventRef(event: TimelineEvent): string {
   switch (event.kind) {
@@ -123,12 +151,7 @@ export function encodeTimelineEventRef(event: TimelineEvent): string {
         event.revision.firstMs,
       ]);
     case "disconnectionRecord":
-      return encodeTaggedRef("te_", [
-        "disconnectionRecord",
-        event.observerId,
-        event.startedAt,
-        event.recoveredAt,
-      ]);
+      return encodeDisconnectionRecordRef(event);
     case "nodeRetired":
       return encodeTaggedRef("te_", [
         "nodeRetired",

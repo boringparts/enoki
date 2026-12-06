@@ -66,6 +66,7 @@ import {
   nodeDirectoryWithStatusSchema,
   nodeMetricsResponseSchema,
   nodeSurfaceSchema,
+  timelineEventDetailResponseSchema,
   timelineSurfaceSchema,
   topologyWithStatusAndCheckLinksSchema,
 } from "@enoki/core";
@@ -89,6 +90,7 @@ const responseSchemas: readonly (readonly [RegExp, ResponseSchema])[] = [
   [/^\/api\/lenses\/[^/]+\/result$/u, lensResultResponseSchema],
   [/^\/api\/lens-results$/u, lensResultsCollectionSchema],
   [/^\/api\/timeline$/u, timelineSurfaceSchema],
+  [/^\/api\/timeline\/[^/]+$/u, timelineEventDetailResponseSchema],
 ];
 
 /** Shared response schema for a Web API path, or undefined when the path is read-only metadata. */

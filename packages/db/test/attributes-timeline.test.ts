@@ -5,11 +5,12 @@ import {
   decodeAttributeObservationCursor,
   decodeAttributeRevisionCursor,
   decodeTimelineCursor,
+  decodeTimelineEventRef,
   encodeAttributeObservationRef,
   encodeAttributeRevisionRef,
   encodeTimelineEventRef,
   type ObservationEnvelope,
-  type TimelineEventEntry,
+  type TimelineEventListItem,
 } from "@enoki/core";
 import { openDatabase } from "@enoki/db";
 
@@ -338,7 +339,33 @@ void it("paginates same-millisecond timeline events across all five kinds withou
     ].sort(),
   );
 
-  const paged: TimelineEventEntry[] = [];
+  const summary = full.events.find(
+    (event) => event.kind === "disconnectionRecord",
+  );
+  assert.ok(summary?.kind === "disconnectionRecord");
+  assert.equal("frozenSnapshot" in summary, false);
+  assert.equal(
+    summary.eventRef,
+    encodeTimelineEventRef({
+      kind: "disconnectionRecord",
+      observedAt: sameMs,
+      observerId: "router",
+      startedAt: sameMs - 5000,
+      recoveredAt: sameMs,
+      frozenSnapshot: { carrierUp: false },
+    }),
+  );
+  assert.deepEqual(summary.snapshotSummary, {
+    bytes: Buffer.byteLength(JSON.stringify({ carrierUp: false })),
+    entries: 0,
+  });
+  const decoded = decodeTimelineEventRef(summary.eventRef);
+  assert.ok(decoded?.kind === "disconnectionRecord");
+  const detail = db.readTimelineEvent(decoded, sameMs);
+  assert.ok(detail?.kind === "disconnectionRecord");
+  assert.deepEqual(detail.frozenSnapshot, { carrierUp: false });
+
+  const paged: TimelineEventListItem[] = [];
   let cursor: ReturnType<typeof decodeTimelineCursor>;
   for (;;) {
     const page = db.queryTimeline({
