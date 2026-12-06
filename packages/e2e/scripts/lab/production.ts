@@ -2,17 +2,34 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const directory = new URL("../../.local/", import.meta.url);
-const imageRecord = new URL("production-image", directory);
+const buildRecord = new URL("production.json", directory);
 
-export async function productionImage(): Promise<string> {
-  const id = (await readFile(imageRecord, "utf8")).trim();
-  assert.match(id, /^sha256:[0-9a-f]{64}$/u);
-  return id;
+/** A production image and its root compose file, recorded by the root image preparation task. */
+export type ProductionBuild = {
+  readonly image: string;
+  readonly composeFile: string;
+};
+
+export async function productionBuild(): Promise<ProductionBuild> {
+  const value: unknown = JSON.parse(await readFile(buildRecord, "utf8"));
+  assert.ok(
+    typeof value === "object" && value !== null,
+    "Missing production build record",
+  );
+  const { image, composeFile } = value as Record<string, unknown>;
+  assert.ok(typeof image === "string", "Missing recorded production image");
+  assert.match(image, /^sha256:[0-9a-f]{64}$/u);
+  assert.ok(
+    typeof composeFile === "string" && isAbsolute(composeFile),
+    "Recorded compose file must be an absolute path",
+  );
+  return { image, composeFile };
 }
 
 export async function packedCli(
@@ -32,12 +49,19 @@ export async function packedCli(
 }
 
 if (import.meta.main) {
-  const [, , command, id] = process.argv;
+  const [, , command, id, composeFile] = process.argv;
   assert(
-    command === "--record-image" && id && /^sha256:[0-9a-f]{64}$/u.test(id),
+    command === "--record-build" &&
+      id &&
+      /^sha256:[0-9a-f]{64}$/u.test(id) &&
+      composeFile &&
+      isAbsolute(composeFile),
   );
   await mkdir(directory, { recursive: true });
   const temporary = new URL(randomUUID(), directory);
-  await writeFile(temporary, id);
-  await rename(temporary, imageRecord);
+  await writeFile(
+    temporary,
+    JSON.stringify({ image: id, composeFile } satisfies ProductionBuild) + "\n",
+  );
+  await rename(temporary, buildRecord);
 }

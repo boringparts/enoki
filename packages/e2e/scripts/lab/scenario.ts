@@ -8,7 +8,7 @@ import type { ScenarioArchive } from "@enoki/test-scenarios";
 
 import { docker, command, secret, until } from "./command.ts";
 import { bridge, connect } from "./network.ts";
-import { productionImage, packedCli } from "./production.ts";
+import { packedCli, productionBuild } from "./production.ts";
 import type { LabRun } from "./run.ts";
 
 export interface BriefNode {
@@ -75,7 +75,7 @@ export interface Envelope {
 
 type System = "systemd" | "openwrt" | "volatile-init";
 export async function createScenario(run: LabRun, switchRoutes = true) {
-  const image = await productionImage();
+  const { image } = await productionBuild();
   const {
     systemd,
     openwrt,

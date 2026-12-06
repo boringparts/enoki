@@ -14,6 +14,8 @@ try {
       stdio: "inherit",
     },
   );
+  // The e2e deployment gate runs this single production compose file, so record its absolute path with the image.
+  const composeFile = path.resolve(import.meta.dirname, "..", "compose.yaml");
   execFileSync(
     "pnpm",
     [
@@ -22,8 +24,9 @@ try {
       "exec",
       "node",
       "scripts/lab/production.ts",
-      "--record-image",
+      "--record-build",
       (await readFile(iidfile, "utf8")).trim(),
+      composeFile,
     ],
     { stdio: "inherit" },
   );

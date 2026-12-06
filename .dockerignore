@@ -4,9 +4,16 @@
 .codex
 .scratch
 .local
+.vscode
+.devcontainer
+.changeset
 docs
 AGENTS.md
 GLOSSARY*.md
+Dockerfile
+.dockerignore
+compose.yaml
+.env.example
 **/.env*
 **/.local
 **/.pnpm-store
@@ -18,3 +25,25 @@ GLOSSARY*.md
 **/target
 **/test-results
 **/*.tsbuildinfo
+
+# Test suites and dev-only automation are not part of the center image build.
+apps/api/test
+apps/web/test
+apps/web/TESTING.md
+apps/web/scripts
+apps/web/verule.config.ts
+apps/web/vitest.config.ts
+packages/core/test
+packages/db/test
+packages/engine/test
+scripts
+
+# The center build graph resolves the scenario library through workspace dev
+# dependencies, but the shipped image only needs its compilable source.
+packages/test-scenarios/archives.ndjson
+packages/test-scenarios/collectors
+
+# Non-center workspace packages never participate in the image build.
+packages/cli
+packages/e2e
+packages/edge

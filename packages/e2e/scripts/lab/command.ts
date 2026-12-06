@@ -29,7 +29,10 @@ export function command(
   file: string,
   args: string[],
   input?: string | Buffer,
-  timeout = 30_000,
+  options: {
+    readonly timeout?: number;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {},
 ) {
   return new Promise<string>((resolve, reject) => {
     if (interruption) {
@@ -39,7 +42,11 @@ export function command(
     const child = execFile(
       file,
       args,
-      { timeout, maxBuffer: 16 * 1024 * 1024 },
+      {
+        timeout: options.timeout ?? 30_000,
+        maxBuffer: 16 * 1024 * 1024,
+        ...(options.env === undefined ? {} : { env: options.env }),
+      },
       (error, stdout, stderr) => {
         if (error)
           reject(
