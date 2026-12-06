@@ -1,6 +1,8 @@
 import {
+  advanceCheckRuntime,
   aggregateNodeCheckState,
   collectorErrors as extractCollectorErrors,
+  confirmedRuntimeVerdict,
   nodeIndicator,
   projectCheckTopology,
   projectNodeSurface,
@@ -22,13 +24,11 @@ import {
   type NodeSurface,
   type ObservationEnvelope,
   type TopologySurface,
-  type TransitionEvent,
 } from "@enoki/core";
 import {
   checkRawRetentionMs,
   type CenterDatabase,
   type NeighborCorrection,
-  type CheckRuntime,
   type CheckSignal,
   type RuleRevision,
 } from "@enoki/db";
@@ -135,17 +135,6 @@ export function createCheckService(
     }
   }
 
-  function lastConfirmedFor(
-    previous: CheckRuntime | undefined,
-    at: number,
-  ): { verdict: CheckVerdict; confirmedAt: number } | undefined {
-    const stable = previous?.stable;
-    if (stable === undefined) return undefined;
-    const confirmedAt = stable.confirmedAt ?? previous?.lastObservationAt;
-    if (confirmedAt === undefined || confirmedAt > at) return undefined;
-    return { verdict: stable.verdict, confirmedAt };
-  }
-
   function advance(
     rule: RuleRevision,
     frame: ObservationFrame,
@@ -157,115 +146,47 @@ export function createCheckService(
     const { path, revisionId, binding } = rule;
     const previous = database.readCheckRuntime(path);
     const { nodeId: targetId } = checkTarget(rule, frame, database);
-    const lastObservationAt =
-      observedAt === undefined
-        ? (previous?.lastObservationAt ??
-          (previous === undefined ? now : undefined))
-        : Math.max(previous?.lastObservationAt ?? observedAt, observedAt);
+    const { runtime, transition } = advanceCheckRuntime({
+      previous,
+      revisionId,
+      debounce: binding.header.debounce ?? 1,
+      result,
+      now,
+      ...(observedAt === undefined ? {} : { observedAt }),
+      ...(replay ? { replay: true } : {}),
+      ...(targetId === undefined ? {} : { targetId }),
+      evaluatePriorRevision: (priorRevisionId) => {
+        const old = database.readRuleRevision(priorRevisionId);
+        return old === undefined ? undefined : run(old, frame, now);
+      },
+    });
 
-    if (result.status === "failed") {
-      // Interrupt pending debounce without overwriting the last confirmed verdict or open incident.
-      const state: CheckRuntime = {
-        ...(previous ?? { incidentOpen: false }),
-        latest: { state: "failed", detail: result.error },
-        pendingCount: 0,
-        ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
-        ...(targetId === undefined ? {} : { targetId }),
-      };
-      delete state.needsRefresh;
-      if (targetId === undefined) delete state.targetId;
-      database.writeCheckRuntime(
-        path,
-        state,
-        result.signals.length > 0 ? result.signals : undefined,
+    if (transition !== undefined) {
+      database.recordTransition(
+        {
+          kind: "transitionEvent",
+          observedAt: now,
+          checkId: checkId(path),
+          name: binding.header.name,
+          nodeId: targetId ?? database.resolveNodeId(binding.sourceId),
+          previousRevisionId: transition.previousRevisionId,
+          revisionId: transition.revisionId,
+          before: transition.before,
+          after: transition.after,
+          transitionCause: transition.transitionCause,
+        },
+        transition.notification,
       );
-      return;
     }
-
-    const { verdict, signals } = result;
-    const stable = { revisionId, verdict, confirmedAt: now };
-    if (previous === undefined || previous.stable === undefined) {
-      const state: CheckRuntime = {
-        stable,
-        latest: verdict,
-        pendingCount: 0,
-        ...(lastObservationAt === undefined ? {} : { lastObservationAt }),
-        ...(targetId === undefined ? {} : { targetId }),
-        incidentOpen: previous?.incidentOpen ?? false,
-      };
-      database.writeCheckRuntime(path, state, signals);
-      return;
-    }
-
-    const state: CheckRuntime = { ...previous, latest: verdict };
-    delete state.needsRefresh;
-    if (targetId === undefined) delete state.targetId;
-    else state.targetId = targetId;
-    const late =
-      observedAt !== undefined &&
-      previous.lastObservationAt !== undefined &&
-      observedAt < previous.lastObservationAt;
-    if (lastObservationAt !== undefined)
-      state.lastObservationAt = lastObservationAt;
-
-    if ((!late && !replay) || verdict.state !== previous.latest.state) {
-      if (previous.stable.verdict.state === verdict.state) {
-        state.stable = stable;
-        state.pendingCount = 0;
-      } else {
-        state.pendingCount =
-          verdict.state === previous.latest.state
-            ? previous.pendingCount + 1
-            : 1;
-        if (state.pendingCount >= (binding.header.debounce ?? 1)) {
-          const prior = previous.stable;
-          let transitionCause: TransitionEvent["transitionCause"] =
-            "realityChange";
-          if (prior.revisionId !== revisionId) {
-            const old = database.readRuleRevision(prior.revisionId);
-            if (old !== undefined) {
-              const oldResult = run(old, frame, now);
-              if (oldResult.status === "failed") {
-                transitionCause = "both";
-              } else if (oldResult.verdict.state !== verdict.state) {
-                transitionCause =
-                  oldResult.verdict.state === prior.verdict.state
-                    ? "standardChange"
-                    : "both";
-              }
-            }
-          }
-          const nodeId = targetId ?? database.resolveNodeId(binding.sourceId);
-          const failed =
-            verdict.state === "down" || verdict.state === "degraded";
-          const notification = failed
-            ? "alert"
-            : verdict.state === "up" && previous.incidentOpen
-              ? "recovery"
-              : undefined;
-          database.recordTransition(
-            {
-              kind: "transitionEvent",
-              observedAt: now,
-              checkId: checkId(path),
-              name: binding.header.name,
-              nodeId,
-              previousRevisionId: prior.revisionId,
-              revisionId,
-              before: prior.verdict,
-              after: verdict,
-              transitionCause,
-            },
-            notification,
-          );
-          state.stable = stable;
-          state.pendingCount = 0;
-          if (notification !== undefined)
-            state.incidentOpen = notification === "alert";
-        }
-      }
-    }
-    database.writeCheckRuntime(path, state, signals);
+    database.writeCheckRuntime(
+      path,
+      runtime,
+      result.status === "failed"
+        ? result.signals.length > 0
+          ? result.signals
+          : undefined
+        : result.signals,
+    );
   }
 
   function record(
@@ -276,11 +197,17 @@ export function createCheckService(
     previous = database.readCheckRuntime(rule.path),
   ): void {
     if (result.status === "failed") {
+      const runtimeConfirmed = confirmedRuntimeVerdict(previous, observedAt);
       const lastConfirmed =
         previous === undefined ||
         (previous.stable?.confirmedAt ?? previous.lastObservationAt ?? 0) <=
           observedAt
-          ? lastConfirmedFor(previous, observedAt)
+          ? runtimeConfirmed === undefined
+            ? undefined
+            : {
+                verdict: runtimeConfirmed.verdict,
+                confirmedAt: runtimeConfirmed.confirmedAt,
+              }
           : database.readLastConfirmedVerdict(rule.path, observedAt);
       database.recordCheckEvaluation({
         path: rule.path,

@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import {
   calculateCheckAvailability,
+  confirmedRuntimeVerdict,
   decodeCheckEvaluationId,
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
@@ -9,11 +10,11 @@ import {
   type CheckCounts,
   type CheckEvaluationGap,
   type CheckEvaluationsResponse,
+  type CheckRuntime,
   type CheckState,
   type CheckUptimeGap,
   type CheckUptimeStatus,
   type CheckUptimeSummary,
-  type CheckVerdict,
   type DecodedCheckEvaluationKey,
   type LastConfirmedVerdict,
   type RecentCheckEvaluations,
@@ -46,16 +47,6 @@ export type CheckSignal = {
   nodeId: string;
   kind: "attr" | "metric" | "health";
   key: string;
-};
-
-export type CheckRuntime = {
-  stable?: { revisionId: number; verdict: CheckVerdict; confirmedAt?: number };
-  latest: CheckVerdict | { state: "failed"; detail: string };
-  needsRefresh?: true;
-  pendingCount: number;
-  lastObservationAt?: number;
-  targetId?: string;
-  incidentOpen: boolean;
 };
 
 export type CheckEvaluation = {
@@ -509,22 +500,8 @@ export function createCheckStore(sqlite: DatabaseSync) {
       at: number,
     ): LastConfirmedVerdict | undefined {
       const current = this.readCheckRuntime(path);
-      const stable = current?.stable;
-      const runtimeConfirmedAt =
-        stable === undefined
-          ? undefined
-          : (stable.confirmedAt ?? current?.lastObservationAt);
-      if (
-        stable !== undefined &&
-        runtimeConfirmedAt !== undefined &&
-        runtimeConfirmedAt <= at
-      ) {
-        return {
-          verdict: stable.verdict,
-          revisionId: stable.revisionId,
-          confirmedAt: runtimeConfirmedAt,
-        };
-      }
+      const confirmed = confirmedRuntimeVerdict(current, at);
+      if (confirmed !== undefined) return confirmed;
 
       const checkId = checkIdFromPath(path);
       const prevRow = latestTransitionForCheck.get(at, checkId) as
@@ -568,9 +545,9 @@ export function createCheckStore(sqlite: DatabaseSync) {
         );
         confirmedState = next.before.state;
         fallbackRevisionId = next.previousRevisionId;
-      } else if (stable !== undefined) {
-        confirmedState = stable.verdict.state;
-        fallbackRevisionId = stable.revisionId;
+      } else if (current?.stable !== undefined) {
+        confirmedState = current.stable.verdict.state;
+        fallbackRevisionId = current.stable.revisionId;
       } else {
         const first = firstEvaluatedRow.get(path) as
           | { observedAt: number; revisionId: number; state: CheckState }

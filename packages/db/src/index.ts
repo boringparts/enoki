@@ -10,7 +10,6 @@ export {
   checkRawRetainedFrom,
   checkRawRetentionMs,
   type CheckEvaluation,
-  type CheckRuntime,
   type CheckSignal,
   type Notification,
 } from "./check-store.ts";
