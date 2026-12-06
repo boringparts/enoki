@@ -1,7 +1,7 @@
 import {
   lensUnits,
   type CheckResultsCollection,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensDefinitionResponse,
   type LensResultResponse,
   type LensResultsCollection,
@@ -15,8 +15,8 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { lockSession } from "../src/state/api.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
-import FleetView from "../src/views/FleetView.vue";
 import GlobalView from "../src/views/GlobalView.vue";
+import NodeDirectoryView from "../src/views/NodeDirectoryView.vue";
 import NodeView from "../src/views/NodeView.vue";
 import TopologyView from "../src/views/TopologyView.vue";
 import {
@@ -29,7 +29,7 @@ import { renderSurfaceView } from "./surface-view.ts";
 it("formats UnitFormat columns in tables with automatic right alignment, tabular numerals, true zero, stale grayscale, and exposed source trigger", async () => {
   await page.viewport(1280, 900);
   const at = Date.UTC(2025, 0, 1, 12, 0);
-  const tableOutcomes: LensCardOutcome[] = [
+  const tableOutcomes: LensBlockOutcome[] = [
     {
       status: "available",
       lensId: "unit-metrics-table",
@@ -136,7 +136,7 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
   };
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,
@@ -268,7 +268,7 @@ it("shows partial table rows without column definitions and aligns values by key
   const at = Date.UTC(2025, 0, 1, 13, 0);
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,
@@ -334,7 +334,7 @@ it("keeps table headers, alignment, and row spacing when a frosted table recover
   ];
   const longExit = "edgegateway".repeat(6);
 
-  const items: LensCardOutcome[] = [
+  const items: LensBlockOutcome[] = [
     {
       status: "insufficient",
       lensId: "insuff-table",
@@ -615,12 +615,12 @@ it("keeps table headers, alignment, and row spacing when a frosted table recover
     .not.toBeInTheDocument();
 });
 
-it("renders scalar card states and exposes whiteboard source while fleet metrics retry in place", async ({
+it("renders scalar block states and exposes block source while node card metrics retry in place", async ({
   onTestFinished,
 }) => {
   await page.viewport(1280, 900);
   const at = Date.UTC(2025, 0, 1, 14, 0);
-  const items: LensCardOutcome[] = [
+  const items: LensBlockOutcome[] = [
     {
       status: "available",
       lensId: "duration-meter",
@@ -685,7 +685,7 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
   ];
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,
@@ -852,13 +852,13 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
     .getByRole("button", { name: "关闭" })
     .click();
 
-  // The fleet card shows its own insufficient and failed metrics and retries them in place.
+  // Scalar node cards show their own insufficient and failed metrics and retries them in place.
   const surface = networkSurface();
   const directory = directoryWithStatus(surface);
-  const fleetNode = directory.nodes[0]!;
-  let fleetRetryCount = 0;
+  const directoryNode = directory.nodes[0]!;
+  let directoryRetryCount = 0;
   const originalFetch = window.fetch.bind(window);
-  const fleetTransport = vi
+  const directoryTransport = vi
     .spyOn(window, "fetch")
     .mockImplementation((input, init) => {
       const url = new URL(
@@ -867,7 +867,7 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
       );
       if (url.pathname === "/api/nodes") {
         return Promise.resolve(
-          Response.json({ at: surface.at, nodes: [fleetNode] }),
+          Response.json({ at: surface.at, nodes: [directoryNode] }),
         );
       }
       if (url.pathname === "/api/lens-results") {
@@ -880,9 +880,9 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
               {
                 status: "insufficient",
                 lensId: "disk",
-                blockId: `disk:${fleetNode.nodeId}`,
+                blockId: `disk:${directoryNode.nodeId}`,
                 scope: "node",
-                nodeId: fleetNode.nodeId,
+                nodeId: directoryNode.nodeId,
                 kind: "meter",
                 title: "根分区",
                 stale: false,
@@ -891,9 +891,9 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
               {
                 status: "failed",
                 lensId: "load",
-                blockId: `load:${fleetNode.nodeId}`,
+                blockId: `load:${directoryNode.nodeId}`,
                 scope: "node",
-                nodeId: fleetNode.nodeId,
+                nodeId: directoryNode.nodeId,
                 kind: "stat",
                 title: "负载",
                 errorCode: "lens_evaluation_failed",
@@ -904,8 +904,8 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
         );
       }
       if (url.pathname === "/api/lenses/load/result") {
-        fleetRetryCount += 1;
-        if (fleetRetryCount === 1) {
+        directoryRetryCount += 1;
+        if (directoryRetryCount === 1) {
           return Promise.resolve(new Response(null, { status: 500 }));
         }
         return Promise.resolve(
@@ -915,15 +915,15 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
             item: {
               status: "available",
               lensId: "load",
-              blockId: `load:${fleetNode.nodeId}`,
+              blockId: `load:${directoryNode.nodeId}`,
               scope: "node",
-              nodeId: fleetNode.nodeId,
+              nodeId: directoryNode.nodeId,
               kind: "stat",
               title: "负载",
               block: {
                 kind: "stat",
                 lensId: "load",
-                blockId: `load:${fleetNode.nodeId}`,
+                blockId: `load:${directoryNode.nodeId}`,
                 title: "负载",
                 value: "0.31",
                 stale: false,
@@ -937,37 +937,41 @@ it("renders scalar card states and exposes whiteboard source while fleet metrics
     });
   onTestFinished(() => {
     clearToasts();
-    fleetTransport.mockRestore();
+    directoryTransport.mockRestore();
     lockSession();
   });
 
-  const FleetHarness = defineComponent({
+  const NodeDirectoryHarness = defineComponent({
     setup() {
-      return () => h("div", [h(FleetView), h(ToastHost)]);
+      return () => h("div", [h(NodeDirectoryView), h(ToastHost)]);
     },
   });
-  const fleetRouter = createRouter({
+  const directoryRouter = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: "/nodes", component: FleetHarness },
+      { path: "/nodes", component: NodeDirectoryHarness },
       { path: "/nodes/:nodeId", component: { render: () => null } },
     ],
   });
-  await fleetRouter.push("/nodes");
-  await render(FleetHarness, { global: { plugins: [fleetRouter] } });
+  await directoryRouter.push("/nodes");
+  await render(NodeDirectoryHarness, {
+    global: { plugins: [directoryRouter] },
+  });
 
-  const fleetCard = page.getByRole("article", { name: fleetNode.title });
-  await expect.element(fleetCard.getByText("数据不足")).toBeVisible();
-  await expect.element(fleetCard.getByText("计算失败")).toBeVisible();
+  const directoryCard = page.getByRole("article", {
+    name: directoryNode.title,
+  });
+  await expect.element(directoryCard.getByText("数据不足")).toBeVisible();
+  await expect.element(directoryCard.getByText("计算失败")).toBeVisible();
 
-  const fleetRetry = fleetCard.getByRole("button", { name: "重试" });
-  const fleetToast = page.getByRole("region", { name: "通知" });
-  await fleetRetry.click();
-  await expect.element(fleetToast.getByRole("listitem")).toBeVisible();
-  await fleetRetry.click();
-  await expect.element(fleetCard.getByText("0.31")).toBeVisible();
+  const directoryRetry = directoryCard.getByRole("button", { name: "重试" });
+  const directoryToast = page.getByRole("region", { name: "通知" });
+  await directoryRetry.click();
+  await expect.element(directoryToast.getByRole("listitem")).toBeVisible();
+  await directoryRetry.click();
+  await expect.element(directoryCard.getByText("0.31")).toBeVisible();
   await expect
-    .element(fleetToast.getByRole("listitem"))
+    .element(directoryToast.getByRole("listitem"))
     .not.toBeInTheDocument();
 });
 
@@ -990,7 +994,7 @@ it.each(["node overview", "topology drawer"])(
       title: "负载",
       errorCode: "lens_evaluation_failed",
       error: "timeout",
-    } satisfies LensCardOutcome;
+    } satisfies LensBlockOutcome;
     const missing = {
       status: "insufficient",
       lensId: "relay-expiry",
@@ -1001,7 +1005,7 @@ it.each(["node overview", "topology drawer"])(
       title: "中继证书到期",
       stale: false,
       inputs: [],
-    } satisfies LensCardOutcome;
+    } satisfies LensBlockOutcome;
     const inDrawer = view === "topology drawer";
     await renderSurfaceView(
       inDrawer

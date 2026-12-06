@@ -12,7 +12,7 @@ import {
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensPartial,
   type LensPreview,
   type RuleDiagnostic,
@@ -145,7 +145,7 @@ function meterReading({ current, max, unit }: LensPartial, at: number): string {
 }
 
 function partialReadings(
-  outcome: Extract<LensCardOutcome, { status: "insufficient" }>,
+  outcome: Extract<LensBlockOutcome, { status: "insufficient" }>,
   at: number,
 ): string[] {
   const { partial } = outcome;
@@ -169,7 +169,7 @@ function partialReadings(
 }
 
 function previewOutcome(
-  outcome: LensCardOutcome,
+  outcome: LensBlockOutcome,
   at: number,
 ): [string, ...string[]] {
   if (outcome.status === "not_applicable") return ["not applicable"];

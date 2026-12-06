@@ -8,7 +8,7 @@ import {
 import {
   caseEntryAppendResponseSchema,
   caseEntryInputSchema,
-  caseFileSchema,
+  caseRecordSchema,
   caseIdSchema,
   caseExemptionSchema,
   caseIndexListSchema,
@@ -18,7 +18,7 @@ import {
   guardingCheckIdsSchema,
   knowledgeNodeIdSchema,
   retirementSchema,
-  type CaseFile,
+  type CaseRecord,
   type Guardrail,
 } from "@enoki/core";
 import { z } from "zod";
@@ -116,19 +116,21 @@ function guardrailLines({ name, role, pointer, taboo }: Guardrail): string[] {
   ];
 }
 
-function caseLines(file: CaseFile): string[] {
+function caseLines(record: CaseRecord): string[] {
   return [
-    `${file.caseId}\t${file.archivedAt === undefined ? "Open" : "Archived"}\t${file.title}`,
-    file.verdict,
-    ...(file.nodeIds.length === 0 ? [] : [`Nodes: ${file.nodeIds.join(", ")}`]),
-    ...file.entries.map(
+    `${record.caseId}\t${record.archivedAt === undefined ? "Open" : "Archived"}\t${record.title}`,
+    record.verdict,
+    ...(record.nodeIds.length === 0
+      ? []
+      : [`Nodes: ${record.nodeIds.join(", ")}`]),
+    ...record.entries.map(
       ({ entryId, kind, text }) => `  ${entryId}\t${kind}: ${text}`,
     ),
-    ...(file.resolution === undefined
+    ...(record.resolution === undefined
       ? []
-      : "checkIds" in file.resolution
-        ? [`Guarding checks: ${file.resolution.checkIds.join(", ")}`]
-        : [`Exemption: ${file.resolution.exemption}`]),
+      : "checkIds" in record.resolution
+        ? [`Guarding checks: ${record.resolution.checkIds.join(", ")}`]
+        : [`Exemption: ${record.resolution.exemption}`]),
   ];
 }
 
@@ -240,8 +242,8 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
           () => ({ path: "/api/cases", method: "GET" }),
           ({ cases }) =>
             cases.map(
-              (file) =>
-                `${file.caseId}\t${file.archivedAt === undefined ? "Open" : "Archived"}\t${file.title}\t${file.verdict}`,
+              (record) =>
+                `${record.caseId}\t${record.archivedAt === undefined ? "Open" : "Archived"}\t${record.title}\t${record.verdict}`,
             ),
         ),
     }),
@@ -257,7 +259,7 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
         outputs(
           mode,
           resultCase,
-          caseFileSchema,
+          caseRecordSchema,
           ({ caseId }) => ({ path: casePath(caseId), method: "GET" }),
           caseLines,
         ),
@@ -298,7 +300,7 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
         outputs(
           mode,
           resultCase,
-          caseFileSchema,
+          caseRecordSchema,
           (input) => ({
             path: "/api/cases",
             method: "POST",
@@ -329,7 +331,7 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
         outputs(
           mode,
           resultCase,
-          caseFileSchema,
+          caseRecordSchema,
           ({ caseId, verdict }) => ({
             path: casePath(caseId),
             method: "PATCH",
@@ -417,7 +419,7 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
         outputs(
           mode,
           resultCase,
-          caseFileSchema,
+          caseRecordSchema,
           ({ caseId, ...body }) => ({
             path: `${casePath(caseId)}/archive`,
             method: "POST",

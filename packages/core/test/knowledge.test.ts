@@ -5,7 +5,7 @@ import {
   caseEntriesResponseSchema,
   caseEntryAppendResponseSchema,
   caseEntryDetailSchema,
-  caseFileSchema,
+  caseRecordSchema,
   caseIndexListSchema,
   caseSurfaceSchema,
   decodeCaseEntryCursor,
@@ -113,7 +113,7 @@ void it("validates compact case indexes separately from expanded case surfaces a
     false,
   );
   assert.equal(
-    caseFileSchema.safeParse({
+    caseRecordSchema.safeParse({
       ...indexItem,
       entries: [{ kind: "finding", text: "Missing ID", at: 200 }],
     }).success,

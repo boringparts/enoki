@@ -23,7 +23,7 @@ import { checkLabels } from "../views/node-indicator.ts";
 import {
   availabilityToneClasses,
   formatCheckAvailability,
-  resolveCheckUptimeSummary,
+  resolveCheckAvailabilitySummary,
   type CheckRowItem,
 } from "./check-row.ts";
 import CheckInspector from "./CheckInspector.vue";
@@ -81,7 +81,7 @@ onUnmounted(() => {
   cancelHoverClose();
 });
 
-const summary = computed(() => resolveCheckUptimeSummary(check));
+const summary = computed(() => resolveCheckAvailabilitySummary(check));
 const recent = computed(
   () => check.recent ?? { evaluations: [], hasLegacyGap: false },
 );

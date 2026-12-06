@@ -4,7 +4,7 @@ import {
   type AttributeValue,
   type CaseEntryAppendResponse,
   type CaseEntryInput,
-  type CaseFile,
+  type CaseRecord,
   type CaseResolution,
   type Retirement,
   type TopologySurface,
@@ -113,7 +113,7 @@ export function changeCase(
   at: number,
   input: CaseChange,
 ):
-  | CaseFile
+  | CaseRecord
   | CaseEntryAppendResponse
   | { status: 404 | 409 | 422; code: string } {
   return database.transact(() => {

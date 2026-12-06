@@ -76,12 +76,12 @@ void it("restores peer attribution and live checks on the first read of a legacy
       ).json()) as NodeSurface;
       assert.equal(earlierSecondDetail.attributes["test.peer_mark"], "pending");
       const collection = checkResultsCollectionSchema.parse(
-        await (await request("/api/check-results?include=uptime")).json(),
+        await (await request("/api/check-results?include=availability")).json(),
       );
       const item = collection.items[0];
       assert.ok(item?.status === "evaluated");
       assert.equal(item.verdict.state, "up");
-      assert.deepEqual(item.uptime?.counts, {
+      assert.deepEqual(item.availability?.counts, {
         up: 0,
         degraded: 0,
         down: 2,

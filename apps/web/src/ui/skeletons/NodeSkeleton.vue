@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import WhiteboardScalarsSkeleton from "./WhiteboardScalarsSkeleton.vue";
+import ScalarBlockGridSkeleton from "./ScalarBlockGridSkeleton.vue";
 
 defineProps<{
   /** Adapts check row and address density for narrower topology drawers. */
@@ -50,7 +50,7 @@ defineProps<{
         </div>
       </div>
 
-      <WhiteboardScalarsSkeleton />
+      <ScalarBlockGridSkeleton />
 
       <div class="space-y-3 rounded-xl border border-line bg-panel p-4">
         <div class="h-5 w-32 animate-pulse rounded bg-line/60" />

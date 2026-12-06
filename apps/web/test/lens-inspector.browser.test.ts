@@ -1,7 +1,7 @@
 import {
   lensUnits,
   type CheckResultsCollection,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensDefinitionResponse,
   type LensResultsCollection,
   type NodeSurface,
@@ -29,7 +29,7 @@ import "../src/style.css";
 function sampleOutcomes(
   scope: "global" | "node" = "global",
   nodeId?: string,
-): LensCardOutcome[] {
+): LensBlockOutcome[] {
   const blocks: ViewBlock[] = [
     {
       kind: "meter",
@@ -215,7 +215,7 @@ it("loads current lens source on demand, retries invalid responses, and aborts w
   ]);
 });
 
-it("opens source from all five whiteboard cards and reflows scalar cards with the available width", async () => {
+it("opens source from all five surface blocks and reflows scalar blocks with the available width", async () => {
   await page.viewport(1280, 820);
   const items = sampleOutcomes("global");
   const defs: Record<string, LensDefinitionResponse> = {
@@ -255,7 +255,7 @@ it("opens source from all five whiteboard cards and reflows scalar cards with th
   };
 
   await renderSurfaceView(GlobalView, "/?at=1000", {
-    "/api/check-results?at=1000&include=recent%2Cuptime": {
+    "/api/check-results?at=1000&include=recent%2Cavailability": {
       at: 1000,
       items: [],
     } satisfies CheckResultsCollection,

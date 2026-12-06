@@ -7,10 +7,9 @@ import {
   type AttributeRevision,
 } from "./attributes.ts";
 import {
+  checkAvailabilitySchema,
   checkLinkSchema,
   checkResultCollectionItemSchema,
-  checkSurfaceSchema,
-  checkUptimeSchema,
   type CheckState,
   type CheckSurface,
   type CheckVerdict,
@@ -20,7 +19,7 @@ import {
   guardrailSchema,
   type Guardrail,
 } from "./knowledge.ts";
-import { lensCardOutcomeSchema } from "./lenses.ts";
+import { lensBlockOutcomeSchema } from "./lenses.ts";
 import { metricDescriptorSchema } from "./metrics.ts";
 import {
   attributeValueSchema,
@@ -125,9 +124,8 @@ export const nodeSurfaceSchema = z.object({
   lastSelfAt: z.number().optional(),
   lastSeenAt: z.number().optional(),
   metrics: z.array(metricDescriptorSchema).optional(),
-  lensOutcomes: z.array(lensCardOutcomeSchema).optional(),
-  checks: z.array(checkSurfaceSchema),
-  uptime: z.array(checkUptimeSchema).optional(),
+  lensOutcomes: z.array(lensBlockOutcomeSchema).optional(),
+  checks: z.array(checkAvailabilitySchema),
 });
 export type NodeSurface = z.infer<typeof nodeSurfaceSchema>;
 
@@ -450,12 +448,7 @@ export function projectRetiredNode(
   guardrail?: Guardrail,
 ): NodeSurface {
   const { nodeId, title, retiredAt, snapshotAt } = retirement;
-  const {
-    guardrail: oldGuardrail,
-    uptime: _uptime,
-    role,
-    ...observations
-  } = node;
+  const { guardrail: oldGuardrail, role, ...observations } = node;
   const onlineState = node.claimAuthority === "self" ? "offline" : "unmanaged";
   const archivedRole =
     node.claimAuthority === "neighbor" && oldGuardrail?.role !== undefined

@@ -16,7 +16,7 @@ import {
   checkResultResponseSchema,
   checkResultsCollectionSchema,
   checkRevisionResponseSchema,
-  checkUptimeDetailSchema,
+  checkAvailabilityDetailSchema,
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
   lensResultsCollectionSchema,
@@ -101,7 +101,7 @@ void it("lists active checks, filters by node, and reads definitions and revisio
     const v1At = world.clock.now();
     const v1Source = `import type { CheckDefinition } from "@enoki/sdk";
 export default {
-  name: "Split uptime v1",
+  name: "Split availability v1",
   source: "Bypass client",
   ttlSeconds: 60,
   debounce: 2,
@@ -110,7 +110,7 @@ export default {
   },
 } satisfies CheckDefinition;`;
     const v2Source = v1Source
-      .replace("Split uptime v1", "Split uptime v2")
+      .replace("Split availability v1", "Split availability v2")
       .replace("ok-v1", "ok-v2");
 
     const pull1 = await (await request("/api/workspace/pull")).json();
@@ -118,8 +118,11 @@ export default {
       state: pull1.state,
       files: {
         ...pull1.files,
-        "checks/split-uptime.ts": v1Source,
-        "checks/other.ts": v1Source.replace("Split uptime v1", "Other check"),
+        "checks/split-availability.ts": v1Source,
+        "checks/other.ts": v1Source.replace(
+          "Split availability v1",
+          "Other check",
+        ),
       },
     });
     assert.equal(push1.status, 200, await push1.clone().text());
@@ -129,14 +132,14 @@ export default {
     const pull2 = await (await request("/api/workspace/pull")).json();
     const push2 = await request("/api/workspace/push", "POST", {
       state: pull2.state,
-      files: { ...pull2.files, "checks/split-uptime.ts": v2Source },
+      files: { ...pull2.files, "checks/split-availability.ts": v2Source },
     });
     assert.equal(push2.status, 200, await push2.clone().text());
 
     world.clock.advance(100);
     const deletedAt = world.clock.now();
     const pull3 = await (await request("/api/workspace/pull")).json();
-    const { "checks/split-uptime.ts": _removed, ...remainingFiles } =
+    const { "checks/split-availability.ts": _removed, ...remainingFiles } =
       pull3.files;
     const push3 = await request("/api/workspace/push", "POST", {
       state: pull3.state,
@@ -173,8 +176,8 @@ export default {
           debounce: 2,
         },
         {
-          checkId: "split-uptime",
-          name: "Split uptime v1",
+          checkId: "split-availability",
+          name: "Split availability v1",
           sourceId: clientNode.nodeId,
           debounce: 2,
         },
@@ -205,7 +208,9 @@ export default {
 
     // Revision history retains revisions up to at, including endedAt.
     const history = checkHistorySchema.parse(
-      await (await request(`/api/checks/split-uptime?at=${deletedAt}`)).json(),
+      await (
+        await request(`/api/checks/split-availability?at=${deletedAt}`)
+      ).json(),
     );
     assert.equal(history.revisions.length, 2);
     const [rev2, rev1] = history.revisions;
@@ -220,30 +225,32 @@ export default {
     // Definition distinguishes not-yet-active, active revisions, and deactivated.
     const defBefore = checkDefinitionResponseSchema.parse(
       await (
-        await request(`/api/checks/split-uptime/definition?at=${beforePush}`)
+        await request(
+          `/api/checks/split-availability/definition?at=${beforePush}`,
+        )
       ).json(),
     );
     assert.deepEqual(defBefore, {
       at: beforePush,
-      checkId: "split-uptime",
+      checkId: "split-availability",
       status: "inactive",
       firstActivatedAt: v1At,
     });
 
     const defV1 = checkDefinitionResponseSchema.parse(
       await (
-        await request(`/api/checks/split-uptime/definition?at=${v1At}`)
+        await request(`/api/checks/split-availability/definition?at=${v1At}`)
       ).json(),
     );
     assert.deepEqual(defV1, {
       at: v1At,
-      checkId: "split-uptime",
+      checkId: "split-availability",
       status: "active",
       revisionId: rev1.revisionId,
       activatedAt: v1At,
       endedAt: v2At,
       header: {
-        name: "Split uptime v1",
+        name: "Split availability v1",
         source: "Bypass client",
         ttlSeconds: 60,
         debounce: 2,
@@ -254,12 +261,14 @@ export default {
 
     const defAfterDelete = checkDefinitionResponseSchema.parse(
       await (
-        await request(`/api/checks/split-uptime/definition?at=${deletedAt}`)
+        await request(
+          `/api/checks/split-availability/definition?at=${deletedAt}`,
+        )
       ).json(),
     );
     assert.deepEqual(defAfterDelete, {
       at: deletedAt,
-      checkId: "split-uptime",
+      checkId: "split-availability",
       status: "inactive",
       firstActivatedAt: v1At,
       latestEndedAt: deletedAt,
@@ -268,16 +277,18 @@ export default {
     // Specific revision read and cross-check isolation.
     const revRead = checkRevisionResponseSchema.parse(
       await (
-        await request(`/api/checks/split-uptime/revisions/${rev1.revisionId}`)
+        await request(
+          `/api/checks/split-availability/revisions/${rev1.revisionId}`,
+        )
       ).json(),
     );
     assert.deepEqual(revRead, {
-      checkId: "split-uptime",
+      checkId: "split-availability",
       revisionId: rev1.revisionId,
       activatedAt: v1At,
       endedAt: v2At,
       header: {
-        name: "Split uptime v1",
+        name: "Split availability v1",
         source: "Bypass client",
         ttlSeconds: 60,
         debounce: 2,
@@ -829,7 +840,9 @@ export default {
     // Advance to the sweep tick where the 30s TTL is still valid.
     world.clock.advance(30_000);
     const beforeExpire = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=recent,uptime")).json(),
+      await (
+        await request("/api/check-results?include=recent,availability")
+      ).json(),
     );
     const freshCheck = beforeExpire.items.find((c) => c.checkId === "fresh");
     assert.ok(freshCheck?.status === "evaluated");
@@ -867,11 +880,14 @@ export default {
     }
 
     const duringChecks = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=recent,uptime")).json(),
+      await (
+        await request("/api/check-results?include=recent,availability")
+      ).json(),
     );
     assert.deepEqual(
-      duringChecks.items.find((c) => c.checkId === "fresh")?.uptime?.counts,
-      freshCheck.uptime?.counts,
+      duringChecks.items.find((c) => c.checkId === "fresh")?.availability
+        ?.counts,
+      freshCheck.availability?.counts,
     );
     const duringTimeline = await (await request("/api/timeline")).json();
     assert.equal(
@@ -885,7 +901,7 @@ export default {
 });
 
 void it(
-  "diagnoses single-check definition and evaluation overhead against composite fleet surfaces on the high-cardinality archive",
+  "diagnoses single-check definition and evaluation overhead against composite node surfaces on the high-cardinality archive",
   { timeout: 120_000 },
   async (t) => {
     const logs: CenterLogEvent[] = [];
@@ -976,7 +992,7 @@ void it(
 
       const briefCall = await measure(`/api/brief?at=${at}`);
       const checkResultsCall = await measure(
-        `/api/check-results?at=${at}&include=recent,uptime`,
+        `/api/check-results?at=${at}&include=recent,availability`,
       );
       const checkResults = checkResultsCollectionSchema.parse(
         checkResultsCall.body,
@@ -998,7 +1014,7 @@ void it(
       assert.deepEqual(globalLenses.items, []);
 
       const nodeResultsCall = await measure(
-        `/api/check-results?at=${at}&node=${encodeURIComponent(singleLocal.ownerNodeId)}&include=recent,uptime`,
+        `/api/check-results?at=${at}&node=${encodeURIComponent(singleLocal.ownerNodeId)}&include=recent,availability`,
       );
       const nodeResults = checkResultsCollectionSchema.parse(
         nodeResultsCall.body,
@@ -1009,7 +1025,7 @@ void it(
           (item) =>
             item.checkId === localEntry.checkId &&
             item.status === "evaluated" &&
-            item.uptime?.availability !== undefined &&
+            item.availability?.availability !== undefined &&
             item.recent !== undefined,
         ),
       );
@@ -1521,26 +1537,28 @@ void it("replays legacy check_hours stats, preserves legacy unknown records, and
     const historicalResults = checkResultsCollectionSchema.parse(
       await (
         await request(
-          `/api/check-results?at=${start + 8 * day}&include=recent,uptime`,
+          `/api/check-results?at=${start + 8 * day}&include=recent,availability`,
         )
       ).json(),
     );
     const historicalLegacy = historicalResults.items.find(
       (c) => c.checkId === "legacy",
     );
-    assert.deepEqual(historicalLegacy?.uptime?.counts, {
+    assert.deepEqual(historicalLegacy?.availability?.counts, {
       up: 4,
       degraded: 0,
       down: 1,
       unknown: 1,
     });
     const currentResults = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=recent,uptime")).json(),
+      await (
+        await request("/api/check-results?include=recent,availability")
+      ).json(),
     );
     const currentLegacy = currentResults.items.find(
       (c) => c.checkId === "legacy",
     );
-    assert.deepEqual(currentLegacy?.uptime?.counts, {
+    assert.deepEqual(currentLegacy?.availability?.counts, {
       up: 5,
       degraded: 0,
       down: 1,
@@ -1606,53 +1624,60 @@ void it("replays legacy check_hours stats, preserves legacy unknown records, and
     );
     assert.deepEqual(singleLegacyUnknown, legacyUnknown);
 
-    // Single-check uptime and check-results collection agree on legacy counts and legacy gap.
-    const legacyUptime = checkUptimeDetailSchema.parse(
-      await (await request("/api/checks/legacy/uptime")).json(),
+    // Single-check availability and check-results collection agree on legacy counts and legacy gap.
+    const legacyAvailability = checkAvailabilityDetailSchema.parse(
+      await (await request("/api/checks/legacy/availability")).json(),
     );
-    assert.deepEqual(legacyUptime.counts, currentLegacy?.uptime?.counts);
-    assert.equal(legacyUptime.availability, 5 / 6);
-    assert.equal(legacyUptime.status, "available");
-    assert.deepEqual(legacyUptime.gaps, []);
+    assert.deepEqual(
+      legacyAvailability.counts,
+      currentLegacy?.availability?.counts,
+    );
+    assert.equal(legacyAvailability.availability, 5 / 6);
+    assert.equal(legacyAvailability.status, "available");
+    assert.deepEqual(legacyAvailability.gaps, []);
 
     const legacyItem = currentResults.items.find(
       (item) => item.checkId === "legacy",
     );
-    assert.ok(legacyItem?.recent && legacyItem.uptime);
+    assert.ok(legacyItem?.recent && legacyItem.availability);
     assert.equal(legacyItem.recent.hasLegacyGap, true);
     assert.equal(legacyItem.recent.evaluations.length, 2);
     assert.equal(legacyItem.recent.evaluations[0]?.observedAt, start + 8 * day);
     assert.equal(legacyItem.recent.evaluations[1]?.observedAt, now);
-    assert.deepEqual(legacyItem.uptime, {
-      from: legacyUptime.from,
-      to: legacyUptime.to,
-      status: legacyUptime.status,
-      availability: legacyUptime.availability,
-      counts: legacyUptime.counts,
-      days: legacyUptime.days,
-      gaps: legacyUptime.gaps,
+    assert.deepEqual(legacyItem.availability, {
+      from: legacyAvailability.from,
+      to: legacyAvailability.to,
+      status: legacyAvailability.status,
+      availability: legacyAvailability.availability,
+      counts: legacyAvailability.counts,
+      days: legacyAvailability.days,
+      gaps: legacyAvailability.gaps,
     });
   } finally {
     await center.close();
   }
 });
 
-void it("validates check uptime and check-results query parameters after authentication", async () => {
+void it("validates check availability and check-results query parameters after authentication", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
     const request = centerRequest(world);
     for (const [path, status, code] of [
-      ["/api/checks/absent/uptime?typo=1", 400, "invalid_query"],
-      ["/api/checks/absent/uptime?at=0&at=1", 400, "invalid_query"],
-      ["/api/checks/absent/uptime?at=bad", 400, "invalid_observation_time"],
-      ["/api/checks/absent/uptime", 404, "check_not_found"],
-      ["/api/checks/bad%2Fcheck/uptime", 404, "check_not_found"],
+      ["/api/checks/absent/availability?typo=1", 400, "invalid_query"],
+      ["/api/checks/absent/availability?at=0&at=1", 400, "invalid_query"],
+      [
+        "/api/checks/absent/availability?at=bad",
+        400,
+        "invalid_observation_time",
+      ],
+      ["/api/checks/absent/availability", 404, "check_not_found"],
+      ["/api/checks/bad%2Fcheck/availability", 404, "check_not_found"],
       ["/api/check-results?typo=1", 400, "invalid_query"],
       ["/api/check-results?at=0&at=1", 400, "invalid_query"],
       ["/api/check-results?node=a&node=b", 400, "invalid_query"],
       [
-        "/api/check-results?include=recent&include=uptime",
+        "/api/check-results?include=recent&include=availability",
         400,
         "invalid_query",
       ],
@@ -1673,7 +1698,7 @@ void it("validates check uptime and check-results query parameters after authent
   });
 });
 
-void it("matches single-check uptime and result with check-results and node detail across onboarding, unknown-only, failure, and >recentCheckEvaluationLimit runs", async () => {
+void it("matches single-check availability and result with check-results and node detail across onboarding, unknown-only, failure, and >recentCheckEvaluationLimit runs", async () => {
   const logs: CenterLogEvent[] = [];
   const samples = readScenarioSamples("bypass-gateway", {
     observerId: "split",
@@ -1733,21 +1758,21 @@ export default {
     assert.equal(push1.status, 200, await push1.clone().text());
 
     // Immediately after onboarding: 1 recorded evaluation, unknown-only has null availability.
-    const onboardedUptime = checkUptimeDetailSchema.parse(
-      await (await request("/api/checks/onboarded/uptime")).json(),
+    const onboardedAvailability = checkAvailabilityDetailSchema.parse(
+      await (await request("/api/checks/onboarded/availability")).json(),
     );
-    assert.equal(onboardedUptime.availability, 1);
-    assert.deepEqual(onboardedUptime.counts, {
+    assert.equal(onboardedAvailability.availability, 1);
+    assert.deepEqual(onboardedAvailability.counts, {
       up: 1,
       degraded: 0,
       down: 0,
       unknown: 0,
     });
-    const unknownUptime = checkUptimeDetailSchema.parse(
-      await (await request("/api/checks/unknown-only/uptime")).json(),
+    const unknownAvailability = checkAvailabilityDetailSchema.parse(
+      await (await request("/api/checks/unknown-only/availability")).json(),
     );
-    assert.equal(unknownUptime.availability, null);
-    assert.deepEqual(unknownUptime.counts, {
+    assert.equal(unknownAvailability.availability, null);
+    assert.deepEqual(unknownAvailability.counts, {
       up: 0,
       degraded: 0,
       down: 0,
@@ -1771,7 +1796,7 @@ export default {
 
     const allResults = checkResultsCollectionSchema.parse(
       await (
-        await request(`/api/check-results?at=${at}&include=recent,uptime`)
+        await request(`/api/check-results?at=${at}&include=recent,availability`)
       ).json(),
     );
     assert.equal(allResults.at, at);
@@ -1785,7 +1810,7 @@ export default {
     const nodeFiltered = checkResultsCollectionSchema.parse(
       await (
         await request(
-          `/api/check-results?at=${at}&node=${encodeURIComponent(ownerNodeId)}&include=recent,uptime`,
+          `/api/check-results?at=${at}&node=${encodeURIComponent(ownerNodeId)}&include=recent,availability`,
         )
       ).json(),
     );
@@ -1794,7 +1819,7 @@ export default {
     const aliasFiltered = checkResultsCollectionSchema.parse(
       await (
         await request(
-          `/api/check-results?at=${at}&node=${encodeURIComponent("Bypass client")}&include=recent,uptime`,
+          `/api/check-results?at=${at}&node=${encodeURIComponent("Bypass client")}&include=recent,availability`,
         )
       ).json(),
     );
@@ -1803,7 +1828,7 @@ export default {
     const emptyNode = checkResultsCollectionSchema.parse(
       await (
         await request(
-          `/api/check-results?at=${at}&node=absent&include=recent,uptime`,
+          `/api/check-results?at=${at}&node=absent&include=recent,availability`,
         )
       ).json(),
     );
@@ -1814,7 +1839,7 @@ export default {
     );
     for (const item of bareResults.items) {
       assert.equal(item.recent, undefined);
-      assert.equal(item.uptime, undefined);
+      assert.equal(item.availability, undefined);
     }
 
     const nodeSurface = nodeSurfaceSchema.parse(
@@ -1829,41 +1854,43 @@ export default {
       );
       assert.notEqual(singleResult.status, "inactive");
       const { at: _singleAt, ...expectedCore } = singleResult;
-      const { recent, uptime, ...actualCore } = item;
+      const { recent, availability, ...actualCore } = item;
       assert.deepEqual(actualCore, expectedCore);
 
-      const singleUptime = checkUptimeDetailSchema.parse(
+      const singleAvailability = checkAvailabilityDetailSchema.parse(
         await (
-          await request(`/api/checks/${item.checkId}/uptime?at=${at}`)
+          await request(`/api/checks/${item.checkId}/availability?at=${at}`)
         ).json(),
       );
-      assert.deepEqual(uptime, {
-        from: singleUptime.from,
-        to: singleUptime.to,
-        status: singleUptime.status,
-        availability: singleUptime.availability,
-        counts: singleUptime.counts,
-        days: singleUptime.days,
-        gaps: singleUptime.gaps,
+      assert.deepEqual(availability, {
+        from: singleAvailability.from,
+        to: singleAvailability.to,
+        status: singleAvailability.status,
+        availability: singleAvailability.availability,
+        counts: singleAvailability.counts,
+        days: singleAvailability.days,
+        gaps: singleAvailability.gaps,
       });
 
-      const nodeRow = nodeSurface.uptime?.find(
+      const nodeRow = nodeSurface.checks.find(
         (entry) => entry.checkId === item.checkId,
       );
       assert.deepEqual(nodeRow?.recent, recent);
-      assert.deepEqual(nodeRow?.uptime, uptime);
+      assert.deepEqual(nodeRow?.availability, availability);
     }
 
     // Verify recentCheckEvaluationLimit truncation & ascending order on onboarded, and 100% + failed tail on fails-later.
     const onboardedItem = allResults.items.find(
       (item) => item.checkId === "onboarded",
     );
-    assert.ok(onboardedItem?.recent && onboardedItem.uptime);
+    assert.ok(onboardedItem?.recent && onboardedItem.availability);
     assert.equal(
       onboardedItem.recent.evaluations.length,
       recentCheckEvaluationLimit,
     );
-    assert.ok(onboardedItem.uptime.counts.up > recentCheckEvaluationLimit);
+    assert.ok(
+      onboardedItem.availability.counts.up > recentCheckEvaluationLimit,
+    );
     for (let i = 1; i < onboardedItem.recent.evaluations.length; i++) {
       assert.ok(
         onboardedItem.recent.evaluations[i - 1]!.observedAt <=
@@ -1874,11 +1901,11 @@ export default {
     const failedItem = allResults.items.find(
       (item) => item.checkId === "fails-later",
     );
-    assert.ok(failedItem?.recent && failedItem.uptime);
+    assert.ok(failedItem?.recent && failedItem.availability);
     assert.equal(failedItem.status, "failed");
-    assert.equal(failedItem.uptime.availability, 1);
-    assert.equal(failedItem.uptime.counts.down, 0);
-    assert.equal(failedItem.uptime.counts.degraded, 0);
+    assert.equal(failedItem.availability.availability, 1);
+    assert.equal(failedItem.availability.counts.down, 0);
+    assert.equal(failedItem.availability.counts.degraded, 0);
     const lastOutcome = failedItem.recent.evaluations.at(-1)?.outcome;
     assert.equal(lastOutcome?.status, "failed");
     if (lastOutcome?.status === "failed") {

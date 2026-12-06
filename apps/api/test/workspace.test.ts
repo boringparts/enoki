@@ -407,7 +407,7 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
     assert.equal(pushed.status, 200, await pushed.clone().text());
     world.clock.advance(30_000);
     const fresh = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=uptime")).json(),
+      await (await request("/api/check-results?include=availability")).json(),
     ).items[0]!;
     assert.ok(fresh.status === "evaluated");
     assert.equal(fresh.verdict.state, "up");
@@ -416,7 +416,7 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
       const view = checkResultsCollectionSchema.parse(
         await (
           await request(
-            `/api/check-results${query ? `${query}&` : "?"}include=uptime`,
+            `/api/check-results${query ? `${query}&` : "?"}include=availability`,
           )
         ).json(),
       );
@@ -424,7 +424,10 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
       const viewItem = view.items[0]!;
       assert.ok(viewItem.status === "evaluated");
       assert.equal(viewItem.verdict.state, "unknown");
-      assert.deepEqual(viewItem.uptime?.counts, fresh.uptime?.counts);
+      assert.deepEqual(
+        viewItem.availability?.counts,
+        fresh.availability?.counts,
+      );
 
       const single = await (
         await request(`/api/checks/fresh/result${query}`)
@@ -454,9 +457,9 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
     );
     assert.deepEqual(
       checkResultsCollectionSchema.parse(
-        await (await request("/api/check-results?include=uptime")).json(),
-      ).items[0]?.uptime?.counts,
-      fresh.uptime?.counts,
+        await (await request("/api/check-results?include=availability")).json(),
+      ).items[0]?.availability?.counts,
+      fresh.availability?.counts,
     );
     const expiredAt = world.clock.advance(29_999);
     const timeline = await (await request("/api/timeline")).json();
@@ -475,8 +478,8 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
     );
     assert.equal(
       checkResultsCollectionSchema.parse(
-        await (await request("/api/check-results?include=uptime")).json(),
-      ).items[0]?.uptime?.counts.unknown,
+        await (await request("/api/check-results?include=availability")).json(),
+      ).items[0]?.availability?.counts.unknown,
       1,
     );
   });
@@ -636,22 +639,27 @@ export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evalu
     const history = async () =>
       checkResultsCollectionSchema.parse(
         await (
-          await request(`/api/check-results?at=${end}&include=uptime`)
+          await request(`/api/check-results?at=${end}&include=availability`)
         ).json(),
       ).items;
     const before = await history();
-    for (const check of before) assert.equal(check.uptime?.counts.down, 0);
+    for (const check of before)
+      assert.equal(check.availability?.counts.down, 0);
     for (let i = 0; i < 2; i++) {
       await send(late);
       const after = await history();
       assert.partialDeepStrictEqual(after, [
         {
           checkId: "attribute",
-          uptime: { counts: { ...before[0]!.uptime!.counts, down: 1 } },
+          availability: {
+            counts: { ...before[0]!.availability!.counts, down: 1 },
+          },
         },
         {
           checkId: "gauge",
-          uptime: { counts: { ...before[1]!.uptime!.counts, down: 1 } },
+          availability: {
+            counts: { ...before[1]!.availability!.counts, down: 1 },
+          },
         },
       ]);
     }
@@ -998,8 +1006,8 @@ export default {
     assert.equal(beforeBackfill.status, "evaluated");
     assert.equal(beforeBackfill.verdict.state, "unknown");
     const countsBefore = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=uptime")).json(),
-    ).items[0]!.uptime!.counts;
+      await (await request("/api/check-results?include=availability")).json(),
+    ).items[0]!.availability!.counts;
     assert.equal(countsBefore.unknown, 1);
 
     // Ten minutes later, the reading observed one second before the sweep arrives.
@@ -1016,9 +1024,9 @@ export default {
 
     const countsAfter = checkResultsCollectionSchema.parse(
       await (
-        await request(`/api/check-results?at=${sweepAt}&include=uptime`)
+        await request(`/api/check-results?at=${sweepAt}&include=availability`)
       ).json(),
-    ).items[0]!.uptime!.counts;
+    ).items[0]!.availability!.counts;
     assert.equal(countsAfter.unknown, 1);
   });
 });

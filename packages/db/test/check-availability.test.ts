@@ -7,7 +7,7 @@ import { it } from "node:test";
 
 import {
   checkEvaluationsResponseSchema,
-  checkUptimeSummarySchema,
+  checkAvailabilitySummarySchema,
   decodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
   recentCheckEvaluationLimit,
@@ -41,7 +41,7 @@ function registerCheck(
   return revision;
 }
 
-void it("retains raw evaluations for 365 days without writing check_hours and excludes failed attempts from uptime", (t) => {
+void it("retains raw evaluations for 365 days without writing check_hours and excludes failed attempts from availability", (t) => {
   assert.equal(checkRawRetentionMs, 365 * day);
   const first = Date.UTC(2025, 0, 1);
   const last = first + 89 * day;
@@ -84,7 +84,7 @@ void it("retains raw evaluations for 365 days without writing check_hours and ex
     signals: [],
   });
 
-  // Failed attempts do not enter four-state uptime counts.
+  // Failed attempts do not enter four-state availability counts.
   db.recordCheckEvaluation({
     path,
     trigger: "sweep:fail-initial",
@@ -146,27 +146,34 @@ void it("retains raw evaluations for 365 days without writing check_hours and ex
     verdict: { state: "up", detail: "up" },
   });
 
-  const uptime = checkUptimeSummarySchema.parse(db.readCheckUptime(path, at));
-  assert.equal(uptime.from, first);
-  assert.equal(uptime.to, at);
-  assert.equal(uptime.status, "available");
-  assert.equal(uptime.availability, 3 / 5);
-  assert.deepEqual(uptime.gaps, []);
-  assert.deepEqual(uptime.counts, { up: 3, degraded: 1, down: 1, unknown: 1 });
-  assert.equal(uptime.days.length, 90);
-  assert.deepEqual(uptime.days[0], {
+  const availability = checkAvailabilitySummarySchema.parse(
+    db.readCheckAvailability(path, at),
+  );
+  assert.equal(availability.from, first);
+  assert.equal(availability.to, at);
+  assert.equal(availability.status, "available");
+  assert.equal(availability.availability, 3 / 5);
+  assert.deepEqual(availability.gaps, []);
+  assert.deepEqual(availability.counts, {
+    up: 3,
+    degraded: 1,
+    down: 1,
+    unknown: 1,
+  });
+  assert.equal(availability.days.length, 90);
+  assert.deepEqual(availability.days[0], {
     from: first,
     counts: { up: 2, degraded: 1, down: 0, unknown: 0 },
   });
-  assert.deepEqual(uptime.days[1], {
+  assert.deepEqual(availability.days[1], {
     from: first + day,
     counts: { up: 0, degraded: 0, down: 0, unknown: 1 },
   });
-  assert.deepEqual(uptime.days[2], {
+  assert.deepEqual(availability.days[2], {
     from: first + 2 * day,
     counts: { up: 0, degraded: 0, down: 0, unknown: 0 },
   });
-  assert.deepEqual(uptime.days[89], {
+  assert.deepEqual(availability.days[89], {
     from: last,
     counts: { up: 1, degraded: 0, down: 1, unknown: 0 },
   });
@@ -284,11 +291,11 @@ void it("migrates legacy check_evaluations without touching user_version and kee
         verdict: { state: "unknown", detail: "stale reading" },
       });
 
-      const uptime = db.readCheckUptime(
+      const availability = db.readCheckAvailability(
         "checks/health.ts",
         start + 10 * day + hour,
       );
-      assert.deepEqual(uptime.counts, {
+      assert.deepEqual(availability.counts, {
         up: 3,
         degraded: 0,
         down: 0,
@@ -304,13 +311,16 @@ void it("migrates legacy check_evaluations without touching user_version and kee
   t.after(() => db.close());
   const hourBoundary = start + hour + 365 * day;
   assert.deepEqual(
-    db.readCheckUptime("checks/health.ts", start + 2 * hour, hourBoundary)
+    db.readCheckAvailability("checks/health.ts", start + 2 * hour, hourBoundary)
       .counts,
     { up: 3, degraded: 0, down: 0, unknown: 2 },
   );
   assert.deepEqual(
-    db.readCheckUptime("checks/health.ts", start + 2 * hour, hourBoundary + 1)
-      .counts,
+    db.readCheckAvailability(
+      "checks/health.ts",
+      start + 2 * hour,
+      hourBoundary + 1,
+    ).counts,
     { up: 0, degraded: 0, down: 0, unknown: 0 },
   );
   db.maintainEvaluations(hourBoundary + 1);
@@ -538,8 +548,8 @@ void it("paginates check evaluations stably across same-millisecond triggers, re
   ]);
 });
 
-void it("computes uptime availability boundaries, retention gaps, and recent ascending order with legacy gaps", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "enoki-uptime-summary-"));
+void it("computes availability boundaries, retention gaps, and recent ascending order with legacy gaps", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-availability-summary-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const dbPath = join(dir, "center.db");
   const start = Date.UTC(2025, 0, 1);
@@ -610,23 +620,27 @@ void it("computes uptime availability boundaries, retention gaps, and recent asc
     },
     signals: [],
   });
-  const unknownUptime = checkUptimeSummarySchema.parse(
-    db.readCheckUptime("checks/unknown-only.ts", start + 3000, start + 3000),
+  const unknownAvailability = checkAvailabilitySummarySchema.parse(
+    db.readCheckAvailability(
+      "checks/unknown-only.ts",
+      start + 3000,
+      start + 3000,
+    ),
   );
-  assert.equal(unknownUptime.availability, null);
-  assert.deepEqual(unknownUptime.counts, {
+  assert.equal(unknownAvailability.availability, null);
+  assert.deepEqual(unknownAvailability.counts, {
     up: 0,
     degraded: 0,
     down: 0,
     unknown: 1,
   });
-  assert.equal(unknownUptime.status, "available");
-  assert.deepEqual(unknownUptime.gaps, []);
+  assert.equal(unknownAvailability.status, "available");
+  assert.deepEqual(unknownAvailability.gaps, []);
 
   // Legacy check queried at mid-hour reports completed hours in counts and partial-hour gap.
   const midHour = start + 2.5 * hour;
-  const legacyMid = checkUptimeSummarySchema.parse(
-    db.readCheckUptime("checks/legacy.ts", midHour, midHour),
+  const legacyMid = checkAvailabilitySummarySchema.parse(
+    db.readCheckAvailability("checks/legacy.ts", midHour, midHour),
   );
   assert.deepEqual(legacyMid.counts, {
     up: 3,
@@ -670,26 +684,28 @@ void it("computes uptime availability boundaries, retention gaps, and recent asc
     busyAt,
   );
 
-  // Retention boundary across the 90-day uptime window: partial then insufficient.
+  // Retention boundary across the 90-day availability window: partial then insufficient.
   const windowFrom = (Math.floor(busyAt / day) - 89) * day;
   const partialNow = windowFrom + 10 * day + checkRawRetentionMs;
-  const partialUptime = checkUptimeSummarySchema.parse(
-    db.readCheckUptime("checks/busy.ts", busyAt, partialNow),
+  const partialAvailability = checkAvailabilitySummarySchema.parse(
+    db.readCheckAvailability("checks/busy.ts", busyAt, partialNow),
   );
-  assert.equal(partialUptime.status, "partial");
-  assert.deepEqual(partialUptime.gaps, [
+  assert.equal(partialAvailability.status, "partial");
+  assert.deepEqual(partialAvailability.gaps, [
     { from: windowFrom, to: partialNow - checkRawRetentionMs },
   ]);
-  assert.equal(partialUptime.counts.up, busyRunCount);
+  assert.equal(partialAvailability.counts.up, busyRunCount);
 
   const expiredNow = busyAt + checkRawRetentionMs + 1;
-  const expiredUptime = checkUptimeSummarySchema.parse(
-    db.readCheckUptime("checks/busy.ts", busyAt, expiredNow),
+  const expiredAvailability = checkAvailabilitySummarySchema.parse(
+    db.readCheckAvailability("checks/busy.ts", busyAt, expiredNow),
   );
-  assert.equal(expiredUptime.status, "insufficient");
-  assert.deepEqual(expiredUptime.gaps, [{ from: windowFrom, to: busyAt }]);
-  assert.equal(expiredUptime.availability, null);
-  assert.deepEqual(expiredUptime.counts, {
+  assert.equal(expiredAvailability.status, "insufficient");
+  assert.deepEqual(expiredAvailability.gaps, [
+    { from: windowFrom, to: busyAt },
+  ]);
+  assert.equal(expiredAvailability.availability, null);
+  assert.deepEqual(expiredAvailability.counts, {
     up: 0,
     degraded: 0,
     down: 0,

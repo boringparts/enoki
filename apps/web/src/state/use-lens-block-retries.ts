@@ -1,11 +1,11 @@
-import type { LensCardOutcome } from "@enoki/core";
+import type { LensBlockOutcome } from "@enoki/core";
 import { onUnmounted, ref, watch, type WatchSource } from "vue";
 
 import { dismissToast, upsertToast } from "../ui/toast.ts";
 import { describeSurfaceError, readLensResult } from "./api.ts";
 
 type LensRetryTarget = Pick<
-  LensCardOutcome,
+  LensBlockOutcome,
   "blockId" | "lensId" | "title" | "nodeId"
 >;
 
@@ -13,12 +13,12 @@ function retryToastKey(outcome: LensRetryTarget): string {
   return `lens-retry:${outcome.nodeId ?? "global"}:${outcome.lensId}`;
 }
 
-/** Manages per-card retry requests, aborts, and in-place overrides aligned to one observation timestamp. */
-export function useLensCardRetries(
+/** Manages per-block retry requests, aborts, and in-place overrides aligned to one observation timestamp. */
+export function useLensBlockRetries(
   resetSources: WatchSource<unknown>[],
   getObservationAt: () => number | undefined,
 ) {
-  const overrides = ref(new Map<string, LensCardOutcome>());
+  const overrides = ref(new Map<string, LensBlockOutcome>());
   const retrying = ref(new Set<string>());
   const controllers = new Map<string, AbortController>();
   const activeToastKeys = new Set<string>();
@@ -80,7 +80,7 @@ export function useLensCardRetries(
           },
         });
       }
-      // Keep the card in its failed state so the user can retry again.
+      // Keep the block in its failed state so the user can retry again.
     } finally {
       if (controllers.get(blockId) === controller) controllers.delete(blockId);
       const nextRetrying = new Set(retrying.value);

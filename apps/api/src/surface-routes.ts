@@ -100,15 +100,12 @@ export function surfaceRouter(
           ({ nodeId }) => nodeId === node.nodeId,
         )!;
         const metrics = database.listMetricDescriptors(node.nodeId, at, now);
-        const uptime = node.checks.map((check) => {
+        const checkItems = node.checks.map((check) => {
           const path = `checks/${check.checkId}.ts`;
-          const uptimeSummary = database.readCheckUptime(path, at, now);
           return {
             ...check,
-            counts: uptimeSummary.counts,
-            days: uptimeSummary.days,
+            availability: database.readCheckAvailability(path, at, now),
             recent: database.readRecentCheckEvaluations(path, at, now),
-            uptime: uptimeSummary,
           };
         });
         const blame =
@@ -117,14 +114,13 @@ export function surfaceRouter(
             : database.readNodeBlame(node.nodeId, at);
         return context.json(
           projectNodeDetail(
-            { ...projected, ...blame },
+            { ...projected, ...blame, checks: checkItems },
             requestedAt,
             database.readCasesAt(requestedAt, {
               includeEntries: false,
               includeResolution: false,
             }),
             metrics,
-            uptime,
           ),
           200,
         );

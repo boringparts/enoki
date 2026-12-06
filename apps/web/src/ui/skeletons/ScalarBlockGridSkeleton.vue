@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import WhiteboardScalarGrid from "../../blocks/WhiteboardScalarGrid.vue";
+import ScalarBlockGrid from "../../blocks/ScalarBlockGrid.vue";
 </script>
 
 <template>
-  <WhiteboardScalarGrid>
+  <ScalarBlockGrid>
     <li
       v-for="card in 4"
       :key="card"
@@ -12,5 +12,5 @@ import WhiteboardScalarGrid from "../../blocks/WhiteboardScalarGrid.vue";
       <div class="h-4 w-24 animate-pulse rounded bg-line/60" />
       <div class="h-7 w-16 animate-pulse rounded bg-line/50" />
     </li>
-  </WhiteboardScalarGrid>
+  </ScalarBlockGrid>
 </template>

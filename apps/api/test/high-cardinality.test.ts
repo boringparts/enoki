@@ -128,12 +128,12 @@ void it(
         }
       }
       const checkResults = checkResultsCollectionSchema.parse(
-        await read("/api/check-results?include=recent,uptime"),
+        await read("/api/check-results?include=recent,availability"),
       );
       const heartbeatItem = checkResults.items.find(
         (c) => c.name === "Backup interface counter",
       );
-      const heartbeat = heartbeatItem?.uptime;
+      const heartbeat = heartbeatItem?.availability;
       assert.ok(heartbeat && heartbeat.counts.up >= 2930);
       const globalLenses = lensResultsCollectionSchema.parse(
         await read("/api/lens-results?scope=global"),
@@ -273,11 +273,11 @@ export default {
     });
   },
 } satisfies LensDefinition;`,
-            "lenses/hc-fleet-comparison.ts": `import type { LensDefinition } from "@enoki/sdk";
+            "lenses/hc-node-comparison.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
   kind: "comparison",
-  title: "High-cardinality fleet memory comparison",
+  title: "High-cardinality node memory comparison",
   project(ctx) {
     const missing = [];
     const items = [];
@@ -382,10 +382,10 @@ export default {
       );
 
       const comparisonCard = hcGlobal.items.find(
-        (item) => item.lensId === "hc-fleet-comparison",
+        (item) => item.lensId === "hc-node-comparison",
       );
       assert.ok(comparisonCard);
-      const fleetItems =
+      const nodeItems =
         comparisonCard.status === "available"
           ? comparisonCard.block.kind === "comparison"
             ? comparisonCard.block.items
@@ -394,25 +394,28 @@ export default {
             ? (comparisonCard.partial?.items ?? [])
             : [];
       assert.ok(
-        fleetItems.length >= 40,
-        `Expected >= 40 fleet comparison items, got ${fleetItems.length}`,
+        nodeItems.length >= 40,
+        `Expected >= 40 node comparison items, got ${nodeItems.length}`,
       );
       assert.ok(
-        fleetItems.filter(
+        nodeItems.filter(
           (entry) => "value" in entry && typeof entry.value === "number",
         ).length >= 10,
       );
       t.diagnostic(
-        `hc-fleet-comparison evaluated ${fleetItems.length} nodes (status=${comparisonCard.status})`,
+        `hc-node-comparison evaluated ${nodeItems.length} nodes (status=${comparisonCard.status})`,
       );
-      // Run a maintenance sweep six days later with the full fleet and all checks installed.
+      // Run a maintenance sweep six days later with the full node directory and all checks installed.
       // All 30 days of billing samples remain lossless raw under the 365-day retention policy.
       const sweepStarted = performance.now();
       world.clock.advance(6 * 24 * hour);
       const sweepMs = Math.round(performance.now() - sweepStarted);
-      assert.ok(sweepMs < 5000, "Fleet maintenance exceeded five seconds");
+      assert.ok(
+        sweepMs < 5000,
+        "Node directory maintenance exceeded five seconds",
+      );
       t.diagnostic(
-        `Fleet maintenance advanced the retention clock by six days in ${sweepMs} ms`,
+        `Node directory maintenance advanced the retention clock by six days in ${sweepMs} ms`,
       );
       const afterSweep = metricWindowSchema.parse(
         await read(
@@ -438,11 +441,11 @@ export default {
       assert.equal(resetSample.value, 3);
       assert.equal(resetSample.delta, 3);
       const replayed = checkResultsCollectionSchema.parse(
-        await read(`/api/check-results?at=${at}&include=recent,uptime`),
+        await read(`/api/check-results?at=${at}&include=recent,availability`),
       );
       const retained = replayed.items.find(
         (c) => c.checkId === heartbeatItem?.checkId,
-      )?.uptime;
+      )?.availability;
       assert.deepEqual(retained, heartbeat);
       const expired = topologyWithStatusAndCheckLinksSchema.parse(
         await read("/api/topology?include=status,checkLinks"),

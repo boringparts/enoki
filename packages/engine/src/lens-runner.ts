@@ -1,9 +1,9 @@
 import {
-  lensCardOutcomeSchema,
+  lensBlockOutcomeSchema,
   lensHeaderSchema,
   semanticUnitKinds,
   type LensBlockKind,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensHeader,
   type LensInputEvidence,
   type LensInputWindow,
@@ -1024,12 +1024,12 @@ export function createLensRunner(javascript: string) {
       at: number,
       context: LensContext,
       read: (request: LensRead) => LensWireResult,
-    ): LensCardOutcome {
+    ): LensBlockOutcome {
       const input: Invocation = { at, context, unitKinds: semanticUnitKinds };
       const raw = execute(input, (message) =>
         JSON.stringify(read(JSON.parse(message) as LensRead) ?? null),
       );
-      const validated = lensCardOutcomeSchema.safeParse(raw);
+      const validated = lensBlockOutcomeSchema.safeParse(raw);
       if (!validated.success) {
         throw new Error(
           `Invalid lens block: ${validated.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`,

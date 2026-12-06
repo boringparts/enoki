@@ -293,7 +293,7 @@ function apply(): void {
                   "
                   class="mt-2 inline-block text-sm font-medium text-action hover:underline"
                   @click="open = false"
-                  >打开白板</RouterLink
+                  >打开节点详情</RouterLink
                 >
                 <details
                   v-if="event.kind === 'disconnectionRecord'"

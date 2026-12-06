@@ -171,7 +171,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   expect(positions()).toEqual(before);
 });
 
-it("spotlights direct paths and opens the selected node's whiteboard drawer", async () => {
+it("spotlights direct paths and opens the selected node's detail drawer", async () => {
   await page.viewport(1100, 820);
   const topology = topologyWithStatus(networkSurface());
   await renderSurfaceView(TopologyView, "/topology", {
@@ -269,7 +269,7 @@ it("spotlights direct paths and opens the selected node's whiteboard drawer", as
     .toBeVisible();
   await expect.element(drawer.getByText("Site gateway")).toBeVisible();
   await expect
-    .element(drawer.getByRole("link", { name: "打开完整白板" }))
+    .element(drawer.getByRole("link", { name: "打开完整节点详情" }))
     .toHaveAttribute("href", "/nodes/west-0");
   await expect.element(gatewayTile).toHaveAttribute("aria-expanded", "true");
   await drawer.getByRole("button", { name: "关闭" }).click();

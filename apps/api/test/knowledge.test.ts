@@ -11,7 +11,7 @@ import {
   caseEntriesResponseSchema,
   caseEntryAppendResponseSchema,
   caseEntryDetailSchema,
-  caseFileSchema,
+  caseRecordSchema,
   caseIndexListSchema,
   caseIndexWithIncludesSchema,
   caseSurfaceSchema,
@@ -357,7 +357,9 @@ export default {
       );
     }
     const activeChecks = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=recent,uptime")).json(),
+      await (
+        await request("/api/check-results?include=recent,availability")
+      ).json(),
     );
     assert.ok(
       activeChecks.items.every((item) => item.ownerNodeId !== peer.nodeId),
@@ -485,12 +487,12 @@ export default {
     assert.ok(!evaluations.includes(world.clock.now()));
     const historical = checkResultsCollectionSchema.parse(
       await (
-        await request(`/api/check-results?at=${lastAt}&include=uptime`)
+        await request(`/api/check-results?at=${lastAt}&include=availability`)
       ).json(),
     );
     assert.equal(historical.items.length, 2);
     for (const check of historical.items)
-      assert.deepEqual(check.uptime?.counts, {
+      assert.deepEqual(check.availability?.counts, {
         up: 2,
         degraded: 0,
         down: 0,
@@ -1251,7 +1253,7 @@ export default {
       (await request(`/api/cases/same-ms-case?at=${createdAt - 1}`)).status,
       404,
     );
-    const singleAtSameMs = caseFileSchema.parse(
+    const singleAtSameMs = caseRecordSchema.parse(
       await (await request(`/api/cases/same-ms-case?at=${sameMsAt}`)).json(),
     );
     assert.equal(singleAtSameMs.archivedAt, undefined);
@@ -1262,7 +1264,7 @@ export default {
       [appended1.entryId, appended2.entryId],
     );
 
-    const singleCurrent = caseFileSchema.parse(
+    const singleCurrent = caseRecordSchema.parse(
       await (await request("/api/cases/same-ms-case")).json(),
     );
     assert.equal(singleCurrent.archivedAt, archivedAt);

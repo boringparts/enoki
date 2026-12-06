@@ -84,7 +84,7 @@ test("draws nested guests and charts their separate memory readings below the ho
           .click();
         await page
           .getByRole("dialog", { name: "Virtualization host" })
-          .getByRole("link", { name: "打开完整白板" })
+          .getByRole("link", { name: "打开完整节点详情" })
           .click();
         const node = page.getByRole("main");
         await expect(

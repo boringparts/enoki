@@ -105,9 +105,15 @@ it.each(["alwaysOn", "retired"] as const)(
       expect(header.textContent).toContain(displayObservationTime(retiredAt));
       expect(header.textContent).toContain(displayObservationTime(snapshotAt));
       expect(header.textContent).toContain("快照截至");
+      await expect
+        .element(page.getByRole("group", { name: "节点生命周期" }))
+        .toBeVisible();
       for (const hidden of ["无代理", "全部通过", "拓扑冲突"])
         expect(header.textContent).not.toContain(hidden);
     } else {
+      await expect
+        .element(page.getByRole("group", { name: "节点在线态" }))
+        .toBeVisible();
       for (const pill of ["无代理", "全部通过", "拓扑冲突"])
         expect(header.textContent).toContain(pill);
       await expect

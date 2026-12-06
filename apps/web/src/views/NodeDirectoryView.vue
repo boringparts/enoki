@@ -2,25 +2,25 @@
 import { computed, shallowRef, useTemplateRef, watch } from "vue";
 import { RouterLink } from "vue-router";
 
-import FleetCardMetrics from "../blocks/FleetCardMetrics.vue";
-import { groupNodeCompactCards } from "../blocks/node-compact-cards.ts";
-import { readFleet, readLensResults } from "../state/api.ts";
+import { groupNodeCardBlocks } from "../blocks/node-card-blocks.ts";
+import NodeCardBlockMetrics from "../blocks/NodeCardBlockMetrics.vue";
+import { readNodeDirectory, readLensResults } from "../state/api.ts";
 import { useObservationTime } from "../state/observation-time.ts";
-import { useLensCardRetries } from "../state/use-lens-retries.ts";
+import { useLensBlockRetries } from "../state/use-lens-block-retries.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
-import FleetSkeleton from "../ui/skeletons/FleetSkeleton.vue";
+import NodeDirectorySkeleton from "../ui/skeletons/NodeDirectorySkeleton.vue";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 
 const { replayLink } = useObservationTime();
 
 const screen = useScreenGroup({
   syncLiveClock: true,
-  sourceKey: "group:fleet",
+  sourceKey: "group:node-directory",
 });
-const { data: fleet } = screen.query(
+const { data: directory } = screen.query(
   () => true,
-  (_sel, at, signal) => readFleet(at, signal),
+  (_sel, at, signal) => readNodeDirectory(at, signal),
 );
 const { data: lensResults } = screen.query(
   () => true,
@@ -28,13 +28,13 @@ const { data: lensResults } = screen.query(
     readLensResults({ scope: "node", kinds: ["meter", "stat"], at }, signal),
 );
 
-const { overrides, retrying, retryOutcome } = useLensCardRetries(
+const { overrides, retrying, retryOutcome } = useLensBlockRetries(
   [() => lensResults.value],
   () => lensResults.value?.at,
 );
 
 const cardsByNode = computed(() =>
-  groupNodeCompactCards(lensResults.value?.items, overrides.value),
+  groupNodeCardBlocks(lensResults.value?.items, overrides.value),
 );
 
 const directoryList = useTemplateRef<HTMLUListElement>("directoryList");
@@ -46,7 +46,7 @@ const layout = shallowRef<{
 
 // Place the cards visually while leaving the list and its links in directory order.
 watch(
-  [directoryList, () => fleet.value?.nodes],
+  [directoryList, () => directory.value?.nodes],
   ([list], _previous, onCleanup) => {
     if (list === null) {
       layout.value = undefined;
@@ -55,7 +55,7 @@ watch(
     const cards = Array.from(list.children);
     function placeCards(list: HTMLUListElement) {
       const style = getComputedStyle(list);
-      const columns = Number(style.getPropertyValue("--fleet-columns"));
+      const columns = Number(style.getPropertyValue("--directory-columns"));
       const gap = Number.parseFloat(style.rowGap);
       const bottoms = Array<number>(columns).fill(0);
       const previous = layout.value;
@@ -101,24 +101,24 @@ watch(
 <template>
   <AsyncRegion :state="screen">
     <template #skeleton>
-      <FleetSkeleton class="fleet-columns" />
+      <NodeDirectorySkeleton class="directory-columns" />
     </template>
-    <p v-if="fleet?.nodes.length === 0" class="text-sm text-muted">
+    <p v-if="directory?.nodes.length === 0" class="text-sm text-muted">
       暂无节点。
     </p>
     <ul
       v-else
       ref="directoryList"
-      class="fleet-columns relative"
+      class="directory-columns relative"
       :style="layout && { height: `${layout.height}px` }"
     >
       <li
-        v-for="(node, index) in fleet?.nodes"
+        v-for="(node, index) in directory?.nodes"
         :key="node.nodeId"
         :class="{ placed: layout?.positions[index] }"
         :style="
           layout?.positions[index] && {
-            '--fleet-column': layout.positions[index].column,
+            '--directory-column': layout.positions[index].column,
             top: `${layout.positions[index].top}px`,
           }
         "
@@ -148,8 +148,8 @@ watch(
                   {{ node.role }}
                 </p>
               </a>
-              <FleetCardMetrics
-                :cards="cardsByNode.get(node.nodeId)"
+              <NodeCardBlockMetrics
+                :blocks="cardsByNode.get(node.nodeId)"
                 :observation-at="lensResults?.at"
                 :retrying="retrying"
                 @click="navigate"
@@ -164,37 +164,39 @@ watch(
 </template>
 
 <style scoped>
-.fleet-columns {
-  --fleet-columns: 1;
-  --fleet-gap: calc(var(--spacing) * 4);
+.directory-columns {
+  --directory-columns: 1;
+  --directory-gap: calc(var(--spacing) * 4);
   display: grid;
-  grid-template-columns: repeat(var(--fleet-columns), minmax(0, 1fr));
+  grid-template-columns: repeat(var(--directory-columns), minmax(0, 1fr));
   align-items: start;
-  gap: var(--fleet-gap);
+  gap: var(--directory-gap);
 }
 
 @media (width >= 640px) {
-  .fleet-columns {
-    --fleet-columns: 2;
+  .directory-columns {
+    --directory-columns: 2;
   }
 }
 
 @media (width >= 1024px) {
-  .fleet-columns {
-    --fleet-columns: 3;
+  .directory-columns {
+    --directory-columns: 3;
   }
 }
 
 @media (width >= 1280px) {
-  .fleet-columns {
-    --fleet-columns: 4;
+  .directory-columns {
+    --directory-columns: 4;
   }
 }
 
 .placed {
-  --fleet-step: calc((100% + var(--fleet-gap)) / var(--fleet-columns));
+  --directory-step: calc(
+    (100% + var(--directory-gap)) / var(--directory-columns)
+  );
   position: absolute;
-  left: calc(var(--fleet-column) * var(--fleet-step));
-  width: calc(var(--fleet-step) - var(--fleet-gap));
+  left: calc(var(--directory-column) * var(--directory-step));
+  width: calc(var(--directory-step) - var(--directory-gap));
 }
 </style>

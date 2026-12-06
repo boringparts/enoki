@@ -26,7 +26,7 @@ function windowsMatch(
   );
 }
 
-/** Creates an isolated cursor-sync bus scoped to one whiteboard or drawer container. */
+/** Creates an isolated cursor-sync bus scoped to one surface or drawer container. */
 export function createCursorSyncScope(): CursorSyncScope {
   const participants = new Map<string, CursorSyncParticipant>();
 
@@ -62,7 +62,7 @@ export function provideCursorSyncScope(): CursorSyncScope {
   return scope;
 }
 
-/** Injects the enclosing whiteboard cursor-sync scope when mounted inside one. */
+/** Injects the enclosing surface cursor-sync scope when mounted inside one. */
 export function useCursorSyncScope(): CursorSyncScope | undefined {
   return inject(CURSOR_SYNC_KEY, undefined);
 }

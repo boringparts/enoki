@@ -374,9 +374,9 @@ it("dismisses persistent query toast automatically when its scope unmounts", asy
 import App from "../src/App.vue";
 import CheckInspector from "../src/checks/CheckInspector.vue";
 import CaseView from "../src/views/CaseView.vue";
-import FleetView from "../src/views/FleetView.vue";
 import GlobalView from "../src/views/GlobalView.vue";
 import LensInspector from "../src/views/LensInspector.vue";
+import NodeDirectoryView from "../src/views/NodeDirectoryView.vue";
 import NodeView from "../src/views/NodeView.vue";
 import TimelineControl from "../src/views/TimelineControl.vue";
 import TopologyView from "../src/views/TopologyView.vue";
@@ -432,7 +432,7 @@ it("renders layout-matched skeletons without generic loading text and centers un
         name: "topology",
         component: { render: () => null },
       },
-      { path: "/nodes", name: "nodes", component: FleetView },
+      { path: "/nodes", name: "nodes", component: NodeDirectoryView },
       { path: "/cases", name: "cases", component: CaseView },
       {
         path: "/nodes/:nodeId",
@@ -492,8 +492,8 @@ it.each([
       p === "/api/check-results" || p === "/api/lens-results",
   },
   {
-    name: "FleetView",
-    component: FleetView,
+    name: "NodeDirectoryView",
+    component: NodeDirectoryView,
     path: "/nodes",
     matcher: (p: string) => p === "/api/nodes" || p === "/api/lens-results",
   },

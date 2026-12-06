@@ -3,15 +3,13 @@ import type { NodeSurface } from "@enoki/core";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
-import WhiteboardBlocks from "../blocks/WhiteboardBlocks.vue";
-import CheckUptime from "../checks/CheckUptime.vue";
+import SurfaceBlocks from "../blocks/SurfaceBlocks.vue";
+import CheckList from "../checks/CheckList.vue";
 import { displayObservationTime } from "../state/observation-time.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
 
 const { node } = defineProps<{ node: NodeSurface }>();
-const checks = computed(() =>
-  node.uptime?.length ? node.uptime : node.checks,
-);
+const checks = computed(() => node.checks);
 const showKnowledge = computed(() =>
   Boolean(
     node.guardrail?.pointer.length ||
@@ -91,7 +89,9 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
         <span
           role="group"
-          aria-label="节点在线态"
+          :aria-label="
+            node.lifecycle === 'retired' ? '节点生命周期' : '节点在线态'
+          "
           class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-semibold"
           :class="online.tone"
         >
@@ -160,7 +160,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
     <TabsRoot :key="node.nodeId" v-model="activeTab">
       <TabsList
         v-if="showKnowledge"
-        aria-label="白板"
+        aria-label="节点概览"
         class="mb-4 flex gap-4 border-b border-line text-sm"
       >
         <TabsTrigger
@@ -217,8 +217,8 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
             </li>
           </ul>
         </section>
-        <CheckUptime :checks="checks" />
-        <WhiteboardBlocks
+        <CheckList :checks="checks" />
+        <SurfaceBlocks
           :outcomes="node.lensOutcomes"
           :observation-at="node.at"
         />

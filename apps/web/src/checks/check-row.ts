@@ -1,10 +1,8 @@
 import {
-  calculateCheckAvailability,
   checkAvailabilityTier,
   knownCheckCount,
+  type CheckAvailabilitySummary,
   type CheckCounts,
-  type CheckDailyCount,
-  type CheckUptimeSummary,
   type RecentCheckEvaluations,
 } from "@enoki/core";
 
@@ -15,12 +13,9 @@ export type CheckRowItem = {
   name: string;
   status?: "evaluated" | "failed" | "insufficient" | undefined;
   recent?: RecentCheckEvaluations | undefined;
-  uptime?: CheckUptimeSummary | undefined;
-  counts?: CheckCounts | undefined;
-  days?: CheckDailyCount[] | undefined;
+  availability?: CheckAvailabilitySummary | undefined;
 };
 
-const dayMs = 86_400_000;
 const percentFormat = new Intl.NumberFormat("zh-CN", {
   style: "percent",
   maximumFractionDigits: 1,
@@ -53,22 +48,19 @@ export function formatCheckAvailability(counts: CheckCounts): string {
   return formatted;
 }
 
-/** Resolves the 90-day summary from either enriched API fields or legacy fixture counts. */
-export function resolveCheckUptimeSummary(
+const emptyAvailability: CheckAvailabilitySummary = {
+  from: 0,
+  to: 0,
+  status: "available",
+  availability: null,
+  counts: { up: 0, degraded: 0, down: 0, unknown: 0 },
+  days: [],
+  gaps: [],
+};
+
+/** Resolves the embedded 90-day summary, falling back to an empty window when none was requested. */
+export function resolveCheckAvailabilitySummary(
   item: CheckRowItem,
-): CheckUptimeSummary {
-  if (item.uptime !== undefined) return item.uptime;
-  const counts = item.counts ?? { up: 0, degraded: 0, down: 0, unknown: 0 };
-  const days = item.days ?? [];
-  const from = days[0]?.from ?? 0;
-  const to = days.length ? days.at(-1)!.from + dayMs - 1 : from;
-  return {
-    from,
-    to,
-    status: "available",
-    availability: calculateCheckAvailability(counts),
-    counts,
-    days,
-    gaps: [],
-  };
+): CheckAvailabilitySummary {
+  return item.availability ?? emptyAvailability;
 }

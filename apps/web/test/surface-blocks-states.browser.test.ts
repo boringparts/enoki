@@ -1,7 +1,7 @@
 import {
   lensUnits,
   type CheckResultsCollection,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensResultResponse,
   type LensResultsCollection,
   type NodeSurface,
@@ -69,7 +69,7 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
     rows: [],
   };
 
-  const lensOutcomes: LensCardOutcome[] = [
+  const lensOutcomes: LensBlockOutcome[] = [
     {
       status: "available",
       lensId: "zero-meter",
@@ -183,7 +183,7 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
   ];
 
   await renderSurfaceView(GlobalView, `/?at=${start + 60_000}`, {
-    [`/api/check-results?at=${start + 60_000}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${start + 60_000}&include=recent%2Cavailability`]: {
       at: start + 60_000,
       items: [],
     } satisfies CheckResultsCollection,
@@ -428,7 +428,7 @@ it("recovers a failed global series card with cohesive single-track payload whil
 
   const retryPath = `/api/lenses/proxy-traffic/result?at=${start + 60_000}`;
   const responses: Record<string, unknown> = {
-    [`/api/check-results?at=${start + 60_000}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${start + 60_000}&include=recent%2Cavailability`]: {
       at: start + 60_000,
       items: [],
     } satisfies CheckResultsCollection,

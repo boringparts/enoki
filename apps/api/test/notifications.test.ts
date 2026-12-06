@@ -224,9 +224,11 @@ export default {
     const countsAt = async () =>
       checkResultsCollectionSchema
         .parse(
-          await (await request("/api/check-results?include=uptime")).json(),
+          await (
+            await request("/api/check-results?include=availability")
+          ).json(),
         )
-        .items.find((c) => c.checkId === "guard")?.uptime?.counts;
+        .items.find((c) => c.checkId === "guard")?.availability?.counts;
     const nodeAt = async () =>
       await (await request(`/api/nodes/${nodeId}`)).json();
     const transitions = async () =>

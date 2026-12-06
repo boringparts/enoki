@@ -189,14 +189,17 @@ export async function readTopology(
   return topologyWithStatusAndCheckLinksSchema.parse(value);
 }
 
-export async function readFleet(at: number | undefined, signal: AbortSignal) {
+export async function readNodeDirectory(
+  at: number | undefined,
+  signal: AbortSignal,
+) {
   const response = await api.nodes.$get(
     { query: { at: at?.toString(), include: "status" } },
     { init: { signal } },
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new SurfaceRequestError("Fleet request failed", {
+    throw new SurfaceRequestError("Node directory request failed", {
       status: response.status,
       kind: "http",
     });
@@ -353,7 +356,7 @@ export async function readCheckResults(
     include,
   }: {
     node?: string | undefined;
-    include?: readonly ("recent" | "uptime")[] | undefined;
+    include?: readonly ("recent" | "availability")[] | undefined;
   },
   at: number | undefined,
   signal: AbortSignal,
@@ -387,11 +390,11 @@ export async function readCheckResults(
     );
   }
   if (
-    include?.includes("uptime") &&
-    parsed.items.some((item) => item.uptime === undefined)
+    include?.includes("availability") &&
+    parsed.items.some((item) => item.availability === undefined)
   ) {
     throw new SurfaceRequestError(
-      "Check results response missing requested uptime field",
+      "Check results response missing requested availability field",
       { kind: "invalid" },
     );
   }

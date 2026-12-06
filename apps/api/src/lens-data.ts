@@ -4,7 +4,7 @@ import {
   hydrateSeriesPoints,
   projectLensSurface,
   type LensBlockKind,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensCatalogEntry,
   type LensInputEvidence,
   type LensPreview,
@@ -204,7 +204,10 @@ export function createLensProjection(
   }
 
   function reconcileSeriesOutcome(
-    outcome: Extract<LensCardOutcome, { status: "available" | "insufficient" }>,
+    outcome: Extract<
+      LensBlockOutcome,
+      { status: "available" | "insufficient" }
+    >,
     spec: {
       lines: SeriesSpec["lines"];
       unit?: SeriesSpec["unit"];
@@ -214,7 +217,7 @@ export function createLensProjection(
       capacity?: SeriesSpec["capacity"];
     },
     initialStale: boolean,
-  ): LensCardOutcome {
+  ): LensBlockOutcome {
     const effectiveWindowSeconds = spec.windowSeconds ?? 86_400;
     const from = Math.max(
       -8_640_000_000_000_000,
@@ -371,7 +374,7 @@ export function createLensProjection(
     rule: LensActivation,
     nodeId?: string,
     onRead?: (request: LensRead) => void,
-  ): LensCardOutcome {
+  ): LensBlockOutcome {
     let refs = ruleRefsCache.get(rule.path);
     if (refs === undefined) {
       const ruleRefs = rule.binding.refs;
@@ -400,7 +403,7 @@ export function createLensProjection(
     );
   }
 
-  function reconcileOutcome(outcome: LensCardOutcome): LensCardOutcome {
+  function reconcileOutcome(outcome: LensBlockOutcome): LensBlockOutcome {
     if (outcome.status === "available" && outcome.block.kind === "series") {
       return reconcileSeriesOutcome(
         outcome,
@@ -458,7 +461,7 @@ export function createLensProjection(
     rule: LensActivation,
     nodeId?: string,
     onRead?: (request: LensRead) => void,
-  ): LensCardOutcome {
+  ): LensBlockOutcome {
     query.recordLensRun();
     try {
       return reconcileOutcome(project(runner, rule, nodeId, onRead));
@@ -539,7 +542,7 @@ export function projectNodeLenses(
   );
   const results: Array<{
     nodeId?: string;
-    outcomes: LensCardOutcome[];
+    outcomes: LensBlockOutcome[];
   }> = [];
   for (const rule of rules) {
     const runner = createLensRunner(rule.javascript);

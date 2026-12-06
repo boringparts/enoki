@@ -1,4 +1,4 @@
-import type { LensCardOutcome, LensPartial, UnitFormat } from "@enoki/core";
+import type { LensBlockOutcome, LensPartial, UnitFormat } from "@enoki/core";
 
 import {
   hasComparisonValues,
@@ -10,8 +10,8 @@ import type {
   SeriesChartInput,
 } from "../charts/types.ts";
 
-type CardState = "available" | "partial" | "insufficient" | "failed";
-type VisibleOutcome = Exclude<LensCardOutcome, { status: "not_applicable" }>;
+type BlockViewState = "available" | "partial" | "insufficient" | "failed";
+type VisibleOutcome = Exclude<LensBlockOutcome, { status: "not_applicable" }>;
 
 export type TableColumn = {
   readonly key: string;
@@ -19,17 +19,17 @@ export type TableColumn = {
   readonly unit?: UnitFormat | undefined;
 };
 
-type CardMetadata = {
+type BlockMetadata = {
   lensId: string;
   blockId: string;
   nodeId: string | undefined;
   title: string;
   stale: boolean;
-  state: CardState;
+  state: BlockViewState;
   missing?: string | undefined;
 };
 
-export type LensCardModel = CardMetadata &
+export type LensBlockModel = BlockMetadata &
   (
     | {
         kind: "stat";
@@ -49,13 +49,16 @@ export type LensCardModel = CardMetadata &
     | { kind: "comparison"; content: ComparisonChartInput | undefined }
   );
 
-export type ScalarLensCard = Extract<LensCardModel, { kind: "meter" | "stat" }>;
+export type ScalarLensBlock = Extract<
+  LensBlockModel,
+  { kind: "meter" | "stat" }
+>;
 
-function cardState(
+function blockState(
   status: VisibleOutcome["status"],
   hasData: boolean,
   hasMissing = false,
-): CardState {
+): BlockViewState {
   if (status === "failed") return "failed";
   if (!hasData) return "insufficient";
   return status === "insufficient" || hasMissing ? "partial" : "available";
@@ -76,10 +79,10 @@ function comparisonMissingItems(input: ComparisonChartInput): string[] {
   });
 }
 
-function toLensCard(
+function toLensBlock(
   outcome: VisibleOutcome,
   at: number | undefined,
-): LensCardModel {
+): LensBlockModel {
   const block = outcome.status === "available" ? outcome.block : undefined;
   const partial =
     outcome.status === "insufficient" ? outcome.partial : undefined;
@@ -99,7 +102,7 @@ function toLensCard(
       return {
         ...metadata,
         kind,
-        state: cardState(outcome.status, data?.value !== undefined),
+        state: blockState(outcome.status, data?.value !== undefined),
         content: {
           value: data?.value,
           unit: data?.unit,
@@ -112,7 +115,7 @@ function toLensCard(
       return {
         ...metadata,
         kind,
-        state: cardState(outcome.status, hasData),
+        state: blockState(outcome.status, hasData),
         content: {
           current: data?.current,
           max: data?.max,
@@ -145,7 +148,7 @@ function toLensCard(
       return {
         ...metadata,
         kind,
-        state: cardState(outcome.status, hasData),
+        state: blockState(outcome.status, hasData),
         content: { columns, rows },
       };
     }
@@ -177,7 +180,7 @@ function toLensCard(
       return {
         ...metadata,
         kind,
-        state: cardState(outcome.status, hasData, hasGap),
+        state: blockState(outcome.status, hasData, hasGap),
         missing: hasData
           ? missingLabel(missing.map((line) => line.label))
           : undefined,
@@ -207,7 +210,7 @@ function toLensCard(
       return {
         ...metadata,
         kind,
-        state: cardState(outcome.status, hasData),
+        state: blockState(outcome.status, hasData),
         missing:
           outcome.status === "insufficient" && hasData && content !== undefined
             ? missingLabel(comparisonMissingItems(content))
@@ -218,24 +221,24 @@ function toLensCard(
   }
 }
 
-/** Resolves cards in server order and gives each chart the observation time of its readings. */
-export function normalizeLensCards(
-  outcomes: readonly LensCardOutcome[] = [],
-  overrides?: ReadonlyMap<string, LensCardOutcome>,
+/** Resolves blocks in server order and gives each block the observation time of its readings. */
+export function normalizeLensBlocks(
+  outcomes: readonly LensBlockOutcome[] = [],
+  overrides?: ReadonlyMap<string, LensBlockOutcome>,
   at?: number,
-): LensCardModel[] {
-  const cards: LensCardModel[] = [];
+): LensBlockModel[] {
+  const blocks: LensBlockModel[] = [];
   for (const original of outcomes) {
     const outcome = overrides?.get(original.blockId) ?? original;
     if (outcome.status !== "not_applicable")
-      cards.push(toLensCard(outcome, at));
+      blocks.push(toLensBlock(outcome, at));
   }
-  return cards;
+  return blocks;
 }
 
 /** Lists meters before stats and preserves the server order within each kind. */
-export function partitionScalarLensCards(cards: readonly LensCardModel[]) {
-  const meters = cards.filter((card) => card.kind === "meter");
-  const stats = cards.filter((card) => card.kind === "stat");
+export function partitionScalarLensBlocks(blocks: readonly LensBlockModel[]) {
+  const meters = blocks.filter((block) => block.kind === "meter");
+  const stats = blocks.filter((block) => block.kind === "stat");
   return { meters, stats, ordered: [...meters, ...stats] };
 }

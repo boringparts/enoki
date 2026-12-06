@@ -22,7 +22,7 @@ import {
 
 import { archivedObserver, centerRequest, metric } from "./center.ts";
 
-void it("reads explicit empty global collections and fleet directory at a single observation time", async () => {
+void it("reads explicit empty global collections and node directory at a single observation time", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -30,7 +30,7 @@ void it("reads explicit empty global collections and fleet directory at a single
 
     const checkCollection = checkResultsCollectionSchema.parse(
       await (
-        await request("/api/check-results?at=0&include=recent,uptime")
+        await request("/api/check-results?at=0&include=recent,availability")
       ).json(),
     );
     assert.deepEqual(checkCollection, { at: 0, items: [] });
@@ -66,7 +66,7 @@ void it("reads explicit empty global collections and fleet directory at a single
   });
 });
 
-void it("previews a node lens across the live fleet before its blocks appear on every surface", async () => {
+void it("previews a node lens across the live node directory before its blocks appear on every surface", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -143,9 +143,9 @@ export default {
         },
       },
     ]);
-    const fleet = await (await request("/api/nodes")).json();
+    const directory = await (await request("/api/nodes")).json();
     const previewRouter = await (
-      await request(`/api/nodes/${fleet.nodes[0].nodeId}`)
+      await request(`/api/nodes/${directory.nodes[0].nodeId}`)
     ).json();
     assert.equal(
       (previewRouter.lensOutcomes ?? []).some(
@@ -156,7 +156,7 @@ export default {
     const published = await request("/api/workspace/push", draft);
     assert.equal(published.status, 200, await published.clone().text());
     assert.deepEqual((await published.json()).changes, changes);
-    const routerId = fleet.nodes.find(
+    const routerId = directory.nodes.find(
       ({ title }: { title: string }) => title === "router",
     ).nodeId;
     const router = await (await request(`/api/nodes/${routerId}`)).json();
@@ -586,7 +586,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       (
         await fetch(new URL("/api/workspace/pull", world.url), { headers })
       ).json();
-    const fleet = async () =>
+    const directory = async () =>
       (await fetch(new URL("/api/nodes", world.url), { headers })).json();
     const { files, state } = await pull();
     const request = centerRequest(world);
@@ -605,7 +605,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
       description,
       source: files["lenses/system-load.ts"],
     });
-    const first = (await fleet()).nodes.find(
+    const first = (await directory()).nodes.find(
       (n: { title: string }) => n.title === "Virtual NAS",
     );
     assert.ok(first);
@@ -682,7 +682,7 @@ void it("ships editable default lenses and keeps a deleted default disabled afte
     ]) {
       assert.equal(afterPull.files[path], undefined);
     }
-    const restartedEntry = (await fleet()).nodes.find(
+    const restartedEntry = (await directory()).nodes.find(
       (n: { nodeId: string }) => n.nodeId === first.nodeId,
     );
     assert.equal(restartedEntry.nodeId, first.nodeId);
@@ -1327,15 +1327,17 @@ export default {
     );
     assert.deepEqual(singleCrash.item, crashCard);
 
-    // Fleet-wide scope=node (without node filter) works consistently without fallback track.
-    const fleetBatch = lensResultsCollectionSchema.parse(
+    // Directory-wide scope=node (without node filter) works consistently without fallback track.
+    const directoryBatch = lensResultsCollectionSchema.parse(
       await (
         await request(`/api/lens-results?at=${at}&scope=node&kinds=stat,meter`)
       ).json(),
     );
-    assert.ok(fleetBatch.items.some((i) => i.lensId === "shared-fresh"));
+    assert.ok(directoryBatch.items.some((i) => i.lensId === "shared-fresh"));
     assert.ok(
-      fleetBatch.items.every((i) => i.kind === "stat" || i.kind === "meter"),
+      directoryBatch.items.every(
+        (i) => i.kind === "stat" || i.kind === "meter",
+      ),
     );
 
     // Compact filter excludes tables/meters/series while global collection returns empty table, zero stat, and partial series.
@@ -1441,8 +1443,8 @@ export default {
     assert.equal(push.status, 200, await push.clone().text());
 
     const at = sample.observedAt + 1000;
-    const fleet = await (await request(`/api/nodes?at=${at}`)).json();
-    const nodeId = fleet.nodes[0].nodeId;
+    const directory = await (await request(`/api/nodes?at=${at}`)).json();
+    const nodeId = directory.nodes[0].nodeId;
     const result = lensResultsCollectionSchema.parse(
       await (
         await request(
@@ -1517,7 +1519,9 @@ export default {
     const after = world.clock.advance(1000);
     const checks = checkResultsCollectionSchema.parse(
       await (
-        await request(`/api/check-results?at=${after}&include=recent,uptime`)
+        await request(
+          `/api/check-results?at=${after}&include=recent,availability`,
+        )
       ).json(),
     );
     assert.deepEqual(checks, { at: after, items: [] });
@@ -1676,7 +1680,7 @@ export default {
     );
     assert.equal(checkEvals, 0);
 
-    // Single node lens reading nodeCheckState evaluates only that node's check (1 eval, not all fleet checks).
+    // Single node lens reading nodeCheckState evaluates only that node's check (1 eval, not all node checks).
     checkEvals = 0;
     const nasBadge = lensResultResponseSchema.parse(
       await (
@@ -1694,7 +1698,7 @@ export default {
       assert.equal(nasBadge.item.block.value, "down");
     }
 
-    // Global lens reading nodeCheckState computes accurate fleet check summary once per request.
+    // Global lens reading nodeCheckState computes accurate node check summary once per request.
     checkEvals = 0;
     const globalSummary = lensResultResponseSchema.parse(
       await (
@@ -2148,7 +2152,7 @@ export default {
     const { nodes } = await (await request("/api/nodes")).json();
     const nasId = nodes[0]!.nodeId as string;
 
-    // Cohesive bucketed series directly in LensCardOutcome without extra query or top-level series.
+    // Cohesive bucketed series directly in LensBlockOutcome without extra query or top-level series.
     const seriesRes = lensResultResponseSchema.parse(
       await (
         await request(

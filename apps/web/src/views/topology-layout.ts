@@ -15,9 +15,9 @@ import ELK, {
 import workerUrl from "elkjs/lib/elk-worker.min.js?url";
 
 import {
-  resolveNodeCompactTileRows,
-  type NodeCompactTileRow,
-} from "../blocks/node-compact-cards.ts";
+  resolveNodeCardBlockRows,
+  type NodeCardBlockRow,
+} from "../blocks/node-card-blocks.ts";
 
 const tileHeight = 36;
 
@@ -30,7 +30,7 @@ type Bounds = ElkPoint & { width: number; height: number };
 type Tile = Bounds & {
   id: string;
   node: TopologyRenderNode;
-  compactRows: NodeCompactTileRow[];
+  compactRows: NodeCardBlockRow[];
 };
 type Frame = Bounds & { id: string; kind: "lan" | "host"; title: string };
 export type TopologyPath = (TopologyLink | CheckLink) & {
@@ -183,7 +183,7 @@ export async function layoutTopology(
   surface: TopologyRenderSurface,
   aspectRatio: number,
   signal: AbortSignal,
-  compactTilesByNode?: ReadonlyMap<string, readonly NodeCompactTileRow[]>,
+  compactTilesByNode?: ReadonlyMap<string, readonly NodeCardBlockRow[]>,
 ): Promise<Layout> {
   const portrait = aspectRatio < 1;
   const tileWidth = portrait ? 148 : 172;
@@ -204,7 +204,7 @@ export async function layoutTopology(
   }
   const tileNodes = new Map<
     string,
-    { node: TopologyRenderNode; compactRows: NodeCompactTileRow[] }
+    { node: TopologyRenderNode; compactRows: NodeCardBlockRow[] }
   >();
   const frameLabels = new Map<string, { kind: Frame["kind"]; title: string }>();
   const primary = new Map<string, string | undefined>();
@@ -226,7 +226,7 @@ export async function layoutTopology(
   }
   function tile(node: TopologyRenderNode, extraScope?: string): ElkNode {
     const id = tileId(node.nodeId, extraScope);
-    const compactRows = resolveNodeCompactTileRows(
+    const compactRows = resolveNodeCardBlockRows(
       node,
       surface.at,
       compactTilesByNode,

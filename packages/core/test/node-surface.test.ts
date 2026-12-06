@@ -252,7 +252,7 @@ void test("directory, topology graph, retired detail, and brief projections enfo
     retiredAt: 150,
     snapshotAt: 140,
   });
-  const detail = projectNodeDetail(retired, 200, [], [], []);
+  const detail = projectNodeDetail(retired, 200, [], []);
   assert.equal(detail.at, 200);
   assert.equal(detail.retiredAt, 150);
   assert.equal(detail.snapshotAt, 140);

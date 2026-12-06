@@ -24,7 +24,7 @@ const builtinOutcomeSourceFunctions = new Set([
   "readNode",
 ]);
 const outcomeTypeNames = new Set([
-  "LensCardOutcome",
+  "LensBlockOutcome",
   "LensResultResponse",
   "LensResultsCollection",
   "NodeSurface",
@@ -1460,14 +1460,14 @@ export const queryHandleStatusConsumedRule: Rule = defineRule({
 });
 
 function isOutcomeRuleExemptFile(file: string): boolean {
-  return file === "src/blocks/lens-card-model.ts";
+  return file === "src/blocks/lens-block-model.ts";
 }
 
-function isLensCardOutcomeShape(
+function isLensBlockOutcomeShape(
   typeText: string,
   propertyNames: readonly string[],
 ): boolean {
-  if (typeText.includes("LensCardOutcome")) return true;
+  if (typeText.includes("LensBlockOutcome")) return true;
   const hasCoreIdentity =
     propertyNames.includes("lensId") &&
     propertyNames.includes("blockId") &&
@@ -1477,12 +1477,12 @@ function isLensCardOutcomeShape(
   return hasCoreIdentity && hasPayloadField;
 }
 
-async function isLensCardOutcomeTypeRef(
+async function isLensBlockOutcomeTypeRef(
   ctx: RuleContext,
   typeRef: TypeRef,
   typeText: string,
 ): Promise<boolean> {
-  if (typeText.includes("LensCardOutcome")) return true;
+  if (typeText.includes("LensBlockOutcome")) return true;
   const [meta] = await ctx.projectTypes([typeRef], {
     select: {
       typeText: true,
@@ -1492,7 +1492,7 @@ async function isLensCardOutcomeTypeRef(
   });
   if (meta === undefined) return false;
   if (
-    isLensCardOutcomeShape(
+    isLensBlockOutcomeShape(
       meta.typeText,
       meta.properties.map((p) => p.name),
     )
@@ -1504,7 +1504,7 @@ async function isLensCardOutcomeTypeRef(
       select: { typeText: true, properties: true },
     });
     return members.some((m) =>
-      isLensCardOutcomeShape(
+      isLensBlockOutcomeShape(
         m.typeText,
         m.properties.map((p) => p.name),
       ),
@@ -1651,7 +1651,7 @@ async function checkTsOutcomeBypass(ctx: RuleContext): Promise<void> {
   for (const candidate of matchedCandidates) {
     const typeAtResult = typeByHandle.get(candidate.targetRef.handleId);
     if (typeAtResult === undefined) continue;
-    const isOutcome = await isLensCardOutcomeTypeRef(
+    const isOutcome = await isLensBlockOutcomeTypeRef(
       ctx,
       typeAtResult.ref,
       typeAtResult.typeText,
@@ -1667,11 +1667,11 @@ async function checkTsOutcomeBypass(ctx: RuleContext): Promise<void> {
 
     ctx.report({
       at: candidate.loc,
-      message: `${candidate.description} on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
+      message: `${candidate.description} on LensBlockOutcome must go through src/blocks/lens-block-model.ts.`,
       basis: [
         {
           kind: "type",
-          message: `Expression has LensCardOutcome type (${typeAtResult.typeText}).`,
+          message: `Expression has LensBlockOutcome type (${typeAtResult.typeText}).`,
           at: candidate.loc,
         },
       ],
@@ -1862,7 +1862,7 @@ function reportNestedDestructuredPayloads(
     const loc = makeLocation(file, lineIndex, absStart, absEnd);
     ctx.report({
       at: loc,
-      message: `Destructuring '${ref.key}' from LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
+      message: `Destructuring '${ref.key}' from LensBlockOutcome must go through src/blocks/lens-block-model.ts.`,
       basis: [
         {
           kind: "source",
@@ -1884,7 +1884,7 @@ function scanOutcomeReadsInAst(
   reportedSpans: Set<string>,
   ctx: RuleContext,
 ): void {
-  // Collect local type aliases / interfaces that mention LensCardOutcome for `defineProps<Props>()`.
+  // Collect local type aliases / interfaces that mention LensBlockOutcome for `defineProps<Props>()`.
   const outcomeTypeAliases = new Set<string>(outcomeTypeNames);
   visitTsAst(sf, (node) => {
     if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)) {
@@ -1992,7 +1992,7 @@ function scanOutcomeReadsInAst(
         const loc = makeLocation(file, lineIndex, absStart, absEnd);
         ctx.report({
           at: loc,
-          message: `Direct read of '.${node.name.text}' on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
+          message: `Direct read of '.${node.name.text}' on LensBlockOutcome must go through src/blocks/lens-block-model.ts.`,
           basis: [
             {
               kind: "source",
@@ -2021,7 +2021,7 @@ function scanOutcomeReadsInAst(
           const loc = makeLocation(file, lineIndex, absStart, absEnd);
           ctx.report({
             at: loc,
-            message: `Direct read of '["${key}"]' on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
+            message: `Direct read of '["${key}"]' on LensBlockOutcome must go through src/blocks/lens-block-model.ts.`,
             basis: [
               {
                 kind: "source",
@@ -2098,7 +2098,7 @@ function scanOutcomeReadsInAst(
 export const outcomeViaBlockFrameRule: Rule = defineRule({
   id: "web/outcome-via-block-frame",
   description:
-    "Only src/blocks/lens-card-model.ts may read LensCardOutcome.block or .partial directly.",
+    "Only src/blocks/lens-block-model.ts may read LensBlockOutcome.block or .partial directly.",
   async run(ctx) {
     const { outcomeSourceFunctions } = await discoverProjectFunctions(ctx);
     await checkTsOutcomeBypass(ctx);
@@ -2172,7 +2172,7 @@ export const outcomeViaBlockFrameRule: Rule = defineRule({
                 const loc = makeLocation(vueFile, lineIndex, absStart, absEnd);
                 ctx.report({
                   at: loc,
-                  message: `Destructuring '${ref.key}' in v-for on LensCardOutcome must go through src/blocks/lens-card-model.ts.`,
+                  message: `Destructuring '${ref.key}' in v-for on LensBlockOutcome must go through src/blocks/lens-block-model.ts.`,
                   basis: [
                     {
                       kind: "source",

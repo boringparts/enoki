@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 
-import type { TableColumn } from "./lens-card-model.ts";
+import type { TableColumn } from "./lens-block-model.ts";
 import { formatReading } from "./unit-format.ts";
 
 export type TableRow = Readonly<

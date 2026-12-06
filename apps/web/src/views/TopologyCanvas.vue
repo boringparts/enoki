@@ -11,7 +11,7 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import type { NodeCompactTileRow } from "../blocks/node-compact-cards.ts";
+import type { NodeCardBlockRow } from "../blocks/node-card-blocks.ts";
 import {
   displayObservationTime,
   useObservationTime,
@@ -27,7 +27,7 @@ import {
 
 const props = defineProps<{
   topology?: TopologyRenderSurface | undefined;
-  compactTiles?: ReadonlyMap<string, readonly NodeCompactTileRow[]> | undefined;
+  compactTiles?: ReadonlyMap<string, readonly NodeCardBlockRow[]> | undefined;
   networkLoading?: boolean;
   networkError?: string | undefined;
   slowTimeSwitch?: boolean;

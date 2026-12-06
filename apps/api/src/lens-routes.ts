@@ -2,7 +2,7 @@ import {
   lensBlockKindSchema,
   rulePathSchema,
   type LensBlockKind,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensResultResponse,
   type LensResultsCollection,
   type LensScope,
@@ -164,7 +164,7 @@ function evaluateCollection(
   query: ReturnType<typeof createQueryContext>,
   resolveCheckState: (nodeId: string) => LensNode["nodeCheckState"],
   kinds: ReadonlySet<LensBlockKind> | undefined,
-): LensCardOutcome[] {
+): LensBlockOutcome[] {
   const projection = createLensProjection(
     database,
     frame,
@@ -182,8 +182,8 @@ function evaluateCollection(
     rules.map((rule) => [rule.path, createLensRunner(rule.javascript)]),
   );
 
-  const items: LensCardOutcome[] = [];
-  function recordOutcome(outcome: LensCardOutcome): void {
+  const items: LensBlockOutcome[] = [];
+  function recordOutcome(outcome: LensBlockOutcome): void {
     if (outcome.status === "failed") {
       telemetry.internalError("lens_projection_failed", performance.now());
     }

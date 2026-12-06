@@ -10,7 +10,7 @@ import { page, userEvent } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/state/api.ts";
-import FleetView from "../src/views/FleetView.vue";
+import NodeDirectoryView from "../src/views/NodeDirectoryView.vue";
 import {
   directoryWithStatus,
   emptyNodeLensResults,
@@ -28,7 +28,7 @@ it("places the directory in the shortest columns at each breakpoint and preserve
       : {}),
   }));
   const router = await renderSurfaceView(
-    FleetView,
+    NodeDirectoryView,
     `/nodes?at=${directory.at}`,
     {
       [`/api/nodes?at=${directory.at}&include=status`]: { ...directory, nodes },
@@ -97,7 +97,11 @@ it("keeps existing cards in their columns when data grows and repacks for a chan
     [listPath]: { ...directory, nodes: [first!, second!, third!, fourth!] },
     [lensesPath]: emptyNodeLensResults(directory.at),
   };
-  await renderSurfaceView(FleetView, `/nodes?at=${directory.at}`, responses);
+  await renderSurfaceView(
+    NodeDirectoryView,
+    `/nodes?at=${directory.at}`,
+    responses,
+  );
   const cards = page.getByRole("article");
   await expect.element(cards.first()).toBeVisible();
   const before = cards.elements().map((card) => card.getBoundingClientRect());
@@ -230,7 +234,7 @@ it("shows partial meter readings and decorative empty tracks at the normal heigh
     });
   }
 
-  await renderSurfaceView(FleetView, "/nodes", {
+  await renderSurfaceView(NodeDirectoryView, "/nodes", {
     "/api/nodes?include=status": { ...directory, nodes: [node] },
     "/api/lens-results?scope=node&kinds=meter%2Cstat": {
       ...emptyNodeLensResults(directory.at),
@@ -289,7 +293,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
     value: 0.42,
     stale: false,
   };
-  const uptimeBlock: ViewBlock = {
+  const expiryBlock: ViewBlock = {
     kind: "stat",
     lensId: "expiry",
     blockId: "expiry:north-0",
@@ -328,12 +332,12 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
       {
         status: "available",
         lensId: "expiry",
-        blockId: uptimeBlock.blockId,
+        blockId: expiryBlock.blockId,
         scope: "node",
         nodeId: "north-0",
         kind: "stat",
-        title: uptimeBlock.title,
-        block: uptimeBlock,
+        title: expiryBlock.title,
+        block: expiryBlock,
         inputs: [],
       },
       {
@@ -349,7 +353,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
       },
     ],
   };
-  const router = await renderSurfaceView(FleetView, "/nodes", {
+  const router = await renderSurfaceView(NodeDirectoryView, "/nodes", {
     "/api/nodes?include=status": directory,
     "/api/lens-results?scope=node&kinds=meter%2Cstat": lensResults,
   });
@@ -450,9 +454,14 @@ it.each([
       [statusPath]: { at: directory.at, nodes: [{ ...node, [field]: value }] },
       [lensesPath]: emptyNodeLensResults(directory.at),
     };
-    await renderSurfaceView(FleetView, `/nodes?at=${directory.at}`, responses, {
-      invalidResponses: [statusPath],
-    });
+    await renderSurfaceView(
+      NodeDirectoryView,
+      `/nodes?at=${directory.at}`,
+      responses,
+      {
+        invalidResponses: [statusPath],
+      },
+    );
     const retry = page.getByRole("button", { name: "重试" });
     await expect.element(retry).toBeVisible();
     responses[statusPath] = { at: directory.at, nodes: [node] };
@@ -616,12 +625,12 @@ it("retries failed meter and stat compact cards in place using observationAt wit
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: "/nodes", component: FleetView },
+      { path: "/nodes", component: NodeDirectoryView },
       { path: "/nodes/:nodeId", component: { render: () => null } },
     ],
   });
   await router.push("/nodes");
-  await render(FleetView, { global: { plugins: [router] } });
+  await render(NodeDirectoryView, { global: { plugins: [router] } });
 
   const loading = page.getByRole("status", { name: "内容加载中" });
   await expect.element(loading).toBeVisible();

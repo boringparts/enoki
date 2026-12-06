@@ -5,7 +5,7 @@ import {
   buildEmptySeriesBuckets,
   createSeriesBucketAggregator,
   formatUnitValue,
-  lensCardOutcomeSchema,
+  lensBlockOutcomeSchema,
   lensResultsCollectionSchema,
   lensUnits,
   nodeSurfaceSchema,
@@ -17,12 +17,12 @@ import {
   unitFormatSchema,
   unobservedAddressNode,
   viewBlockSchema,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type MetricWindow,
 } from "@enoki/core";
 
 void it("validates batch lens results, input windows, and optional surface lens outcomes", () => {
-  const availableOutcome: LensCardOutcome = {
+  const availableOutcome: LensBlockOutcome = {
     status: "available",
     lensId: "billing-traffic",
     blockId: '["lenses/billing-traffic.ts","n00000001","traffic"]',
@@ -57,7 +57,7 @@ void it("validates batch lens results, input windows, and optional surface lens 
       },
     ],
   };
-  const failedOutcome: LensCardOutcome = {
+  const failedOutcome: LensBlockOutcome = {
     status: "failed",
     lensId: "broken",
     blockId: '["lenses/broken.ts","n00000001","broken"]',
@@ -130,7 +130,7 @@ void it("keeps non-available and global lens outcomes on single-track projected 
     lanScopes: [],
     links: [],
   });
-  const insufficientOutcome: LensCardOutcome = {
+  const insufficientOutcome: LensBlockOutcome = {
     status: "insufficient",
     lensId: "disk",
     blockId: '["lenses/disk.ts","n00000001","disk"]',
@@ -148,7 +148,7 @@ void it("keeps non-available and global lens outcomes on single-track projected 
       },
     ],
   };
-  const globalOutcome: LensCardOutcome = {
+  const globalOutcome: LensBlockOutcome = {
     status: "failed",
     lensId: "global-health",
     blockId: '["lenses/global-health.ts",null,"global-health"]',
@@ -418,7 +418,7 @@ void it("validates pure-data meter, table, bucketed series, and comparison block
   );
 
   assert.equal(
-    lensCardOutcomeSchema.safeParse({
+    lensBlockOutcomeSchema.safeParse({
       status: "insufficient",
       lensId: "mem-comp",
       blockId: "c-partial",

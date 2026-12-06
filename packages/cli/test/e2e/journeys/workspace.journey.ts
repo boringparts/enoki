@@ -117,13 +117,13 @@ export default {
 `,
     );
     await writeFile(
-      join(work, "lenses", "fleet-comparison.ts"),
+      join(work, "lenses", "node-comparison.ts"),
       `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
   kind: "comparison",
-  id: "fleet-comparison",
-  title: "Fleet Comparison",
+  id: "node-comparison",
+  title: "Node Comparison",
   project(ctx) {
     return ctx.comparison({
       unit: ctx.units.bytes,
@@ -152,7 +152,7 @@ export default {
       previewText.stdout,
       /Bucket Series \(2 series, 2 buckets @ 3600s\)/u,
     );
-    assert.match(previewText.stdout, /Fleet Comparison \(1 items, 2 fields\)/u);
+    assert.match(previewText.stdout, /Node Comparison \(1 items, 2 fields\)/u);
     const preview = await command([
       "push",
       work,

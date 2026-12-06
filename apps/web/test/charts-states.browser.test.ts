@@ -1,7 +1,7 @@
 import {
   lensUnits,
   type CheckResultsCollection,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensDefinitionResponse,
   type LensResultResponse,
   type LensResultsCollection,
@@ -53,7 +53,7 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   const partialCmpId = '["lenses/partial-cmp.ts",null,"partial-cmp"]';
   const failedCmpId = '["lenses/failed-cmp.ts",null,"failed-cmp"]';
 
-  const items: LensCardOutcome[] = [
+  const items: LensBlockOutcome[] = [
     {
       status: "insufficient",
       lensId: "empty-series",
@@ -236,7 +236,7 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   onTestFinished(() => lockSession());
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,
@@ -452,7 +452,7 @@ it("shows surviving series samples across a history gap and keeps the legend usa
   const at = from + 2 * hour;
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,
@@ -595,7 +595,7 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
       ],
     },
   ] satisfies (ViewBlock & { lensId: string })[];
-  const items: LensCardOutcome[] = blocks.map((block) => ({
+  const items: LensBlockOutcome[] = blocks.map((block) => ({
     status: "available",
     lensId: block.lensId,
     blockId: block.blockId,
@@ -616,7 +616,7 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
     error: "fixture failure",
   });
   const router = await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,
@@ -626,7 +626,7 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
       versionScope: "current",
       items,
     } satisfies LensResultsCollection,
-    [`/api/check-results?at=${replayAt}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${replayAt}&include=recent%2Cavailability`]: {
       at: replayAt,
       items: [],
     } satisfies CheckResultsCollection,
@@ -976,7 +976,7 @@ it("never fabricates unallocated remainder on partial parts comparisons and keep
   const completeDonutWithTotalId =
     '["lenses/complete-donut-total.ts",null,"complete-donut-total"]';
 
-  const items: LensCardOutcome[] = [
+  const items: LensBlockOutcome[] = [
     {
       status: "insufficient",
       lensId: "partial-donut-total",
@@ -1082,7 +1082,7 @@ it("never fabricates unallocated remainder on partial parts comparisons and keep
   onTestFinished(() => lockSession());
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,

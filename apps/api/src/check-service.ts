@@ -878,7 +878,7 @@ export function createCheckService(
     options: {
       node?: string;
       includeRecent?: boolean;
-      includeUptime?: boolean;
+      includeAvailability?: boolean;
     } = {},
     query = createQueryContext(database, at, now),
   ): { at: number; items: CheckResultCollectionItem[] } {
@@ -911,8 +911,8 @@ export function createCheckService(
               recent: database.readRecentCheckEvaluations(rule.path, at, now),
             }
           : {}),
-        ...(options.includeUptime
-          ? { uptime: database.readCheckUptime(rule.path, at, now) }
+        ...(options.includeAvailability
+          ? { availability: database.readCheckAvailability(rule.path, at, now) }
           : {}),
       });
     }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import WhiteboardBlocks from "../blocks/WhiteboardBlocks.vue";
-import CheckUptime from "../checks/CheckUptime.vue";
+import SurfaceBlocks from "../blocks/SurfaceBlocks.vue";
+import CheckList from "../checks/CheckList.vue";
 import { readCheckResults, readLensResults } from "../state/api.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
@@ -13,7 +13,7 @@ const screen = useScreenGroup({
 const checks = screen.query(
   () => true,
   (_, at, signal) =>
-    readCheckResults({ include: ["recent", "uptime"] }, at, signal),
+    readCheckResults({ include: ["recent", "availability"] }, at, signal),
 );
 const lenses = screen.query(
   () => true,
@@ -27,8 +27,8 @@ const lenses = screen.query(
       <GlobalSkeleton />
     </template>
     <div v-if="checks.data.value && lenses.data.value" class="space-y-5">
-      <CheckUptime :checks="checks.data.value.items" />
-      <WhiteboardBlocks
+      <CheckList :checks="checks.data.value.items" />
+      <SurfaceBlocks
         :outcomes="lenses.data.value.items"
         :observation-at="lenses.data.value.at"
       />

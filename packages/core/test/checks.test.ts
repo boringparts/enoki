@@ -9,8 +9,8 @@ import {
   checkLinkSchema,
   checkResultsCollectionSchema,
   checkSurfaceSchema,
-  checkUptimeDetailSchema,
-  checkUptimeSchema,
+  checkAvailabilityDetailSchema,
+  checkAvailabilitySchema,
   decodeCheckEvaluationCursor,
   decodeCheckEvaluationId,
   encodeCheckEvaluationCursor,
@@ -117,7 +117,7 @@ void it("validates recorded check evaluation and paginated response schemas", ()
   );
 });
 
-void it("classifies availability thresholds with exact integer cross-multiplication and validates uptime/collection schemas", () => {
+void it("classifies availability thresholds with exact integer cross-multiplication and validates availability/collection schemas", () => {
   assert.equal(
     knownCheckCount({ up: 0, degraded: 0, down: 0, unknown: 12 }),
     0,
@@ -156,7 +156,7 @@ void it("classifies availability thresholds with exact integer cross-multiplicat
   );
 
   const day = { from: 0, counts: { up: 1, degraded: 0, down: 0, unknown: 0 } };
-  const detail = checkUptimeDetailSchema.parse({
+  const detail = checkAvailabilityDetailSchema.parse({
     at: 1000,
     from: 0,
     to: 1000,
@@ -182,7 +182,7 @@ void it("classifies availability thresholds with exact integer cross-multiplicat
         errorCode: "check_evaluation_failed",
         error: "boom",
         recent: { evaluations: [], hasLegacyGap: true },
-        uptime: {
+        availability: {
           from: 0,
           to: 1000,
           status: "available",
@@ -223,10 +223,18 @@ void it("classifies availability thresholds with exact integer cross-multiplicat
   });
   assert.equal(linkInsufficient.status, "insufficient");
 
-  const uptimeRow = checkUptimeSchema.parse({
+  const availabilityRow = checkAvailabilitySchema.parse({
     ...surfaceFailed,
-    counts: { up: 1, degraded: 0, down: 0, unknown: 0 },
-    days: [day],
+    recent: { evaluations: [], hasLegacyGap: false },
+    availability: {
+      from: 0,
+      to: 1000,
+      status: "available",
+      availability: 1,
+      counts: { up: 1, degraded: 0, down: 0, unknown: 0 },
+      days: [day],
+      gaps: [],
+    },
   });
-  assert.equal(uptimeRow.status, "failed");
+  assert.equal(availabilityRow.status, "failed");
 });

@@ -11,7 +11,7 @@ import {
   type CaseEntry,
   type CaseEntryDetail,
   type CaseEntryInput,
-  type CaseFile,
+  type CaseRecord,
   type CaseIndex,
   type CaseResolution,
   type CreateCase,
@@ -354,7 +354,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     WHERE case_id = ?
   `);
 
-  function file(row: CaseRow, at?: number): CaseFile {
+  function record(row: CaseRow, at?: number): CaseRecord {
     const archived =
       row.archivedAt !== null && (at === undefined || row.archivedAt <= at);
     const entries = (
@@ -370,11 +370,11 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
         : {}),
     };
   }
-  function readCase(caseId: string, at?: number): CaseFile | undefined {
+  function readCase(caseId: string, at?: number): CaseRecord | undefined {
     const row = getCase.get(caseId) as CaseRow | undefined;
     if (row === undefined || (at !== undefined && row.createdAt > at))
       return undefined;
-    return file(row, at);
+    return record(row, at);
   }
 
   function rebindCaseKnowledge(nodeId: string, aliasId: string): void {

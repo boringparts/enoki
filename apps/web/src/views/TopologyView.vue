@@ -12,7 +12,7 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import { groupNodeCompactTileRows } from "../blocks/node-compact-cards.ts";
+import { groupNodeCardBlockRows } from "../blocks/node-card-blocks.ts";
 import { readLensResults, readNode, readTopology } from "../state/api.ts";
 import { useObservationTime } from "../state/observation-time.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
@@ -49,7 +49,7 @@ const nodeQuery = screen.query(
 const node = nodeQuery.data;
 
 const compactTilesByNode = computed(() =>
-  groupNodeCompactTileRows(lensResults.value),
+  groupNodeCardBlockRows(lensResults.value),
 );
 
 const selection = computed(() => {
@@ -176,8 +176,8 @@ onUnmounted(() => layoutObserver?.disconnect());
         <div class="flex shrink-0 items-center justify-end gap-2 px-3 pt-3">
           <RouterLink
             :to="replayLink({ path: selection.href })"
-            aria-label="打开完整白板"
-            title="打开完整白板"
+            aria-label="打开完整节点详情"
+            title="打开完整节点详情"
             class="icon-button"
           >
             <Maximize2 :size="18" />

@@ -60,7 +60,7 @@ it("draws compact countdown ticks and a single numeric limit, and hovers the det
     ],
   };
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,

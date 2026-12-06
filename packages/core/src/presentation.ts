@@ -1,6 +1,6 @@
-import type { CheckLink, CheckSurface, CheckUptime } from "./checks.ts";
+import type { CheckLink, CheckSurface } from "./checks.ts";
 import type { CaseIndex, CaseNodeSummary, Guardrail } from "./knowledge.ts";
-import type { LensCardOutcome } from "./lenses.ts";
+import type { LensBlockOutcome } from "./lenses.ts";
 import type { MetricDescriptor } from "./metrics.ts";
 import {
   projectNodeSurface,
@@ -41,12 +41,12 @@ export function projectLensSurface(
   topology: TopologySurface,
   projections: readonly {
     nodeId?: string;
-    outcomes: LensCardOutcome[];
+    outcomes: LensBlockOutcome[];
   }[],
 ) {
-  const globalOutcomes: LensCardOutcome[] = [];
+  const globalOutcomes: LensBlockOutcome[] = [];
   let hasGlobalOutcomes = false;
-  const byNodeOutcomes = new Map<string, LensCardOutcome[]>();
+  const byNodeOutcomes = new Map<string, LensBlockOutcome[]>();
   for (const projection of projections) {
     if (projection.nodeId === undefined) {
       hasGlobalOutcomes = true;
@@ -172,14 +172,12 @@ export function projectNodeDetail(
   detailAt: number,
   cases: readonly CaseIndex[],
   metrics: MetricDescriptor[],
-  uptime: CheckUptime[],
 ) {
   return {
     ...node,
     at: detailAt,
     ...openCaseCount(cases, node.nodeId),
     ...(metrics.length ? { metrics } : {}),
-    ...(uptime.length ? { uptime } : {}),
   };
 }
 

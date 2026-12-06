@@ -3,7 +3,7 @@ import type {
   BriefSurface,
   CaseEntriesResponse,
   CaseEntryDetail,
-  CaseFile,
+  CaseRecord,
   CaseIndexList,
   CaseIndexWithIncludes,
   AddressOwnerResponse,
@@ -17,7 +17,7 @@ import type {
   CheckResultResponse,
   CheckResultsCollection,
   CheckRevisionResponse,
-  CheckUptimeDetail,
+  CheckAvailabilityDetail,
   EdgeTokenListResponse,
   EdgeTokenSummary,
   Guardrail,
@@ -129,7 +129,7 @@ export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
   expectTypeOf(singleCase.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
-  if (singleCase.status === 200) (await singleCase.json()) satisfies CaseFile;
+  if (singleCase.status === 200) (await singleCase.json()) satisfies CaseRecord;
 
   const caseEntries = await client.api.cases[":caseId"].entries.$get({
     param: { caseId: "c1" },
@@ -175,23 +175,25 @@ export async function readCases(client: ReturnType<typeof hc<WebAppType>>) {
   await client.api.nodes[":nodeId"].guardrail.$put({});
 }
 
-export async function readFleetSurfaces(
+export async function readNodeDirectorySurfaces(
   client: ReturnType<typeof hc<WebAppType>>,
 ) {
-  const fleet = await client.api.nodes.$get({ query: {} });
-  expectTypeOf(fleet.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
-  if (fleet.status === 200) {
-    const directory = (await fleet.json()) satisfies
+  const directoryResponse = await client.api.nodes.$get({ query: {} });
+  expectTypeOf(directoryResponse.status).toEqualTypeOf<
+    200 | 400 | 401 | 500 | 503
+  >();
+  if (directoryResponse.status === 200) {
+    const directory = (await directoryResponse.json()) satisfies
       | NodeDirectoryList
       | NodeDirectoryWithStatus;
     void directory;
   }
 
-  const fleetWithStatus = await client.api.nodes.$get({
+  const directoryWithStatus = await client.api.nodes.$get({
     query: { at: "0", include: "status" },
   });
-  if (fleetWithStatus.status === 200)
-    (await fleetWithStatus.json()) satisfies
+  if (directoryWithStatus.status === 200)
+    (await directoryWithStatus.json()) satisfies
       | NodeDirectoryList
       | NodeDirectoryWithStatus;
 
@@ -602,22 +604,23 @@ export async function readSingleChecks(
     query: { at: "0" },
   });
 
-  const uptime = await client.api.checks[":checkId"].uptime.$get({
+  const availability = await client.api.checks[":checkId"].availability.$get({
     param: { checkId: "load" },
     query: { at: "0" },
   });
-  expectTypeOf(uptime.status).toEqualTypeOf<
+  expectTypeOf(availability.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
-  if (uptime.status === 200) (await uptime.json()) satisfies CheckUptimeDetail;
-  await client.api.checks[":checkId"].uptime.$get({
+  if (availability.status === 200)
+    (await availability.json()) satisfies CheckAvailabilityDetail;
+  await client.api.checks[":checkId"].availability.$get({
     param: { checkId: "load" },
-    // @ts-expect-error Check uptime accepts only at.
+    // @ts-expect-error Check availability accepts only at.
     query: { node: "n1" },
   });
 
   const results = await client.api["check-results"].$get({
-    query: { at: "0", node: "n1", include: "recent,uptime" },
+    query: { at: "0", node: "n1", include: "recent,availability" },
   });
   expectTypeOf(results.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (results.status === 200)

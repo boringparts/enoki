@@ -1,7 +1,7 @@
 import { lensUnits } from "@enoki/core";
 import type {
   CheckResultsCollection,
-  LensCardOutcome,
+  LensBlockOutcome,
   LensResultsCollection,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -11,7 +11,7 @@ import { defineComponent, h, ref } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import SeriesBlock from "../src/blocks/SeriesBlock.vue";
-import WhiteboardBlocks from "../src/blocks/WhiteboardBlocks.vue";
+import SurfaceBlocks from "../src/blocks/SurfaceBlocks.vue";
 import type { SeriesChartInput } from "../src/charts/index.ts";
 import { lockSession } from "../src/state/api.ts";
 import GlobalView from "../src/views/GlobalView.vue";
@@ -65,7 +65,7 @@ function makeSeriesOutcome(
   title: string,
   from: number,
   to: number,
-): LensCardOutcome {
+): LensBlockOutcome {
   const block = makeSeries(id, title, from, to);
   return {
     status: "available",
@@ -210,17 +210,17 @@ it("batches multi-chart container resizes cleanly via singleton ResizeObserver",
   await expect.poll(() => c2.clientWidth).toBeLessThan(450);
 });
 
-it("synchronizes time reference line only across peer charts with matching windows inside the same whiteboard scope", async () => {
+it("synchronizes time reference line only across peer charts with matching windows inside the same surface scope", async () => {
   await page.viewport(1280, 960);
   const t0 = Date.UTC(2025, 0, 1, 6, 0);
   const t1 = t0 + 360_000;
 
-  const DualWhiteboards = defineComponent({
+  const DualSurfaces = defineComponent({
     setup() {
       return () =>
         h("div", { class: "grid grid-cols-2 gap-6" }, [
-          h("section", { "aria-label": "主白板" }, [
-            h(WhiteboardBlocks, {
+          h("section", { "aria-label": "主面板" }, [
+            h(SurfaceBlocks, {
               outcomes: [
                 makeSeriesOutcome("s-a", "主图 A", t0, t1),
                 makeSeriesOutcome("s-b", "同窗图 B", t0, t1),
@@ -229,7 +229,7 @@ it("synchronizes time reference line only across peer charts with matching windo
             }),
           ]),
           h("aside", { "aria-label": "侧边抽屉" }, [
-            h(WhiteboardBlocks, {
+            h(SurfaceBlocks, {
               outcomes: [makeSeriesOutcome("s-d", "异域图 D", t0, t1)],
             }),
           ]),
@@ -239,10 +239,10 @@ it("synchronizes time reference line only across peer charts with matching windo
 
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: "/", component: DualWhiteboards }],
+    routes: [{ path: "/", component: DualSurfaces }],
   });
   await router.push("/");
-  await render(DualWhiteboards, { global: { plugins: [router] } });
+  await render(DualSurfaces, { global: { plugins: [router] } });
 
   const figA = page.getByRole("figure", { name: "主图 A" });
   const figB = page.getByRole("figure", { name: "同窗图 B" });
@@ -474,7 +474,7 @@ it("keeps synced reference cursor visible after touch tap, scrub, and touch poin
       return () =>
         h("div", { class: "space-y-4 p-3" }, [
           h("button", { type: "button" }, "图表外部区域"),
-          h(WhiteboardBlocks, {
+          h(SurfaceBlocks, {
             outcomes: [
               makeSeriesOutcome("touch-a", "触屏同窗 A", t0, t1),
               makeSeriesOutcome("touch-b", "触屏同窗 B", t0, t1),
@@ -631,7 +631,7 @@ it("reuses mounted viewport-pool canvases in place while keeping offscreen buffe
         const delta = round === 1 ? 0 : 30_000;
         const from = baseAt - 300_000 + delta;
         const to = baseAt + delta;
-        const roundStat: LensCardOutcome = {
+        const roundStat: LensBlockOutcome = {
           status: "available",
           lensId: "pool-round",
           blockId: '["lenses/pool-round.ts",null,"pool-round"]',

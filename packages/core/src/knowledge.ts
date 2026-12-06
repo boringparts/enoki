@@ -82,12 +82,12 @@ export const caseIndexSchema = createCaseSchema.extend({
   archivedAt: z.number().optional(),
 });
 
-export const caseFileSchema = caseIndexSchema.extend({
+export const caseRecordSchema = caseIndexSchema.extend({
   entries: z.array(caseEntrySchema),
   resolution: caseResolutionSchema.optional(),
 });
 
-export const caseEntryAppendResponseSchema = caseFileSchema.extend({
+export const caseEntryAppendResponseSchema = caseRecordSchema.extend({
   entryId: z.string().min(1),
 });
 
@@ -99,7 +99,7 @@ export const caseIndexListSchema = z.object({
 
 /** Expanded case list returned when `include=entries,resolution` is requested. */
 export const caseSurfaceSchema = z.object({
-  cases: z.array(caseFileSchema),
+  cases: z.array(caseRecordSchema),
   nodes: z.array(caseNodeSummarySchema),
 });
 
@@ -128,7 +128,7 @@ export const caseEntryDetailSchema = caseEntrySchema.extend({
 export type CaseEntry = z.infer<typeof caseEntrySchema>;
 export type CaseNodeSummary = z.infer<typeof caseNodeSummarySchema>;
 export type CaseIndex = z.infer<typeof caseIndexSchema>;
-export type CaseFile = z.infer<typeof caseFileSchema>;
+export type CaseRecord = z.infer<typeof caseRecordSchema>;
 export type CaseEntryAppendResponse = z.infer<
   typeof caseEntryAppendResponseSchema
 >;

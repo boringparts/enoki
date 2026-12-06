@@ -41,18 +41,20 @@ export const checkCountsSchema = z.object({
 });
 export type CheckCounts = z.infer<typeof checkCountsSchema>;
 
-export const checkUptimeGapSchema = z.object({
+export const checkAvailabilityGapSchema = z.object({
   from: z.number(),
   to: z.number(),
 });
-export type CheckUptimeGap = z.infer<typeof checkUptimeGapSchema>;
+export type CheckAvailabilityGap = z.infer<typeof checkAvailabilityGapSchema>;
 
-export const checkUptimeStatusSchema = z.enum([
+export const checkAvailabilityStatusSchema = z.enum([
   "available",
   "partial",
   "insufficient",
 ]);
-export type CheckUptimeStatus = z.infer<typeof checkUptimeStatusSchema>;
+export type CheckAvailabilityStatus = z.infer<
+  typeof checkAvailabilityStatusSchema
+>;
 
 export const checkDailyCountSchema = z.object({
   from: z.number(),
@@ -60,23 +62,28 @@ export const checkDailyCountSchema = z.object({
 });
 export type CheckDailyCount = z.infer<typeof checkDailyCountSchema>;
 
-/** 90-UTC-day uptime window statistics; denominator includes only up, degraded, and down. */
-export const checkUptimeSummarySchema = z.object({
+/** 90-UTC-day availability window statistics; denominator includes only up, degraded, and down. */
+export const checkAvailabilitySummarySchema = z.object({
   from: z.number(),
   to: z.number(),
-  status: checkUptimeStatusSchema,
+  status: checkAvailabilityStatusSchema,
   availability: z.number().nullable(),
   counts: checkCountsSchema,
   days: z.array(checkDailyCountSchema),
-  gaps: z.array(checkUptimeGapSchema),
+  gaps: z.array(checkAvailabilityGapSchema),
 });
-export type CheckUptimeSummary = z.infer<typeof checkUptimeSummarySchema>;
+export type CheckAvailabilitySummary = z.infer<
+  typeof checkAvailabilitySummarySchema
+>;
 
-export const checkUptimeDetailSchema = checkUptimeSummarySchema.extend({
-  at: z.number(),
-  checkId: z.string(),
-});
-export type CheckUptimeDetail = z.infer<typeof checkUptimeDetailSchema>;
+export const checkAvailabilityDetailSchema =
+  checkAvailabilitySummarySchema.extend({
+    at: z.number(),
+    checkId: z.string(),
+  });
+export type CheckAvailabilityDetail = z.infer<
+  typeof checkAvailabilityDetailSchema
+>;
 
 export const lastConfirmedVerdictSchema = z.object({
   verdict: checkVerdictSchema,
@@ -145,7 +152,7 @@ export function calculateCheckAvailability(counts: CheckCounts): number | null {
   return known === 0 ? null : counts.up / known;
 }
 
-/** Classifies 90-day uptime pill thresholds using exact integer cross-multiplication. */
+/** Classifies 90-day availability pill thresholds using exact integer cross-multiplication. */
 export function checkAvailabilityTier(
   counts: CheckCounts,
 ): "unknown" | "healthy" | "warning" | "critical" {
@@ -434,7 +441,7 @@ export type CheckEvaluationsResponse = z.infer<
   typeof checkEvaluationsResponseSchema
 >;
 
-/** Maximum recent evaluations returned per check and rendered across a full-width uptime strip. */
+/** Maximum recent evaluations returned per check and rendered across a full-width availability strip. */
 export const recentCheckEvaluationLimit = 180;
 
 /** Ordered ascending by `(observedAt ASC, trigger ASC)` with at most `recentCheckEvaluationLimit` recent evaluations. */
@@ -447,29 +454,22 @@ export type RecentCheckEvaluations = z.infer<
   typeof recentCheckEvaluationsSchema
 >;
 
-const checkUptimeExtras = {
-  counts: checkCountsSchema,
-  days: z.array(checkDailyCountSchema),
+const availabilityExtras = {
   recent: recentCheckEvaluationsSchema.optional(),
-  uptime: checkUptimeSummarySchema.optional(),
+  availability: checkAvailabilitySummarySchema.optional(),
 };
 
-export const checkUptimeSchema = z.discriminatedUnion("status", [
-  checkSurfaceEvaluatedSchema.extend(checkUptimeExtras),
-  checkSurfaceFailedSchema.extend(checkUptimeExtras),
-  checkSurfaceInsufficientSchema.extend(checkUptimeExtras),
+export const checkAvailabilitySchema = z.discriminatedUnion("status", [
+  checkSurfaceEvaluatedSchema.extend(availabilityExtras),
+  checkSurfaceFailedSchema.extend(availabilityExtras),
+  checkSurfaceInsufficientSchema.extend(availabilityExtras),
 ]);
-export type CheckUptime = z.infer<typeof checkUptimeSchema>;
-
-const collectionExtras = {
-  recent: recentCheckEvaluationsSchema.optional(),
-  uptime: checkUptimeSummarySchema.optional(),
-};
+export type CheckAvailability = z.infer<typeof checkAvailabilitySchema>;
 
 export const checkResultCollectionItemSchema = z.discriminatedUnion("status", [
-  checkResultItemEvaluatedSchema.extend(collectionExtras),
-  checkResultItemFailedSchema.extend(collectionExtras),
-  checkResultItemInsufficientSchema.extend(collectionExtras),
+  checkResultItemEvaluatedSchema.extend(availabilityExtras),
+  checkResultItemFailedSchema.extend(availabilityExtras),
+  checkResultItemInsufficientSchema.extend(availabilityExtras),
 ]);
 export type CheckResultCollectionItem = z.infer<
   typeof checkResultCollectionItemSchema

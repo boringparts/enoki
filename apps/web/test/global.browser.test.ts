@@ -3,7 +3,7 @@ import {
   lensUnits,
   type CheckResultCollectionItem,
   type CheckResultsCollection,
-  type LensCardOutcome,
+  type LensBlockOutcome,
   type LensResultResponse,
   type LensResultsCollection,
   type ViewBlock,
@@ -60,7 +60,7 @@ function makeCheckItem(
         },
       ],
     },
-    uptime: {
+    availability: {
       from,
       to: at,
       status: "available",
@@ -79,7 +79,7 @@ function makeCheckItem(
 function certificateOutcome(
   at: number,
   daysRemaining: number,
-): LensCardOutcome {
+): LensBlockOutcome {
   const lensId = "relay-certificate";
   const title = "中继证书到期";
   const blockId = '["lenses/relay-certificate.ts",null,"certificate-days"]';
@@ -116,7 +116,7 @@ it("renders a countdown against each settled replay time and exposes the full mi
   ];
   const responses: Record<string, unknown> = {};
   for (const { at } of times) {
-    responses[`/api/check-results?at=${at}&include=recent%2Cuptime`] = {
+    responses[`/api/check-results?at=${at}&include=recent%2Cavailability`] = {
       at,
       items: [],
     } satisfies CheckResultsCollection;
@@ -210,7 +210,7 @@ it("retries truncated check or lens collections and renders explicitly empty glo
         if (attempt === 0) return Promise.resolve(Response.json({ at: 0 }));
         if (attempt === 2) {
           const item = makeCheckItem(0, "c1", "Switch HTTP", 1, 0, "HTTP 200");
-          const { uptime: _omitted, ...incomplete } = item;
+          const { availability: _omitted, ...incomplete } = item;
           return Promise.resolve(Response.json({ at: 0, items: [incomplete] }));
         }
         return Promise.resolve(
@@ -259,7 +259,7 @@ it("retries truncated check or lens collections and renders explicitly empty glo
   await retry.click();
   await expect.element(retry).toBeVisible();
 
-  // Attempt 2: check-results item missing requested `uptime` -> stays in retry state.
+  // Attempt 2: check-results item missing requested `availability` -> stays in retry state.
   attempt = 2;
   await retry.click();
   await expect.element(retry).toBeVisible();
@@ -332,7 +332,7 @@ it("passes the same observation time to both collections, commits out-of-order a
   expect(checkQueries).toHaveLength(1);
   expect(lensQueries).toHaveLength(1);
   expect(checkQueries[0]!.get("at")).toBe(String(t1));
-  expect(checkQueries[0]!.get("include")).toBe("recent,uptime");
+  expect(checkQueries[0]!.get("include")).toBe("recent,availability");
   expect(checkQueries[0]!.get("node")).toBeNull();
   expect(lensQueries[0]!.get("at")).toBe(String(t1));
   expect(lensQueries[0]!.get("scope")).toBe("global");
@@ -580,7 +580,7 @@ it("isolates a single failed global card and recovers it in place while keeping 
       );
       if (!url.pathname.startsWith("/api/")) return originalFetch(input, init);
       const key = url.pathname + url.search;
-      if (key === `/api/check-results?at=${at}&include=recent%2Cuptime`) {
+      if (key === `/api/check-results?at=${at}&include=recent%2Cavailability`) {
         return Promise.resolve(Response.json(checkCollection));
       }
       if (key === `/api/lens-results?scope=global&at=${at}`) {

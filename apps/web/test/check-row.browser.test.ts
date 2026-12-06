@@ -4,8 +4,8 @@ import {
   type CheckCounts,
   type CheckResultCollectionItem,
   type CheckResultsCollection,
-  type CheckUptime,
-  type CheckUptimeSummary,
+  type CheckAvailability,
+  type CheckAvailabilitySummary,
   type LensResultsCollection,
   type NodeSurface,
   type RecordedCheckEvaluation,
@@ -29,7 +29,7 @@ const dayMs = 86_400_000;
 function makeDays(
   at: number,
   todayCounts: CheckCounts,
-): CheckUptimeSummary["days"] {
+): CheckAvailabilitySummary["days"] {
   const from = (Math.floor(at / dayMs) - 89) * dayMs;
   return Array.from({ length: 90 }, (_entry, index) => ({
     from: from + index * dayMs,
@@ -38,11 +38,11 @@ function makeDays(
   }));
 }
 
-function makeUptimeSummary(
+function makeAvailabilitySummary(
   at: number,
   counts: CheckCounts,
-  overrides: Partial<CheckUptimeSummary> = {},
-): CheckUptimeSummary {
+  overrides: Partial<CheckAvailabilitySummary> = {},
+): CheckAvailabilitySummary {
   const from = (Math.floor(at / dayMs) - 89) * dayMs;
   const known = counts.up + counts.degraded + counts.down;
   return {
@@ -83,10 +83,14 @@ function makeCheckRow(
     revisionId?: number;
     hasLegacyGap?: boolean;
     outOfRetention?: boolean;
-    uptimeOverrides?: Partial<CheckUptimeSummary>;
+    availabilityOverrides?: Partial<CheckAvailabilitySummary>;
   } = {},
-): CheckUptime {
-  const uptime = makeUptimeSummary(at, counts, options.uptimeOverrides);
+): CheckAvailability {
+  const availability = makeAvailabilitySummary(
+    at,
+    counts,
+    options.availabilityOverrides,
+  );
   const lastOutcome = evaluations.at(-1)?.outcome;
   const surfaceFields =
     lastOutcome?.status === "failed"
@@ -116,8 +120,6 @@ function makeCheckRow(
     name,
     sourceId: "n00000001",
     ...surfaceFields,
-    counts: uptime.counts,
-    days: uptime.days,
     recent: {
       evaluations,
       hasLegacyGap: options.hasLegacyGap ?? false,
@@ -125,7 +127,7 @@ function makeCheckRow(
         ? {}
         : { outOfRetention: options.outOfRetention }),
     },
-    uptime,
+    availability,
   };
 }
 
@@ -159,7 +161,7 @@ function expectMatchingStripLayout(overlay: Element, populatedStrip: Element) {
 it("renders exact pill threshold colors without rounding up, removes persistent heading, and opens period and daily counts", async () => {
   await page.viewport(1280, 820);
   const at = Date.UTC(2025, 0, 10, 12, 0, 0);
-  const rows: CheckUptime[] = [
+  const rows: CheckAvailability[] = [
     makeCheckRow(
       at,
       "exact-99",
@@ -243,15 +245,13 @@ it("renders exact pill threshold colors without rounding up, removes persistent 
     ),
   ];
 
-  const checkItems: CheckResultCollectionItem[] = rows.map(
-    ({ counts: _c, days: _d, ...rest }) => ({
-      ...rest,
-      ownerNodeId: rest.sourceId,
-    }),
-  );
+  const checkItems: CheckResultCollectionItem[] = rows.map((row) => ({
+    ...row,
+    ownerNodeId: row.sourceId,
+  }));
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: checkItems,
     } satisfies CheckResultsCollection,
@@ -348,31 +348,7 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
     nodeId: "n00000001",
     href: "/nodes/n00000001",
     title: "Gateway",
-    checks: [
-      {
-        checkId: "busy",
-        revisionId: 2,
-        name: "Busy check",
-        sourceId: "n00000001",
-        status: "failed",
-        errorCode: "check_evaluation_failed",
-        error: "Latest timeout",
-        lastConfirmed: {
-          verdict: { state: "up", detail: "eval-62" },
-          revisionId: 2,
-          confirmedAt: at - 60_000,
-        },
-      },
-      {
-        checkId: "onboarded",
-        revisionId: 1,
-        name: "Freshly onboarded",
-        sourceId: "n00000001",
-        status: "evaluated",
-        verdict: { state: "up", detail: "first-check-pass" },
-      },
-    ],
-    uptime: [row, onboardedRow],
+    checks: [row, onboardedRow],
   };
 
   await renderSurfaceView(
@@ -524,8 +500,7 @@ it("stacks into two left-aligned rows and scales visible dots to container width
     nodeId: "n00000001",
     href: "/nodes/n00000001",
     title: "Gateway",
-    checks: [],
-    uptime: [row, expired],
+    checks: [row, expired],
   };
 
   await renderSurfaceView(
@@ -600,8 +575,7 @@ it("stacks into two left-aligned rows and scales visible dots to container width
       emptyNodeLensResults(at),
     [`/api${target.href}?at=${at}`]: {
       ...target,
-      uptime: [row, expired],
-      checks: [],
+      checks: [row, expired],
     },
   });
   await page
@@ -639,7 +613,7 @@ it("displays an explicit legacy summary notice and coverage gap when per-evaluat
     [],
     {
       hasLegacyGap: true,
-      uptimeOverrides: {
+      availabilityOverrides: {
         status: "partial",
         gaps: [{ from: at - 89 * dayMs, to: at - 60 * dayMs }],
       },
@@ -651,8 +625,7 @@ it("displays an explicit legacy summary notice and coverage gap when per-evaluat
     nodeId: "n00000001",
     href: "/nodes/n00000001",
     title: "Gateway",
-    checks: [],
-    uptime: [row],
+    checks: [row],
   };
   await renderSurfaceView(
     { render: () => h(NodeView, { nodeId: node.nodeId }) },
@@ -686,7 +659,7 @@ it("distinguishes out-of-retention and insufficient check gaps from empty evalua
     [],
     {
       outOfRetention: true,
-      uptimeOverrides: {
+      availabilityOverrides: {
         status: "insufficient",
         gaps: [{ from: at - 89 * dayMs, to: at }],
       },
@@ -699,7 +672,7 @@ it("distinguishes out-of-retention and insufficient check gaps from empty evalua
     { up: 0, degraded: 0, down: 0, unknown: 0 },
     [],
     {
-      uptimeOverrides: {
+      availabilityOverrides: {
         status: "insufficient",
         gaps: [{ from: at - 89 * dayMs, to: at }],
       },
@@ -733,12 +706,12 @@ it("distinguishes out-of-retention and insufficient check gaps from empty evalua
     historyInsufficientRow,
     pendingRow,
     populatedRow,
-  ].map(({ counts: _c, days: _d, ...rest }) => ({
-    ...rest,
-    ownerNodeId: rest.sourceId,
+  ].map((row) => ({
+    ...row,
+    ownerNodeId: row.sourceId,
   }));
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items,
     } satisfies CheckResultsCollection,
@@ -850,8 +823,7 @@ it("expands and collapses check evaluation details via real touch tap events", a
     nodeId: "n00000001",
     href: "/nodes/n00000001",
     title: "Gateway",
-    checks: [],
-    uptime: [row],
+    checks: [row],
   };
   await renderSurfaceView(
     { render: () => h(NodeView, { nodeId: node.nodeId }) },

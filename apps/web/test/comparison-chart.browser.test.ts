@@ -34,7 +34,7 @@ it("draws compact comparison ticks and hovers the full countdown at the selected
     ],
   };
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,
@@ -118,7 +118,7 @@ it("renders every semantic unit in scalar cards and chart hover details", async 
     },
   ]);
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cuptime`]: {
+    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
     } satisfies CheckResultsCollection,

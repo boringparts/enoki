@@ -113,7 +113,7 @@ test("split gateways recover VIP conflicts and replay real offline observations 
 
         for (const [name, path, api] of [
           ["拓扑", "/topology", "topology"],
-          ["节点", "/nodes", "nodes"],
+          ["节点目录", "/nodes", "nodes"],
           ["案卷", "/cases", "cases"],
         ] as const) {
           const link = navigation.getByRole("link", { name, exact: true });

@@ -683,7 +683,7 @@ export const lensPartialSchema = z
   });
 export type LensPartial = z.infer<typeof lensPartialSchema>;
 
-const lensCardBase = {
+const lensBlockBase = {
   lensId: requiredText,
   blockId: requiredText,
   scope: lensScopeSchema,
@@ -692,32 +692,32 @@ const lensCardBase = {
   title: requiredText,
 };
 
-export const lensCardOutcomeSchema = z.discriminatedUnion("status", [
+export const lensBlockOutcomeSchema = z.discriminatedUnion("status", [
   z.object({
-    ...lensCardBase,
+    ...lensBlockBase,
     status: z.literal("available"),
     block: viewBlockSchema,
     inputs: z.array(lensInputEvidenceSchema),
   }),
   z.object({
-    ...lensCardBase,
+    ...lensBlockBase,
     status: z.literal("insufficient"),
     stale: z.boolean().optional(),
     partial: lensPartialSchema.optional(),
     inputs: z.array(lensInputEvidenceSchema).optional(),
   }),
   z.object({
-    ...lensCardBase,
+    ...lensBlockBase,
     status: z.literal("not_applicable"),
   }),
   z.object({
-    ...lensCardBase,
+    ...lensBlockBase,
     status: z.literal("failed"),
     errorCode: z.literal("lens_evaluation_failed"),
     error: z.string(),
   }),
 ]);
-export type LensCardOutcome = z.infer<typeof lensCardOutcomeSchema>;
+export type LensBlockOutcome = z.infer<typeof lensBlockOutcomeSchema>;
 
 export const lensCatalogEntrySchema = z.object({
   lensId: requiredText,
@@ -748,7 +748,7 @@ export type LensDefinitionResponse = z.infer<
 export const lensResultResponseSchema = z.object({
   at: z.number(),
   versionScope: z.literal("current"),
-  item: lensCardOutcomeSchema,
+  item: lensBlockOutcomeSchema,
 });
 export type LensResultResponse = z.infer<typeof lensResultResponseSchema>;
 
@@ -756,14 +756,14 @@ export const lensResultsCollectionSchema = z.object({
   at: z.number(),
   scope: lensScopeSchema,
   versionScope: z.literal("current"),
-  items: z.array(lensCardOutcomeSchema),
+  items: z.array(lensBlockOutcomeSchema),
 });
 export type LensResultsCollection = z.infer<typeof lensResultsCollectionSchema>;
 
 const previewNode = z.object({
   nodeId: z.string(),
   title: z.string(),
-  outcome: lensCardOutcomeSchema,
+  outcome: lensBlockOutcomeSchema,
 });
 export const lensPreviewSchema = z.discriminatedUnion("scope", [
   z.object({
@@ -774,7 +774,7 @@ export const lensPreviewSchema = z.discriminatedUnion("scope", [
   z.object({
     scope: z.literal("global"),
     description: lensDescriptionSchema.optional(),
-    outcome: lensCardOutcomeSchema,
+    outcome: lensBlockOutcomeSchema,
   }),
 ]);
 export type LensPreview = z.infer<typeof lensPreviewSchema>;

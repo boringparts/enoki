@@ -12,9 +12,9 @@ import {
   type CheckEvaluationsResponse,
   type CheckRuntime,
   type CheckState,
-  type CheckUptimeGap,
-  type CheckUptimeStatus,
-  type CheckUptimeSummary,
+  type CheckAvailabilityGap,
+  type CheckAvailabilityStatus,
+  type CheckAvailabilitySummary,
   type DecodedCheckEvaluationKey,
   type LastConfirmedVerdict,
   type RecentCheckEvaluations,
@@ -800,7 +800,11 @@ export function createCheckStore(sqlite: DatabaseSync) {
         hasLegacyGap,
       };
     },
-    readCheckUptime(path: string, at: number, now = at): CheckUptimeSummary {
+    readCheckAvailability(
+      path: string,
+      at: number,
+      now = at,
+    ): CheckAvailabilitySummary {
       const start = (Math.floor(at / dayMs) - 89) * dayMs;
       const days = Array.from({ length: 90 }, (_day, index) => ({
         from: start + index * dayMs,
@@ -830,8 +834,8 @@ export function createCheckStore(sqlite: DatabaseSync) {
           }
         }
       }
-      const gaps: CheckUptimeGap[] = [];
-      let status: CheckUptimeStatus;
+      const gaps: CheckAvailabilityGap[] = [];
+      let status: CheckAvailabilityStatus;
       if (at < retainedFrom) {
         gaps.push({ from: start, to: at });
         status = "insufficient";

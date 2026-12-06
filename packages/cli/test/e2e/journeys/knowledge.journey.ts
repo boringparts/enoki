@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import {
   caseEntryAppendResponseSchema,
   caseEntryDetailSchema,
-  caseFileSchema,
+  caseRecordSchema,
   caseIndexListSchema,
   nodeSurfaceSchema,
   workspacePullSchema,
@@ -150,7 +150,7 @@ const journey: CliJourney = {
       "--output=structured",
     ]);
     assert.equal(history.exitCode, 0, history.stderr);
-    const shownCase = caseFileSchema.parse(JSON.parse(history.stdout).data);
+    const shownCase = caseRecordSchema.parse(JSON.parse(history.stdout).data);
     assert.partialDeepStrictEqual(shownCase, {
       verdict: "Intermittent upstream route",
       verdictScope: "current",
