@@ -2263,7 +2263,7 @@ void it("projects default billing lenses for the external cloud hosts from the h
       if (result.item.status === "available") {
         assert.equal(result.item.block.kind, kind, title + " " + lensId);
         if (result.item.block.kind === "stat") {
-          assert.equal(result.item.block.unit.kind, "countdown");
+          assert.deepEqual(result.item.block.unit, { kind: "countdown" });
           assert.ok(
             typeof result.item.block.value === "number" &&
               result.item.block.value > at,
@@ -2271,7 +2271,7 @@ void it("projects default billing lenses for the external cloud hosts from the h
           );
         }
         if (result.item.block.kind === "meter") {
-          assert.equal(result.item.block.unit.kind, "bytes");
+          assert.deepEqual(result.item.block.unit, { kind: "bytes" });
           assert.ok(
             result.item.block.current >= 0 && result.item.block.max > 0,
             title + " traffic stays within its quota",
