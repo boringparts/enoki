@@ -1,19 +1,28 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-type PackedPackage = { name: string; filename: string; integrity: string };
+export type PackedPackage = {
+  name: string;
+  filename: string;
+  integrity: string;
+};
 
-/** Pack the CLI and its unpublished runtime dependencies through their package entry points. */
-export function packCli(directory: string): PackedPackage[] {
-  return JSON.parse(
+const cliPackageName = "@boringparts/enoki";
+
+/**
+ * Packs the public CLI tarball. The private core workspace is already inlined in
+ * `dist`, so this is the only artifact a consumer needs.
+ */
+export function packCli(directory: string): PackedPackage {
+  const packed = JSON.parse(
     execFileSync(
       "pnpm",
       [
         "--workspace-root",
-        "--filter-prod",
-        "@enoki/enoki...",
+        "--filter",
+        cliPackageName,
         "pack",
         "--pack-destination",
         directory,
@@ -21,24 +30,21 @@ export function packCli(directory: string): PackedPackage[] {
       ],
       { encoding: "utf8" },
     ),
-  ) as PackedPackage[];
+  ) as PackedPackage | PackedPackage[];
+  const packages = Array.isArray(packed) ? packed : [packed];
+  assert.equal(
+    packages.length,
+    1,
+    `Expected one packed CLI tarball, got ${String(packages.length)}`,
+  );
+  const cli = packages[0];
+  assert(cli, "Missing packed CLI package");
+  assert.equal(cli.name, cliPackageName);
+  return cli;
 }
 
-/** Install the release tarball as a consumer would, with unpublished dependencies supplied locally. */
-export function installCli(
-  directory: string,
-  packages: PackedPackage[],
-): string {
-  const cli = packages.find(({ name }) => name === "@enoki/enoki");
-  assert(cli, "Missing CLI package");
-  const overrides = Object.fromEntries(
-    packages
-      .filter((pkg) => pkg !== cli)
-      .map(({ name, filename }) => [
-        name,
-        `file:${path.relative(directory, filename)}`,
-      ]),
-  );
+/** Installs the release tarball into a clean consumer directory as npm would. */
+export function installCli(directory: string, cli: PackedPackage): string {
   mkdirSync(directory, { recursive: true });
   writeFileSync(
     path.join(directory, "package.json"),
@@ -46,7 +52,6 @@ export function installCli(
       name: "isolated-cli-consumer",
       private: true,
       type: "module",
-      overrides,
     }),
   );
   execFileSync(
@@ -61,5 +66,27 @@ export function installCli(
     ],
     { cwd: directory, stdio: "inherit" },
   );
-  return path.join(directory, "node_modules", ".bin", "enoki");
+
+  const installedManifest = JSON.parse(
+    readFileSync(
+      path.join(directory, "node_modules", cliPackageName, "package.json"),
+      "utf8",
+    ),
+  ) as { readonly dependencies?: Readonly<Record<string, string>> };
+  assert.deepEqual(
+    Object.keys(installedManifest.dependencies ?? {}).filter((name) =>
+      name.startsWith("@enoki/"),
+    ),
+    [],
+    "Installed CLI must not declare private workspace dependencies",
+  );
+  assert.equal(
+    existsSync(path.join(directory, "node_modules", "@enoki")),
+    false,
+    "Installed CLI leaked a private workspace dependency",
+  );
+
+  const binary = path.join(directory, "node_modules", ".bin", "enoki");
+  assert.ok(existsSync(binary), `Missing installed CLI binary: ${binary}`);
+  return binary;
 }

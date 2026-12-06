@@ -17,8 +17,8 @@
     "lab:snapshots:refresh": "node scripts/refresh-snapshots.ts"
   },
   "devDependencies": {
+    "@boringparts/enoki": "workspace:*",
     "@enoki/core": "workspace:*",
-    "@enoki/enoki": "workspace:*",
     "@enoki/enoki-edge": "workspace:*",
     "@enoki/test-scenarios": "workspace:*",
     "@enoki/tooling-config": "workspace:*",

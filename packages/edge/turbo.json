@@ -80,7 +80,7 @@
     "test:release": {
       "dependsOn": ["release:prepare"],
       "cache": false,
-      "outputs": ["target/release-archives/*.tar.gz"],
+      "outputs": ["target/release-archives/*"],
       "passThroughEnv": ["ENOKI_EDGE_RELEASE_ARCHIVE_DIR"],
       "tags": ["quality:heavy"]
     }

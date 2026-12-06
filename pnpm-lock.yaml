@@ -445,9 +445,6 @@ importers:
       '@boringparts/cli-contract':
         specifier: 'catalog:'
         version: 0.7.0
-      '@enoki/core':
-        specifier: workspace:*
-        version: link:../core
       fast-string-width:
         specifier: 'catalog:'
         version: 3.0.2
@@ -458,6 +455,9 @@ importers:
       '@enoki/api':
         specifier: workspace:*
         version: link:../../apps/api
+      '@enoki/core':
+        specifier: workspace:*
+        version: link:../core
       '@enoki/test-scenarios':
         specifier: workspace:*
         version: link:../test-scenarios
@@ -482,6 +482,9 @@ importers:
       typescript-7:
         specifier: 'catalog:'
         version: typescript@7.0.2
+      vite:
+        specifier: 'catalog:'
+        version: 8.4.0(@types/node@24.0.15)(jiti@2.7.0)(yaml@2.9.1)
 
   packages/core:
     dependencies:
@@ -544,12 +547,12 @@ importers:
 
   packages/e2e:
     devDependencies:
+      '@boringparts/enoki':
+        specifier: workspace:*
+        version: link:../cli
       '@enoki/core':
         specifier: workspace:*
         version: link:../core
-      '@enoki/enoki':
-        specifier: workspace:*
-        version: link:../cli
       '@enoki/enoki-edge':
         specifier: workspace:*
         version: link:../edge
@@ -3866,6 +3869,20 @@ snapshots:
   undici-types@7.8.0: {}
 
   undici-types@8.9.0: {}
+
+  vite@8.4.0(@types/node@24.0.15)(jiti@2.7.0)(yaml@2.9.1):
+    dependencies:
+      lightningcss: 1.33.0
+      picomatch: 4.0.7
+      postcss: 8.5.34
+      rolldown: 1.3.4
+      tinyglobby: 0.2.17
+    optionalDependencies:
+      '@types/node': 24.0.15
+      fsevents: 2.3.3
+      jiti: 2.7.0
+      napi-windows-process-start-time: 0.1.0
+      yaml: 2.9.1
 
   vite@8.4.0(@types/node@26.6.11)(jiti@2.7.0)(yaml@2.9.1):
     dependencies:

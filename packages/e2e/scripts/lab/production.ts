@@ -38,7 +38,7 @@ export async function packedCli(
   args: string[],
 ): Promise<string> {
   const executable = fileURLToPath(
-    import.meta.resolve("@enoki/enoki/packed-binary"),
+    import.meta.resolve("@boringparts/enoki/packed-binary"),
   );
   const { stdout } = await run(executable, args, {
     env: { ...process.env, ENOKI_URL: url, ENOKI_ADMIN_TOKEN: adminToken },

@@ -67,7 +67,7 @@
       ],
       "dependsOn": [
         "//#lab:center:prepare",
-        "@enoki/enoki#lab:cli:prepare",
+        "@boringparts/enoki#lab:cli:prepare",
         "@enoki/test-scenarios#build",
         "@enoki/enoki-edge#test:release",
         "lab:images:prepare"
@@ -94,7 +94,7 @@
         "@enoki/test-scenarios#build",
         "browser:prepare",
         "//#lab:center:prepare",
-        "@enoki/enoki#lab:cli:prepare",
+        "@boringparts/enoki#lab:cli:prepare",
         "lab:images:prepare"
       ],
       "outputs": [],
@@ -122,7 +122,7 @@
         "@enoki/test-scenarios#build",
         "browser:prepare",
         "//#lab:center:prepare",
-        "@enoki/enoki#lab:cli:prepare",
+        "@boringparts/enoki#lab:cli:prepare",
         "lab:images:prepare"
       ],
       "outputs": [],

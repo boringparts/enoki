@@ -59,16 +59,15 @@ void describe("installed CLI journeys", () => {
     mkdirSync(unpackDir, { recursive: true });
     mkdirSync(consumerDir, { recursive: true });
 
-    const packages = packCli(packDir);
-    const tarballPath = packages.find(
-      ({ name }) => name === "@enoki/enoki",
-    )?.filename;
-    assert.ok(tarballPath);
+    const cli = packCli(packDir);
+    const tarballPath = cli.filename;
     const entries = runExec("tar", ["-tzf", tarballPath], tempRoot)
       .split(/\r?\n/u)
       .filter(Boolean);
-    assert.ok(entries.includes("package/dist/cli.js"));
-    assert.ok(entries.includes("package/dist/main.js"));
+    assert.deepStrictEqual(
+      entries.filter((entry) => entry.startsWith("package/dist/")),
+      ["package/dist/cli.js"],
+    );
     assert.ok(entries.includes("package/package.json"));
     for (const entry of entries) {
       assert.equal(
@@ -92,13 +91,25 @@ void describe("installed CLI journeys", () => {
     const packedManifest = JSON.parse(
       readFileSync(path.join(unpackDir, "package/package.json"), "utf8"),
     ) as {
+      readonly name?: string;
+      readonly version?: string;
       readonly bin?: Readonly<Record<string, string>>;
+      readonly dependencies?: Readonly<Record<string, string>>;
       readonly engines?: { readonly node?: string };
     };
+    assert.equal(packedManifest.name, "@boringparts/enoki");
+    assert.equal(packedManifest.version, sourceManifest.version);
     assert.deepStrictEqual(packedManifest.bin, {
       [identity.commandName]: "./dist/cli.js",
     });
     assert.deepStrictEqual(packedManifest.engines, { node: ">=24.0.0" });
+    assert.deepStrictEqual(
+      Object.keys(packedManifest.dependencies ?? {}).filter((name) =>
+        name.startsWith("@enoki/"),
+      ),
+      [],
+      "Packed CLI must not depend on private workspace packages",
+    );
     if (process.platform !== "win32") {
       const unpackedCliMode = statSync(
         path.join(unpackDir, "package/dist/cli.js"),
@@ -110,7 +121,7 @@ void describe("installed CLI journeys", () => {
       );
     }
 
-    packedBin = installCli(consumerDir, packages);
+    packedBin = installCli(consumerDir, cli);
     assert.ok(existsSync(packedBin), `Missing installed binary: ${packedBin}`);
     if (process.platform !== "win32") {
       assert.notEqual(

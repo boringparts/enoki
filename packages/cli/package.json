@@ -1,7 +1,24 @@
 {
-  "name": "@enoki/enoki",
-  "version": "0.0.0",
-  "private": true,
+  "name": "@boringparts/enoki",
+  "version": "0.1.0",
+  "description": "Command line client for the Enoki network center.",
+  "keywords": [
+    "cli",
+    "enoki",
+    "monitoring",
+    "network",
+    "topology"
+  ],
+  "homepage": "https://github.com/boringparts/enoki#readme",
+  "bugs": {
+    "url": "https://github.com/boringparts/enoki/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/boringparts/enoki.git",
+    "directory": "packages/cli"
+  },
   "bin": {
     "enoki": "./dist/cli.js"
   },
@@ -13,8 +30,11 @@
     "./binary": "./dist/cli.js",
     "./packed-binary": "./.local/packed-enoki"
   },
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json --pretty false",
+    "build": "vite build",
     "format:check": "oxfmt --list-different .",
     "format:write": "oxfmt --write .",
     "lint": "oxlint --quiet --format=unix --ignore-pattern node_modules .",
@@ -27,19 +47,20 @@
   },
   "dependencies": {
     "@boringparts/cli-contract": "catalog:",
-    "@enoki/core": "workspace:*",
     "fast-string-width": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@enoki/api": "workspace:*",
+    "@enoki/core": "workspace:*",
     "@enoki/test-scenarios": "workspace:*",
     "@enoki/tooling-config": "workspace:*",
     "@types/node": "catalog:node-24",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "tsrs": "catalog:",
-    "typescript-7": "catalog:"
+    "typescript-7": "catalog:",
+    "vite": "catalog:"
   },
   "devEngines": {
     "runtime": {

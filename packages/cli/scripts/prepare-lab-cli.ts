@@ -15,20 +15,15 @@ const cache = path.resolve(".local");
 mkdirSync(cache, { recursive: true });
 const staging = mkdtempSync(path.join(cache, "install-"));
 try {
-  const packages = packCli(staging);
+  const cli = packCli(staging);
   // Turbo includes the locked dependency graph and preparation code in its task hash.
   const digest = createHash("sha256")
     .update(process.env.TURBO_HASH ?? "direct")
-    .update(
-      packages
-        .map((pkg) => pkg.integrity)
-        .sort()
-        .join("\n"),
-    )
+    .update(cli.integrity)
     .digest("hex");
   const directory = path.join(cache, digest);
   if (!existsSync(directory)) {
-    installCli(path.join(staging, "consumer"), packages);
+    installCli(path.join(staging, "consumer"), cli);
     try {
       renameSync(staging, directory);
     } catch (error) {
