@@ -199,7 +199,17 @@ export async function enrollHybridNode(
   const config: string[] = [];
   if (role === "proxy-2") config.push('announce_addresses = ["203.0.113.8"]');
   const attributes: Record<string, string | number> = {};
-  if (role === "proxy-2") attributes["billing.reset_day"] = 7;
+  // External cloud hosts rent by term. A future expiry keeps the default
+  // billing-expiry lens applicable while the archive shifter moves it with the
+  // observation base time during replay.
+  if (role === "relay-cn" || role === "proxy-1" || role === "proxy-2")
+    attributes["billing.expires_at"] = new Date(
+      Date.now() + 180 * 86_400_000,
+    ).toISOString();
+  if (role === "proxy-2") {
+    attributes["billing.reset_day"] = 7;
+    attributes["billing.quota_bytes"] = 1_099_511_627_776;
+  }
   if (role === "laptop") attributes["sys.lifecycle"] = "ephemeral";
   await lab.install(role, {
     title: role,

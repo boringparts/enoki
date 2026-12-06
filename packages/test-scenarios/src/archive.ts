@@ -81,24 +81,30 @@ export async function replaceScenarioArchives(
   }
 }
 
+const numericTimestampKeys = new Set([
+  "receivedAt",
+  "observedAt",
+  "startedAt",
+  "recoveredAt",
+  "overlay.tailnet.last_seen_at",
+  "overlay.tailnet.key_expiry",
+  "billing.expires_at",
+]);
+
+const stringTimestampKeys = new Set(["probe.tls_expiry", "billing.expires_at"]);
+
 /** Shift absolute timestamps including nested frozen samples, leaving durations and counters intact. */
 export function moveBatch(batch: ScenarioBatch, offset: number): ScenarioBatch {
   if (offset === 0) return batch;
   return JSON.parse(JSON.stringify(batch), (key, value: unknown) => {
-    if (
-      typeof value === "number" &&
-      [
-        "receivedAt",
-        "observedAt",
-        "startedAt",
-        "recoveredAt",
-        "overlay.tailnet.last_seen_at",
-        "overlay.tailnet.key_expiry",
-      ].includes(key)
-    )
+    if (typeof value === "number" && numericTimestampKeys.has(key))
       return value + offset;
-    if (key === "probe.tls_expiry" && typeof value === "string")
-      return new Date(Date.parse(value) + offset).toISOString();
+    if (typeof value === "string" && stringTimestampKeys.has(key)) {
+      const timestamp = Date.parse(value);
+      return Number.isFinite(timestamp)
+        ? new Date(timestamp + offset).toISOString()
+        : value;
+    }
     return value;
   });
 }
