@@ -225,15 +225,16 @@ function renderSyncCursor(at: number | undefined): void {
   };
 }
 
-function syncOption(lazy = true): void {
+function syncOption(): void {
   const instance = chart.value;
   if (instance === undefined) return;
   updateChartReadings(instance, () => {
     instance.setOption(buildOption(), {
       notMerge: false,
       // Replay and retries can replace a Cartesian chart with a donut or change the axis bounds.
+      // Apply synchronously so replaceMerge never leaves axis models unbound before ECharts tooltip refresh timers fire.
       replaceMerge: ["series", "grid", "xAxis", "yAxis"],
-      lazyUpdate: lazy && readingPosition === undefined,
+      lazyUpdate: false,
     });
   });
   cachedGridBounds = undefined;
@@ -297,7 +298,7 @@ function mountChart(): void {
     if (lastSyncedTime !== undefined) renderSyncCursor(lastSyncedTime);
   });
 
-  syncOption(false);
+  syncOption();
   target.style.touchAction = "pan-y";
   for (const child of target.querySelectorAll<HTMLElement>("div, canvas")) {
     child.style.touchAction = "pan-y";
@@ -414,7 +415,7 @@ function resetZoom(): void {
   const instance = chart.value;
   if (instance === undefined) return;
   instance.dispatchAction({ type: "dataZoom", start: 0, end: 100 });
-  syncOption(false);
+  syncOption();
 }
 
 function clamp(val: number, min: number, max: number): number {
