@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import {
+  CollapsibleContent,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from "reka-ui";
 import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
@@ -131,24 +136,34 @@ const entryLabels = {
                 :name="checkId"
               />
             </div>
-            <details v-if="file.entries.length" class="text-sm text-muted">
-              <summary class="cursor-pointer">排障过程</summary>
-              <ol class="mt-2 space-y-2 border-l border-line pl-3">
-                <li
-                  v-for="entry in file.entries"
-                  :key="entry.entryId"
-                  class="wrap-anywhere"
-                >
-                  <span>{{ entryLabels[entry.kind] }} · </span>
-                  <span class="text-ink">{{ entry.text }}</span>
-                  <time
-                    class="ml-2 text-xs tabular-nums"
-                    :datetime="new Date(entry.at).toISOString()"
-                    >{{ displayObservationTime(entry.at) }}</time
+            <CollapsibleRoot
+              v-if="file.entries.length"
+              unmount-on-hide
+              class="text-sm text-muted"
+            >
+              <CollapsibleTrigger
+                class="cursor-pointer outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50"
+              >
+                排障过程
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ol class="mt-2 space-y-2 border-l border-line pl-3">
+                  <li
+                    v-for="entry in file.entries"
+                    :key="entry.entryId"
+                    class="wrap-anywhere"
                   >
-                </li>
-              </ol>
-            </details>
+                    <span>{{ entryLabels[entry.kind] }} · </span>
+                    <span class="text-ink">{{ entry.text }}</span>
+                    <time
+                      class="ml-2 text-xs tabular-nums"
+                      :datetime="new Date(entry.at).toISOString()"
+                      >{{ displayObservationTime(entry.at) }}</time
+                    >
+                  </li>
+                </ol>
+              </CollapsibleContent>
+            </CollapsibleRoot>
           </article>
         </div>
       </section>

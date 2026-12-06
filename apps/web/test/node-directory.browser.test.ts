@@ -243,7 +243,12 @@ it("shows partial meter readings and decorative empty tracks at the normal heigh
   });
   const card = page.getByRole("article", { name: node.title });
   const normal = card.getByRole("progressbar", { name: "当月用量" });
+  await expect.element(normal).toHaveAttribute("aria-valuemin", "0");
+  await expect.element(normal).toHaveAttribute("aria-valuemax", "100");
   await expect.element(normal).toHaveAttribute("aria-valuenow", "24");
+  await expect
+    .element(normal)
+    .toHaveAttribute("aria-valuetext", "24 GiB / 100 GiB");
   const { height, width } = normal.element().getBoundingClientRect();
   expect(
     normal.element().firstElementChild!.getBoundingClientRect().width / width,

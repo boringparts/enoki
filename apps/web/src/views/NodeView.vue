@@ -6,6 +6,7 @@ import { readNode } from "../state/api.ts";
 import { useObservationTime } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
+import IconTooltip from "../ui/IconTooltip.vue";
 import NodeSkeleton from "../ui/skeletons/NodeSkeleton.vue";
 import NodeOverview from "./NodeOverview.vue";
 
@@ -18,14 +19,15 @@ const nodeQuery = useScreenQuery(() => props.nodeId, readNode, {
 </script>
 
 <template>
-  <RouterLink
-    :to="replayLink({ path: '/nodes' })"
-    aria-label="返回节点"
-    title="返回节点"
-    class="icon-button"
-  >
-    <ArrowLeft :size="18" />
-  </RouterLink>
+  <IconTooltip label="返回节点">
+    <RouterLink
+      :to="replayLink({ path: '/nodes' })"
+      aria-label="返回节点"
+      class="icon-button"
+    >
+      <ArrowLeft :size="18" />
+    </RouterLink>
+  </IconTooltip>
   <AsyncRegion :state="nodeQuery" class="mt-4">
     <template #skeleton>
       <NodeSkeleton />

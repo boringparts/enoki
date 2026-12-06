@@ -16,6 +16,7 @@ import {
   displayObservationTime,
   useObservationTime,
 } from "../state/observation-time.ts";
+import IconTooltip from "../ui/IconTooltip.vue";
 import { checkLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import {
@@ -325,16 +326,16 @@ function linkStrokeClass(link: TopologyPath): string {
       />
       显示检查
     </label>
-    <button
-      v-if="layout"
-      type="button"
-      title="适应画布"
-      aria-label="适应画布"
-      class="icon-button absolute top-3 left-3 z-1 bg-panel shadow-sm"
-      @click="resetCamera"
-    >
-      <Scan :size="18" />
-    </button>
+    <IconTooltip v-if="layout" label="适应画布">
+      <button
+        type="button"
+        aria-label="适应画布"
+        class="icon-button absolute top-3 left-3 z-1 bg-panel shadow-sm"
+        @click="resetCamera"
+      >
+        <Scan :size="18" />
+      </button>
+    </IconTooltip>
     <div
       v-if="showStatusOverlay"
       data-topology-status-overlay

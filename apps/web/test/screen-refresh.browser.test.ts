@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { defineComponent, h, nextTick, ref } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
@@ -348,7 +348,14 @@ it("rereads fixed historical at on visibility return to absorb backfills while k
   });
   await router.push(`/cases?at=${historicalAt}`);
   await render(CaseView, { global: { plugins: [router] } });
-  await page.getByText("排障过程", { exact: true }).click();
+  const processTrigger = page.getByRole("button", { name: "排障过程" });
+  await expect
+    .element(processTrigger)
+    .toHaveAttribute("aria-expanded", "false");
+  expect(page.getByText("首次条目", { exact: true }).query()).toBeNull();
+  processTrigger.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(processTrigger).toHaveAttribute("aria-expanded", "true");
   await expect
     .element(page.getByText("首次条目", { exact: true }))
     .toBeVisible();

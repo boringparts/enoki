@@ -4,6 +4,11 @@ import {
   type AttributeValue,
   type NodeSurface,
 } from "@enoki/core";
+import {
+  CollapsibleContent,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from "reka-ui";
 import { computed, inject } from "vue";
 import { routeLocationKey } from "vue-router";
 
@@ -109,41 +114,45 @@ const guardrailSections = computed(() =>
             }}
           </dd>
           <dd v-if="node.attributeHistory?.[key]?.length">
-            <details>
-              <summary class="cursor-pointer text-sm text-action">
+            <CollapsibleRoot unmount-on-hide>
+              <CollapsibleTrigger
+                class="cursor-pointer text-sm text-action outline-none hover:underline focus-visible:ring-2 focus-visible:ring-action/50"
+              >
                 历史修订
-              </summary>
-              <ol class="mt-2 space-y-2 border-l border-line pl-3">
-                <li
-                  v-for="revision in node.attributeHistory[key]"
-                  :key="`${revision.firstMs}:${revision.claimAuthority}`"
-                  class="space-y-0.5"
-                >
-                  <p class="wrap-anywhere">
-                    <template v-if="revision.previousValue !== undefined"
-                      >{{ displayValue(revision.previousValue) }} →
-                    </template>
-                    <span>{{ displayValue(revision.value) }}</span>
-                  </p>
-                  <p class="text-xs tabular-nums text-muted">
-                    {{ displayObservationTime(revision.firstMs)
-                    }}<template
-                      v-if="revision.firstMs !== revision.lastConfirmedMs"
-                    >
-                      →
-                      {{
-                        displayObservationTime(revision.lastConfirmedMs)
-                      }}</template
-                    >
-                  </p>
-                  <p class="text-xs wrap-anywhere text-muted">
-                    {{ revision.provenance.observerId }} ·
-                    {{ revision.provenance.collectorId }} ·
-                    {{ revision.provenance.collectorVersion }}
-                  </p>
-                </li>
-              </ol>
-            </details>
+              </CollapsibleTrigger>
+              <CollapsibleContent>
+                <ol class="mt-2 space-y-2 border-l border-line pl-3">
+                  <li
+                    v-for="revision in node.attributeHistory[key]"
+                    :key="`${revision.firstMs}:${revision.claimAuthority}`"
+                    class="space-y-0.5"
+                  >
+                    <p class="wrap-anywhere">
+                      <template v-if="revision.previousValue !== undefined"
+                        >{{ displayValue(revision.previousValue) }} →
+                      </template>
+                      <span>{{ displayValue(revision.value) }}</span>
+                    </p>
+                    <p class="text-xs tabular-nums text-muted">
+                      {{ displayObservationTime(revision.firstMs)
+                      }}<template
+                        v-if="revision.firstMs !== revision.lastConfirmedMs"
+                      >
+                        →
+                        {{
+                          displayObservationTime(revision.lastConfirmedMs)
+                        }}</template
+                      >
+                    </p>
+                    <p class="text-xs wrap-anywhere text-muted">
+                      {{ revision.provenance.observerId }} ·
+                      {{ revision.provenance.collectorId }} ·
+                      {{ revision.provenance.collectorVersion }}
+                    </p>
+                  </li>
+                </ol>
+              </CollapsibleContent>
+            </CollapsibleRoot>
           </dd>
         </div>
       </dl>

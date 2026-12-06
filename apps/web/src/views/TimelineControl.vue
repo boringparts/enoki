@@ -25,6 +25,7 @@ import {
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
+import IconTooltip from "../ui/IconTooltip.vue";
 import TimelineSkeleton from "../ui/skeletons/TimelineSkeleton.vue";
 import { checkLabels } from "./node-indicator.ts";
 
@@ -109,25 +110,26 @@ function apply(): void {
 
 <template>
   <DialogRoot v-model:open="open">
-    <DialogTrigger
-      aria-label="时间线"
-      :aria-describedby="at === undefined ? undefined : 'observation-time'"
-      :title="at === undefined ? '时间线' : '观察时刻（UTC）'"
-      class="icon-button"
-      :class="{
-        'flex w-auto items-center gap-1.5 bg-paper px-2': at !== undefined,
-      }"
-    >
-      <Clock3 :size="18" />
-      <time
-        v-if="at !== undefined"
-        id="observation-time"
-        :datetime="new Date(at).toISOString()"
-        class="text-xs font-medium whitespace-nowrap tabular-nums"
+    <IconTooltip :label="at === undefined ? '时间线' : '观察时刻（UTC）'">
+      <DialogTrigger
+        aria-label="时间线"
+        :aria-describedby="at === undefined ? undefined : 'observation-time'"
+        class="icon-button"
+        :class="{
+          'flex w-auto items-center gap-1.5 bg-paper px-2': at !== undefined,
+        }"
       >
-        {{ displayObservationTime(at) }}
-      </time>
-    </DialogTrigger>
+        <Clock3 :size="18" />
+        <time
+          v-if="at !== undefined"
+          id="observation-time"
+          :datetime="new Date(at).toISOString()"
+          class="text-xs font-medium whitespace-nowrap tabular-nums"
+        >
+          {{ displayObservationTime(at) }}
+        </time>
+      </DialogTrigger>
+    </IconTooltip>
     <DialogPortal>
       <DialogOverlay class="fixed inset-0 z-10 bg-action/20 backdrop-blur-sm" />
       <DialogContent
@@ -138,9 +140,11 @@ function apply(): void {
           <DialogTitle class="text-xl font-semibold tracking-tight"
             >观察时间线</DialogTitle
           >
-          <DialogClose aria-label="关闭" title="关闭" class="icon-button">
-            <X :size="18" />
-          </DialogClose>
+          <IconTooltip label="关闭">
+            <DialogClose aria-label="关闭" class="icon-button">
+              <X :size="18" />
+            </DialogClose>
+          </IconTooltip>
         </div>
         <form
           class="mt-5 flex shrink-0 flex-wrap items-end gap-2 border-b border-line pb-5"
@@ -162,16 +166,16 @@ function apply(): void {
           >
             应用
           </button>
-          <button
-            v-if="at !== undefined"
-            type="button"
-            aria-label="返回实时"
-            title="返回实时"
-            class="icon-button"
-            @click="show()"
-          >
-            <FastForward :size="18" />
-          </button>
+          <IconTooltip v-if="at !== undefined" label="返回实时">
+            <button
+              type="button"
+              aria-label="返回实时"
+              class="icon-button"
+              @click="show()"
+            >
+              <FastForward :size="18" />
+            </button>
+          </IconTooltip>
         </form>
         <PaginationRoot
           :page="page"

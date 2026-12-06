@@ -6,6 +6,11 @@ import {
   type MetricUnit,
 } from "@enoki/core";
 import { ChevronDown } from "@lucide/vue";
+import {
+  CollapsibleContent,
+  CollapsibleRoot,
+  CollapsibleTrigger,
+} from "reka-ui";
 import { ref, watch } from "vue";
 
 import { provideCursorSyncScope } from "../charts/index.ts";
@@ -32,10 +37,10 @@ const metricsQuery = useScreenQuery(() => props.nodeId, readNodeMetrics, {
   refreshErrorTitle: "原始指标刷新失败",
 });
 
-function toggleExpanded(key: string): void {
+function setExpanded(key: string, open: boolean): void {
   const next = new Set(expandedKeys.value);
-  if (next.has(key)) next.delete(key);
-  else next.add(key);
+  if (open) next.add(key);
+  else next.delete(key);
   expandedKeys.value = next;
 }
 
@@ -90,16 +95,17 @@ const unitLabels: Record<MetricUnit, string> = {
           v-else
           class="divide-y divide-line rounded-lg border border-line bg-panel px-3 text-sm"
         >
-          <li
+          <CollapsibleRoot
             v-for="entry in metricsQuery.data.value.metrics"
             :key="entry.key"
+            as="li"
+            :open="expandedKeys.has(entry.key)"
+            unmount-on-hide
             class="py-3"
+            @update:open="(open) => setExpanded(entry.key, open)"
           >
-            <button
-              type="button"
-              :aria-expanded="expandedKeys.has(entry.key)"
+            <CollapsibleTrigger
               class="flex w-full cursor-pointer items-start justify-between gap-3 rounded text-left outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50"
-              @click="toggleExpanded(entry.key)"
             >
               <span class="min-w-0 space-y-1">
                 <span class="flex flex-wrap items-center gap-2">
@@ -151,11 +157,11 @@ const unitLabels: Record<MetricUnit, string> = {
                   :class="expandedKeys.has(entry.key) ? 'rotate-180' : ''"
                 />
               </span>
-            </button>
-            <div v-if="expandedKeys.has(entry.key)" class="mt-3">
+            </CollapsibleTrigger>
+            <CollapsibleContent class="mt-3">
               <RawMetricWindow :node-id="nodeId" :metric-key="entry.key" />
-            </div>
-          </li>
+            </CollapsibleContent>
+          </CollapsibleRoot>
         </ul>
       </template>
     </AsyncRegion>

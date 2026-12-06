@@ -17,6 +17,7 @@ import { readLensResults, readNode, readTopology } from "../state/api.ts";
 import { useObservationTime } from "../state/observation-time.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
+import IconTooltip from "../ui/IconTooltip.vue";
 import NodeSkeleton from "../ui/skeletons/NodeSkeleton.vue";
 import NodeOverview from "./NodeOverview.vue";
 import TopologyCanvas from "./TopologyCanvas.vue";
@@ -174,17 +175,20 @@ onUnmounted(() => layoutObserver?.disconnect());
           selection.title
         }}</DialogTitle>
         <div class="flex shrink-0 items-center justify-end gap-2 px-3 pt-3">
-          <RouterLink
-            :to="replayLink({ path: selection.href })"
-            aria-label="打开完整节点详情"
-            title="打开完整节点详情"
-            class="icon-button"
-          >
-            <Maximize2 :size="18" />
-          </RouterLink>
-          <DialogClose aria-label="关闭" title="关闭" class="icon-button">
-            <X :size="18" />
-          </DialogClose>
+          <IconTooltip label="打开完整节点详情">
+            <RouterLink
+              :to="replayLink({ path: selection.href })"
+              aria-label="打开完整节点详情"
+              class="icon-button"
+            >
+              <Maximize2 :size="18" />
+            </RouterLink>
+          </IconTooltip>
+          <IconTooltip label="关闭">
+            <DialogClose aria-label="关闭" class="icon-button">
+              <X :size="18" />
+            </DialogClose>
+          </IconTooltip>
         </div>
         <div
           :key="selection.nodeId"

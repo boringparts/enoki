@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { X } from "@lucide/vue";
+import { Check, ChevronDown, X } from "@lucide/vue";
 import {
   DialogClose,
   DialogContent,
@@ -8,6 +8,18 @@ import {
   DialogRoot,
   DialogTitle,
   DialogTrigger,
+  SelectContent,
+  SelectIcon,
+  SelectItem,
+  SelectItemIndicator,
+  SelectItemText,
+  SelectPortal,
+  SelectRoot,
+  SelectTrigger,
+  SelectValue,
+  SelectViewport,
+  ToggleGroupItem,
+  ToggleGroupRoot,
 } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
@@ -15,6 +27,7 @@ import { readCheckHistory } from "../state/api.ts";
 import { displayObservationTime } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
+import IconTooltip from "../ui/IconTooltip.vue";
 import CodeInspectorSkeleton from "../ui/skeletons/CodeInspectorSkeleton.vue";
 
 const { checkId, name, revisionId } = defineProps<{
@@ -50,6 +63,17 @@ watch(data, (history) => {
     mode.value = "source";
   }
 });
+function selectRevision(value: unknown): void {
+  if (typeof value !== "number") return;
+  selected.value = value;
+  mode.value = "source";
+}
+
+function selectView(value: unknown): void {
+  // A single toggle group clears its value when the active item is pressed again.
+  if (value === "source" || value === "diff") mode.value = value;
+}
+
 const index = computed(
   () =>
     data.value?.revisions.findIndex(
@@ -110,9 +134,11 @@ const difference = computed(() => {
           <DialogTitle class="text-xl font-semibold wrap-anywhere">{{
             name
           }}</DialogTitle>
-          <DialogClose aria-label="关闭" title="关闭" class="icon-button">
-            <X :size="18" />
-          </DialogClose>
+          <IconTooltip label="关闭">
+            <DialogClose aria-label="关闭" class="icon-button">
+              <X :size="18" />
+            </DialogClose>
+          </IconTooltip>
         </div>
         <AsyncRegion :state="historyQuery" size="panel">
           <template #skeleton>
@@ -120,39 +146,67 @@ const difference = computed(() => {
           </template>
           <template v-if="revision">
             <div class="my-4 flex flex-wrap items-center gap-2 text-sm">
-              <label class="flex items-center gap-2 text-muted">
-                修订
-                <select
-                  v-model="selected"
-                  class="rounded-md border border-line bg-paper px-2 py-1 text-ink"
-                  @change="mode = 'source'"
+              <div class="flex items-center gap-2 text-muted">
+                <span>修订</span>
+                <SelectRoot
+                  :model-value="selected ?? ''"
+                  @update:model-value="selectRevision"
                 >
-                  <option
-                    v-for="entry in data?.revisions"
-                    :key="entry.revisionId"
-                    :value="entry.revisionId"
+                  <SelectTrigger
+                    aria-label="修订"
+                    class="inline-flex h-8 min-w-44 items-center justify-between gap-2 rounded-md border border-line bg-paper px-2 text-ink outline-none hover:border-ink/30 focus-visible:ring-2 focus-visible:ring-action/50 data-[state=open]:border-action"
                   >
-                    {{ displayObservationTime(entry.activatedAt) }}
-                  </option>
-                </select>
-              </label>
-              <button
-                type="button"
-                :aria-pressed="mode === 'source'"
-                class="rounded-md border border-line px-2 py-1 aria-pressed:border-action aria-pressed:text-action"
-                @click="mode = 'source'"
+                    <SelectValue placeholder="选择修订" />
+                    <SelectIcon>
+                      <ChevronDown :size="14" />
+                    </SelectIcon>
+                  </SelectTrigger>
+                  <SelectPortal>
+                    <SelectContent
+                      position="popper"
+                      :side-offset="4"
+                      class="z-30 max-h-72 w-(--reka-select-trigger-width) overflow-hidden rounded-lg border border-line bg-panel shadow-xl shadow-action/15"
+                    >
+                      <SelectViewport class="p-1">
+                        <SelectItem
+                          v-for="entry in data?.revisions"
+                          :key="entry.revisionId"
+                          :value="entry.revisionId"
+                          class="relative flex cursor-pointer select-none items-center rounded-md py-1.5 pr-8 pl-2 text-sm text-ink outline-none data-[highlighted]:bg-paper data-[state=checked]:font-medium data-[state=checked]:text-action"
+                        >
+                          <SelectItemText>{{
+                            displayObservationTime(entry.activatedAt)
+                          }}</SelectItemText>
+                          <SelectItemIndicator class="absolute right-2">
+                            <Check :size="14" />
+                          </SelectItemIndicator>
+                        </SelectItem>
+                      </SelectViewport>
+                    </SelectContent>
+                  </SelectPortal>
+                </SelectRoot>
+              </div>
+              <ToggleGroupRoot
+                type="single"
+                :model-value="mode"
+                aria-label="修订视图"
+                class="flex items-center gap-2"
+                @update:model-value="selectView"
               >
-                源码
-              </button>
-              <button
-                v-if="previous"
-                type="button"
-                :aria-pressed="mode === 'diff'"
-                class="rounded-md border border-line px-2 py-1 aria-pressed:border-action aria-pressed:text-action"
-                @click="mode = 'diff'"
-              >
-                修订差异
-              </button>
+                <ToggleGroupItem
+                  value="source"
+                  class="cursor-pointer rounded-md border border-line px-2 py-1 text-ink outline-none hover:border-action/50 focus-visible:ring-2 focus-visible:ring-action/50 data-[state=on]:border-action data-[state=on]:text-action"
+                >
+                  源码
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  v-if="previous"
+                  value="diff"
+                  class="cursor-pointer rounded-md border border-line px-2 py-1 text-ink outline-none hover:border-action/50 focus-visible:ring-2 focus-visible:ring-action/50 data-[state=on]:border-action data-[state=on]:text-action"
+                >
+                  修订差异
+                </ToggleGroupItem>
+              </ToggleGroupRoot>
             </div>
             <pre
               v-if="mode === 'source'"

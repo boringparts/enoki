@@ -14,6 +14,7 @@ import { ref, useId } from "vue";
 import { readLensDefinition } from "../state/api.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
+import IconTooltip from "../ui/IconTooltip.vue";
 import CodeInspectorSkeleton from "../ui/skeletons/CodeInspectorSkeleton.vue";
 
 const { lensId, title, triggerClass } = defineProps<{
@@ -76,9 +77,11 @@ const descriptionId = useId();
               </div>
             </template>
           </div>
-          <DialogClose aria-label="关闭" title="关闭" class="icon-button">
-            <X :size="18" />
-          </DialogClose>
+          <IconTooltip label="关闭">
+            <DialogClose aria-label="关闭" class="icon-button">
+              <X :size="18" />
+            </DialogClose>
+          </IconTooltip>
         </div>
         <AsyncRegion :state="lensQuery" size="panel">
           <template #skeleton>

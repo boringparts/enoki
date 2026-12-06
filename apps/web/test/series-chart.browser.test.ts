@@ -7,7 +7,7 @@ import {
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 import SeriesBlock from "../src/blocks/SeriesBlock.vue";
 import GlobalView from "../src/views/GlobalView.vue";
@@ -227,6 +227,68 @@ it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, 
     document.documentElement.style.removeProperty("--color-line");
     document.documentElement.style.removeProperty("--color-ink");
   }
+});
+
+it("toggles series visibility as a multi-select group, moves focus with arrow keys, and keeps hidden choices across refreshes", async () => {
+  await page.viewport(960, 640);
+  const start = Date.UTC(2025, 0, 1, 0, 0);
+  const block: SeriesSurface = {
+    kind: "series",
+    blockId: "legend-refresh",
+    title: "图例刷新",
+    unit: lensUnits.bytes,
+    stale: false,
+    from: start,
+    to: start + 60_000,
+    lines: [
+      {
+        label: "主链路",
+        nodeId: "n1",
+        metricKey: "net.primary",
+        points: [
+          [start, 10],
+          [start + 60_000, 20],
+        ],
+      },
+      {
+        label: "备链路",
+        nodeId: "n1",
+        metricKey: "net.backup",
+        points: [
+          [start, 8],
+          [start + 60_000, 16],
+        ],
+      },
+    ],
+  };
+  const view = await render(SeriesBlock, { props: { block } });
+  const region = page.getByRole("region", { name: block.title });
+  const legend = region.getByRole("group", { name: "序列图例" });
+  const primary = legend.getByRole("button", { name: /主链路/u });
+  const backup = legend.getByRole("button", { name: /备链路/u });
+  await expect.element(primary).toHaveAttribute("aria-pressed", "true");
+  legend.element().focus();
+  expect(document.activeElement).toBe(primary.element());
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(backup.element());
+  await userEvent.keyboard(" ");
+  await expect.element(backup).toHaveAttribute("aria-pressed", "false");
+
+  await view.rerender({
+    block: {
+      ...block,
+      stale: true,
+      lines: block.lines.map((line) => ({
+        ...line,
+        points: line.points?.map(([timestamp, value]) => [
+          timestamp,
+          value === null ? null : value + 1,
+        ]),
+      })),
+    },
+  });
+  await expect.element(primary).toHaveAttribute("aria-pressed", "true");
+  await expect.element(backup).toHaveAttribute("aria-pressed", "false");
 });
 
 it("switches series swatch and canvas colors to a low-saturation grayscale palette when stale", async () => {

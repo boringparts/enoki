@@ -12,6 +12,7 @@ import {
 } from "reka-ui";
 
 import { displayObservationTime } from "../state/observation-time.ts";
+import IconTooltip from "./IconTooltip.vue";
 import { dismissToast, useToasts } from "./toast.ts";
 
 const { toasts } = useToasts();
@@ -78,13 +79,14 @@ const { toasts } = useToasts();
           >
             {{ item.retryLabel }}
           </ToastAction>
-          <ToastClose
-            aria-label="关闭通知"
-            title="关闭通知"
-            class="inline-grid size-7 cursor-pointer place-items-center rounded-md text-muted outline-none hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-action/50"
-          >
-            <X :size="14" />
-          </ToastClose>
+          <IconTooltip label="关闭通知">
+            <ToastClose
+              aria-label="关闭通知"
+              class="inline-grid size-7 cursor-pointer place-items-center rounded-md text-muted outline-none hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-action/50"
+            >
+              <X :size="14" />
+            </ToastClose>
+          </IconTooltip>
         </div>
       </div>
     </ToastRoot>
