@@ -211,8 +211,8 @@ const difference = computed(() => {
               上次确认：{{ checkLabels[failure.lastConfirmed.verdict.state] }}
               ·
               {{ displayObservationTime(failure.lastConfirmed.confirmedAt)
-              }}<template v-if="failure.lastConfirmed.verdict.detail">
-                · {{ failure.lastConfirmed.verdict.detail }}</template
+              }}<span v-if="failure.lastConfirmed.verdict.detail">
+                · {{ failure.lastConfirmed.verdict.detail }}</span
               >
             </p>
           </div>

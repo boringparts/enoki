@@ -17,11 +17,7 @@ import GlobalView from "../src/views/GlobalView.vue";
 import LensInspector from "../src/views/LensInspector.vue";
 import NodeView from "../src/views/NodeView.vue";
 import TopologyView from "../src/views/TopologyView.vue";
-import {
-  emptyNodeLensResults,
-  networkSurface,
-  topologyWithStatus,
-} from "./network-surface.ts";
+import { networkSurface, topologyWithStatus } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
@@ -388,12 +384,6 @@ it("opens current lens source from a block title inside the topology drawer with
   await renderSurfaceView(TopologyView, `/topology?at=${at}`, {
     [`/api/topology?at=${at}&include=status%2CcheckLinks`]:
       topologyWithStatus(topology),
-    [`/api/lens-results?scope=node&at=${at}&kinds=meter%2Cstat`]: {
-      ...emptyNodeLensResults(at),
-      items: outcomes.filter(
-        (outcome) => outcome.kind === "stat" || outcome.kind === "meter",
-      ),
-    } satisfies LensResultsCollection,
     [`/api${node.href}?at=${at}`]: node,
     "/api/lenses/proxy-regions": lensDefinition(
       "proxy-regions",
@@ -406,7 +396,7 @@ it("opens current lens source from a block title inside the topology drawer with
   const tile = canvas.getByRole("link", { name: node.title, exact: true });
   await expect
     .element(tile.getByText("剩余 3 小时 20 分钟"))
-    .toHaveAttribute("title", "2025-01-01 03:20:00 UTC");
+    .not.toBeInTheDocument();
   await tile.click();
   const drawer = page.getByRole("dialog", { name: node.title });
   await expect
