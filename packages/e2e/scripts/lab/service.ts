@@ -143,7 +143,12 @@ export async function verifyServices(run: LabRun) {
       system,
       system,
       system === "openwrt"
-        ? ["--cap-add=SYS_ADMIN", `--tmpfs=${memoryRoot}:exec`]
+        ? [
+            "--cap-add=SYS_ADMIN",
+            // Docker's default AppArmor profile on Ubuntu denies mount(2) even with CAP_SYS_ADMIN.
+            "--security-opt=apparmor=unconfined",
+            `--tmpfs=${memoryRoot}:exec`,
+          ]
         : [],
     );
     const link = () =>
