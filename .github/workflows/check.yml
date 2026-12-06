@@ -27,12 +27,17 @@ jobs:
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version: 26.13.1
+          runtime: node@26.13.1
           install: false
           cache: true
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Install Rust toolchain
+        working-directory: packages/edge
+        run: rustup show active-toolchain
       - name: Run Light Check
+        env:
+          TURBO_CONCURRENCY: 2
         run: node --conditions=source scripts/task-gates.ts check
       - uses: ./.github/actions/setup-edge-release
       - name: Run Heavy Check

@@ -28,7 +28,7 @@ jobs:
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version: 26.13.1
+          runtime: node@26.13.1
           install: false
           cache: true
       - name: Install dependencies
@@ -37,6 +37,7 @@ jobs:
       - name: Check source
         env:
           ENOKI_EDGE_RELEASE_ARCHIVE_DIR: ${{ runner.temp }}/enoki-edge
+          TURBO_CONCURRENCY: 2
         run: pnpm run check:full
       - name: Upload the static edge archives and checksums
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -73,7 +74,7 @@ jobs:
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version: 26.13.1
+          runtime: node@26.13.1
           install: false
           cache: false
       - name: Install dependencies

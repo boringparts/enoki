@@ -68,35 +68,43 @@ function freezeRealm(at: number): void {
   }
 }
 
+const freezeScript = new Script(`
+  ((freeze, at) => {
+    delete globalThis.__enokiAt;
+    freeze(at);
+  })((${freezeRealm.toString()}), __enokiAt);
+`);
+
 /** Runs module initialization, rule execution and serialization under a single VM toplevel timeout. */
 export function createRuleScript(
   javascript: string,
   runner: (...args: never[]) => unknown,
 ) {
   const script = new Script(`
-    ((program, freeze, run, input, read) => {
+    ((program, run, input, read) => {
       delete globalThis.__enokiInput;
       delete globalThis.__enokiRead;
       const encode = JSON.stringify;
       const params = JSON.parse(input);
-      freeze(params.at);
       try {
         return encode({ value: run(program, params, read) });
       } catch (error) {
         return encode({ error: error instanceof Error ? String(error.message) : "Rule execution interrupted." });
       }
-    })(function(exports) { "use strict";\n${javascript}\n }, (${freezeRealm.toString()}), (${runner.toString()}), __enokiInput, __enokiRead);
+    })(function(exports) { "use strict";\n${javascript}\n }, (${runner.toString()}), __enokiInput, __enokiRead);
   `);
   return (input: { at: number }, read?: WireRead): unknown => {
     // The bridge is private to the runner, and only serialized primitives cross it.
     if (read !== undefined) Object.setPrototypeOf(read, null);
-    const context = createContext(
-      { __enokiInput: JSON.stringify(input), __enokiRead: read },
-      {
-        codeGeneration: { strings: false, wasm: false },
-        microtaskMode: "afterEvaluate",
-      },
-    );
+    const sandbox: Record<string, unknown> = { __enokiAt: input.at };
+    const context = createContext(sandbox, {
+      codeGeneration: { strings: false, wasm: false },
+      microtaskMode: "afterEvaluate",
+    });
+    // Freeze built-ins before starting the 50ms rule budget so VM setup cannot starve rules.
+    freezeScript.runInContext(context);
+    sandbox.__enokiInput = JSON.stringify(input);
+    sandbox.__enokiRead = read;
     let output: unknown;
     try {
       output = script.runInContext(context, { timeout: 50 });
