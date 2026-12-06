@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AlertCircle, LockKeyhole } from "@lucide/vue";
+import { AlertCircle } from "@lucide/vue";
 import {
   NavigationMenuItem,
   NavigationMenuLink,
@@ -10,12 +10,7 @@ import { computed, onMounted, ref } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 
 import { views } from "./router.ts";
-import {
-  checkSession,
-  lockSession,
-  sessionStatus,
-  unlockSession,
-} from "./state/api.ts";
+import { checkSession, sessionStatus, unlockSession } from "./state/api.ts";
 import { useObservationTime } from "./state/observation-time.ts";
 import SessionSkeleton from "./ui/skeletons/SessionSkeleton.vue";
 import ToastHost from "./ui/ToastHost.vue";
@@ -31,11 +26,6 @@ const fullCanvas = computed(
 );
 
 onMounted(checkSession);
-
-function clearToken(): void {
-  unlockError.value = "";
-  lockSession();
-}
 
 async function unlock(token: string): Promise<void> {
   if (pending.value) return;
@@ -86,7 +76,7 @@ async function unlock(token: string): Promise<void> {
         </NavigationMenuRoot>
         <div
           v-if="sessionStatus === 'unlocked'"
-          class="col-span-full row-start-2 mb-2 flex items-center justify-self-end gap-1 sm:gap-2"
+          class="col-span-full row-start-2 mb-2 flex items-center justify-self-end"
           :class="
             at === undefined
               ? 'min-[360px]:col-span-1 min-[360px]:col-start-3 min-[360px]:row-start-1 min-[360px]:mb-0'
@@ -94,15 +84,6 @@ async function unlock(token: string): Promise<void> {
           "
         >
           <TimelineControl />
-          <button
-            type="button"
-            aria-label="清除密钥"
-            title="清除密钥"
-            class="icon-button"
-            @click="clearToken"
-          >
-            <LockKeyhole :size="18" />
-          </button>
         </div>
       </div>
     </header>

@@ -1,6 +1,6 @@
 import { expect, test } from "./fixtures.ts";
 
-test("unlocks the four views with the admin token and clears it on demand", async ({
+test("unlocks the four views with the admin token and keeps the session across reloads", async ({
   page,
   world,
 }) => {
@@ -27,6 +27,7 @@ test("unlocks the four views with the admin token and clears it on demand", asyn
   await expect(page.getByText("暂无节点。", { exact: true })).toBeVisible();
   const header = page.getByRole("banner");
   await expect(header.getByRole("link", { name: "Enoki" })).toHaveCount(0);
+  await expect(header.getByRole("button", { name: "清除密钥" })).toHaveCount(0);
   const navigation = page.getByRole("navigation", { name: "主导航" });
   for (const [view, path] of [
     ["主页", "/"],
@@ -66,8 +67,4 @@ test("unlocks the four views with the admin token and clears it on demand", asyn
     "page",
   );
   await expect(dialog).toBeHidden();
-  await page.getByRole("button", { name: "清除密钥" }).click();
-  await expect(dialog).toBeVisible();
-  await page.reload();
-  await expect(dialog).toBeVisible();
 });
