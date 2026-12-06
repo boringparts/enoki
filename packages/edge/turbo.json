@@ -37,7 +37,7 @@
       "tags": ["quality:light"]
     },
     "test": {
-      "dependsOn": ["@enoki/core#build"],
+      "dependsOn": ["build", "@enoki/core#build"],
       "inputs": ["$TURBO_DEFAULT$"],
       "outputs": [],
       "passThroughEnv": ["CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"],
