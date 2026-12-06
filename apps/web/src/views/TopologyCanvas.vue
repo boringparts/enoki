@@ -537,7 +537,10 @@ function linkStrokeClass(link: TopologyPath): string {
             @blur="hoveredNode = undefined"
           >
             <NodeIndicatorDot :indicator="tile.node.nodeIndicator" />
-            <span class="min-w-0 truncate text-sm font-semibold">
+            <span
+              class="min-w-0 truncate text-sm font-semibold"
+              :title="tile.node.title"
+            >
               {{ tile.node.title }}
             </span>
           </a>
