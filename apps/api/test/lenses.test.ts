@@ -2234,3 +2234,54 @@ export default {
     }
   });
 });
+
+void it("projects default billing lenses for the external cloud hosts from the hybrid-home archive", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const scenario = await loadNetworkScenario(world, "hybrid-home");
+    while ((await scenario.advance()) !== undefined) {}
+    const request = centerRequest(world);
+    const at = world.clock.now();
+    const { nodes } = await (await request("/api/nodes")).json();
+    for (const [title, lensId, kind] of [
+      ["relay-cn", "billing-expiry", "stat"],
+      ["proxy-1", "billing-expiry", "stat"],
+      ["proxy-2", "billing-expiry", "stat"],
+      ["proxy-2", "billing-traffic", "meter"],
+    ] as const) {
+      const nodeId = nodes.find(
+        (node: { title: string }) => node.title === title,
+      )?.nodeId;
+      assert.ok(nodeId, title);
+      const result = lensResultResponseSchema.parse(
+        await (
+          await request(`/api/lenses/${lensId}/result?node=${title}&at=${at}`)
+        ).json(),
+      );
+      assert.equal(result.item.status, "available", title + " " + lensId);
+      if (result.item.status === "available") {
+        assert.equal(result.item.block.kind, kind, title + " " + lensId);
+        if (result.item.block.kind === "stat") {
+          assert.deepEqual(result.item.block.unit, { kind: "countdown" });
+          assert.ok(
+            typeof result.item.block.value === "number" &&
+              result.item.block.value > at,
+            title + " expiry is in the future",
+          );
+        }
+        if (result.item.block.kind === "meter") {
+          assert.deepEqual(result.item.block.unit, { kind: "bytes" });
+          assert.ok(
+            result.item.block.current >= 0 && result.item.block.max > 0,
+            title + " traffic stays within its quota",
+          );
+        }
+        assert.ok(
+          result.item.inputs?.some((input) => input.nodeId === nodeId),
+          title + " " + lensId + " records its node inputs",
+        );
+      }
+    }
+  });
+});

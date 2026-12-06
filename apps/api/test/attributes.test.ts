@@ -203,6 +203,8 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
       ).json(),
     );
     assert.deepEqual(catalogEarly.keys, [
+      { key: "billing.expires_at", isCollectorError: false },
+      { key: "billing.quota_bytes", isCollectorError: false },
       { key: "billing.reset_day", isCollectorError: false },
       { key: "sys.hostname", isCollectorError: false },
       { key: "sys.name", isCollectorError: false },
@@ -212,6 +214,8 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
       await (await request(`/api${proxyNode.href}/attributes`)).json(),
     );
     assert.deepEqual(catalogCurrent.keys, [
+      { key: "billing.expires_at", isCollectorError: false },
+      { key: "billing.quota_bytes", isCollectorError: false },
       { key: "billing.reset_day", isCollectorError: false },
       { key: "edge.collector.cloud-egress.last_error", isCollectorError: true },
       { key: "probe.egress_region", isCollectorError: false },

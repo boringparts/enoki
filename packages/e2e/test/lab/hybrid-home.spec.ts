@@ -1,4 +1,7 @@
-import { lensResultsCollectionSchema } from "@enoki/core";
+import {
+  lensResultResponseSchema,
+  lensResultsCollectionSchema,
+} from "@enoki/core";
 import { expect, test } from "@playwright/test";
 
 import { hybridHome } from "../../scripts/lab/hybrid-home.ts";
@@ -32,6 +35,30 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
           page.getByRole("group", { name: "节点在线态" }),
         ).toHaveText("在线");
         const archive = await lab.capture();
+        const capturedAt = archive.phases.at(-1)!.batches.at(-1)!.receivedAt;
+        for (const [title, lensId, kind] of [
+          ["relay-cn", "billing-expiry", "stat"],
+          ["proxy-1", "billing-expiry", "stat"],
+          ["proxy-2", "billing-expiry", "stat"],
+          ["proxy-2", "billing-traffic", "meter"],
+        ] as const) {
+          const response = await fetch(
+            lab.center.url + "/api/lenses/" + lensId + "/result?node=" + title,
+            { headers: { authorization: "Bearer " + lab.adminToken } },
+          );
+          expect(response.status).toBe(200);
+          const { item } = lensResultResponseSchema.parse(
+            await response.json(),
+          );
+          expect(item.status).toBe("available");
+          if (item.status !== "available" || item.block.kind !== kind) {
+            throw new Error("Expected " + title + " to project " + lensId);
+          }
+          if (item.block.kind === "stat") {
+            expect(typeof item.block.value).toBe("number");
+            expect(Number(item.block.value)).toBeGreaterThan(capturedAt);
+          }
+        }
         await page.reload();
         await expect(
           page.getByRole("group", { name: "节点在线态" }),

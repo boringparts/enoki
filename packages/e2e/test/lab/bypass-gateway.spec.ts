@@ -56,7 +56,11 @@ test("split gateways recover VIP conflicts and replay real offline observations 
           .locator("time")
           .getAttribute("datetime");
         expect(time).toBeTruthy();
-        await carrierEvent.getByRole("button").click();
+        // The event summary is the button wrapping the timestamp; the snapshot
+        // disclosure adds a second button to the same row.
+        await carrierEvent
+          .getByRole("button", { name: /^\d{4}-\d{2}-\d{2} /u })
+          .click();
         await expect(timeline).toBeHidden();
         await expect(
           page.getByRole("banner").getByRole("time"),
