@@ -1,7 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="960" viewBox="0 0 960 960" role="img" aria-labelledby="title">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="960" viewBox="147 -14 960 960" role="img" aria-labelledby="title">
   <title id="title">enoki</title>
-  <rect width="960" height="960" rx="176" fill="#111212"/>
-  <g fill="#FFFFFF" transform="translate(-109.03 41.71) scale(0.94)">
+  <style>
+    .mark {
+      fill: #111212;
+    }
+    @media (prefers-color-scheme: dark) {
+      .mark {
+        fill: #ffffff;
+      }
+    }
+  </style>
+  <g class="mark" fill="#111212">
     <g id="needlework">
       <g id="thread-back">
         <path id="thread-left" d="
