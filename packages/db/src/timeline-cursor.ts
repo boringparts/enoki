@@ -1,9 +1,14 @@
-import type { TimelineCursor, TimelineEventEntry } from "@enoki/core";
+import type { TimelineCursor } from "@enoki/core";
+
+type OrderedTimelineEvent = {
+  observedAt: number;
+  eventRef: string;
+};
 
 /** Orders timeline entries by `(observedAt DESC, eventRef DESC)` using code-unit comparison. */
 export function compareTimelineEvents(
-  left: Pick<TimelineEventEntry, "observedAt" | "eventRef">,
-  right: Pick<TimelineEventEntry, "observedAt" | "eventRef">,
+  left: OrderedTimelineEvent,
+  right: OrderedTimelineEvent,
 ): number {
   if (left.observedAt !== right.observedAt)
     return right.observedAt - left.observedAt;
@@ -15,15 +20,15 @@ export function compareTimelineEvents(
  * Buffers same-millisecond rows before truncating to `limit + 1` entries so SQL
  * ordering never drops intra-millisecond ties relative to `eventRef DESC`.
  */
-export function collectTimelineSlice<Row>(
+export function collectTimelineSlice<Row, Entry extends OrderedTimelineEvent>(
   rows: Iterable<Row>,
-  toEvent: (row: Row) => TimelineEventEntry | undefined,
+  toEvent: (row: Row) => Entry | undefined,
   limit: number,
   cursor?: TimelineCursor,
-): TimelineEventEntry[] {
-  const collected: TimelineEventEntry[] = [];
+): Entry[] {
+  const collected: Entry[] = [];
   let batchTime: number | undefined;
-  let batch: TimelineEventEntry[] = [];
+  let batch: Entry[] = [];
   const flush = () => {
     if (batch.length === 0) return false;
     batch.sort(compareTimelineEvents);

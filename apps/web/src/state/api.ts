@@ -12,6 +12,7 @@ import {
   nodeSurfaceSchema,
   type CaseIndexWithIncludes,
   observedAtSchema,
+  timelineEventDetailResponseSchema,
   timelineSurfaceSchema,
   topologyWithStatusAndCheckLinksSchema,
   type CheckResultsCollection,
@@ -26,6 +27,7 @@ import {
   type NodeDirectoryWithStatus,
   type NodeMetricsResponse,
   type NodeSurface,
+  type TimelineEventDetailResponse,
   type TopologyGraph,
   type TopologyWithCheckLinks,
   type TopologyWithStatus,
@@ -520,6 +522,37 @@ export async function readTimeline(
     ReturnType<typeof timelineSurfaceSchema.parse>
   >;
   return timelineSurfaceSchema.parse(value);
+}
+
+export async function readTimelineEvent(
+  eventRef: string,
+  at: number | undefined,
+  signal: AbortSignal,
+): Promise<TimelineEventDetailResponse> {
+  const response = await api.timeline[":eventRef"].$get(
+    {
+      param: { eventRef: encodeURIComponent(eventRef) },
+      query: at === undefined ? {} : { at: at.toString() },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new SurfaceRequestError("Timeline event request failed", {
+      status: response.status,
+      kind: "http",
+    });
+  }
+  const value =
+    (await response.json()) satisfies RpcWireContract<TimelineEventDetailResponse>;
+  const parsed = timelineEventDetailResponseSchema.parse(value);
+  if (parsed.eventRef !== eventRef) {
+    throw new SurfaceRequestError(
+      "Timeline event response does not match the requested reference",
+      { kind: "invalid" },
+    );
+  }
+  return parsed;
 }
 
 export async function unlockSession(

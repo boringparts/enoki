@@ -3,6 +3,7 @@ import {
   encodeTimelineEventRef,
   type TimelineEvent,
   type TimelineEventEntry,
+  type TimelineEventListItem,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -269,9 +270,17 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
     recoveredAt: start - 10_000,
     frozenSnapshot: { attributes: {}, metrics: [], logs: ["link bounced"] },
   };
-  const recoveryEvent: TimelineEventEntry = {
-    ...baseRecoveryEvent,
+  const recoveryEvent: TimelineEventListItem = {
+    kind: "disconnectionRecord",
+    observedAt: baseRecoveryEvent.observedAt,
+    observerId: baseRecoveryEvent.observerId,
+    startedAt: baseRecoveryEvent.startedAt,
+    recoveredAt: baseRecoveryEvent.recoveredAt,
     eventRef: encodeTimelineEventRef(baseRecoveryEvent),
+    snapshotSummary: {
+      bytes: JSON.stringify(baseRecoveryEvent.frozenSnapshot).length,
+      entries: 0,
+    },
   };
   function archivedEvent(
     title: string,
@@ -306,6 +315,7 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   let latestPage = { at: start, events: firstPage };
   let failOlder = false;
   const reads: { at: string | null; cursor: string | null }[] = [];
+  const detailReads: { at: string | null }[] = [];
   const originalFetch = window.fetch.bind(window);
   const transport = vi
     .spyOn(window, "fetch")
@@ -314,6 +324,19 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
         input instanceof Request ? input.url : input,
         location.href,
       );
+      if (url.pathname === `/api/timeline/${recoveryEvent.eventRef}`) {
+        detailReads.push({ at: url.searchParams.get("at") });
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at")),
+            eventRef: recoveryEvent.eventRef,
+            event: {
+              ...baseRecoveryEvent,
+              eventRef: recoveryEvent.eventRef,
+            },
+          }),
+        );
+      }
       if (url.pathname !== "/api/timeline") return originalFetch(input, init);
       const at = url.searchParams.get("at");
       const cursor = url.searchParams.get("cursor");
@@ -359,11 +382,26 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   const dialog = page.getByRole("dialog", { name: "观察时间线" });
   const latest = dialog.getByRole("button", { name: "最新一页" });
   await dialog.getByRole("button", { name: "下一页" }).click();
-  await dialog.getByText("冻存快照", { exact: true }).click();
+  const snapshotToggle = dialog.getByRole("button", { name: /冻存快照/u });
+  expect(detailReads).toHaveLength(0);
+  expect(dialog.getByText(/link bounced/u).query()).toBeNull();
+  await snapshotToggle.click();
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
+  expect(detailReads).toEqual([{ at: String(start) }]);
   const eventList = dialog
     .element()
     .querySelector<HTMLElement>(".overflow-y-auto")!;
+  expect(getComputedStyle(eventList).contain).toBe("content");
+  expect(getComputedStyle(eventList).backgroundColor).not.toBe(
+    "rgba(0, 0, 0, 0)",
+  );
+  await snapshotToggle.click();
+  await expect
+    .element(dialog.getByText(/link bounced/u))
+    .not.toBeInTheDocument();
+  await snapshotToggle.click();
+  await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
+  expect(detailReads).toHaveLength(1);
   eventList.scrollTop = 160;
   expect(eventList.scrollTop).toBe(160);
   const olderPageQuery = { at: String(start), cursor: firstCursor };

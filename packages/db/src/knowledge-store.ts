@@ -5,6 +5,7 @@ import {
   decodeCaseEntryId,
   encodeCaseEntryCursor,
   encodeCaseEntryId,
+  encodeDisconnectionRecordRef,
   encodeTimelineEventRef,
   withCheckIndicators,
   type CaseEntriesResponse,
@@ -15,6 +16,8 @@ import {
   type CaseIndex,
   type CaseResolution,
   type CreateCase,
+  type DisconnectionRecord,
+  type DisconnectionRecordSummary,
   type Guardrail,
   type NodeSurface,
   type Retirement,
@@ -177,6 +180,44 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       node.checks,
     );
     replaceSnapshot.run(JSON.stringify(snapshot), row.node_id!, row.snapshot!);
+  }
+  // Collections no longer inline frozen snapshots. Fold older retirement evidence
+  // into the same lightweight references so retired node detail stays readable.
+  const legacyDisconnectionSnapshots = sqlite.prepare(`
+    SELECT node_id, snapshot FROM retirements
+    WHERE EXISTS (
+      SELECT 1 FROM json_each(snapshot, '$.disconnectionRecords') record
+      WHERE json_type(record.value, '$.frozenSnapshot') IS NOT NULL
+    )
+  `);
+  for (const row of legacyDisconnectionSnapshots.all()) {
+    const snapshot = JSON.parse(String(row.snapshot)) as Omit<
+      NodeSurface,
+      "disconnectionRecords"
+    > & {
+      disconnectionRecords?: Array<
+        DisconnectionRecord | DisconnectionRecordSummary
+      >;
+    };
+    if (snapshot.disconnectionRecords === undefined) continue;
+    const disconnectionRecords = snapshot.disconnectionRecords.map((record) => {
+      if (!("frozenSnapshot" in record)) return record;
+      const { frozenSnapshot, ...rest } = record;
+      const recent = (frozenSnapshot as { recent?: unknown }).recent;
+      return {
+        ...rest,
+        eventRef: encodeDisconnectionRecordRef(rest),
+        snapshotSummary: {
+          bytes: Buffer.byteLength(JSON.stringify(frozenSnapshot)),
+          entries: Array.isArray(recent) ? recent.length : 0,
+        },
+      };
+    });
+    replaceSnapshot.run(
+      JSON.stringify({ ...snapshot, disconnectionRecords }),
+      row.node_id!,
+      row.snapshot!,
+    );
   }
   const getSnapshot = sqlite.prepare(
     "SELECT snapshot FROM retirements WHERE node_id = ?",
@@ -382,7 +423,9 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     deleteCaseNodes.run(aliasId);
   }
 
-  function retirementTimelineEntry(row: RetirementRow): TimelineEventEntry {
+  function retirementTimelineEntry(
+    row: RetirementRow,
+  ): Extract<TimelineEventEntry, { kind: "nodeRetired" }> {
     const { snapshotAt: _snapshotAt, ...rest } = retirement(row);
     const event = {
       ...rest,
@@ -392,7 +435,9 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
     return { ...event, eventRef: encodeTimelineEventRef(event) };
   }
 
-  function caseTimelineEntry(row: CaseRow): TimelineEventEntry {
+  function caseTimelineEntry(
+    row: CaseRow,
+  ): Extract<TimelineEventEntry, { kind: "caseArchived" }> {
     const event = {
       kind: "caseArchived" as const,
       observedAt: row.archivedAt!,
@@ -447,7 +492,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
         cursor?: TimelineCursor | undefined;
         nodeId?: string | undefined;
       },
-    ): TimelineEventEntry[] {
+    ): Extract<TimelineEventEntry, { kind: "nodeRetired" }>[] {
       const upperAt =
         options?.cursor === undefined
           ? at
@@ -615,7 +660,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
         cursor?: TimelineCursor | undefined;
         nodeId?: string | undefined;
       },
-    ): TimelineEventEntry[] {
+    ): Extract<TimelineEventEntry, { kind: "caseArchived" }>[] {
       const upperAt =
         options?.cursor === undefined
           ? at

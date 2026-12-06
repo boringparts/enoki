@@ -6,7 +6,7 @@ import {
   decodeTimelineCursor,
   timelineEventDetailResponseSchema,
   timelineSurfaceSchema,
-  type TimelineEventEntry,
+  type TimelineEventListItem,
 } from "@enoki/core";
 import { rawRetentionMs } from "@enoki/db";
 import {
@@ -67,11 +67,39 @@ void it("records a retried recovery upload once and filters the frozen event by 
     assert.deepEqual(await events(record.recoveredAt - 1), []);
     const records = await events(record.recoveredAt);
     assert.equal(records.length, 1);
-    assert.partialDeepStrictEqual(records[0], {
-      ...record,
+    const summary = records[0];
+    assert.equal("frozenSnapshot" in summary, false);
+    assert.partialDeepStrictEqual(summary, {
+      kind: "disconnectionRecord",
       observerId: batch.observerId,
       observedAt: record.recoveredAt,
+      startedAt: record.startedAt,
+      recoveredAt: record.recoveredAt,
     });
+    const recent = record.frozenSnapshot.recent;
+    assert.deepEqual(summary.snapshotSummary, {
+      bytes: Buffer.byteLength(JSON.stringify(record.frozenSnapshot)),
+      entries: Array.isArray(recent) ? recent.length : 0,
+    });
+
+    const detail = await (
+      await request(
+        `/api/timeline/${summary.eventRef}?at=${record.recoveredAt}`,
+      )
+    ).json();
+    assert.equal(detail.eventRef, summary.eventRef);
+    assert.deepEqual(detail.event.frozenSnapshot, record.frozenSnapshot);
+
+    assert.ok(summary.nodeId);
+    const node = await (
+      await request(`/api/nodes/${summary.nodeId}?at=${record.recoveredAt}`)
+    ).json();
+    const nodeSummary = node.disconnectionRecords.find(
+      (entry: { eventRef: string }) => entry.eventRef === summary.eventRef,
+    );
+    assert.ok(nodeSummary);
+    assert.equal("frozenSnapshot" in nodeSummary, false);
+    assert.deepEqual(nodeSummary.snapshotSummary, summary.snapshotSummary);
   });
 });
 
@@ -331,7 +359,7 @@ export default {
     );
 
     // Every one of the 5 event kinds opens from collection into GET /api/timeline/:eventRef,
-    // and disconnectionRecord carries frozenSnapshot.
+    // while only the detail view carries the disconnection frozenSnapshot.
     for (const kind of kindsPresent) {
       const sampleEvent = full.events.find((e) => e.kind === kind)!;
       const detail = timelineEventDetailResponseSchema.parse(
@@ -339,9 +367,15 @@ export default {
           await request(`/api/timeline/${sampleEvent.eventRef}?at=${sameMs}`)
         ).json(),
       );
-      assert.deepEqual(detail.event, sampleEvent);
-      if (detail.event.kind === "disconnectionRecord") {
+      assert.equal(detail.event.kind, sampleEvent.kind);
+      assert.equal(detail.event.eventRef, sampleEvent.eventRef);
+      if (sampleEvent.kind === "disconnectionRecord") {
+        assert.equal("frozenSnapshot" in sampleEvent, false);
+        assert.ok("snapshotSummary" in sampleEvent);
+        assert.ok(detail.event.kind === "disconnectionRecord");
         assert.deepEqual(detail.event.frozenSnapshot, recovery.frozenSnapshot);
+      } else {
+        assert.deepEqual(detail.event, sampleEvent);
       }
       // Querying before observedAt hides the event (404).
       assert.equal(
@@ -355,7 +389,7 @@ export default {
     }
 
     // Paginate same-millisecond events with limit=2: zero skips, zero duplicates.
-    const paged: TimelineEventEntry[] = [];
+    const paged: TimelineEventListItem[] = [];
     let cursor: string | undefined;
     for (;;) {
       const qs = new URLSearchParams({

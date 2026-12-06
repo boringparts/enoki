@@ -9,6 +9,7 @@ import { routeLocationKey } from "vue-router";
 
 import RawMetricsSection from "../blocks/RawMetricsSection.vue";
 import { displayObservationTime } from "../state/observation-time.ts";
+import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
 
 const props = defineProps<{ node: NodeSurface }>();
 const route = inject(routeLocationKey, undefined);
@@ -72,12 +73,11 @@ const guardrailSections = computed(() =>
             {{ displayObservationTime(entry.startedAt) }} →
             {{ displayObservationTime(entry.recoveredAt) }}
           </p>
-          <details class="mt-1">
-            <summary class="cursor-pointer">冻存快照</summary>
-            <pre
-              class="mt-2 overflow-x-auto rounded-md border border-line bg-paper p-3 text-xs"
-              >{{ JSON.stringify(entry.frozenSnapshot, null, 2) }}</pre>
-          </details>
+          <DisconnectionSnapshot
+            :event-ref="entry.eventRef"
+            :at="node.at"
+            :snapshot-summary="entry.snapshotSummary"
+          />
         </li>
       </ul>
     </section>

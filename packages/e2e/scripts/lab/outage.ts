@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 
+import { timelineEventDetailResponseSchema } from "@enoki/core";
+
 import { docker, until } from "./command.ts";
 import { packedCli } from "./production.ts";
 import type { LabRun } from "./run.ts";
@@ -10,14 +12,52 @@ export async function verifyOutage(
   lab: Awaited<ReturnType<typeof createScenario>>,
   nodeId: string,
 ) {
-  const node = async () =>
-    JSON.parse(
+  const snapshots = new Map<string, Recovery["frozenSnapshot"]>();
+  const node = async () => {
+    const body = JSON.parse(
       await packedCli(lab.center.url, lab.adminToken, [
         "node",
         nodeId,
         "--output=structured",
       ]),
-    ).data.nodes[0] as { disconnectionRecords: Recovery[] };
+    ) as {
+      data: {
+        nodes: [
+          {
+            disconnectionRecords: {
+              eventRef: string;
+              startedAt: number;
+              recoveredAt: number;
+            }[];
+          },
+        ];
+      };
+    };
+    const records = await Promise.all(
+      body.data.nodes[0].disconnectionRecords.map(async (record) => {
+        let frozenSnapshot = snapshots.get(record.eventRef);
+        if (frozenSnapshot === undefined) {
+          const response = await fetch(
+            new URL(`/api/timeline/${record.eventRef}`, lab.center.url),
+            {
+              headers: { authorization: `Bearer ${lab.adminToken}` },
+            },
+          );
+          assert.equal(response.status, 200, "disconnection snapshot detail");
+          const detail = timelineEventDetailResponseSchema.parse(
+            await response.json(),
+          );
+          if (detail.event.kind !== "disconnectionRecord")
+            throw new Error("Timeline event is not a disconnection record");
+          frozenSnapshot = detail.event
+            .frozenSnapshot as unknown as Recovery["frozenSnapshot"];
+          snapshots.set(record.eventRef, frozenSnapshot);
+        }
+        return { ...record, frozenSnapshot };
+      }),
+    );
+    return { disconnectionRecords: records };
+  };
   const carrier = (up: boolean) =>
     run.ns("switch", "ip", "link", "set", "split-lan0", up ? "up" : "down");
   const connectivity = (state: "up" | "unknown") =>

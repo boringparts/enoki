@@ -24,6 +24,7 @@ import {
 } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
+import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
 import TimelineSkeleton from "../ui/skeletons/TimelineSkeleton.vue";
 import { checkLabels } from "./node-indicator.ts";
 
@@ -204,7 +205,7 @@ function apply(): void {
         </PaginationRoot>
         <div
           ref="eventScroll"
-          class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+          class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-panel contain-content"
         >
           <AsyncRegion :state="timelineQuery" size="panel">
             <template #skeleton>
@@ -295,15 +296,12 @@ function apply(): void {
                   @click="open = false"
                   >打开节点详情</RouterLink
                 >
-                <details
+                <DisconnectionSnapshot
                   v-if="event.kind === 'disconnectionRecord'"
-                  class="mt-2 text-sm text-muted"
-                >
-                  <summary class="cursor-pointer">冻存快照</summary>
-                  <pre
-                    class="mt-2 overflow-x-auto rounded-md border border-line bg-paper p-3 text-xs text-ink"
-                    >{{ JSON.stringify(event.frozenSnapshot, null, 2) }}</pre>
-                </details>
+                  :event-ref="event.eventRef"
+                  :at="data?.at"
+                  :snapshot-summary="event.snapshotSummary"
+                />
               </li>
             </ol>
           </AsyncRegion>

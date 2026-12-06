@@ -5,6 +5,7 @@ import {
   encodeAttributeObservationRef,
   encodeAttributeRevisionCursor,
   encodeAttributeRevisionRef,
+  encodeDisconnectionRecordRef,
   encodeTimelineEventRef,
   hasTopology,
   planAttributeConfirmation,
@@ -24,6 +25,7 @@ import {
   type DecodedAttributeRevisionRef,
   type DecodedTimelineEventRef,
   type DisconnectionRecord,
+  type DisconnectionRecordSummary,
   type DisconnectionReport,
   type NodeSurface,
   type ObservationEnvelope,
@@ -70,9 +72,15 @@ export type ReadTopologyClaimsQuery = {
 };
 
 type IdentityRow = { nodeId: string };
+type AttributeTimelineEntry = AttributeTimelineEvent & { eventRef: string };
 type DisconnectionRow = Omit<DisconnectionReport, "frozenSnapshot"> & {
   observerId: string;
   snapshot: string;
+};
+type DisconnectionSummaryRow = Omit<DisconnectionReport, "frozenSnapshot"> & {
+  observerId: string;
+  snapshotBytes: number;
+  snapshotEntries: number;
 };
 type Confirmation = {
   value: string;
@@ -747,13 +755,23 @@ export function createObservationStore(
     ${latestConfirmationJoin}
     ORDER BY rev.first_ms DESC, rev.authority DESC
   `);
+  const disconnectionSummaryColumns = `
+    observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt,
+    length(CAST(snapshot AS BLOB)) AS snapshotBytes,
+    coalesce(json_array_length(snapshot, '$.recent'), 0) AS snapshotEntries
+  `;
+  const disconnectionSummaryColumnsForNode = `
+    r.observer_id AS observerId, r.started_at AS startedAt, r.recovered_at AS recoveredAt,
+    length(CAST(r.snapshot AS BLOB)) AS snapshotBytes,
+    coalesce(json_array_length(r.snapshot, '$.recent'), 0) AS snapshotEntries
+  `;
   const disconnectionTimelineAll = sqlite.prepare(`
-    SELECT observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt, snapshot
+    SELECT ${disconnectionSummaryColumns}
     FROM disconnection_records WHERE recovered_at BETWEEN ? AND ?
     ORDER BY recovered_at DESC
   `);
   const disconnectionTimelineByNode = sqlite.prepare(`
-    SELECT r.observer_id AS observerId, r.started_at AS startedAt, r.recovered_at AS recoveredAt, r.snapshot
+    SELECT ${disconnectionSummaryColumnsForNode}
     FROM disconnection_records r
     WHERE r.recovered_at BETWEEN ? AND ?
       AND EXISTS (
@@ -763,7 +781,7 @@ export function createObservationStore(
     ORDER BY r.recovered_at DESC
   `);
   const disconnectionTimelineByObserver = sqlite.prepare(`
-    SELECT observer_id AS observerId, started_at AS startedAt, recovered_at AS recoveredAt, snapshot
+    SELECT ${disconnectionSummaryColumns}
     FROM disconnection_records
     WHERE recovered_at BETWEEN ? AND ? AND observer_id = ?
     ORDER BY recovered_at DESC
@@ -775,7 +793,7 @@ export function createObservationStore(
     LIMIT 1
   `);
   const readNodeDisconnections = sqlite.prepare(`
-    SELECT r.observer_id AS observerId, r.started_at AS startedAt, r.recovered_at AS recoveredAt, r.snapshot
+    SELECT ${disconnectionSummaryColumnsForNode}
     FROM disconnection_records r
     JOIN topology_identities i ON i.identity = 'observer:' || r.observer_id
     WHERE i.node_id = ? AND r.recovered_at <= ?
@@ -1031,6 +1049,33 @@ export function createObservationStore(
     };
   }
 
+  function disconnectionSummary({
+    observerId,
+    startedAt,
+    recoveredAt,
+    snapshotBytes,
+    snapshotEntries,
+  }: DisconnectionSummaryRow): DisconnectionRecordSummary {
+    const nodeId = findObserver(`observer:${observerId}`);
+    return {
+      kind: "disconnectionRecord",
+      observedAt: recoveredAt,
+      observerId,
+      startedAt,
+      recoveredAt,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      eventRef: encodeDisconnectionRecordRef({
+        observerId,
+        startedAt,
+        recoveredAt,
+      }),
+      snapshotSummary: {
+        bytes: snapshotBytes,
+        entries: snapshotEntries,
+      },
+    };
+  }
+
   type ConfirmationRow = {
     authority: AttributeRevision["claimAuthority"];
     value: string;
@@ -1062,7 +1107,7 @@ export function createObservationStore(
     };
   }
 
-  function attributeTimelineEntry(row: RevisionRow): TimelineEventEntry {
+  function attributeTimelineEntry(row: RevisionRow): AttributeTimelineEntry {
     const event: AttributeTimelineEvent = {
       kind: "attributeRevision",
       observedAt: row.firstMs,
@@ -1078,6 +1123,12 @@ export function createObservationStore(
   ): TimelineEventEntry {
     const event = disconnection(row);
     return { ...event, eventRef: encodeTimelineEventRef(event) };
+  }
+
+  function disconnectionSummaryTimelineEntry(
+    row: DisconnectionSummaryRow,
+  ): DisconnectionRecordSummary {
+    return disconnectionSummary(row);
   }
 
   function canonicalNodeNumericId(nodeId: string): string | undefined {
@@ -1183,7 +1234,7 @@ export function createObservationStore(
         cursor?: TimelineCursor | undefined;
         nodeId?: string | undefined;
       },
-    ): TimelineEventEntry[] {
+    ): AttributeTimelineEntry[] {
       const upperAt =
         options?.cursor === undefined
           ? at
@@ -1222,13 +1273,13 @@ export function createObservationStore(
         nodeId?: string | undefined;
         observerId?: string | undefined;
       },
-    ): TimelineEventEntry[] {
+    ): DisconnectionRecordSummary[] {
       const upperAt =
         options?.cursor === undefined
           ? at
           : Math.min(at, options.cursor.observedAt);
       if (upperAt < from) return [];
-      let rows: Iterable<DisconnectionRow>;
+      let rows: Iterable<DisconnectionSummaryRow>;
       if (options?.nodeId !== undefined) {
         const id = canonicalNodeNumericId(options.nodeId);
         if (id !== undefined) {
@@ -1236,13 +1287,13 @@ export function createObservationStore(
             from,
             upperAt,
             id,
-          ) as Iterable<DisconnectionRow>;
+          ) as Iterable<DisconnectionSummaryRow>;
         } else if (options.observerId !== undefined) {
           rows = disconnectionTimelineByObserver.iterate(
             from,
             upperAt,
             options.observerId,
-          ) as Iterable<DisconnectionRow>;
+          ) as Iterable<DisconnectionSummaryRow>;
         } else {
           return [];
         }
@@ -1250,11 +1301,11 @@ export function createObservationStore(
         rows = disconnectionTimelineAll.iterate(
           from,
           upperAt,
-        ) as Iterable<DisconnectionRow>;
+        ) as Iterable<DisconnectionSummaryRow>;
       }
       return collectTimelineSlice(
         rows,
-        disconnectionTimelineEntry,
+        disconnectionSummaryTimelineEntry,
         limit,
         options?.cursor,
       );
@@ -1298,8 +1349,8 @@ export function createObservationStore(
       return {
         attributeHistory: Object.fromEntries(history),
         disconnectionRecords: (
-          readNodeDisconnections.all(id, at) as DisconnectionRow[]
-        ).map(disconnection),
+          readNodeDisconnections.all(id, at) as DisconnectionSummaryRow[]
+        ).map(disconnectionSummary),
       };
     },
     listAttributeKeys(nodeId: string, at = Number.MAX_SAFE_INTEGER): string[] {

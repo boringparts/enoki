@@ -627,7 +627,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                   const lines = events.map((event) => {
                     const time = formatTime(event.observedAt);
                     if (event.kind === "disconnectionRecord")
-                      return `${time}\t${event.observerId}\tConnection recovered (since ${formatTime(event.startedAt)})\t${JSON.stringify(event.frozenSnapshot)}`;
+                      return `${time}\t${event.observerId}\tConnection recovered (since ${formatTime(event.startedAt)})\t${event.snapshotSummary.entries} snapshot entries (${event.snapshotSummary.bytes} bytes)`;
                     if (event.kind === "caseArchived")
                       return `${time}\t${event.caseId}\tCase archived: ${event.title}\t${event.verdict}`;
                     if (event.kind === "nodeRetired")

@@ -10,6 +10,7 @@ import {
   timelineSurfaceSchema,
   type TimelineEvent,
   type TimelineEventEntry,
+  type TimelineEventListItem,
 } from "@enoki/core";
 
 void it("encodes, decodes, and validates timeline event references, cursors, and schemas", () => {
@@ -86,6 +87,21 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
     }
     return { ...event, eventRef } as TimelineEventEntry;
   });
+  const listEntries: TimelineEventListItem[] = events.map((event) => {
+    const eventRef = encodeTimelineEventRef(event);
+    if (event.kind !== "disconnectionRecord") return { ...event, eventRef };
+    const { frozenSnapshot: _, ...summary } = event;
+    const recent = event.frozenSnapshot.recent;
+    return {
+      ...summary,
+      eventRef,
+      snapshotSummary: {
+        bytes: new TextEncoder().encode(JSON.stringify(event.frozenSnapshot))
+          .byteLength,
+        entries: Array.isArray(recent) ? recent.length : 0,
+      },
+    };
+  });
 
   const cursor = encodeTimelineCursor(baseTime, entries[1]!.eventRef);
   assert.match(cursor, /^tc_[A-Za-z0-9_-]+$/u);
@@ -125,7 +141,7 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
   assert.equal(
     timelineSurfaceSchema.safeParse({
       at: baseTime,
-      events: entries,
+      events: listEntries,
       nextCursor: cursor,
       coverage: {
         status: "partial",
@@ -142,6 +158,30 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
     true,
   );
 
+  // Collections expose disconnection summaries without inline snapshots.
+  const disconnectionSummary = listEntries.find(
+    (entry) => entry.kind === "disconnectionRecord",
+  );
+  assert.ok(disconnectionSummary?.kind === "disconnectionRecord");
+  assert.equal("frozenSnapshot" in disconnectionSummary, false);
+  assert.deepEqual(disconnectionSummary.snapshotSummary, {
+    bytes: new TextEncoder().encode(JSON.stringify({ reason: "carrier_lost" }))
+      .byteLength,
+    entries: 0,
+  });
+  const fullDisconnection = entries.find(
+    (entry) => entry.kind === "disconnectionRecord",
+  );
+  assert.ok(fullDisconnection?.kind === "disconnectionRecord");
+  // The collection contract rejects the inline snapshot even when other fields match.
+  assert.equal(
+    timelineSurfaceSchema.safeParse({
+      at: baseTime,
+      events: [fullDisconnection],
+    }).success,
+    false,
+  );
+
   for (const entry of entries) {
     assert.equal(
       timelineEventDetailResponseSchema.safeParse({
@@ -151,6 +191,19 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
       }).success,
       true,
     );
+  }
+
+  for (const entry of listEntries) {
+    if (entry.kind !== "disconnectionRecord") continue;
+    const detail = timelineEventDetailResponseSchema.parse({
+      at: baseTime,
+      eventRef: entry.eventRef,
+      event: fullDisconnection,
+    });
+    assert.ok(detail.event.kind === "disconnectionRecord");
+    assert.deepEqual(detail.event.frozenSnapshot, {
+      reason: "carrier_lost",
+    });
   }
 
   // Event entries must carry eventRef without defaulting.
