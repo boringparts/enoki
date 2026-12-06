@@ -7,7 +7,7 @@ import {
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
@@ -176,6 +176,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
     attributeHistory: {
       "sys.attr_0": [
         {
+          previousValue: "stale-history-value",
           value: "val-0",
           firstMs: t0 - 60_000,
           lastConfirmedMs: t0,
@@ -280,10 +281,17 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   );
   expect(articleEl.getBoundingClientRect().width).toBeGreaterThan(1024);
 
-  // Switch to knowledge tab, expand history details and scroll down.
+  // Switch to knowledge tab and expand the collapsed history with the keyboard.
   await page.getByRole("tab", { name: "护栏与观测" }).click();
-  await page.getByText("历史修订", { exact: true }).click();
-  await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
+  const historyTrigger = page.getByRole("button", { name: "历史修订" });
+  await expect
+    .element(historyTrigger)
+    .toHaveAttribute("aria-expanded", "false");
+  expect(page.getByText(/stale-history-value/u).query()).toBeNull();
+  historyTrigger.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(historyTrigger).toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText(/stale-history-value/u)).toBeVisible();
   window.scrollTo(0, 240);
   const savedScrollY = window.scrollY;
   expect(savedScrollY).toBeGreaterThan(0);
@@ -776,10 +784,16 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
     .element(tempFigure.element().querySelector("canvas")!)
     .toBeVisible();
 
-  // Collapsing closes the expanded figure; switching to historical time without metrics hides the tab.
+  // Collapsing unmounts the expanded figure; the trigger reopens it from the keyboard.
   await tempToggle.click();
   expect(tempFigure.query()).toBeNull();
   expect(tempToggle.element().getAttribute("aria-expanded")).toBe("false");
+  tempToggle.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(tempToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(tempFigure).toBeVisible();
+  await tempToggle.click();
+  expect(tempFigure.query()).toBeNull();
 
   await router.push(`/nodes/${nodeId}?at=${t0 - 3_600_000}`);
   await expect.element(knowledgeTab).not.toBeInTheDocument();

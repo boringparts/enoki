@@ -1,9 +1,81 @@
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import CheckInspector from "../src/checks/CheckInspector.vue";
+
+it("selects revisions with the keyboard and keeps the active source or diff view pressed", async ({
+  onTestFinished,
+}) => {
+  const checkId = "keyboard";
+  const revisions = [
+    { revisionId: 3, activatedAt: 7_200_000, source: "third revision" },
+    { revisionId: 2, activatedAt: 3_600_000, source: "second revision" },
+    { revisionId: 1, activatedAt: 0, source: "first revision" },
+  ];
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (!url.pathname.startsWith("/api/checks/"))
+        return originalFetch(input, init);
+      return Promise.resolve(Response.json({ checkId, revisions }));
+    });
+  onTestFinished(() => transport.mockRestore());
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: CheckInspector }],
+  });
+  await router.push("/?at=0");
+  await render(CheckInspector, {
+    props: { checkId, name: "Keyboard" },
+    global: { plugins: [router] },
+  });
+  await page.getByRole("button", { name: "Keyboard" }).click();
+  const dialog = page.getByRole("dialog", { name: "Keyboard" });
+  await expect.element(dialog.getByText("third revision")).toBeVisible();
+  const closeButton = dialog.getByRole("button", { name: "关闭" });
+  expect(closeButton.element().getAttribute("title")).toBeNull();
+  await closeButton.hover();
+  await expect.element(page.getByRole("tooltip")).toHaveTextContent("关闭");
+
+  const revisionSelect = dialog.getByRole("combobox", { name: "修订" });
+  revisionSelect.element().focus();
+  await userEvent.keyboard("{ArrowDown}");
+  await expect.element(page.getByRole("option").first()).toBeVisible();
+  await userEvent.keyboard("{ArrowDown}");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(dialog.getByText("second revision")).toBeVisible();
+  await expect
+    .element(dialog.getByText("third revision"))
+    .not.toBeInTheDocument();
+
+  const viewGroup = dialog.getByRole("group", { name: "修订视图" });
+  const source = viewGroup.getByRole("button", { name: "源码" });
+  const diff = viewGroup.getByRole("button", { name: "修订差异" });
+  await expect.element(source).toHaveAttribute("aria-pressed", "true");
+  await source.click();
+  await expect.element(source).toHaveAttribute("aria-pressed", "true");
+  await expect.element(dialog.getByText("second revision")).toBeVisible();
+  await diff.click();
+  await expect.element(diff).toHaveAttribute("aria-pressed", "true");
+  await expect.element(source).toHaveAttribute("aria-pressed", "false");
+  await expect.element(dialog.getByText("- first revision")).toBeVisible();
+  await diff.click();
+  await expect.element(diff).toHaveAttribute("aria-pressed", "true");
+
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(document.activeElement).toBe(source.element());
+  await userEvent.keyboard("{Enter}");
+  await expect.element(source).toHaveAttribute("aria-pressed", "true");
+  await expect.element(dialog.getByText("second revision")).toBeVisible();
+});
 
 it("loads check revisions on demand, retries invalid responses and cancels a replay when closed", async ({
   onTestFinished,

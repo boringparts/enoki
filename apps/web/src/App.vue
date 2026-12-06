@@ -5,6 +5,7 @@ import {
   NavigationMenuLink,
   NavigationMenuList,
   NavigationMenuRoot,
+  TooltipProvider,
 } from "reka-ui";
 import { computed, onMounted, ref } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
@@ -43,101 +44,106 @@ async function unlock(token: string): Promise<void> {
 </script>
 
 <template>
-  <div
-    class="flex min-h-dvh flex-col bg-paper text-ink antialiased"
-    :class="{ 'h-dvh': fullCanvas }"
-  >
-    <header class="sticky top-0 z-5 shrink-0 border-b border-line bg-panel">
-      <div
-        class="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-2 sm:px-4 lg:px-8"
-      >
-        <NavigationMenuRoot aria-label="主导航" class="col-start-2 row-start-1">
-          <NavigationMenuList class="flex h-14 items-stretch gap-1 sm:gap-5">
-            <NavigationMenuItem
-              v-for="view in views"
-              :key="view.name"
-              class="flex"
-            >
-              <RouterLink
-                v-slot="{ href, navigate, isExactActive }"
-                :to="replayLink({ name: view.name })"
-                custom
-              >
-                <NavigationMenuLink
-                  :href="href"
-                  :active="isExactActive"
-                  class="inline-flex items-center border-b-2 border-transparent px-1 text-sm font-medium whitespace-nowrap text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-active:border-action data-active:text-action sm:px-1.5"
-                  @click="navigate"
-                  >{{ view.title }}</NavigationMenuLink
-                >
-              </RouterLink>
-            </NavigationMenuItem>
-          </NavigationMenuList>
-        </NavigationMenuRoot>
-        <div
-          v-if="sessionStatus === 'unlocked'"
-          class="col-span-full row-start-2 mb-2 flex items-center justify-self-end"
-          :class="
-            at === undefined
-              ? 'min-[360px]:col-span-1 min-[360px]:col-start-3 min-[360px]:row-start-1 min-[360px]:mb-0'
-              : 'md:col-span-1 md:col-start-3 md:row-start-1 md:mb-0'
-          "
-        >
-          <TimelineControl />
-        </div>
-      </div>
-    </header>
-    <main
-      :class="
-        fullCanvas
-          ? 'relative min-h-0 flex-1 overflow-hidden'
-          : 'mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-8 sm:py-8'
-      "
+  <TooltipProvider>
+    <div
+      class="flex min-h-dvh flex-col bg-paper text-ink antialiased"
+      :class="{ 'h-dvh': fullCanvas }"
     >
-      <RouterView v-if="sessionStatus === 'unlocked'" />
-      <div
-        v-else-if="sessionStatus === 'checking'"
-        role="status"
-        aria-busy="true"
-        aria-label="正在检查会话"
-        class="w-full min-w-0"
-      >
-        <SessionSkeleton />
-      </div>
-      <div
-        v-else-if="sessionStatus === 'unavailable'"
-        role="alert"
-        class="flex min-h-[50dvh] w-full flex-1 items-center justify-center p-4"
-      >
+      <header class="sticky top-0 z-5 shrink-0 border-b border-line bg-panel">
         <div
-          class="w-full max-w-md rounded-xl border border-line bg-panel p-6 text-center shadow-sm"
+          class="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-2 sm:px-4 lg:px-8"
+        >
+          <NavigationMenuRoot
+            aria-label="主导航"
+            class="col-start-2 row-start-1"
+          >
+            <NavigationMenuList class="flex h-14 items-stretch gap-1 sm:gap-5">
+              <NavigationMenuItem
+                v-for="view in views"
+                :key="view.name"
+                class="flex"
+              >
+                <RouterLink
+                  v-slot="{ href, navigate, isExactActive }"
+                  :to="replayLink({ name: view.name })"
+                  custom
+                >
+                  <NavigationMenuLink
+                    :href="href"
+                    :active="isExactActive"
+                    class="inline-flex items-center border-b-2 border-transparent px-1 text-sm font-medium whitespace-nowrap text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-active:border-action data-active:text-action sm:px-1.5"
+                    @click="navigate"
+                    >{{ view.title }}</NavigationMenuLink
+                  >
+                </RouterLink>
+              </NavigationMenuItem>
+            </NavigationMenuList>
+          </NavigationMenuRoot>
+          <div
+            v-if="sessionStatus === 'unlocked'"
+            class="col-span-full row-start-2 mb-2 flex items-center justify-self-end"
+            :class="
+              at === undefined
+                ? 'min-[360px]:col-span-1 min-[360px]:col-start-3 min-[360px]:row-start-1 min-[360px]:mb-0'
+                : 'md:col-span-1 md:col-start-3 md:row-start-1 md:mb-0'
+            "
+          >
+            <TimelineControl />
+          </div>
+        </div>
+      </header>
+      <main
+        :class="
+          fullCanvas
+            ? 'relative min-h-0 flex-1 overflow-hidden'
+            : 'mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-8 sm:py-8'
+        "
+      >
+        <RouterView v-if="sessionStatus === 'unlocked'" />
+        <div
+          v-else-if="sessionStatus === 'checking'"
+          role="status"
+          aria-busy="true"
+          aria-label="正在检查会话"
+          class="w-full min-w-0"
+        >
+          <SessionSkeleton />
+        </div>
+        <div
+          v-else-if="sessionStatus === 'unavailable'"
+          role="alert"
+          class="flex min-h-[50dvh] w-full flex-1 items-center justify-center p-4"
         >
           <div
-            class="mx-auto mb-3 inline-grid size-10 place-items-center rounded-full border border-line bg-paper text-muted"
-            aria-hidden="true"
+            class="w-full max-w-md rounded-xl border border-line bg-panel p-6 text-center shadow-sm"
           >
-            <AlertCircle :size="18" />
+            <div
+              class="mx-auto mb-3 inline-grid size-10 place-items-center rounded-full border border-line bg-paper text-muted"
+              aria-hidden="true"
+            >
+              <AlertCircle :size="18" />
+            </div>
+            <h2 class="text-base font-semibold text-ink">暂时无法连接中心</h2>
+            <p class="mt-1.5 text-sm text-muted">
+              中心服务当前不可达，请确认服务已启动或网络连接正常后重试。
+            </p>
+            <button
+              type="button"
+              class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+              @click="checkSession"
+            >
+              重试
+            </button>
           </div>
-          <h2 class="text-base font-semibold text-ink">暂时无法连接中心</h2>
-          <p class="mt-1.5 text-sm text-muted">
-            中心服务当前不可达，请确认服务已启动或网络连接正常后重试。
-          </p>
-          <button
-            type="button"
-            class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
-            @click="checkSession"
-          >
-            重试
-          </button>
         </div>
-      </div>
-    </main>
-    <UnlockDialog
-      :open="sessionStatus === 'locked'"
-      :pending="pending"
-      :error="unlockError"
-      @submit="unlock"
-    />
-    <ToastHost />
-  </div>
+      </main>
+      <UnlockDialog
+        :open="sessionStatus === 'locked'"
+        :pending="pending"
+        :error="unlockError"
+        @submit="unlock"
+      />
+      <ToastHost />
+    </div>
+  </TooltipProvider>
 </template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui";
 import { computed } from "vue";
 
 import {
@@ -14,7 +15,7 @@ const props = defineProps<{
   underlay?: boolean | undefined;
 }>();
 
-const { hiddenKeys, legendItems, toggleKey } = useChartLegend(
+const { hiddenKeys, legendItems, visibleKeys, setVisibleKeys } = useChartLegend(
   () => props.block?.blockId,
   (theme) => {
     if (props.block === undefined) return [];
@@ -51,24 +52,19 @@ const renderSpec = computed<ChartRenderSpec>(() => ({
       :enable-zoom="!underlay"
       height-class="h-52"
     />
-    <div
+    <ToggleGroupRoot
       v-if="legendItems.length > 0"
-      role="group"
+      type="multiple"
+      :model-value="visibleKeys"
       aria-label="序列图例"
       class="flex flex-wrap items-center gap-1.5 px-1"
+      @update:model-value="setVisibleKeys"
     >
-      <button
+      <ToggleGroupItem
         v-for="item in legendItems"
         :key="item.key"
-        type="button"
-        :aria-pressed="!hiddenKeys.has(item.key)"
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-opacity focus-visible:ring-2 focus-visible:ring-action/50"
-        :class="
-          hiddenKeys.has(item.key)
-            ? 'border-line/70 bg-paper text-muted opacity-55'
-            : 'border-line bg-panel text-ink hover:border-ink/30'
-        "
-        @click="toggleKey(item.key)"
+        :value="item.key"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-0.5 text-xs text-ink outline-none transition-opacity hover:border-ink/30 focus-visible:ring-2 focus-visible:ring-action/50 data-[state=off]:border-line/70 data-[state=off]:bg-paper data-[state=off]:text-muted data-[state=off]:opacity-55"
       >
         <span
           data-legend-swatch
@@ -82,7 +78,7 @@ const renderSpec = computed<ChartRenderSpec>(() => ({
           class="rounded bg-paper px-1 text-[10px] text-muted"
           >无样本</span
         >
-      </button>
-    </div>
+      </ToggleGroupItem>
+    </ToggleGroupRoot>
   </div>
 </template>

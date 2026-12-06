@@ -19,6 +19,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 
 import { displayObservationTime } from "../state/observation-time.ts";
 import BlockStateOverlay from "../ui/BlockStateOverlay.vue";
+import IconTooltip from "../ui/IconTooltip.vue";
 import { checkLabels } from "../views/node-indicator.ts";
 import {
   availabilityToneClasses,
@@ -272,13 +273,11 @@ function utcDayLabel(from: number): string {
                       </h3>
                     </div>
                   </div>
-                  <PopoverClose
-                    aria-label="关闭"
-                    title="关闭"
-                    class="icon-button size-8"
-                  >
-                    <X :size="16" />
-                  </PopoverClose>
+                  <IconTooltip label="关闭">
+                    <PopoverClose aria-label="关闭" class="icon-button size-8">
+                      <X :size="16" />
+                    </PopoverClose>
+                  </IconTooltip>
                 </div>
                 <p class="mt-3 text-xs text-ink tabular-nums">
                   通过 {{ summary.counts.up }} · 降级
@@ -536,16 +535,19 @@ function utcDayLabel(from: number): string {
                         }}
                       </time>
                     </div>
-                    <button
+                    <IconTooltip
                       v-if="pinnedId === activeEvaluation.evaluationId"
-                      type="button"
-                      aria-label="收起求值详情"
-                      title="关闭"
-                      class="inline-grid size-7 shrink-0 cursor-pointer place-items-center rounded-md border border-line text-muted outline-none hover:border-ink/40 hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-action"
-                      @click="clearActive"
+                      label="收起求值详情"
                     >
-                      <X :size="14" />
-                    </button>
+                      <button
+                        type="button"
+                        aria-label="收起求值详情"
+                        class="inline-grid size-7 shrink-0 cursor-pointer place-items-center rounded-md border border-line text-muted outline-none hover:border-ink/40 hover:bg-paper hover:text-ink focus-visible:ring-2 focus-visible:ring-action"
+                        @click="clearActive"
+                      >
+                        <X :size="14" />
+                      </button>
+                    </IconTooltip>
                   </div>
                   <p
                     v-if="activeEvaluation.outcome.status === 'evaluated'"
