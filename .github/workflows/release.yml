@@ -34,6 +34,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - uses: ./.github/actions/setup-edge-release
+      - name: Allow unprivileged ICMP echo sockets
+        run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
       - name: Check source
         env:
           ENOKI_EDGE_RELEASE_ARCHIVE_DIR: ${{ runner.temp }}/enoki-edge

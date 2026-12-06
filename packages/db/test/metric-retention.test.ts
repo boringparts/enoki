@@ -557,6 +557,53 @@ void it("migrates legacy rowid metric tables and replays pre-existing metric_hou
   assert.equal(mixedCounter?.status, "available");
   assert.equal(mixedCounter.delta, 72);
 
+  // Window summaries match full windows across uncertain, mixed, partial, and expired ranges.
+  for (const [metricKey, range] of [
+    [
+      "net.uncertain",
+      { from: start + hour, at: start + 2 * hour, now: tenDaysLater },
+    ],
+    [
+      "signal",
+      { from: start + 0.5 * hour, at: start + 2.5 * hour, now: tenDaysLater },
+    ],
+    [
+      "net.rx",
+      { from: start + hour, at: start + 2.5 * hour, now: tenDaysLater },
+    ],
+    [
+      "signal",
+      { from: start + 1.1 * hour, at: start + 1.9 * hour, now: tenDaysLater },
+    ],
+    [
+      "signal",
+      {
+        from: start + hour,
+        at: start + 2 * hour,
+        now: start + hour + 365 * day + 1,
+      },
+    ],
+  ] as const) {
+    const full = db.readMetricWindow(node, metricKey, range);
+    const summary = db.readMetricWindowSummary(node, metricKey, range);
+    assert.ok(full !== undefined && summary !== undefined);
+    assert.equal(summary.status, full.status);
+    assert.equal(summary.delta, full.delta);
+    assert.equal(summary.latestAt, full.latestAt);
+    assert.deepEqual(summary.gaps, full.gaps);
+    const lastRaw = full.segments
+      .filter((segment) => segment.granularity === "raw")
+      .at(-1)
+      ?.points.at(-1);
+    assert.deepEqual(
+      summary.lastRawProvenance,
+      lastRaw === undefined
+        ? undefined
+        : db.readMetricSample(node, metricKey, lastRaw.sampleRef, range.now)
+            ?.provenance,
+    );
+  }
+
   // Partial hour inside legacy metric_hours stays insufficient.
   const partialHour = db.readMetricWindow(node, "signal", {
     from: start + 1.1 * hour,

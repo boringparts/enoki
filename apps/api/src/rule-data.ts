@@ -16,10 +16,8 @@ import {
   type MetricCatalogEntry,
   type MetricReading,
   type MetricSeriesData,
-  type MetricWindow,
   type NodeSurface,
   type ObservationGraph,
-  type Provenance,
   type ScopedAddress,
   type SeriesTransform,
 } from "@enoki/core";
@@ -28,6 +26,7 @@ import {
   type CenterDatabase,
   type CheckBinding,
   type CheckSignal,
+  type MetricWindowSummary,
   type RuleActivation,
   type RuleRevision,
 } from "@enoki/db";
@@ -719,13 +718,15 @@ export function createQueryContext(
   const onlineStateCache = new Map<string, NodeSurface["onlineState"]>();
   const metricPointCache = new Map<string, MetricPointDetail | undefined>();
   const metricListCache = new Map<string, MetricListReading[]>();
-  const metricWindowCache = new Map<string, MetricWindow | undefined>();
+  const metricWindowSummaryCache = new Map<
+    string,
+    MetricWindowSummary | undefined
+  >();
   const metricSeriesCache = new Map<string, MetricSeriesData | undefined>();
   const metricBucketsCache = new Map<
     string,
     ReturnType<CenterDatabase["readMetricBuckets"]>
   >();
-  const sampleProvenanceCache = new Map<string, Provenance | undefined>();
   const diagnostics: QueryDiagnostics = {
     graphBuilds: 0,
     checkRuns: 0,
@@ -877,39 +878,22 @@ export function createQueryContext(
     return list;
   }
 
-  function readMetricSampleProvenanceCached(
-    nodeId: string,
-    key: string,
-    sampleRef: string,
-  ): Provenance | undefined {
-    const canonical = resolveKnownNodeId(nodeId);
-    if (sampleProvenanceCache.has(sampleRef))
-      return sampleProvenanceCache.get(sampleRef);
-    const provenance = database.readMetricSample(
-      canonical,
-      key,
-      sampleRef,
-      now,
-    )?.provenance;
-    sampleProvenanceCache.set(sampleRef, provenance);
-    return provenance;
-  }
-
-  function readMetricWindowCached(
+  function readMetricWindowSummaryCached(
     nodeId: string,
     key: string,
     from: number,
-  ): MetricWindow | undefined {
+  ): MetricWindowSummary | undefined {
     const canonical = resolveKnownNodeId(nodeId);
     const cacheKey = JSON.stringify([canonical, key, from]);
-    if (metricWindowCache.has(cacheKey)) return metricWindowCache.get(cacheKey);
+    if (metricWindowSummaryCache.has(cacheKey))
+      return metricWindowSummaryCache.get(cacheKey);
     diagnostics.metricWindowReads++;
-    const windowResult = database.readMetricWindow(canonical, key, {
+    const windowResult = database.readMetricWindowSummary(canonical, key, {
       from,
       at,
       now,
     });
-    metricWindowCache.set(cacheKey, windowResult);
+    metricWindowSummaryCache.set(cacheKey, windowResult);
     return windowResult;
   }
 
@@ -1077,7 +1061,7 @@ export function createQueryContext(
         : undefined;
     const from = counterWindowStart(at, window, resetDay);
     if (from === undefined) return undefined;
-    const result = readMetricWindowCached(canonical, key, from);
+    const result = readMetricWindowSummaryCached(canonical, key, from);
     const rawRetainedFrom = now - rawRetentionMs;
     const hasGapBeforeRetention =
       from < rawRetainedFrom &&
@@ -1229,8 +1213,7 @@ export function createQueryContext(
     readLatestMetric: readLatestMetricCached,
     readMetricPoint: readMetricPointCached,
     readLatestMetrics: readLatestMetricsCached,
-    readMetricSampleProvenance: readMetricSampleProvenanceCached,
-    readMetricWindow: readMetricWindowCached,
+    readMetricWindowSummary: readMetricWindowSummaryCached,
     readMetricSeries: readMetricSeriesCached,
     readMetricBuckets: readMetricBucketsCached,
     readCheckCatalog,
@@ -1380,7 +1363,11 @@ export function readObservedValue(
       : undefined;
   const from = counterWindowStart(at, window, resetDay);
   if (from === undefined) return undefined;
-  const result = database.readMetricWindow(nodeId, key, { from, at, now });
+  const result = database.readMetricWindowSummary(nodeId, key, {
+    from,
+    at,
+    now,
+  });
   if (
     onIncompleteHistory !== undefined &&
     (result?.status !== "available" || result.gaps.length > 0)

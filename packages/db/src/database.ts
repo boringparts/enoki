@@ -581,6 +581,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ) {
         return metrics.readMetricWindow(nodeId, key, window);
       },
+      readMetricWindowSummary(
+        nodeId: string,
+        key: string,
+        window: { from: number; at: number; now: number },
+      ) {
+        return metrics.readMetricWindowSummary(nodeId, key, window);
+      },
       readMetricSeries(
         nodeId: string,
         key: string,

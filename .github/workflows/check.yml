@@ -35,6 +35,8 @@ jobs:
       - name: Install Rust toolchain
         working-directory: packages/edge
         run: rustup show active-toolchain
+      - name: Allow unprivileged ICMP echo sockets
+        run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
       - name: Run Light Check
         env:
           TURBO_CONCURRENCY: 2

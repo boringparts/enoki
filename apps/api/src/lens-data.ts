@@ -10,7 +10,6 @@ import {
   type LensPreview,
   type LensScope,
   type NodeSurface,
-  type Provenance,
   type TopologySurface,
   type ViewBlock,
 } from "@enoki/core";
@@ -167,7 +166,7 @@ export function createLensProjection(
         : undefined;
     const from = counterWindowStart(at, request.window, resetDay);
     if (from === undefined) return undefined;
-    const result = query.readMetricWindow(nodeId, key, from);
+    const result = query.readMetricWindowSummary(nodeId, key, from);
     if (
       result?.kind !== "counter" ||
       result.status !== "available" ||
@@ -176,30 +175,14 @@ export function createLensProjection(
     ) {
       return undefined;
     }
-    const lastSegment = result.segments.at(-1);
-    const lastRawPoint =
-      lastSegment?.granularity === "raw"
-        ? lastSegment.points.at(-1)
-        : undefined;
-    let provenance: Provenance | undefined;
-    if (lastRawPoint !== undefined) {
-      const point = query.readMetricPoint(nodeId, key);
-      provenance =
-        point?.status === "available" &&
-        point.sample.observedAt === lastRawPoint.observedAt
-          ? point.sample.provenance
-          : query.readMetricSampleProvenance(
-              nodeId,
-              key,
-              lastRawPoint.sampleRef,
-            );
-    }
     return {
       value: result.delta,
       observedAt: result.latestAt,
       stale: expired(nodeId, result.latestAt),
       window: { from: result.from, to: result.to },
-      ...(provenance === undefined ? {} : { provenance }),
+      ...(result.lastRawProvenance === undefined
+        ? {}
+        : { provenance: result.lastRawProvenance }),
     } satisfies LensReading;
   }
 

@@ -283,6 +283,29 @@ void it("matches a naive per-sample counter model for net deltas and time bucket
             message,
           );
 
+          const actualSummary = db.readMetricWindowSummary(nodeId, "net.rx", {
+            from,
+            at,
+            now,
+          });
+          assert.ok(actualSummary !== undefined, message);
+          assert.equal(actualSummary.status, actualWindow.status, message);
+          assert.equal(actualSummary.delta, actualWindow.delta, message);
+          assert.equal(actualSummary.latestAt, actualWindow.latestAt, message);
+          assert.deepEqual(actualSummary.gaps, actualWindow.gaps, message);
+          const lastRaw = actualWindow.segments
+            .filter((segment) => segment.granularity === "raw")
+            .at(-1)
+            ?.points.at(-1);
+          assert.deepEqual(
+            actualSummary.lastRawProvenance,
+            lastRaw === undefined
+              ? undefined
+              : db.readMetricSample(nodeId, "net.rx", lastRaw.sampleRef, now)
+                  ?.provenance,
+            message,
+          );
+
           const actualSeries = db.readMetricSeries(nodeId, "net.rx", {
             from,
             at,
@@ -346,10 +369,24 @@ void it("matches a naive per-sample counter model for net deltas and time bucket
           at: fullAt,
           now,
         });
+        const actualFullSummary = db.readMetricWindowSummary(nodeId, "net.rx", {
+          from: fullFrom,
+          at: fullAt,
+          now,
+        });
         const fullMessage = `seed=${seed} full window`;
         assert.ok(actualFull !== undefined, fullMessage);
+        assert.ok(actualFullSummary !== undefined, fullMessage);
         assert.equal(actualFull.status, expectedFull.status, fullMessage);
         assert.equal(actualFull.delta, expectedFull.delta, fullMessage);
+        assert.equal(actualFullSummary.status, actualFull.status, fullMessage);
+        assert.equal(actualFullSummary.delta, actualFull.delta, fullMessage);
+        assert.equal(
+          actualFullSummary.latestAt,
+          actualFull.latestAt,
+          fullMessage,
+        );
+        assert.deepEqual(actualFullSummary.gaps, actualFull.gaps, fullMessage);
         assert.deepEqual(
           actualFull.segments.flatMap((segment) =>
             segment.granularity === "raw"

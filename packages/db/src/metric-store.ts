@@ -50,6 +50,11 @@ type WindowBounds = { from: number; at: number; now: number };
 type StoredHour = { from: number; data: string };
 type Segment = MetricWindow["segments"][number];
 
+/** Aggregated counter/gauge window summary without per-sample JS materialization. */
+export type MetricWindowSummary = Omit<MetricWindow, "segments"> & {
+  lastRawProvenance?: Provenance;
+};
+
 const sampleColumns = `
   observed_at AS observedAt, envelope_id AS envelopeId, sample_index AS sampleIndex,
   value, previous_value AS previousValue
@@ -210,6 +215,29 @@ export function createMetricStore(sqlite: DatabaseSync) {
     SELECT ${sampleColumns}
     FROM metric_samples WHERE series_id = ? AND observed_at BETWEEN ? AND ?
     ORDER BY observed_at, envelope_id, sample_index
+  `);
+  const sampleSummaryWithin = sqlite.prepare(`
+    SELECT
+      MIN(observed_at) AS firstObservedAt,
+      MAX(observed_at) AS lastObservedAt,
+      COUNT(*) AS sampleCount,
+      COUNT(previous_value) AS deltaCount,
+      COUNT(
+        CASE
+          WHEN previous_value IS NULL THEN NULL
+          WHEN value < previous_value THEN value
+          ELSE value - previous_value
+        END
+      ) AS validDeltaCount,
+      TOTAL(
+        CASE
+          WHEN previous_value IS NULL THEN 0.0
+          WHEN value < previous_value THEN value
+          ELSE value - previous_value
+        END
+      ) AS rawDelta
+    FROM metric_samples
+    WHERE series_id = ? AND observed_at BETWEEN ? AND ?
   `);
   const anyExpiredSample = sqlite.prepare(`
     SELECT 1 FROM metric_series s
@@ -777,6 +805,119 @@ export function createMetricStore(sqlite: DatabaseSync) {
         ...(sufficient && delta !== undefined ? { delta } : {}),
         segments,
         gaps: uncovered(from, at, segments),
+      };
+    },
+    readMetricWindowSummary(
+      nodeId: string,
+      key: string,
+      bounds: WindowBounds,
+    ): MetricWindowSummary | undefined {
+      const resolved = resolveWindowContext(nodeId, key, bounds);
+      if (resolved === undefined) return undefined;
+      const { from, at } = bounds;
+      const { series, historicalFrom, historicalTo, rawFrom } = resolved;
+      const { id, kind, unit } = series;
+      const coverageSegments: Segment[] = [];
+      let hourSegment: Segment | undefined;
+      let latestAt: number | undefined;
+      let delta: number | undefined;
+      let uncertain = false;
+      if (historicalFrom < historicalTo) {
+        for (const row of hoursWithin.iterate(
+          id,
+          historicalFrom,
+          historicalTo,
+        )) {
+          const { from: hourAt, data } = row as StoredHour;
+          const hour = JSON.parse(data) as MetricHour;
+          if (hour.kind === "counter" && hour.uncertain) {
+            uncertain = true;
+            continue;
+          }
+          if (hourSegment?.to !== hourAt) {
+            hourSegment = {
+              granularity: "hour",
+              from: hourAt,
+              to: hourAt,
+              points: [],
+            };
+            coverageSegments.push(hourSegment);
+          }
+          hourSegment.to = hourAt + hourMs;
+          if (hour.kind === "gauge") {
+            latestAt = hour.lastAt;
+          } else {
+            latestAt = hour.last.observedAt;
+            const amount = hourDelta(hour);
+            if (amount !== undefined) delta = (delta ?? 0) + amount;
+          }
+        }
+      }
+      let lastRawProvenance: Provenance | undefined;
+      if (rawFrom <= at) {
+        const summary = sampleSummaryWithin.get(id, rawFrom, at) as {
+          firstObservedAt: number | null;
+          lastObservedAt: number | null;
+          sampleCount: number;
+          deltaCount: number;
+          validDeltaCount: number;
+          rawDelta: number;
+        };
+        if (
+          summary.sampleCount > 0 &&
+          summary.firstObservedAt !== null &&
+          summary.lastObservedAt !== null
+        ) {
+          latestAt = summary.lastObservedAt;
+          if (kind === "counter" && summary.deltaCount > 0) {
+            const rawDelta =
+              summary.validDeltaCount === summary.deltaCount
+                ? summary.rawDelta
+                : Number.NaN;
+            delta = (delta ?? 0) + rawDelta;
+          }
+          coverageSegments.push({
+            granularity: "raw",
+            from: summary.firstObservedAt,
+            to: summary.lastObservedAt,
+            points: [],
+          });
+          const lastRaw = lastSampleWithProvenance.get(
+            series.observerId,
+            id,
+            rawFrom,
+            at,
+          ) as
+            | {
+                observedAt: number;
+                collectorVersion: string;
+              }
+            | undefined;
+          if (lastRaw !== undefined) {
+            lastRawProvenance = {
+              observerId: series.observerId,
+              collectorId: series.collectorId,
+              collectorVersion: lastRaw.collectorVersion,
+              observedAt: lastRaw.observedAt,
+            };
+          }
+        }
+      }
+      const sufficient =
+        kind === "gauge"
+          ? coverageSegments.length > 0
+          : !uncertain && delta !== undefined && Number.isFinite(delta);
+      return {
+        key,
+        kind,
+        unit,
+        from,
+        to: at,
+        status: sufficient ? "available" : "insufficient",
+        ...(latestAt === undefined ? {} : { latestAt }),
+        ...(sufficient && delta !== undefined ? { delta } : {}),
+        gaps: uncovered(from, at, coverageSegments),
+        ...(lastRawProvenance === undefined ? {} : { lastRawProvenance }),
       };
     },
     readMetricSeries(
