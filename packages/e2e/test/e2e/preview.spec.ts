@@ -357,7 +357,6 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
     .getByRole("button", { name: "家庭路由器闪存", exact: true })
     .click();
   const flashDialog = page.getByRole("dialog", { name: "家庭路由器闪存" });
-  await expect(flashDialog.getByText("当前透镜")).toBeVisible();
   await expect(flashDialog.getByText(/sys\.disk_used_bytes/u)).toBeVisible();
   await flashDialog.getByRole("button", { name: "关闭" }).click();
 
@@ -421,7 +420,6 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
 
   await main.getByRole("button", { name: "灾备代理流量" }).click();
   const trafficDialog = page.getByRole("dialog", { name: "灾备代理流量" });
-  await expect(trafficDialog.getByText("当前透镜")).toBeVisible();
   await expect(trafficDialog.getByText(/net\.lan0\.rx_bytes/u)).toBeVisible();
   await trafficDialog.getByRole("button", { name: "关闭" }).click();
 
@@ -444,7 +442,6 @@ test("inspects hybrid-home global checks, sources, lenses, raw metric isolation,
   const insufficientTrafficDialog = page.getByRole("dialog", {
     name: "灾备代理流量",
   });
-  await expect(insufficientTrafficDialog.getByText("当前透镜")).toBeVisible();
   await insufficientTrafficDialog.getByRole("button", { name: "关闭" }).click();
 
   const archive = readScenarioArchive("hybrid-home");

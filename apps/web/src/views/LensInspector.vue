@@ -52,10 +52,6 @@ const descriptionId = useId();
               <DialogTitle class="text-xl font-semibold wrap-anywhere">{{
                 data?.title ?? title
               }}</DialogTitle>
-              <span
-                class="rounded-full border border-line bg-paper px-2 py-0.5 text-xs font-medium text-muted"
-                >当前透镜</span
-              >
             </div>
             <p
               v-if="data?.description"

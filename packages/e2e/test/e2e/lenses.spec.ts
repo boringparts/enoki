@@ -177,7 +177,6 @@ export default {
   // Open current lens source from the topology drawer.
   await drawer.getByRole("button", { name: "Host details" }).click();
   const drawerLens = page.getByRole("dialog", { name: "Host details" });
-  await expect(drawerLens.getByText("当前透镜")).toBeVisible();
   await expect(drawerLens.getByText(/lenses\/box-table\.ts/u)).toBeVisible();
   await drawerLens.getByRole("button", { name: "关闭" }).click();
 
@@ -204,7 +203,6 @@ export default {
   // Open current lens source from the standalone node view.
   await page.getByRole("button", { name: "Load averages" }).click();
   const nodeLens = page.getByRole("dialog", { name: "Load averages" });
-  await expect(nodeLens.getByText("当前透镜")).toBeVisible();
   await expect(nodeLens.getByText(/sys\.load_5m/u)).toBeVisible();
   await nodeLens.getByRole("button", { name: "关闭" }).click();
 
@@ -217,7 +215,6 @@ export default {
   // Open current lens source from the global view.
   await page.getByRole("button", { name: "Fleet size" }).click();
   const globalLens = page.getByRole("dialog", { name: "Fleet size" });
-  await expect(globalLens.getByText("当前透镜")).toBeVisible();
   await expect(globalLens.getByText(/ctx\.nodes\(\)\.length/u)).toBeVisible();
   await globalLens.getByRole("button", { name: "关闭" }).click();
 

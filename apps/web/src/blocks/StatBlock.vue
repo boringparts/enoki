@@ -19,7 +19,7 @@ const reading = computed(() =>
 <template>
   <div
     :aria-hidden="underlay ? true : undefined"
-    class="flex min-h-[1lh] min-w-0 items-center"
+    class="flex min-h-lh min-w-0 items-center"
   >
     <span
       v-if="underlay"

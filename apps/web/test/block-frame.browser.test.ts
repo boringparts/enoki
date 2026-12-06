@@ -259,7 +259,6 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
   // Exposed title opens lens inspector modal.
   await page.getByRole("button", { name: "量纲指标表", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "量纲指标表" });
-  await expect.element(dialog.getByText("当前透镜")).toBeVisible();
   await expect
     .element(dialog.getByText("// unit-metrics-table source"))
     .toBeVisible();

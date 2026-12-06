@@ -185,7 +185,6 @@ it("loads current lens source on demand, retries invalid responses, and aborts w
   const retry = dialog.getByRole("button", { name: "重试" });
   await retry.click();
   await retry.click();
-  await expect.element(dialog.getByText("当前透镜")).toBeVisible();
   await expect
     .element(dialog.getByText(/ctx\.stat\(\{ value: "1" \}\)/u))
     .toBeVisible();
@@ -304,7 +303,6 @@ it("opens source from all five whiteboard cards and reflows scalar cards with th
     );
     await trigger.click();
     const dialog = page.getByRole("dialog", { name: title });
-    await expect.element(dialog.getByText("当前透镜")).toBeVisible();
     await expect.element(dialog.getByText(sourceMarker)).toBeVisible();
     const heading = dialog.getByRole("heading", { name: title }).element();
     const header = heading.parentElement!.parentElement!;
@@ -362,7 +360,6 @@ it("shows the renamed current title with historical readings and opens current s
   const renamedDialog = page.getByRole("dialog", {
     name: "中继 TLS 证书到期（新标题）",
   });
-  await expect.element(renamedDialog.getByText("当前透镜")).toBeVisible();
   await expect
     .element(renamedDialog.getByText("// renamed source for relay-certificate"))
     .toBeVisible();
@@ -435,7 +432,6 @@ it("opens current lens source from a block title inside the topology drawer with
     .getByRole("button", { name: "代理出口地区", exact: true })
     .click();
   const drawerLensDialog = page.getByRole("dialog", { name: "代理出口地区" });
-  await expect.element(drawerLensDialog.getByText("当前透镜")).toBeVisible();
   await expect
     .element(drawerLensDialog.getByText("// source for proxy-regions"))
     .toBeVisible();
