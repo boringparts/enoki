@@ -1,5 +1,6 @@
 import {
   encodeCheckEvaluationId,
+  recentCheckEvaluationLimit,
   type CheckCounts,
   type CheckResultCollectionItem,
   type CheckResultsCollection,
@@ -494,20 +495,22 @@ it("lists each check once on NodeView, inspects >60 dots by hover, focus, and ta
     .toBeVisible();
 });
 
-it("stacks into two left-aligned rows and trims visible dots to fit narrow drawers and mobile viewports", async () => {
+it("stacks into two left-aligned rows and scales visible dots to container width from mobile to desktop and drawers", async () => {
   await page.viewport(375, 700);
   const at = Date.UTC(2025, 0, 10, 12, 0, 0);
-  const evals = Array.from({ length: 60 }, (_entry, idx) =>
-    makeEval("mobile", at - (59 - idx) * 30_000, {
-      status: "evaluated",
-      verdict: { state: "up", detail: `m-${idx}` },
-    }),
+  const evals = Array.from(
+    { length: recentCheckEvaluationLimit },
+    (_entry, idx) =>
+      makeEval("mobile", at - (recentCheckEvaluationLimit - 1 - idx) * 30_000, {
+        status: "evaluated",
+        verdict: { state: "up", detail: `m-${idx}` },
+      }),
   );
   const row = makeCheckRow(
     at,
     "mobile",
     "Very long check name visible without truncation",
-    { up: 60, degraded: 0, down: 0, unknown: 0 },
+    { up: recentCheckEvaluationLimit, degraded: 0, down: 0, unknown: 0 },
     evals,
   );
   const expired = makeCheckRow(
@@ -543,6 +546,7 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
   const visibleDots = strip.getByRole("button").elements();
   expect(visibleDots.length).toBeGreaterThan(0);
   expect(visibleDots.length).toBeLessThan(60);
+  expect(visibleDots[0]!.getBoundingClientRect().width).toBeCloseTo(6, 0);
   expect(visibleDots.at(-1)!.getAttribute("aria-label")).toContain(
     "2025-01-10 12:00:00Z",
   );
@@ -563,8 +567,28 @@ it("stacks into two left-aligned rows and trims visible dots to fit narrow drawe
   expect(Math.abs(stripRect.left - pillRect.left)).toBeLessThanOrEqual(2);
   expectMatchingStripLayout(status.element(), strip.element());
 
+  await page.viewport(900, 820);
+  await expect
+    .poll(() => strip.getByRole("button").elements().length)
+    .toBeGreaterThan(60);
+  const mediumCount = strip.getByRole("button").elements().length;
+  expect(mediumCount).toBeLessThan(recentCheckEvaluationLimit);
+  expectMatchingStripLayout(status.element(), strip.element());
+
   await page.viewport(1280, 820);
-  await expect.poll(() => strip.getByRole("button").elements().length).toBe(60);
+  await expect
+    .poll(() => strip.getByRole("button").elements().length)
+    .toBeGreaterThan(mediumCount);
+  const wideDots = strip.getByRole("button").elements();
+  expect(wideDots.length).toBeLessThanOrEqual(recentCheckEvaluationLimit);
+  expect(wideDots[0]!.getBoundingClientRect().width).toBeCloseTo(6, 0);
+  const widePillRect = page
+    .getByRole("button", { name: "90 天通过率 100%" })
+    .element()
+    .getBoundingClientRect();
+  expect(
+    Math.abs(strip.element().getBoundingClientRect().left - widePillRect.left),
+  ).toBeLessThanOrEqual(2);
   expectMatchingStripLayout(status.element(), strip.element());
 
   // The drawer constrains the strip independently of viewport width.
@@ -696,11 +720,15 @@ it("distinguishes out-of-retention and insufficient check gaps from empty evalua
     "populated",
     "Populated check",
     { up: 1, degraded: 0, down: 0, unknown: 0 },
-    Array.from({ length: 60 }, (_entry, idx) =>
-      makeEval("populated", at - (59 - idx) * 30_000, {
-        status: "evaluated",
-        verdict: { state: "up", detail: `ok-${idx}` },
-      }),
+    Array.from({ length: recentCheckEvaluationLimit }, (_entry, idx) =>
+      makeEval(
+        "populated",
+        at - (recentCheckEvaluationLimit - 1 - idx) * 30_000,
+        {
+          status: "evaluated",
+          verdict: { state: "up", detail: `ok-${idx}` },
+        },
+      ),
     ),
   );
   const items: CheckResultCollectionItem[] = [
@@ -754,7 +782,9 @@ it("distinguishes out-of-retention and insufficient check gaps from empty evalua
     .filter({ hasText: "Populated check" })
     .getByRole("group", { name: "近期求值记录" })
     .element();
-  expect(populatedStrip.querySelectorAll("button")).toHaveLength(60);
+  const populatedCount = populatedStrip.querySelectorAll("button").length;
+  expect(populatedCount).toBeGreaterThan(60);
+  expect(populatedCount).toBeLessThanOrEqual(recentCheckEvaluationLimit);
   expectMatchingStripLayout(expiredOverlay, populatedStrip);
   const glassRect = expiredOverlay.getBoundingClientRect();
   const labelRect = expiredLabel.element().getBoundingClientRect();

@@ -107,7 +107,7 @@ export function surfaceRouter(
             ...check,
             counts: uptimeSummary.counts,
             days: uptimeSummary.days,
-            recent: database.readRecentCheckEvaluations(path, at, now, 60),
+            recent: database.readRecentCheckEvaluations(path, at, now),
             uptime: uptimeSummary,
           };
         });

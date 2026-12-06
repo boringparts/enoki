@@ -22,6 +22,7 @@ import {
   lensResultsCollectionSchema,
   nodeDirectoryListSchema,
   nodeSurfaceSchema,
+  recentCheckEvaluationLimit,
   recordedCheckEvaluationSchema,
   topologyLinkDetailResponseSchema,
   topologyWithStatusAndCheckLinksSchema,
@@ -1672,7 +1673,7 @@ void it("validates check uptime and check-results query parameters after authent
   });
 });
 
-void it("matches single-check uptime and result with check-results and node detail across onboarding, unknown-only, failure, and >60 runs", async () => {
+void it("matches single-check uptime and result with check-results and node detail across onboarding, unknown-only, failure, and >recentCheckEvaluationLimit runs", async () => {
   const logs: CenterLogEvent[] = [];
   const samples = readScenarioSamples("bypass-gateway", {
     observerId: "split",
@@ -1691,7 +1692,8 @@ void it("matches single-check uptime and result with check-results and node deta
 
     const request = centerRequest(world);
     const pull1 = await (await request("/api/workspace/pull")).json();
-    const failThresholdAt = first.observedAt + 2_000_000;
+    const failThresholdAt =
+      first.observedAt + (recentCheckEvaluationLimit + 6) * 30_000;
     const push1 = await request("/api/workspace/push", "POST", {
       state: pull1.state,
       files: {
@@ -1700,7 +1702,7 @@ void it("matches single-check uptime and result with check-results and node deta
 export default {
   name: "Onboarded check",
   source: "Bypass client",
-  ttlSeconds: 3600,
+  ttlSeconds: 7200,
   evaluate(ctx) {
     return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up("fresh-pass") : ctx.down("neg");
   },
@@ -1709,7 +1711,7 @@ export default {
 export default {
   name: "Unknown only check",
   source: "Bypass client",
-  ttlSeconds: 3600,
+  ttlSeconds: 7200,
   evaluate(ctx) {
     return ctx.unknown("awaiting input");
   },
@@ -1718,7 +1720,7 @@ export default {
 export default {
   name: "Fails after passing",
   source: "Bypass client",
-  ttlSeconds: 3600,
+  ttlSeconds: 7200,
   evaluate(ctx) {
     if (Date.parse(ctx.at) >= ${failThresholdAt}) {
       throw new Error("boom-after-up");
@@ -1752,7 +1754,7 @@ export default {
       unknown: 1,
     });
 
-    // Ingest scenario samples and advance periodic 30s sweeps to record > 60 evaluations before failThresholdAt.
+    // Ingest scenario samples and advance periodic 30s sweeps to record > recentCheckEvaluationLimit evaluations before failThresholdAt.
     for (const sample of samples.slice(1)) {
       const step = Math.max(0, sample.observedAt - world.clock.now());
       if (step > 0) world.clock.advance(step);
@@ -1852,13 +1854,16 @@ export default {
       assert.deepEqual(nodeRow?.uptime, uptime);
     }
 
-    // Verify >60 truncation & ascending order on onboarded, and 100% + failed tail on fails-later.
+    // Verify recentCheckEvaluationLimit truncation & ascending order on onboarded, and 100% + failed tail on fails-later.
     const onboardedItem = allResults.items.find(
       (item) => item.checkId === "onboarded",
     );
     assert.ok(onboardedItem?.recent && onboardedItem.uptime);
-    assert.equal(onboardedItem.recent.evaluations.length, 60);
-    assert.ok(onboardedItem.uptime.counts.up > 60);
+    assert.equal(
+      onboardedItem.recent.evaluations.length,
+      recentCheckEvaluationLimit,
+    );
+    assert.ok(onboardedItem.uptime.counts.up > recentCheckEvaluationLimit);
     for (let i = 1; i < onboardedItem.recent.evaluations.length; i++) {
       assert.ok(
         onboardedItem.recent.evaluations[i - 1]!.observedAt <=

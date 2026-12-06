@@ -434,7 +434,10 @@ export type CheckEvaluationsResponse = z.infer<
   typeof checkEvaluationsResponseSchema
 >;
 
-/** Ordered ascending by `(observedAt ASC, trigger ASC)` with at most 60 recent evaluations. */
+/** Maximum recent evaluations returned per check and rendered across a full-width uptime strip. */
+export const recentCheckEvaluationLimit = 180;
+
+/** Ordered ascending by `(observedAt ASC, trigger ASC)` with at most `recentCheckEvaluationLimit` recent evaluations. */
 export const recentCheckEvaluationsSchema = z.object({
   evaluations: z.array(recordedCheckEvaluationSchema),
   hasLegacyGap: z.boolean(),

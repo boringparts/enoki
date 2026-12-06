@@ -5,6 +5,7 @@ import {
   decodeCheckEvaluationId,
   encodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
+  recentCheckEvaluationLimit,
   type CheckCounts,
   type CheckEvaluationGap,
   type CheckEvaluationsResponse,
@@ -789,12 +790,12 @@ export function createCheckStore(sqlite: DatabaseSync) {
       removeRaw.run(checkRawRetainedFrom(now));
       removeHours.run(firstRetainedHour(now));
     },
-    /** Returns up to `limit` (default 60) recent evaluations in ascending order `(observedAt ASC, trigger ASC)`. */
+    /** Returns up to `limit` (default `recentCheckEvaluationLimit`) recent evaluations in ascending order `(observedAt ASC, trigger ASC)`. */
     readRecentCheckEvaluations(
       path: string,
       at: number,
       now = at,
-      limit = 60,
+      limit = recentCheckEvaluationLimit,
     ): RecentCheckEvaluations {
       const retainedFrom = checkRawRetainedFrom(now);
       if (at < retainedFrom) {

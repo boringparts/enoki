@@ -981,12 +981,7 @@ export function createCheckService(
         ...item,
         ...(options.includeRecent
           ? {
-              recent: database.readRecentCheckEvaluations(
-                rule.path,
-                at,
-                now,
-                60,
-              ),
+              recent: database.readRecentCheckEvaluations(rule.path, at, now),
             }
           : {}),
         ...(options.includeUptime

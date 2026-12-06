@@ -10,6 +10,7 @@ import {
   checkUptimeSummarySchema,
   decodeCheckEvaluationCursor,
   encodeCheckEvaluationId,
+  recentCheckEvaluationLimit,
   recentCheckEvaluationsSchema,
   recordedCheckEvaluationSchema,
 } from "@enoki/core";
@@ -642,8 +643,9 @@ void it("computes uptime availability boundaries, retention gaps, and recent asc
   assert.equal(legacyRecent.hasLegacyGap, true);
   assert.deepEqual(legacyRecent.evaluations, []);
 
-  // More than 60 evaluations truncate to the latest 60 in ascending order.
-  for (let index = 0; index < 65; index++) {
+  // More than recentCheckEvaluationLimit evaluations truncate to the latest window in ascending order.
+  const busyRunCount = recentCheckEvaluationLimit + 5;
+  for (let index = 0; index < busyRunCount; index++) {
     db.recordCheckEvaluation({
       path: "checks/busy.ts",
       trigger: `sweep:${index}`,
@@ -656,14 +658,17 @@ void it("computes uptime availability boundaries, retention gaps, and recent asc
       signals: [],
     });
   }
-  const busyAt = start + 64 * 1000;
+  const busyAt = start + (busyRunCount - 1) * 1000;
   const busyRecent = recentCheckEvaluationsSchema.parse(
-    db.readRecentCheckEvaluations("checks/busy.ts", busyAt, busyAt, 60),
+    db.readRecentCheckEvaluations("checks/busy.ts", busyAt, busyAt),
   );
   assert.equal(busyRecent.hasLegacyGap, false);
-  assert.equal(busyRecent.evaluations.length, 60);
+  assert.equal(busyRecent.evaluations.length, recentCheckEvaluationLimit);
   assert.equal(busyRecent.evaluations[0]?.observedAt, start + 5 * 1000);
-  assert.equal(busyRecent.evaluations[59]?.observedAt, busyAt);
+  assert.equal(
+    busyRecent.evaluations[recentCheckEvaluationLimit - 1]?.observedAt,
+    busyAt,
+  );
 
   // Retention boundary across the 90-day uptime window: partial then insufficient.
   const windowFrom = (Math.floor(busyAt / day) - 89) * day;
@@ -675,7 +680,7 @@ void it("computes uptime availability boundaries, retention gaps, and recent asc
   assert.deepEqual(partialUptime.gaps, [
     { from: windowFrom, to: partialNow - checkRawRetentionMs },
   ]);
-  assert.equal(partialUptime.counts.up, 65);
+  assert.equal(partialUptime.counts.up, busyRunCount);
 
   const expiredNow = busyAt + checkRawRetentionMs + 1;
   const expiredUptime = checkUptimeSummarySchema.parse(
@@ -691,7 +696,7 @@ void it("computes uptime availability boundaries, retention gaps, and recent asc
     unknown: 0,
   });
   const expiredRecent = recentCheckEvaluationsSchema.parse(
-    db.readRecentCheckEvaluations("checks/busy.ts", busyAt, expiredNow, 60),
+    db.readRecentCheckEvaluations("checks/busy.ts", busyAt, expiredNow),
   );
   assert.equal(expiredRecent.outOfRetention, true);
   assert.deepEqual(expiredRecent.evaluations, []);

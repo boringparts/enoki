@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   checkAvailabilityTier,
+  recentCheckEvaluationLimit,
   type CheckCounts,
   type RecordedCheckEvaluation,
 } from "@enoki/core";
@@ -29,7 +30,6 @@ import CheckInspector from "./CheckInspector.vue";
 
 const { check } = defineProps<{ check: CheckRowItem }>();
 
-const maxStripPoints = 60;
 const dotWidthPx = 6;
 const dotGapPx = 2;
 const dotsTrackStyle = {
@@ -98,11 +98,11 @@ const maxVisibleCount = computed(() =>
     ? Math.max(
         1,
         Math.min(
-          maxStripPoints,
+          recentCheckEvaluationLimit,
           Math.floor((stripWidth.value + dotGapPx) / (dotWidthPx + dotGapPx)),
         ),
       )
-    : maxStripPoints,
+    : recentCheckEvaluationLimit,
 );
 const visibleEvaluations = computed(() =>
   recent.value.evaluations.slice(-maxVisibleCount.value),
