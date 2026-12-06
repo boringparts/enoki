@@ -271,13 +271,6 @@ function utcDayLabel(from: number): string {
                         {{ check.name }}
                       </h3>
                     </div>
-                    <p class="text-xs text-muted tabular-nums">
-                      统计周期（UTC）：{{
-                        displayObservationTime(summary.from)
-                      }}
-                      —
-                      {{ displayObservationTime(summary.to) }}
-                    </p>
                   </div>
                   <PopoverClose
                     aria-label="关闭"
@@ -291,9 +284,6 @@ function utcDayLabel(from: number): string {
                   通过 {{ summary.counts.up }} · 降级
                   {{ summary.counts.degraded }} · 故障
                   {{ summary.counts.down }} · 未知 {{ summary.counts.unknown }}
-                </p>
-                <p class="mt-1 text-xs text-muted">
-                  通过率仅以通过、降级和故障为分母，未知与执行失败不计入分母。
                 </p>
                 <div
                   v-if="summary.gaps.length || recent.hasLegacyGap"
