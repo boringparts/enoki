@@ -8,7 +8,6 @@ import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "workspace",
-  modes: ["source", "packed"],
   async run({ command, workDir, world }) {
     await loadNetworkScenario(world, "hybrid-home");
     const missing = await command(["push", "--output=structured"]);

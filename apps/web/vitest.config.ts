@@ -7,7 +7,7 @@ export default defineConfig((configEnv) =>
   mergeConfig(viteConfig(configEnv), {
     test: {
       attachmentsDir: ".vitest/attachments",
-      exclude: ["test/e2e/**", "node_modules/**", "dist/**"],
+      exclude: ["node_modules/**", "dist/**"],
       projects: [
         {
           extends: true,
@@ -30,7 +30,6 @@ export default defineConfig((configEnv) =>
           },
           test: {
             name: "browser",
-            globalSetup: ["test/recorded-topology.ts"],
             include: ["test/**/*.browser.test.ts"],
             browser: {
               enabled: true,

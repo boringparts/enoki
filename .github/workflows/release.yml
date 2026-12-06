@@ -28,7 +28,7 @@ jobs:
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version-file: false
+          node-version: 26.13.1
           install: false
           cache: true
       - name: Install dependencies
@@ -68,7 +68,7 @@ jobs:
       - name: Set up pnpm and Node.js
         uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          node-version-file: false
+          node-version: 26.13.1
           install: false
           cache: false
       - name: Install dependencies

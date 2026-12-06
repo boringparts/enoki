@@ -16,8 +16,7 @@ const indicators = [
   ["unchecked", "up", "unchecked", undefined],
 ] as const;
 
-/** Two LANs share a check link. The third remains a separate connected component. */
-export function networkSurface(): TopologySurface {
+function createNetworkSurface(sites: readonly string[]): TopologySurface {
   const surface: TopologySurface = {
     at: Date.UTC(2025, 0, 1),
     nodes: [],
@@ -25,7 +24,7 @@ export function networkSurface(): TopologySurface {
     links: [],
     checkLinks: [],
   };
-  for (const [index, site] of ["north", "south", "west"].entries()) {
+  for (const [index, site] of sites.entries()) {
     const cidr = `10.0.${index}.0/24`;
     surface.lanScopes.push({ scopeKey: site, cidrs: [cidr] });
     for (let slot = 0; slot < 8; slot += 1) {
@@ -75,6 +74,23 @@ export function networkSurface(): TopologySurface {
     }
   }
   return surface;
+}
+
+/** Two LANs share a check link. The third remains a separate connected component. */
+export function networkSurface(): TopologySurface {
+  return createNetworkSurface(["north", "south", "west"]);
+}
+
+/** A dense but deterministic canvas fixture for layout and route stress tests. */
+export function largeNetworkSurface(): TopologySurface {
+  return createNetworkSurface([
+    "north",
+    "south",
+    "west",
+    "east",
+    "north-west",
+    "south-east",
+  ]);
 }
 
 export function directoryWithStatus(

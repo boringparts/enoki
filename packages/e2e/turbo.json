@@ -76,7 +76,7 @@
     },
     "lint": {
       "cache": true,
-      "dependsOn": ["@enoki/api#build", "^lint"],
+      "dependsOn": ["^lint"],
       "outputs": [],
       "tags": ["quality:light"],
       "inputs": ["$TURBO_DEFAULT$"]
@@ -87,25 +87,11 @@
       "tags": ["work:repair"],
       "inputs": ["$TURBO_DEFAULT$"]
     },
-    "preview:scenarios": {
-      "cache": false,
-      "dependsOn": [
-        "@enoki/api#build",
-        "@enoki/test-scenarios#build",
-        "@enoki/web#build"
-      ],
-      "outputs": [],
-      "persistent": true,
-      "tags": ["work:on-demand"],
-      "inputs": ["$TURBO_DEFAULT$"]
-    },
     "test:e2e": {
       "cache": false,
       "dependsOn": [
-        "@enoki/api#build",
         "@enoki/enoki-edge#test:release",
         "@enoki/test-scenarios#build",
-        "@enoki/web#build",
         "browser:prepare",
         "//#lab:center:prepare",
         "@enoki/enoki#lab:cli:prepare",
@@ -124,7 +110,7 @@
     },
     "typecheck": {
       "cache": true,
-      "dependsOn": ["@enoki/api#build", "^typecheck"],
+      "dependsOn": ["@enoki/test-scenarios#build", "^typecheck"],
       "outputs": [],
       "tags": ["quality:light"],
       "inputs": ["$TURBO_DEFAULT$"]
@@ -132,10 +118,8 @@
     "lab:snapshots:refresh": {
       "cache": false,
       "dependsOn": [
-        "@enoki/api#build",
         "@enoki/enoki-edge#test:release",
         "@enoki/test-scenarios#build",
-        "@enoki/web#build",
         "browser:prepare",
         "//#lab:center:prepare",
         "@enoki/enoki#lab:cli:prepare",

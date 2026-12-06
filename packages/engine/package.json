@@ -28,7 +28,7 @@
   },
   "devDependencies": {
     "@enoki/tooling-config": "workspace:*",
-    "@types/node": "catalog:node-24",
+    "@types/node": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "tsrs": "catalog:",
@@ -37,11 +37,11 @@
   "devEngines": {
     "runtime": {
       "name": "node",
-      "version": "24.0.0",
+      "version": "26.13.1",
       "onFail": "download"
     }
   },
   "engines": {
-    "node": ">=24.0.0"
+    "node": ">=26.13.1"
   }
 }

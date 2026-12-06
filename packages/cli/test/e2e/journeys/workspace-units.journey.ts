@@ -8,7 +8,6 @@ import type { CliJourney } from "../journey.ts";
 
 const journey: CliJourney = {
   name: "workspace-units",
-  modes: ["source", "packed"],
   async run({ command, workDir, world }) {
     await loadNetworkScenario(world, "all-in-one");
     const work = join(workDir, "rules");

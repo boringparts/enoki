@@ -1,7 +1,5 @@
 import type { TestWorld } from "@enoki/api/testing";
 
-export type CliJourneyMode = "source" | "packed";
-
 export type CliJourneyResult = {
   readonly exitCode: number;
   readonly stdout: string;
@@ -9,7 +7,6 @@ export type CliJourneyResult = {
 };
 
 export type CliJourneyContext = {
-  readonly mode: CliJourneyMode;
   readonly workDir: string;
   readonly world: Omit<TestWorld, "run">;
   readonly command: (
@@ -20,6 +17,5 @@ export type CliJourneyContext = {
 
 export type CliJourney = {
   readonly name: string;
-  readonly modes: readonly CliJourneyMode[];
   run(context: CliJourneyContext): Promise<void>;
 };

@@ -39,13 +39,28 @@ const quarter = hour / 4;
 const month = Date.UTC(2025, 0, 20);
 const inspection = Date.UTC(2025, 1, 19, 12);
 
+type PlanStep =
+  | {
+      readonly kind: "upload";
+      readonly receivedAt: number;
+      readonly observerId: string;
+      readonly body: ScenarioBatch["body"];
+    }
+  | { readonly kind: "rules"; readonly files: Record<string, string> }
+  | { readonly kind: "advance"; readonly at: number };
+
+type HighCardinalityPlan = {
+  readonly steps: readonly PlanStep[];
+  readonly at: number;
+};
+
 /** A separate copy of the real backup interface supplies the metered traffic.
  * Keep a predecessor outside the billing window and one counter reset on
  * either side of the seven-day raw retention boundary. */
-async function replayBillingCycle(
-  context: NetworkScenarioContext,
-  upload: (observer: string, body: ScenarioBatch["body"]) => Promise<void>,
-) {
+function buildBillingCycle(): {
+  readonly steps: PlanStep[];
+  readonly lastReading: ObservationEnvelope;
+} {
   const { phases } = cloneScenarioArchive(readScenarioArchive("hybrid-home"), {
     copy: 9,
     startAt: month - quarter,
@@ -65,10 +80,8 @@ async function replayBillingCycle(
   const network = samples.find((s) =>
     s.output.metrics?.some((m) => m.key === key && m.kind === "counter"),
   )!;
-  context.clock.advance(month - quarter - context.clock.now());
-  system.observedAt = context.clock.now();
+  system.observedAt = month - quarter;
   system.output.attributes!["billing.reset_day"] = 20;
-  await upload(system.observerId, system);
   let counter = 5000;
   function reading(t: number) {
     const sample = structuredClone(network);
@@ -80,50 +93,49 @@ async function replayBillingCycle(
     sample.output.metrics!.find((m) => m.key === key)!.value = counter;
     return sample;
   }
-  await upload(network.observerId, reading(month - quarter));
-  await pushScenarioRules(context, {
-    "checks/backup-counter.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  const steps: PlanStep[] = [
+    {
+      kind: "upload",
+      receivedAt: month - quarter,
+      observerId: system.observerId,
+      body: system,
+    },
+    {
+      kind: "upload",
+      receivedAt: month - quarter,
+      observerId: network.observerId,
+      body: reading(month - quarter),
+    },
+    {
+      kind: "rules",
+      files: {
+        "checks/backup-counter.ts": `import type { CheckDefinition } from "@enoki/sdk";
 export default {
   name: "Backup interface counter", source: "proxy-2-9", ttlSeconds: 86400,
   evaluate(ctx) { return ctx.self.metric("net.lan0.rx_bytes") >= 0 ? ctx.up() : ctx.down("Missing counter"); },
 } satisfies CheckDefinition;`,
-  });
+      },
+    },
+  ];
   let batch: ObservationEnvelope[] = [];
   for (let t = month; t < inspection; t += quarter) {
     batch.push(reading(t));
     if (batch.length === 16 || t === inspection - quarter) {
-      context.clock.advance(t - context.clock.now());
-      await upload(network.observerId, { envelopes: batch });
+      steps.push({
+        kind: "upload",
+        receivedAt: t,
+        observerId: network.observerId,
+        body: { envelopes: batch },
+      });
       batch = [];
     }
   }
-  return reading(inspection);
+  return { steps, lastReading: reading(inspection) };
 }
 
-/** Populate a fresh world starting on or before January 19, 2025 at 23:45 UTC.
- * Returns the February inspection time shared by API, CLI and browser journeys. */
-export async function loadHighCardinalityNetwork(
-  context: NetworkScenarioContext,
-) {
-  const client = createScenarioClient(context);
-  const tokens = new Map<string, string>();
-  async function upload(observer: string, body: ScenarioBatch["body"]) {
-    let token = tokens.get(observer);
-    if (!token) {
-      token = (await client.issueEdgeToken(observer)).edgeToken;
-      tokens.set(observer, token);
-    }
-    const response = await scenarioRequest(
-      context.url,
-      "POST",
-      "ingest",
-      token,
-      body,
-    );
-    await response.body?.cancel();
-  }
-
-  const lastReading = await replayBillingCycle(context, upload);
+function buildPlan(): HighCardinalityPlan {
+  const billing = buildBillingCycle();
+  const steps: PlanStep[] = [...billing.steps];
 
   const batches: ScenarioBatch[] = [];
   const renewals = new Map<string, ObservationEnvelope>();
@@ -168,14 +180,15 @@ export async function loadHighCardinalityNetwork(
   for (const { observerId, body, receivedAt } of batches.sort(
     (a, b) => a.receivedAt - b.receivedAt,
   )) {
-    if (receivedAt > context.clock.now())
-      context.clock.advance(receivedAt - context.clock.now());
-    await upload(observerId, body);
+    steps.push({ kind: "upload", receivedAt, observerId, body });
   }
-  // Let the laptop lease and an always-on machine expire. Keep the
-  // remaining sites live by replaying their selected collectors together.
-  const at = context.clock.advance(120_000);
-  await upload(lastReading.observerId, lastReading);
+  steps.push({ kind: "advance", at: inspection });
+  steps.push({
+    kind: "upload",
+    receivedAt: inspection,
+    observerId: billing.lastReading.observerId,
+    body: billing.lastReading,
+  });
   const firstHost = renewals.get("hypervisor-6/builtin:network")!;
   for (const original of renewals.values()) {
     if (
@@ -185,7 +198,7 @@ export async function loadHighCardinalityNetwork(
       continue;
     const sample = structuredClone(original);
     sample.envelopeId += "-renew";
-    sample.observedAt = at;
+    sample.observedAt = inspection;
     if (
       sample.observerId === "hypervisor-7" &&
       sample.collectorId === "builtin:network"
@@ -193,7 +206,12 @@ export async function loadHighCardinalityNetwork(
       sample.output.topology!.hostedGuestMacs!.push(
         ...firstHost.output.topology!.hostedGuestMacs!,
       );
-    await upload(sample.observerId, sample);
+    steps.push({
+      kind: "upload",
+      receivedAt: inspection,
+      observerId: sample.observerId,
+      body: sample,
+    });
   }
   // Competing self claims use the same real overlay ID and owned overlay addresses.
   const enrolled = renewals.get("nas-1/builtin:tailscale")!;
@@ -201,9 +219,14 @@ export async function loadHighCardinalityNetwork(
     ...enrolled,
     observerId: "nas-duplicate",
     envelopeId: enrolled.envelopeId + "-duplicate",
-    observedAt: at,
+    observedAt: inspection,
   };
-  await upload(competing.observerId, competing);
+  steps.push({
+    kind: "upload",
+    receivedAt: inspection,
+    observerId: competing.observerId,
+    body: competing,
+  });
 
   const files: Record<string, string> = {};
   const sources = [...renewals.values()]
@@ -234,6 +257,57 @@ export default {
   },
 } satisfies CheckDefinition;`;
   }
-  await pushScenarioRules(context, files);
-  return at;
+  steps.push({ kind: "rules", files });
+  return { steps, at: inspection };
+}
+
+let cachedPlan: HighCardinalityPlan | undefined;
+
+/** Builds the archive clones once; each world only replays the cached plan. */
+function highCardinalityPlan(): HighCardinalityPlan {
+  cachedPlan ??= buildPlan();
+  return cachedPlan;
+}
+
+/** Populate a fresh world starting on or before January 19, 2025 at 23:45 UTC.
+ * Returns the February inspection time shared by API, CLI and browser journeys. */
+export async function loadHighCardinalityNetwork(
+  context: NetworkScenarioContext,
+) {
+  const plan = highCardinalityPlan();
+  const client = createScenarioClient(context);
+  const tokens = new Map<string, string>();
+  async function upload(observer: string, body: ScenarioBatch["body"]) {
+    let token = tokens.get(observer);
+    if (!token) {
+      token = (await client.issueEdgeToken(observer)).edgeToken;
+      tokens.set(observer, token);
+    }
+    const response = await scenarioRequest(
+      context.url,
+      "POST",
+      "ingest",
+      token,
+      body,
+    );
+    await response.body?.cancel();
+  }
+
+  for (const step of plan.steps) {
+    switch (step.kind) {
+      case "upload":
+        if (step.receivedAt > context.clock.now())
+          context.clock.advance(step.receivedAt - context.clock.now());
+        await upload(step.observerId, step.body);
+        break;
+      case "rules":
+        await pushScenarioRules(context, step.files);
+        break;
+      case "advance":
+        if (step.at > context.clock.now())
+          context.clock.advance(step.at - context.clock.now());
+        break;
+    }
+  }
+  return plan.at;
 }

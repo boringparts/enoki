@@ -55,6 +55,14 @@
       "tags": ["work:development"],
       "inputs": ["$TURBO_DEFAULT$"]
     },
+    "preview:scenarios": {
+      "cache": false,
+      "dependsOn": ["^build", "build"],
+      "outputs": [],
+      "persistent": true,
+      "tags": ["work:on-demand"],
+      "inputs": ["$TURBO_DEFAULT$"]
+    },
     "test:browser": {
       "cache": true,
       "dependsOn": ["^build", "browser:prepare"],
