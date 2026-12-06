@@ -32,7 +32,7 @@ function directory(response: Response) {
   }>;
 }
 
-void it("blocks every push when an unchanged rule throws during the full-workspace sandbox", async () => {
+void it("blocks every push when an unchanged rule throws or times out during the full-workspace sandbox", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -49,10 +49,18 @@ void it("blocks every push when an unchanged rule throws during the full-workspa
         ...pulled.files,
         "checks/unstable.ts": `import type { CheckDefinition } from "@enoki/sdk";
 export default {
-  name: "Unstable", source: "${nas.nodeId}", ttlSeconds: 300,
+  name: "Unstable", source: ${JSON.stringify(nas.nodeId)}, ttlSeconds: 300,
   evaluate(ctx) {
     if (Date.parse(ctx.at) >= ${failureAt}) throw new Error("sandbox exploded");
     return ctx.up("stable");
+  }
+} satisfies CheckDefinition;`,
+        "checks/slow.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Slow", source: ${JSON.stringify(nas.nodeId)}, ttlSeconds: 300,
+  evaluate(ctx) {
+    if (Date.parse(ctx.at) >= ${failureAt}) while (true) {}
+    return ctx.up("fast");
   }
 } satisfies CheckDefinition;`,
       },
@@ -75,9 +83,10 @@ export default {
       assert.equal(body.code, "preview_failed");
       assert.deepEqual(
         body.diagnostics.map(({ path }: { path: string }) => path),
-        ["checks/unstable.ts"],
+        ["checks/slow.ts", "checks/unstable.ts"],
       );
-      assert.match(body.diagnostics[0].message, /sandbox exploded/u);
+      assert.match(body.diagnostics[0].message, /50ms/u);
+      assert.match(body.diagnostics[1].message, /sandbox exploded/u);
     }
     assert.equal(
       (await (await request("/api/workspace/pull")).json()).files[
