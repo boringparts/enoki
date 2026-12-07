@@ -97,6 +97,7 @@ it("switches revisions, toggles source/diff cleanly, and keeps ProbeInspector st
   expect(dialog.element().querySelectorAll("table")).toHaveLength(0);
   expect(dialog.getByText("最近求值").query()).toBeNull();
   expect(dialog.getByText("通过率").query()).toBeNull();
+  expect(dialog.getByText("可用率").query()).toBeNull();
 
   await dialog
     .getByRole("group", { name: "修订视图" })

@@ -408,7 +408,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
     .element(page.getByText("剩余 42 天", { exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "90 天通过率 100%" }))
+    .element(page.getByRole("button", { name: "90 天可用率 100%" }))
     .toBeVisible();
 
   // Round 2 (30s foreground tick): lens results arrive BEFORE probe results -> round 1 remains intact.
@@ -440,7 +440,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
     .element(page.getByText("剩余 43 天", { exact: true }))
     .not.toBeInTheDocument();
   await expect
-    .element(page.getByRole("button", { name: "90 天通过率 100%" }))
+    .element(page.getByRole("button", { name: "90 天可用率 100%" }))
     .toBeVisible();
 
   probeDeferred.resolve(
@@ -455,7 +455,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
     .element(page.getByText("剩余 43 天", { exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "90 天通过率 90%" }))
+    .element(page.getByRole("button", { name: "90 天可用率 90%" }))
     .toBeVisible();
 
   // Round 3 (visibility return): one collection fails -> retains round 2 screen with last success UTC time.
@@ -492,7 +492,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
     .element(page.getByText("剩余 43 天", { exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "90 天通过率 90%" }))
+    .element(page.getByRole("button", { name: "90 天可用率 90%" }))
     .toBeVisible();
 
   // Retry succeeds with round 4 data and closes the failure toast.
@@ -524,7 +524,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
     .element(page.getByText("剩余 44 天", { exact: true }))
     .toBeVisible();
   await expect
-    .element(page.getByRole("button", { name: "90 天通过率 100%" }))
+    .element(page.getByRole("button", { name: "90 天可用率 100%" }))
     .toBeVisible();
   await expect
     .element(toastRegion.getByRole("listitem"))

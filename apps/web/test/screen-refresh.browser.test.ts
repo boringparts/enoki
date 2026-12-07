@@ -513,12 +513,13 @@ it("isolates initially failed detail slots from 30s round refresh and clears res
     .element(page.getByTestId("detail"))
     .toHaveTextContent("detail-failed");
   expect(page.getByTestId("group-failed").element().textContent).toBe("no");
+  const settledClock = Date.now();
 
   // 30s tick refreshes healthy primary while failing initial detail stays isolated in drawer.
   await vi.advanceTimersByTimeAsync(30_000);
   await expect
     .element(page.getByTestId("primary"))
-    .toHaveTextContent(String(baseTime + 30_000));
+    .toHaveTextContent(String(settledClock + 30_000));
   expect(page.getByTestId("group-failed").element().textContent).toBe("no");
   await expect
     .element(page.getByTestId("detail"))

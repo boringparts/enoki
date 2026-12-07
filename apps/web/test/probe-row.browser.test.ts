@@ -124,7 +124,7 @@ it("hides ProbeList when empty and renders 3-state dots, formatted readings, and
   expect(region.getByText("band-1").query()).toBeNull();
 
   // Check 90d availability popover omits "降级" completely.
-  await region.getByRole("button", { name: "90 天通过率 90%" }).click();
+  await region.getByRole("button", { name: "90 天可用率 90%" }).click();
   const summaryDialog = page.getByRole("dialog", {
     name: "AI 分流出口 90 天统计",
   });
@@ -205,4 +205,60 @@ it("caps probe dots to at most 180 and shows insufficient underlay overlay", asy
     recentProbeEvaluationLimit,
   );
   await expect.element(page.getByText("数据不足")).toBeVisible();
+});
+
+it("formats historical dot countdown reading relative to the evaluation observedAt instead of page observationAt", async () => {
+  await page.viewport(1100, 720);
+  const at = Date.UTC(2025, 0, 10, 12, 0, 0);
+  const historicalAt = at - 2 * dayMs;
+  const deadline = at + 1 * dayMs;
+  const probes: ProbeRowItem[] = [
+    {
+      probeId: "tls-cert",
+      name: "TLS 证书有效期",
+      status: "evaluated",
+      recent: {
+        hasLegacyGap: false,
+        evaluations: [
+          {
+            evaluationId: encodeProbeEvaluationId(historicalAt, "hist-1"),
+            probeId: "tls-cert",
+            observedAt: historicalAt,
+            revisionId: 1,
+            outcome: {
+              status: "evaluated",
+              verdict: {
+                state: "down",
+                reading: { value: deadline, unit: lensUnits.countdown },
+              },
+            },
+          },
+        ],
+      },
+    },
+  ];
+
+  const router = makeRouter();
+  await router.push(`/?at=${at}`);
+  await render(ProbeList, {
+    props: { probes, observationAt: at },
+    global: { plugins: [router] },
+  });
+
+  const dot = page
+    .getByRole("group", { name: "近期求值记录" })
+    .getByRole("button")
+    .first();
+  await dot.click();
+
+  const detailRegion = page.getByRole("region", {
+    name: "TLS 证书有效期 求值详情",
+  });
+  await expect
+    .element(detailRegion.getByText("剩余 3 天", { exact: true }))
+    .toBeVisible();
+  expect(detailRegion.getByText("剩余 1 天").query()).toBeNull();
+  await expect
+    .element(detailRegion.getByText("剩余 3 天", { exact: true }))
+    .toHaveAttribute("title", "2025-01-11 12:00:00 UTC");
 });

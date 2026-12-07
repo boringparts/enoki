@@ -62,7 +62,6 @@ import {
   activeAlertsResponseSchema,
   alertDefinitionResponseSchema,
   alertRevisionResponseSchema,
-  caseSurfaceSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
@@ -86,7 +85,7 @@ import {
 import type { hc } from "hono/client";
 import { expectTypeOf } from "vitest";
 
-import type { RpcWireContract } from "../src/state/api.ts";
+import { parseCaseSurface, type RpcWireContract } from "../src/state/api.ts";
 
 type ResponseSchema = { parse(value: unknown): unknown };
 
@@ -96,7 +95,7 @@ const responseSchemas: readonly (readonly [RegExp, ResponseSchema])[] = [
   [/^\/api\/nodes\/[^/]+$/u, nodeSurfaceSchema],
   [/^\/api\/nodes\/[^/]+\/metrics$/u, nodeMetricsResponseSchema],
   [/^\/api\/nodes\/[^/]+\/metrics\/[^/]+$/u, metricWindowSurfaceSchema],
-  [/^\/api\/cases$/u, caseSurfaceSchema],
+  [/^\/api\/cases$/u, { parse: parseCaseSurface }],
   [/^\/api\/alerts$/u, activeAlertsResponseSchema],
   [/^\/api\/alerts\/[^/]+\/definition$/u, alertDefinitionResponseSchema],
   [/^\/api\/alerts\/[^/]+\/revisions\/[^/]+$/u, alertRevisionResponseSchema],

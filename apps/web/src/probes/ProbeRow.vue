@@ -148,7 +148,7 @@ const activeDotReading = computed(() => {
       : undefined;
   return formatProgrammaticReading(
     reading,
-    observationAt ?? activeEvaluation.value?.observedAt,
+    activeEvaluation.value?.observedAt ?? observationAt,
   );
 });
 
@@ -256,7 +256,7 @@ function utcDayLabel(from: number): string {
               type="button"
               class="inline-flex min-w-14 shrink-0 items-center justify-center rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-action"
               :class="availabilityClass"
-              :aria-label="`90 天通过率 ${availabilityText}`"
+              :aria-label="`90 天可用率 ${availabilityText}`"
             >
               {{ availabilityText }}
             </button>

@@ -7,6 +7,7 @@ import {
 import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
+import AlertInspector from "../alerts/AlertInspector.vue";
 import ProbeInspector from "../probes/ProbeInspector.vue";
 import { readCases } from "../state/api.ts";
 import {
@@ -15,6 +16,8 @@ import {
 } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
+import { resolveGuardRuleTarget } from "../ui/guard-rule.ts";
+import GuardRuleInspector from "../ui/GuardRuleInspector.vue";
 import CasesSkeleton from "../ui/skeletons/CasesSkeleton.vue";
 
 const route = useRoute();
@@ -49,6 +52,13 @@ const entryLabels = {
   finding: "发现",
   decision: "决策",
 };
+
+function guardRuleEntries(checkIds: readonly string[]) {
+  return checkIds.map((ruleId) => ({
+    ruleId,
+    target: resolveGuardRuleTarget(ruleId),
+  }));
+}
 </script>
 
 <template>
@@ -129,12 +139,25 @@ const entryLabels = {
               class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm"
             >
               <span class="text-muted">守护规则</span>
-              <ProbeInspector
-                v-for="probeId in file.resolution.checkIds"
-                :key="probeId"
-                :probe-id="probeId"
-                :name="probeId"
-              />
+              <template
+                v-for="entry in guardRuleEntries(file.resolution.checkIds)"
+                :key="entry.ruleId"
+              >
+                <AlertInspector
+                  v-if="entry.target.kind === 'alert'"
+                  :alert-id="entry.target.alertId"
+                  :alert-key="entry.target.alertKey"
+                  :title="entry.ruleId"
+                  :description="entry.target.description"
+                  :kind="entry.target.alertKind"
+                />
+                <ProbeInspector
+                  v-else-if="entry.target.kind === 'probe'"
+                  :probe-id="entry.target.probeId"
+                  :name="entry.ruleId"
+                />
+                <GuardRuleInspector v-else :rule-id="entry.target.ruleId" />
+              </template>
             </div>
             <CollapsibleRoot
               v-if="file.entries.length"

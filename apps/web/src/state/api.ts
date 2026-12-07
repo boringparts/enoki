@@ -23,6 +23,7 @@ import {
   type AlertRevisionResponse,
   type AlertSeverity,
   type CaseIndexWithIncludes,
+  type CaseSurface,
   type LensBlockKind,
   type LensDefinitionResponse,
   type LensResultResponse,
@@ -300,6 +301,75 @@ export async function readMetricWindowSurface(
   return metricWindowSurfaceSchema.parse(value);
 }
 
+const prefixedGuardRuleIdPattern =
+  /^(?:builtin:[a-zA-Z0-9._-]+|(?:alerts|probes)\/[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\.ts)?)$/u;
+
+/**
+ * Parses `GET /api/cases` responses while accepting `builtin:*`, `alerts/*.ts`,
+ * and `probes/*.ts` guard rule identifiers before `@enoki/core` relaxes `checkIdSchema`.
+ */
+export function parseCaseSurface(value: unknown): CaseSurface {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("cases" in value) ||
+    !Array.isArray(value.cases)
+  ) {
+    return caseSurfaceSchema.parse(value);
+  }
+
+  const originalCheckIds = new Map<number, string[]>();
+  const normalizedCases = value.cases.map((entry, index) => {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !("resolution" in entry) ||
+      typeof entry.resolution !== "object" ||
+      entry.resolution === null ||
+      !("checkIds" in entry.resolution) ||
+      !Array.isArray(entry.resolution.checkIds)
+    ) {
+      return entry;
+    }
+    const rawIds: unknown[] = entry.resolution.checkIds;
+    if (!rawIds.every((item): item is string => typeof item === "string")) {
+      return entry;
+    }
+    let hasPrefixed = false;
+    const substitutedIds = rawIds.map((item) => {
+      if (prefixedGuardRuleIdPattern.test(item)) {
+        hasPrefixed = true;
+        return "rule";
+      }
+      return item;
+    });
+    if (!hasPrefixed) return entry;
+    originalCheckIds.set(index, [...rawIds]);
+    return {
+      ...entry,
+      resolution: {
+        ...entry.resolution,
+        checkIds: substitutedIds,
+      },
+    };
+  });
+
+  if (originalCheckIds.size === 0) {
+    return caseSurfaceSchema.parse(value);
+  }
+  const parsed = caseSurfaceSchema.parse({
+    ...value,
+    cases: normalizedCases,
+  });
+  for (const [index, ids] of originalCheckIds) {
+    const resolution = parsed.cases[index]?.resolution;
+    if (resolution && "checkIds" in resolution) {
+      resolution.checkIds = ids;
+    }
+  }
+  return parsed;
+}
+
 export async function readCases(
   { node }: { node?: string | undefined },
   at: number | undefined,
@@ -323,7 +393,7 @@ export async function readCases(
     });
   }
   const value = (await response.json()) satisfies CaseIndexWithIncludes;
-  return caseSurfaceSchema.parse(value);
+  return parseCaseSurface(value);
 }
 
 export async function checkSession(): Promise<void> {
