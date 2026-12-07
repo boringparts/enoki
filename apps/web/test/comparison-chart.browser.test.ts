@@ -1,7 +1,8 @@
 import {
   lensUnits,
-  type CheckResultsCollection,
+  type ActiveAlertsResponse,
   type LensResultsCollection,
+  type ProbeResultsCollection,
   type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -34,10 +35,14 @@ it("draws compact comparison ticks and hovers the full countdown at the selected
     ],
   };
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
@@ -118,10 +123,14 @@ it("renders every semantic unit in scalar cards and chart hover details", async 
     },
   ]);
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",

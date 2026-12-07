@@ -15,8 +15,10 @@ import { useRoute } from "vue-router";
 import { dismissToast, upsertToast } from "../ui/toast.ts";
 import { currentCenterNow, describeSurfaceError } from "./api.ts";
 import {
+  clearScreenRefreshTimer,
   subscribeScreenRefresh,
   useObservationTime,
+  type ScreenRefreshRegistration,
 } from "./observation-time.ts";
 
 const slowTimeSwitchThresholdMs = 150;
@@ -116,6 +118,7 @@ type InternalSlot = {
   failureSeq: Ref<number>;
   retryTick: Ref<number>;
   controller: AbortController | undefined;
+  inFlight: boolean;
   generation: number;
   roundId: number | undefined;
   activeKey: Ref<string | undefined>;
@@ -141,6 +144,7 @@ function normalizeSelectionKey(selection: unknown): string | undefined {
 
 function abortSlot(slot: InternalSlot): void {
   slot.generation += 1;
+  slot.inFlight = false;
   slot.controller?.abort();
   slot.controller = undefined;
 }
@@ -213,8 +217,9 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
 
   let groupSwitchTimer: ReturnType<typeof setTimeout> | undefined;
   let roundSequence = 0;
-  let releaseRefresh: (() => void) | undefined;
+  let releaseRefresh: ScreenRefreshRegistration | undefined;
   let stopWatch: (() => void) | undefined;
+  let stopModeWatch: (() => void) | undefined;
   let initialized = false;
   let disposed = false;
 
@@ -258,6 +263,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     const wasFailureSource = slot.causedFailure;
     resetSlotData(slot);
     if (wasFailureSource) reconcileGroupFailure();
+    syncRefreshActivity();
   }
 
   function deactivateSlot(slot: InternalSlot): void {
@@ -265,12 +271,26 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     slot.loading.value = false;
   }
 
+  function isAnySlotInFlight(): boolean {
+    if (activeRounds.size > 0) return true;
+    return slots.some((slot) => slot.inFlight);
+  }
+
+  function syncRefreshActivity(): void {
+    if (disposed || releaseRefresh === undefined) return;
+    releaseRefresh.update({
+      inFlight: isAnySlotInFlight(),
+      liveMode: routeAt.value === undefined,
+      routePath: route.path,
+    });
+  }
+
   function updateRefreshSubscription(): void {
     const anyActive = slots.some((slot) => slot.activeKey.value !== undefined);
     if (anyActive && releaseRefresh === undefined) {
       releaseRefresh = subscribeScreenRefresh(route.path);
     } else if (!anyActive && releaseRefresh !== undefined) {
-      releaseRefresh();
+      releaseRefresh.dispose();
       releaseRefresh = undefined;
     }
   }
@@ -290,6 +310,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     if (round.pending.size === 0) {
       activeRounds.delete(round.id);
       clearGroupSwitchTimer();
+      syncRefreshActivity();
       return;
     }
     if (round.staged.size < round.pending.size) return;
@@ -299,6 +320,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     const committedAt = currentCenterNow();
     for (const [slot, value] of round.staged) {
       slot.roundId = undefined;
+      slot.inFlight = false;
       clearSlotSwitchTimer(slot);
       slot.data.value = value;
       slot.loading.value = false;
@@ -313,6 +335,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     groupErrorMessage.value = undefined;
     groupLastSuccessAt.value = committedAt;
     groupSettledAt.value = round.at;
+    syncRefreshActivity();
   }
 
   function failRound(
@@ -343,6 +366,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     groupErrorMessage.value = message;
     groupFailureSeq.value += 1;
     if (hasRetainedData) roundFailed.value = true;
+    syncRefreshActivity();
   }
 
   function runSingleSlot(
@@ -355,6 +379,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     clearSlotSwitchTimer(slot);
     const controller = new AbortController();
     slot.controller = controller;
+    slot.inFlight = true;
     const generation = slot.generation;
     if (slot.data.value === undefined) {
       slot.loading.value = true;
@@ -373,6 +398,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           generation !== slot.generation
         )
           return;
+        slot.inFlight = false;
         clearSlotSwitchTimer(slot);
         const committedAt = currentCenterNow();
         slot.data.value = value;
@@ -389,6 +415,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           groupLastSuccessAt.value = committedAt;
           groupSettledAt.value = at;
         }
+        syncRefreshActivity();
       },
       (error) => {
         if (
@@ -397,6 +424,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           generation !== slot.generation
         )
           return;
+        slot.inFlight = false;
         clearSlotSwitchTimer(slot);
         const message = describeSurfaceError(error);
         slot.loading.value = false;
@@ -409,6 +437,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           groupErrorMessage.value = message;
           groupFailureSeq.value += 1;
         }
+        syncRefreshActivity();
       },
     );
   }
@@ -436,6 +465,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
       slot.roundId = id;
       const controller = new AbortController();
       slot.controller = controller;
+      slot.inFlight = true;
       const generation = slot.generation;
       if (slot.data.value === undefined) {
         slot.loading.value = true;
@@ -484,6 +514,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
             (slot.data.value === undefined || round.isTimeSwitch)
           ) {
             slot.roundId = undefined;
+            slot.inFlight = false;
             clearSlotSwitchTimer(slot);
             slot.loading.value = false;
             slot.refreshing.value = false;
@@ -507,10 +538,15 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
 
     let firstRun = true;
     let prevRouteAt = watchedRouteAt();
+    let prevRoutePath = route.path;
     let prevRefreshRound = refreshRound.value;
     let prevGroupRetry = groupRetryTick.value;
     let prevKeys: (string | undefined)[] = slots.map(() => undefined);
     let prevRetries: number[] = slots.map((slot) => slot.retryTick.value);
+
+    stopModeWatch = watch([routeAt, () => route.path], () => {
+      syncRefreshActivity();
+    });
 
     stopWatch = watch(
       [
@@ -523,6 +559,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
         refreshRound,
         groupRetryTick,
         () => slots.map((slot) => slot.retryTick.value),
+        () => route.path,
       ],
       ([
         selections,
@@ -530,6 +567,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
         curRefreshRound,
         curGroupRetry,
         slotRetries,
+        curRoutePath,
       ]) => {
         if (disposed) return;
 
@@ -539,18 +577,29 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
         updateRefreshSubscription();
 
         const timeChanged = firstRun || curRouteAt !== prevRouteAt;
+        const routePathChanged = !firstRun && curRoutePath !== prevRoutePath;
         const groupRetryChanged = !firstRun && curGroupRetry !== prevGroupRetry;
         const roundChanged =
           !firstRun &&
           (curRefreshRound !== prevRefreshRound || groupRetryChanged);
 
-        if (groupRetryChanged && curRouteAt === undefined && syncLiveClock) {
+        if (
+          syncLiveClock &&
+          ((groupRetryChanged && curRouteAt === undefined) ||
+            (timeChanged &&
+              !firstRun &&
+              curRouteAt === undefined &&
+              prevRouteAt !== undefined) ||
+            (routePathChanged && curRouteAt === undefined))
+        ) {
+          clearScreenRefreshTimer();
           syncLiveObservationTime();
         }
 
         const targetAt = effectiveAt.value;
 
         if (timeChanged) {
+          if (releaseRefresh !== undefined) clearScreenRefreshTimer();
           clearGroupSwitchTimer();
           for (const round of activeRounds.values()) {
             round.failed = true;
@@ -648,8 +697,10 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           }
         }
 
+        syncRefreshActivity();
         firstRun = false;
         prevRouteAt = curRouteAt;
+        prevRoutePath = curRoutePath;
         prevRefreshRound = curRefreshRound;
         prevGroupRetry = curGroupRetry;
         prevKeys = selections.map(({ key }) => key);
@@ -695,6 +746,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   });
 
   function reloadGroup(): void {
+    clearScreenRefreshTimer();
     groupRetryTick.value += 1;
   }
 
@@ -751,6 +803,8 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   onScopeDispose(() => {
     disposed = true;
     clearGroupSwitchTimer();
+    stopModeWatch?.();
+    stopModeWatch = undefined;
     stopWatch?.();
     stopWatch = undefined;
     for (const round of activeRounds.values()) {
@@ -764,7 +818,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
       abortSlot(slot);
       dismissToast(slot.sourceKey);
     }
-    releaseRefresh?.();
+    releaseRefresh?.dispose();
     releaseRefresh = undefined;
   });
 
@@ -809,6 +863,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
       failureSeq,
       retryTick,
       controller: undefined,
+      inFlight: false,
       generation: 0,
       roundId: undefined,
       activeKey: ref(initialKey),
@@ -843,6 +898,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
       errorMessage: computed(() => errorMessage.value),
       settledAt: readonly(observationAt),
       reload: () => {
+        clearScreenRefreshTimer();
         if (data.value === undefined) retryTick.value += 1;
         else if (role === "detail") retryTick.value += 1;
         else groupRetryTick.value += 1;

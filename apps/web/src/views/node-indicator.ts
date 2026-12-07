@@ -1,4 +1,4 @@
-import type { AlertState, CheckState, NodeSurface } from "@enoki/core";
+import type { AlertState, NodeSurface, ProbeState } from "@enoki/core";
 
 type Indicator = NodeSurface["nodeIndicator"];
 
@@ -11,24 +11,23 @@ export const indicatorClasses: Record<Indicator, string> = {
 };
 
 export const indicatorLabels: Record<Indicator, string> = {
-  critical: "故障",
-  warning: "降级",
+  critical: "严重",
+  warning: "预警",
   asleep: "预期休眠",
-  healthy: "全部通过",
+  healthy: "正常",
   unmanaged: "未纳管",
 };
 
 export const alertStateLabels: Record<AlertState, string> = {
   not_applicable: "不适用",
   ok: "恢复正常",
-  warning: "警告",
+  warning: "预警",
   critical: "严重",
   unknown: "未知",
 };
 
-export const checkLabels: Record<CheckState, string> = {
+export const probeStateLabels: Record<ProbeState, string> = {
   up: "通过",
-  degraded: "降级",
   down: "故障",
   unknown: "未知",
 };

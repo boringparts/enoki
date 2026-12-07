@@ -1,15 +1,23 @@
 <script setup lang="ts">
-import type { NodeSurface } from "@enoki/core";
+import {
+  highestAlertSeverity,
+  type AlertSeverity,
+  type NodeSurface,
+  type ProbeResultCollectionItem,
+} from "@enoki/core";
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
+import AlertList from "../alerts/AlertList.vue";
 import SurfaceBlocks from "../blocks/SurfaceBlocks.vue";
-import CheckList from "../checks/CheckList.vue";
+import ProbeList from "../probes/ProbeList.vue";
 import { displayObservationTime } from "../state/observation-time.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
 
-const { node } = defineProps<{ node: NodeSurface }>();
-const checks = computed(() => node.checks);
+const { node, probes = [] } = defineProps<{
+  node: NodeSurface;
+  probes?: readonly ProbeResultCollectionItem[] | undefined;
+}>();
 const showKnowledge = computed(() =>
   Boolean(
     node.guardrail?.pointer.length ||
@@ -56,36 +64,17 @@ const online = computed(
   () =>
     onlineStates[node.lifecycle === "retired" ? "retired" : node.onlineState],
 );
-const indicatorBadges: Record<
-  NodeSurface["nodeIndicator"],
-  { label: string; tone: string }
-> = {
-  healthy: {
-    label: "全部通过",
-    tone: "border-emerald-200 bg-emerald-50 text-emerald-800",
-  },
-  warning: {
-    label: "降级",
-    tone: "border-amber-200 bg-amber-50 text-amber-800",
-  },
-  critical: {
-    label: "故障",
-    tone: "border-rose-200 bg-rose-50 text-rose-800",
-  },
-  asleep: {
-    label: "预期休眠",
-    tone: "border-sky-200 bg-sky-50 text-sky-800",
-  },
-  unmanaged: {
-    label: "未纳管",
-    tone: "border-line bg-paper text-muted",
-  },
+const severityLabels: Record<AlertSeverity, string> = {
+  critical: "严重",
+  warning: "预警",
 };
-const parentReasons = {
-  multipleMacOwners: "来宾 MAC 有多个持有者",
-  multipleHosts: "多个宿主机声明同一来宾",
-  cycle: "宿生关系形成环路",
+const severityClasses: Record<AlertSeverity, string> = {
+  critical: "border-rose-200 bg-rose-50 text-rose-800",
+  warning: "border-amber-200 bg-amber-50 text-amber-800",
 };
+const worstAlertSeverity = computed(
+  () => node.highestAlertSeverity ?? highestAlertSeverity(node.activeAlerts),
+);
 const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" };
 </script>
 
@@ -132,20 +121,12 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
             >
           </span>
         </template>
-        <template v-else>
-          <span
-            role="group"
-            aria-label="节点健康态"
-            class="rounded-full border px-2 py-0.5 text-xs font-semibold"
-            :class="indicatorBadges[node.nodeIndicator].tone"
-            >{{ indicatorBadges[node.nodeIndicator].label }}</span
-          >
-          <span
-            v-if="node.topologyConflicts.length"
-            class="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-xs font-semibold text-rose-800"
-            >拓扑冲突</span
-          >
-        </template>
+        <span
+          v-else-if="worstAlertSeverity !== undefined"
+          class="rounded-full border px-2 py-0.5 text-xs font-semibold"
+          :class="severityClasses[worstAlertSeverity]"
+          >{{ severityLabels[worstAlertSeverity] }}</span
+        >
       </div>
       <ul
         v-if="node.addresses.length"
@@ -187,49 +168,8 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         >
       </TabsList>
       <TabsContent value="overview" class="space-y-5">
-        <section v-if="node.topologyConflicts.length">
-          <h2 class="font-semibold">拓扑冲突明细</h2>
-          <ul class="mt-2 space-y-1 text-sm wrap-anywhere">
-            <li
-              v-for="conflict in node.topologyConflicts"
-              :key="JSON.stringify(conflict)"
-            >
-              <template v-if="conflict.kind === 'address'"
-                >地址归属冲突 · {{ conflict.address }} ·
-                {{ conflict.scopeKey }}</template
-              >
-              <template v-else-if="conflict.kind === 'anchor'"
-                >身份锚点重复 · {{ conflict.anchor }}</template
-              >
-              <template v-else
-                >{{ parentReasons[conflict.reason]
-                }}<template v-if="conflict.mac">
-                  · {{ conflict.mac }}</template
-                ></template
-              >
-              · {{ conflict.nodeIds.join("、") }}
-            </li>
-          </ul>
-        </section>
-        <section v-if="node.collectorErrors">
-          <h2 class="font-semibold">采集器故障</h2>
-          <ul class="mt-2 space-y-2 text-sm wrap-anywhere">
-            <li v-for="(detail, key) in node.collectorErrors" :key="key">
-              <p>{{ key }} · {{ detail }}</p>
-              <p v-if="node.attributeRevisions[key]" class="text-xs text-muted">
-                {{ node.attributeRevisions[key].provenance.observerId }} ·
-                {{ node.attributeRevisions[key].provenance.collectorId }} ·
-                {{ node.attributeRevisions[key].provenance.collectorVersion }} ·
-                {{
-                  displayObservationTime(
-                    node.attributeRevisions[key].provenance.observedAt,
-                  )
-                }}
-              </p>
-            </li>
-          </ul>
-        </section>
-        <CheckList :checks="checks" />
+        <AlertList :alerts="node.activeAlerts" :observation-at="node.at" />
+        <ProbeList :probes="probes" :observation-at="node.at" />
         <SurfaceBlocks
           :outcomes="node.lensOutcomes"
           :observation-at="node.at"

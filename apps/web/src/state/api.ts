@@ -1,8 +1,9 @@
 import type { WebAppType } from "@enoki/api";
 import {
+  activeAlertsResponseSchema,
+  alertDefinitionResponseSchema,
+  alertRevisionResponseSchema,
   caseSurfaceSchema,
-  checkHistorySchema,
-  checkResultsCollectionSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
@@ -10,12 +11,19 @@ import {
   nodeDirectoryWithStatusSchema,
   nodeMetricsResponseSchema,
   nodeSurfaceSchema,
-  type CaseIndexWithIncludes,
   observedAtSchema,
+  probeDefinitionResponseSchema,
+  probeResultsCollectionSchema,
+  probeRevisionResponseSchema,
   timelineEventDetailResponseSchema,
   timelineSurfaceSchema,
-  topologyWithStatusAndCheckLinksSchema,
-  type CheckResultsCollection,
+  topologyWithStatusAndProbeLinksSchema,
+  type ActiveAlertsResponse,
+  type AlertDefinitionResponse,
+  type AlertRevisionResponse,
+  type AlertSeverity,
+  type CaseIndexWithIncludes,
+  type CaseSurface,
   type LensBlockKind,
   type LensDefinitionResponse,
   type LensResultResponse,
@@ -27,11 +35,14 @@ import {
   type NodeDirectoryWithStatus,
   type NodeMetricsResponse,
   type NodeSurface,
+  type ProbeDefinitionResponse,
+  type ProbeResultsCollection,
+  type ProbeRevisionResponse,
   type TimelineEventDetailResponse,
   type TopologyGraph,
-  type TopologyWithCheckLinks,
+  type TopologyWithProbeLinks,
   type TopologyWithStatus,
-  type TopologyWithStatusAndCheckLinks,
+  type TopologyWithStatusAndProbeLinks,
 } from "@enoki/core";
 import { hc } from "hono/client";
 import type { JSONValue } from "hono/utils/types";
@@ -173,7 +184,7 @@ export async function readTopology(
   signal: AbortSignal,
 ) {
   const response = await api.topology.$get(
-    { query: { at: at?.toString(), include: "status,checkLinks" } },
+    { query: { at: at?.toString(), include: "status,probeLinks" } },
     { init: { signal } },
   );
   if (response.status !== 200) {
@@ -186,9 +197,9 @@ export async function readTopology(
   const value = (await response.json()) satisfies
     | TopologyGraph
     | TopologyWithStatus
-    | TopologyWithCheckLinks
-    | TopologyWithStatusAndCheckLinks;
-  return topologyWithStatusAndCheckLinksSchema.parse(value);
+    | TopologyWithProbeLinks
+    | TopologyWithStatusAndProbeLinks;
+  return topologyWithStatusAndProbeLinksSchema.parse(value);
 }
 
 export async function readNodeDirectory(
@@ -290,6 +301,75 @@ export async function readMetricWindowSurface(
   return metricWindowSurfaceSchema.parse(value);
 }
 
+const prefixedGuardRuleIdPattern =
+  /^(?:builtin:[a-zA-Z0-9._-]+|(?:alerts|probes)\/[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\.ts)?)$/u;
+
+/**
+ * Parses `GET /api/cases` responses while accepting `builtin:*`, `alerts/*.ts`,
+ * and `probes/*.ts` guard rule identifiers before `@enoki/core` relaxes `checkIdSchema`.
+ */
+export function parseCaseSurface(value: unknown): CaseSurface {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("cases" in value) ||
+    !Array.isArray(value.cases)
+  ) {
+    return caseSurfaceSchema.parse(value);
+  }
+
+  const originalCheckIds = new Map<number, string[]>();
+  const normalizedCases = value.cases.map((entry, index) => {
+    if (
+      typeof entry !== "object" ||
+      entry === null ||
+      !("resolution" in entry) ||
+      typeof entry.resolution !== "object" ||
+      entry.resolution === null ||
+      !("checkIds" in entry.resolution) ||
+      !Array.isArray(entry.resolution.checkIds)
+    ) {
+      return entry;
+    }
+    const rawIds: unknown[] = entry.resolution.checkIds;
+    if (!rawIds.every((item): item is string => typeof item === "string")) {
+      return entry;
+    }
+    let hasPrefixed = false;
+    const substitutedIds = rawIds.map((item) => {
+      if (prefixedGuardRuleIdPattern.test(item)) {
+        hasPrefixed = true;
+        return "rule";
+      }
+      return item;
+    });
+    if (!hasPrefixed) return entry;
+    originalCheckIds.set(index, [...rawIds]);
+    return {
+      ...entry,
+      resolution: {
+        ...entry.resolution,
+        checkIds: substitutedIds,
+      },
+    };
+  });
+
+  if (originalCheckIds.size === 0) {
+    return caseSurfaceSchema.parse(value);
+  }
+  const parsed = caseSurfaceSchema.parse({
+    ...value,
+    cases: normalizedCases,
+  });
+  for (const [index, ids] of originalCheckIds) {
+    const resolution = parsed.cases[index]?.resolution;
+    if (resolution && "checkIds" in resolution) {
+      resolution.checkIds = ids;
+    }
+  }
+  return parsed;
+}
+
 export async function readCases(
   { node }: { node?: string | undefined },
   at: number | undefined,
@@ -313,7 +393,7 @@ export async function readCases(
     });
   }
   const value = (await response.json()) satisfies CaseIndexWithIncludes;
-  return caseSurfaceSchema.parse(value);
+  return parseCaseSurface(value);
 }
 
 export async function checkSession(): Promise<void> {
@@ -327,32 +407,137 @@ export async function checkSession(): Promise<void> {
   }
 }
 
-export async function readCheckHistory(
-  checkId: string,
+export async function readActiveAlerts(
+  {
+    severity,
+    node,
+  }: {
+    severity?: AlertSeverity | undefined;
+    node?: string | undefined;
+  },
   at: number | undefined,
   signal: AbortSignal,
-) {
-  const response = await api.checks[":checkId"].$get(
+): Promise<ActiveAlertsResponse> {
+  const response = await api.alerts.$get(
     {
-      param: { checkId: encodeURIComponent(checkId) },
-      query: { at: at?.toString() },
+      query: {
+        at: at?.toString(),
+        severity,
+        node,
+      },
     },
     { init: { signal } },
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new SurfaceRequestError("Check history request failed", {
+    throw new SurfaceRequestError("Active alerts request failed", {
       status: response.status,
       kind: "http",
     });
   }
-  const value = (await response.json()) satisfies ReturnType<
-    typeof checkHistorySchema.parse
-  >;
-  return checkHistorySchema.parse(value);
+  const value = (await response.json()) satisfies ActiveAlertsResponse;
+  return activeAlertsResponseSchema.parse(value);
 }
 
-export async function readCheckResults(
+export async function readAlertDefinition(
+  alertId: string,
+  at: number | undefined,
+  signal: AbortSignal,
+): Promise<AlertDefinitionResponse> {
+  const response = await api.alerts[":alertId"].definition.$get(
+    {
+      param: { alertId: encodeURIComponent(alertId) },
+      query: at === undefined ? {} : { at: at.toString() },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new SurfaceRequestError("Alert definition request failed", {
+      status: response.status,
+      kind: "http",
+    });
+  }
+  const value = (await response.json()) satisfies AlertDefinitionResponse;
+  return alertDefinitionResponseSchema.parse(value);
+}
+
+export async function readAlertRevision(
+  alertId: string,
+  revisionId: number,
+  signal: AbortSignal,
+): Promise<AlertRevisionResponse> {
+  const response = await api.alerts[":alertId"].revisions[":revisionId"].$get(
+    {
+      param: {
+        alertId: encodeURIComponent(alertId),
+        revisionId: String(revisionId),
+      },
+      query: {},
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new SurfaceRequestError("Alert revision request failed", {
+      status: response.status,
+      kind: "http",
+    });
+  }
+  const value = (await response.json()) satisfies AlertRevisionResponse;
+  return alertRevisionResponseSchema.parse(value);
+}
+
+export async function readProbeDefinition(
+  probeId: string,
+  at: number | undefined,
+  signal: AbortSignal,
+): Promise<ProbeDefinitionResponse> {
+  const response = await api.probes[":probeId"].definition.$get(
+    {
+      param: { probeId: encodeURIComponent(probeId) },
+      query: at === undefined ? {} : { at: at.toString() },
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new SurfaceRequestError("Probe definition request failed", {
+      status: response.status,
+      kind: "http",
+    });
+  }
+  const value = (await response.json()) satisfies ProbeDefinitionResponse;
+  return probeDefinitionResponseSchema.parse(value);
+}
+
+export async function readProbeRevision(
+  probeId: string,
+  revisionId: number,
+  signal: AbortSignal,
+): Promise<ProbeRevisionResponse> {
+  const response = await api.probes[":probeId"].revisions[":revisionId"].$get(
+    {
+      param: {
+        probeId: encodeURIComponent(probeId),
+        revisionId: String(revisionId),
+      },
+      query: {},
+    },
+    { init: { signal } },
+  );
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new SurfaceRequestError("Probe revision request failed", {
+      status: response.status,
+      kind: "http",
+    });
+  }
+  const value = (await response.json()) satisfies ProbeRevisionResponse;
+  return probeRevisionResponseSchema.parse(value);
+}
+
+export async function readProbeResults(
   {
     node,
     include,
@@ -362,8 +547,8 @@ export async function readCheckResults(
   },
   at: number | undefined,
   signal: AbortSignal,
-): Promise<CheckResultsCollection> {
-  const response = await api["check-results"].$get(
+): Promise<ProbeResultsCollection> {
+  const response = await api["probe-results"].$get(
     {
       query: {
         at: at?.toString(),
@@ -375,19 +560,19 @@ export async function readCheckResults(
   );
   if (response.status !== 200) {
     await response.body?.cancel();
-    throw new SurfaceRequestError("Check results request failed", {
+    throw new SurfaceRequestError("Probe results request failed", {
       status: response.status,
       kind: "http",
     });
   }
-  const value = (await response.json()) satisfies CheckResultsCollection;
-  const parsed = checkResultsCollectionSchema.parse(value);
+  const value = (await response.json()) satisfies ProbeResultsCollection;
+  const parsed = probeResultsCollectionSchema.parse(value);
   if (
     include?.includes("recent") &&
     parsed.items.some((item) => item.recent === undefined)
   ) {
     throw new SurfaceRequestError(
-      "Check results response missing requested recent field",
+      "Probe results response missing requested recent field",
       { kind: "invalid" },
     );
   }
@@ -396,7 +581,7 @@ export async function readCheckResults(
     parsed.items.some((item) => item.availability === undefined)
   ) {
     throw new SurfaceRequestError(
-      "Check results response missing requested availability field",
+      "Probe results response missing requested availability field",
       { kind: "invalid" },
     );
   }

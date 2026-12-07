@@ -1,19 +1,19 @@
 import {
-  checkAvailabilityTier,
-  knownCheckCount,
-  type CheckAvailabilitySummary,
-  type CheckCounts,
-  type RecentCheckEvaluations,
+  knownProbeCount,
+  probeAvailabilityTier,
+  type ProbeAvailabilitySummary,
+  type ProbeCounts,
+  type RecentProbeEvaluations,
 } from "@enoki/core";
 
-/** Shared check-row shape accepted from `/api/nodes/:nodeId` and `/api/check-results`. */
-export type CheckRowItem = {
-  checkId: string;
+/** Shared probe-row shape accepted from `/api/probe-results` and test fixtures. */
+export type ProbeRowItem = {
+  probeId: string;
   revisionId?: number | undefined;
   name: string;
   status?: "evaluated" | "failed" | "insufficient" | undefined;
-  recent?: RecentCheckEvaluations | undefined;
-  availability?: CheckAvailabilitySummary | undefined;
+  recent?: RecentProbeEvaluations | undefined;
+  availability?: ProbeAvailabilitySummary | undefined;
 };
 
 const percentFormat = new Intl.NumberFormat("zh-CN", {
@@ -22,7 +22,7 @@ const percentFormat = new Intl.NumberFormat("zh-CN", {
 });
 
 export const availabilityToneClasses: Record<
-  ReturnType<typeof checkAvailabilityTier>,
+  ReturnType<typeof probeAvailabilityTier>,
   string
 > = {
   unknown: "border-line bg-paper text-muted",
@@ -31,9 +31,9 @@ export const availabilityToneClasses: Record<
   critical: "border-rose-200 bg-rose-50 text-rose-800",
 };
 
-/** Formats 90-day check availability without rounding below-threshold values up to a higher tier. */
-export function formatCheckAvailability(counts: CheckCounts): string {
-  const known = knownCheckCount(counts);
+/** Formats 90-day probe availability without rounding below-threshold values up to a higher tier. */
+export function formatProbeAvailability(counts: ProbeCounts): string {
+  const known = knownProbeCount(counts);
   if (known === 0) return "—";
   const formatted = percentFormat.format(counts.up / known);
   if (
@@ -48,19 +48,19 @@ export function formatCheckAvailability(counts: CheckCounts): string {
   return formatted;
 }
 
-const emptyAvailability: CheckAvailabilitySummary = {
+const emptyAvailability: ProbeAvailabilitySummary = {
   from: 0,
   to: 0,
   status: "available",
   availability: null,
-  counts: { up: 0, degraded: 0, down: 0, unknown: 0 },
+  counts: { up: 0, down: 0, unknown: 0 },
   days: [],
   gaps: [],
 };
 
 /** Resolves the embedded 90-day summary, falling back to an empty window when none was requested. */
-export function resolveCheckAvailabilitySummary(
-  item: CheckRowItem,
-): CheckAvailabilitySummary {
+export function resolveProbeAvailabilitySummary(
+  item: ProbeRowItem,
+): ProbeAvailabilitySummary {
   return item.availability ?? emptyAvailability;
 }

@@ -2,7 +2,7 @@
 import ScalarBlockGridSkeleton from "./ScalarBlockGridSkeleton.vue";
 
 defineProps<{
-  /** Adapts check row and address density for narrower topology drawers. */
+  /** Adapts probe row and address density for narrower topology drawers. */
   compact?: boolean;
 }>();
 </script>

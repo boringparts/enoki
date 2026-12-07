@@ -1,15 +1,18 @@
 import {
   projectNodeDirectoryWithStatus,
   projectTopologyGraphWithIncludes,
+  type ActiveAlertsResponse,
   type LensResultsCollection,
   type NodeDirectoryWithStatus,
+  type ProbeResultCollectionItem,
+  type ProbeResultsCollection,
   type TopologySurface,
-  type TopologyWithStatusAndCheckLinks,
+  type TopologyWithStatusAndProbeLinks,
 } from "@enoki/core";
 
 const indicators = [
   ["critical", "up", "down"],
-  ["warning", "up", "degraded"],
+  ["warning", "up", "up"],
   ["asleep", "asleep", "unknown"],
   ["healthy", "up", "up"],
   ["unmanaged", "unmanaged", undefined],
@@ -23,6 +26,7 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
     lanScopes: [],
     links: [],
     checkLinks: [],
+    probeLinks: [],
   };
   for (const [index, site] of sites.entries()) {
     const cidr = `10.0.${index}.0/24`;
@@ -32,15 +36,6 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
       const [nodeIndicator, onlineState, state] =
         indicators[slot % indicators.length]!;
       const sourceId = nodeId === "south-0" ? "north-0" : nodeId;
-      const check = {
-        checkId: `check-${nodeId}`,
-        name: `Probe ${nodeId}`,
-        revisionId: 1,
-        sourceId,
-        ...(sourceId === nodeId ? {} : { targetId: nodeId }),
-        status: "evaluated" as const,
-        verdict: { state: state ?? "unknown", detail: nodeId },
-      };
       const highestAlertSeverity =
         nodeIndicator === "critical"
           ? ("critical" as const)
@@ -80,13 +75,18 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
         attributes: {},
         attributeRevisions: {},
         topologyConflicts: [],
-        checks: state === undefined ? [] : [check],
+        checks: [],
       });
-      if (sourceId !== nodeId)
-        surface.checkLinks.push({
-          ...check,
-          linkId: check.checkId,
+      if (sourceId !== nodeId && state !== undefined)
+        surface.probeLinks!.push({
+          kind: "probe",
+          linkId: `probe:${nodeId}`,
+          probeId: `probe-${nodeId}`,
+          name: `Probe ${nodeId}`,
+          sourceId,
           targetId: nodeId,
+          status: "evaluated",
+          verdict: { state },
         });
       if (slot !== 0)
         surface.links.push({
@@ -100,7 +100,7 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
   return surface;
 }
 
-/** Two LANs share a check link. The third remains a separate connected component. */
+/** Two LANs share a probe link. The third remains a separate connected component. */
 export function networkSurface(): TopologySurface {
   return createNetworkSurface(["north", "south", "west"]);
 }
@@ -125,11 +125,51 @@ export function directoryWithStatus(
 
 export function topologyWithStatus(
   surface: TopologySurface,
-): TopologyWithStatusAndCheckLinks {
+): TopologyWithStatusAndProbeLinks {
   return projectTopologyGraphWithIncludes(surface, {
     status: true,
-    checkLinks: true,
-  }) as TopologyWithStatusAndCheckLinks;
+    checkLinks: false,
+    probeLinks: true,
+  }) as TopologyWithStatusAndProbeLinks;
+}
+
+export function emptyActiveAlerts(at: number): ActiveAlertsResponse {
+  return { at, alerts: [] };
+}
+
+export function emptyProbeResults(at: number): ProbeResultsCollection {
+  return { at, items: [] };
+}
+
+export function probeResultsFromSurface(
+  surface: TopologySurface,
+  nodeId?: string,
+): ProbeResultsCollection {
+  const items: ProbeResultCollectionItem[] = (surface.probeLinks ?? [])
+    .filter(
+      (link) =>
+        nodeId === undefined ||
+        link.sourceId === nodeId ||
+        link.targetId === nodeId,
+    )
+    .map((link) => ({
+      probeId: link.probeId,
+      revisionId: 1,
+      name: link.name,
+      sourceId: link.sourceId,
+      targetId: link.targetId,
+      ownerNodeId: link.sourceId,
+      ...(link.status === "evaluated"
+        ? { status: "evaluated" as const, verdict: link.verdict }
+        : link.status === "failed"
+          ? {
+              status: "failed" as const,
+              errorCode: link.errorCode,
+              error: link.error,
+            }
+          : { status: "insufficient" as const, coverage: link.coverage }),
+    }));
+  return { at: surface.at, items };
 }
 
 export function emptyNodeLensResults(at: number): LensResultsCollection {

@@ -1,4 +1,8 @@
-import { formatUnitValue, type UnitFormat } from "@enoki/core";
+import {
+  formatUnitValue,
+  type ProgrammaticReading,
+  type UnitFormat,
+} from "@enoki/core";
 
 /** Formats a reading and includes the absolute UTC deadline for a countdown. */
 export function formatReading(
@@ -20,6 +24,17 @@ export function formatReading(
       .replace("T", " ")
       .replace(/(?:\.000)?Z$/u, " UTC"),
   };
+}
+
+/** Formats an optional probe or alert programmatic reading using the core unit formatter. */
+export function formatProgrammaticReading(
+  reading: ProgrammaticReading | undefined,
+  at?: number,
+): { text: string; title?: string | undefined } | undefined {
+  if (reading === undefined) return undefined;
+  return "unit" in reading
+    ? formatReading(reading.value, reading.unit, at)
+    : formatReading(reading.value, undefined, at);
 }
 
 /** Formats both meter endpoints, or uses a supplied status for missing readings. */

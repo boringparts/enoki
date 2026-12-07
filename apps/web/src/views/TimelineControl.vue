@@ -27,12 +27,12 @@ import AsyncRegion from "../ui/AsyncRegion.vue";
 import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import TimelineSkeleton from "../ui/skeletons/TimelineSkeleton.vue";
-import { alertStateLabels, checkLabels } from "./node-indicator.ts";
+import { alertStateLabels } from "./node-indicator.ts";
 
 const causeLabels = {
   realityChange: "现实变化",
-  standardChange: "检查修订",
-  both: "现实与检查均变化",
+  standardChange: "告警修订",
+  both: "现实与告警均变化",
 };
 const pageSize = 20;
 const pageButtonClass =
@@ -264,34 +264,25 @@ function apply(): void {
                       {{ displayObservationTime(event.startedAt) }} 起</span
                     >
                   </template>
-                  <template v-else-if="event.kind === 'transitionEvent'">
-                    <template v-if="'alertKey' in event">
-                      <span
-                        class="mt-1 block text-sm font-medium wrap-anywhere"
-                        >{{ event.title }}</span
-                      >
-                      <span class="block text-sm"
-                        >{{ alertStateLabels[event.fromState] }} →
-                        {{ alertStateLabels[event.toState] }} ·
-                        {{ causeLabels[event.cause]
-                        }}{{
-                          event.suppressedReason
-                            ? ` · ${event.suppressedReason}`
-                            : ""
-                        }}</span
-                      >
-                    </template>
-                    <template v-else>
-                      <span
-                        class="mt-1 block text-sm font-medium wrap-anywhere"
-                        >{{ event.name }}</span
-                      >
-                      <span class="block text-sm"
-                        >{{ checkLabels[event.before.state] }} →
-                        {{ checkLabels[event.after.state] }} ·
-                        {{ causeLabels[event.transitionCause] }}</span
-                      >
-                    </template>
+                  <template
+                    v-else-if="
+                      event.kind === 'transitionEvent' && 'alertKey' in event
+                    "
+                  >
+                    <span
+                      class="mt-1 block text-sm font-medium wrap-anywhere"
+                      >{{ event.title }}</span
+                    >
+                    <span class="block text-sm"
+                      >{{ alertStateLabels[event.fromState] }} →
+                      {{ alertStateLabels[event.toState] }} ·
+                      {{ causeLabels[event.cause] }}</span
+                    >
+                    <span
+                      v-if="event.suppressedReason"
+                      class="mt-1 inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800"
+                      >通知已抑制：{{ event.suppressedReason }}</span
+                    >
                   </template>
                   <template v-else-if="event.kind === 'caseArchived'">
                     <span class="mt-1 block text-sm font-medium wrap-anywhere"

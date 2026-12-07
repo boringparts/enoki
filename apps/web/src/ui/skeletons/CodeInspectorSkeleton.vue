@@ -1,6 +1,6 @@
 <script setup lang="ts">
 defineProps<{
-  /** Shows the revision selector and diff toolbar placeholder for CheckInspector. */
+  /** Shows the revision selector and diff toolbar placeholder for rule inspectors. */
   withToolbar?: boolean;
 }>();
 </script>

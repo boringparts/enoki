@@ -1,7 +1,12 @@
 <script setup lang="ts">
+import AlertList from "../alerts/AlertList.vue";
 import SurfaceBlocks from "../blocks/SurfaceBlocks.vue";
-import CheckList from "../checks/CheckList.vue";
-import { readCheckResults, readLensResults } from "../state/api.ts";
+import ProbeList from "../probes/ProbeList.vue";
+import {
+  readActiveAlerts,
+  readLensResults,
+  readProbeResults,
+} from "../state/api.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import GlobalSkeleton from "../ui/skeletons/GlobalSkeleton.vue";
@@ -10,10 +15,14 @@ const screen = useScreenGroup({
   syncLiveClock: true,
   sourceKey: "group:global",
 });
-const checks = screen.query(
+const alerts = screen.query(
+  () => true,
+  (_, at, signal) => readActiveAlerts({}, at, signal),
+);
+const probes = screen.query(
   () => true,
   (_, at, signal) =>
-    readCheckResults({ include: ["recent", "availability"] }, at, signal),
+    readProbeResults({ include: ["recent", "availability"] }, at, signal),
 );
 const lenses = screen.query(
   () => true,
@@ -26,8 +35,19 @@ const lenses = screen.query(
     <template #skeleton>
       <GlobalSkeleton />
     </template>
-    <div v-if="checks.data.value && lenses.data.value" class="space-y-5">
-      <CheckList :checks="checks.data.value.items" />
+    <div
+      v-if="alerts.data.value && probes.data.value && lenses.data.value"
+      class="space-y-5"
+    >
+      <AlertList
+        :alerts="alerts.data.value.alerts"
+        :observation-at="alerts.data.value.at"
+        show-node
+      />
+      <ProbeList
+        :probes="probes.data.value.items"
+        :observation-at="probes.data.value.at"
+      />
       <SurfaceBlocks
         :outcomes="lenses.data.value.items"
         :observation-at="lenses.data.value.at"

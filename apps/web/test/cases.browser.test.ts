@@ -1,9 +1,16 @@
+import {
+  BUILTIN_ALERTS_BY_ID,
+  type AlertDefinitionResponse,
+  type ProbeDefinitionResponse,
+} from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import CaseView from "../src/views/CaseView.vue";
+
+import "../src/style.css";
 
 it("requests expanded cases, retries truncated or failed reads, and marks current verdicts on replay", async ({
   onTestFinished,
@@ -134,4 +141,244 @@ it("accepts a valid empty case index in live mode without showing the replay ver
   await expect
     .element(page.getByRole("button", { name: "重试" }))
     .not.toBeInTheDocument();
+});
+
+it("opens matching AlertInspector, ProbeInspector, or bare GuardRuleInspector for guarding rules without 404 errors", async ({
+  onTestFinished,
+}) => {
+  const at = Date.UTC(2025, 0, 2, 12, 0, 0);
+
+  const requests: string[] = [];
+  const builtinDef: AlertDefinitionResponse = {
+    at,
+    alertKey: "builtin:node-offline",
+    alertId: "builtin:node-offline",
+    kind: "builtin",
+    status: "builtin",
+    scope: "node",
+    title: "节点失联",
+    description: BUILTIN_ALERTS_BY_ID.get("builtin:node-offline")!.description,
+  };
+  const customAlerts = new Map<string, AlertDefinitionResponse>([
+    [
+      "disk-usage",
+      {
+        at,
+        alertKey: "alerts/disk-usage.ts",
+        alertId: "disk-usage",
+        kind: "custom",
+        status: "active",
+        revisionId: 1,
+        activatedAt: at - 3_600_000,
+        header: { scope: "node", title: "根分区水位" },
+        source: "export default alert({ threshold: 85 });",
+        revisions: [
+          {
+            revisionId: 1,
+            activatedAt: at - 3_600_000,
+            source: "export default alert({ threshold: 85 });",
+          },
+        ],
+      },
+    ],
+    [
+      "bare-alert",
+      {
+        at,
+        alertKey: "alerts/bare-alert.ts",
+        alertId: "bare-alert",
+        kind: "custom",
+        status: "active",
+        revisionId: 1,
+        activatedAt: at - 3_600_000,
+        header: { scope: "global", title: "裸告警规则" },
+        source: "export default alert({ id: 'bare-alert' });",
+        revisions: [
+          {
+            revisionId: 1,
+            activatedAt: at - 3_600_000,
+            source: "export default alert({ id: 'bare-alert' });",
+          },
+        ],
+      },
+    ],
+  ]);
+  const probeDefs = new Map<string, ProbeDefinitionResponse>([
+    [
+      "lan-dns-vip",
+      {
+        at,
+        probeId: "lan-dns-vip",
+        status: "active",
+        revisionId: 1,
+        activatedAt: at - 3_600_000,
+        header: {
+          name: "LAN DNS VIP",
+          source: "forest",
+          target: { node: "dns" },
+          ttlSeconds: 300,
+        },
+        sourceId: "forest",
+        targetId: "dns",
+        source: "export default probe({ vip: '10.0.0.53' });",
+        revisions: [
+          {
+            revisionId: 1,
+            activatedAt: at - 3_600_000,
+            source: "export default probe({ vip: '10.0.0.53' });",
+          },
+        ],
+      },
+    ],
+    [
+      "bare-probe",
+      {
+        at,
+        probeId: "bare-probe",
+        status: "active",
+        revisionId: 1,
+        activatedAt: at - 3_600_000,
+        header: {
+          name: "裸探针规则",
+          source: "forest",
+          target: { node: "nas" },
+          ttlSeconds: 300,
+        },
+        sourceId: "forest",
+        targetId: "nas",
+        source: "export default probe({ id: 'bare-probe' });",
+        revisions: [
+          {
+            revisionId: 1,
+            activatedAt: at - 3_600_000,
+            source: "export default probe({ id: 'bare-probe' });",
+          },
+        ],
+      },
+    ],
+  ]);
+
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/cases") {
+        return Promise.resolve(
+          Response.json({
+            cases: [
+              {
+                caseId: "guard-all",
+                title: "守护规则分流验证",
+                verdict: "已加守护规则",
+                verdictScope: "current",
+                nodeIds: ["forest"],
+                createdAt: at,
+                updatedAt: at,
+                entries: [],
+                resolution: {
+                  checkIds: [
+                    "builtin:node-offline",
+                    "alerts/disk-usage.ts",
+                    "probes/lan-dns-vip.ts",
+                    "bare-alert",
+                    "bare-probe",
+                  ],
+                },
+              },
+            ],
+            nodes: [
+              { nodeId: "forest", href: "/nodes/forest", title: "forest" },
+            ],
+          }),
+        );
+      }
+      if (url.pathname.startsWith("/api/")) {
+        requests.push(url.pathname);
+      }
+      const alertMatch = /^\/api\/alerts\/([^/]+)\/definition$/.exec(
+        url.pathname,
+      );
+      if (alertMatch) {
+        const alertId = decodeURIComponent(alertMatch[1]!);
+        if (alertId === "builtin:node-offline") {
+          return Promise.resolve(Response.json(builtinDef));
+        }
+        const custom = customAlerts.get(alertId);
+        if (custom) return Promise.resolve(Response.json(custom));
+        return Promise.resolve(new Response(null, { status: 404 }));
+      }
+      const probeMatch = /^\/api\/probes\/([^/]+)\/definition$/.exec(
+        url.pathname,
+      );
+      if (probeMatch) {
+        const probeId = decodeURIComponent(probeMatch[1]!);
+        const probe = probeDefs.get(probeId);
+        if (probe) return Promise.resolve(Response.json(probe));
+        return Promise.resolve(new Response(null, { status: 404 }));
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/cases", component: CaseView },
+      { path: "/nodes/:nodeId", component: { template: "<div />" } },
+    ],
+  });
+  await router.push(`/cases?at=${at}`);
+  await render(CaseView, { global: { plugins: [router] } });
+
+  await page.getByRole("button", { name: "builtin:node-offline" }).click();
+  let dialog = page.getByRole("dialog", { name: "节点失联" });
+  await expect.element(dialog.getByText(builtinDef.description!)).toBeVisible();
+  expect(dialog.getByRole("button", { name: "重试" }).query()).toBeNull();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
+  await page.getByRole("button", { name: "alerts/disk-usage.ts" }).click();
+  dialog = page.getByRole("dialog", { name: "根分区水位" });
+  await expect
+    .element(dialog.getByText("export default alert({ threshold: 85 });"))
+    .toBeVisible();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
+  await page.getByRole("button", { name: "probes/lan-dns-vip.ts" }).click();
+  dialog = page.getByRole("dialog", { name: "LAN DNS VIP" });
+  await expect
+    .element(dialog.getByText("export default probe({ vip: '10.0.0.53' });"))
+    .toBeVisible();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
+  await page.getByRole("button", { name: "bare-alert" }).click();
+  dialog = page.getByRole("dialog", { name: "裸告警规则" });
+  await expect
+    .element(dialog.getByText("export default alert({ id: 'bare-alert' });"))
+    .toBeVisible();
+  await expect.element(dialog.getByText("alerts/bare-alert.ts")).toBeVisible();
+  expect(dialog.getByRole("button", { name: "重试" }).query()).toBeNull();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
+  await page.getByRole("button", { name: "bare-probe" }).click();
+  dialog = page.getByRole("dialog", { name: "裸探针规则" });
+  await expect
+    .element(dialog.getByText("export default probe({ id: 'bare-probe' });"))
+    .toBeVisible();
+  await expect.element(dialog.getByText("probes/bare-probe.ts")).toBeVisible();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
+  expect(requests).toEqual([
+    "/api/alerts/builtin%3Anode-offline/definition",
+    "/api/alerts/disk-usage/definition",
+    "/api/probes/lan-dns-vip/definition",
+    "/api/probes/bare-alert/definition",
+    "/api/alerts/bare-alert/definition",
+    "/api/probes/bare-probe/definition",
+  ]);
 });

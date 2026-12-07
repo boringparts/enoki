@@ -1,10 +1,10 @@
 import type {
-  CheckLink,
   NodeSurface,
+  ProbeLink,
   TopologyLink,
   TopologyNodeWithStatus,
   TopologySurface,
-  TopologyWithStatusAndCheckLinks,
+  TopologyWithStatusAndProbeLinks,
 } from "@enoki/core";
 import ELK, {
   type ElkExtendedEdge,
@@ -18,13 +18,13 @@ const tileHeight = 36;
 
 export type TopologyRenderNode = TopologyNodeWithStatus | NodeSurface;
 export type TopologyRenderSurface =
-  | TopologyWithStatusAndCheckLinks
+  | TopologyWithStatusAndProbeLinks
   | TopologySurface;
 
 type Bounds = ElkPoint & { width: number; height: number };
 type Tile = Bounds & { id: string; node: TopologyRenderNode };
 type Frame = Bounds & { id: string; kind: "lan" | "host"; title: string };
-export type TopologyPath = (TopologyLink | CheckLink) & {
+export type TopologyPath = (TopologyLink | ProbeLink) & {
   d: string;
   label: string;
   sourceTitle: string;
@@ -249,7 +249,7 @@ export async function layoutTopology(
         scopeBoxes.get(scope)?.children?.push(tile(node, scope));
     }
   }
-  const links = [...surface.links, ...surface.checkLinks].filter(
+  const links = [...surface.links, ...(surface.probeLinks ?? [])].filter(
     ({ sourceId, targetId }) =>
       nodeById.has(sourceId) && nodeById.has(targetId),
   );
@@ -321,7 +321,7 @@ export async function layoutTopology(
         {
           ...link,
           d: edge.sections.map(roundedPath).join(" "),
-          label: `${sourceTitle} → ${targetTitle}${"checkId" in link ? ` · ${link.name}` : ""}`,
+          label: `${sourceTitle} → ${targetTitle}${"probeId" in link ? ` · ${link.name}` : ""}`,
           sourceTitle,
           targetTitle,
         },

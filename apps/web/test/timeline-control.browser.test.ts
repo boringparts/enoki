@@ -12,9 +12,8 @@ import { nextTick } from "vue";
 import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
-import CheckInspector from "../src/checks/CheckInspector.vue";
+import ProbeInspector from "../src/probes/ProbeInspector.vue";
 import { lockSession } from "../src/state/api.ts";
-import { displayObservationTime } from "../src/state/observation-time.ts";
 import { useScreenGroup } from "../src/state/use-surface.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
@@ -258,7 +257,6 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   onTestFinished,
 }) => {
   const start = Date.UTC(2025, 4, 12, 12, 0, 0);
-  const linkedAt = start - 120_000;
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
     .mockReturnValue("visible");
@@ -373,9 +371,12 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
     history: createMemoryHistory(),
     routes: [{ path: "/nodes", component: Harness }],
   });
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout"],
+    shouldAdvanceTime: false,
+  });
   vi.setSystemTime(start + 200);
-  await router.push(`/nodes?at=${linkedAt}`);
+  await router.push("/nodes");
   await render(Harness, { global: { plugins: [router] } });
 
   await page.getByRole("button", { name: "时间线" }).click();
@@ -417,7 +418,7 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
   await expect
-    .element(toastRegion.getByText(displayObservationTime(linkedAt)))
+    .element(toastRegion.getByText(/2025-05-12 12:00:00(?:\.\d+)?Z/u))
     .toBeVisible();
   expect(reads.at(-1)).toEqual(olderPageQuery);
 
@@ -467,13 +468,13 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   expect(reads.at(-1)).toEqual({ at: null, cursor: null });
 });
 
-it("does not overwrite liveRoundAt or re-fetch active main screen queries when CheckInspector or TimelineControl retries", async ({
+it("does not overwrite liveRoundAt or re-fetch active main screen queries when ProbeInspector or TimelineControl retries", async ({
   onTestFinished,
 }) => {
   const start = Date.UTC(2025, 4, 12, 13, 0, 0);
   vi.setSystemTime(start);
   const mainAts: number[] = [];
-  const checkAts: (string | null)[] = [];
+  const probeAts: (string | null)[] = [];
   const timelineAts: (string | null)[] = [];
   const originalFetch = window.fetch.bind(window);
   const transport = vi
@@ -483,16 +484,23 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
         input instanceof Request ? input.url : input,
         location.href,
       );
-      if (url.pathname === "/api/checks/ping") {
-        checkAts.push(url.searchParams.get("at"));
-        if (checkAts.length === 1) {
+      if (url.pathname === "/api/probes/ping/definition") {
+        probeAts.push(url.searchParams.get("at"));
+        if (probeAts.length === 1) {
           return Promise.resolve(new Response(null, { status: 500 }));
         }
         return Promise.resolve(
           Response.json({
-            checkId: "ping",
+            at: start,
+            probeId: "ping",
+            status: "active",
+            revisionId: 1,
+            activatedAt: 0,
+            header: { name: "PingProbe", source: "n1" },
+            sourceId: "n1",
+            source: "probe source",
             revisions: [
-              { revisionId: 1, activatedAt: 0, source: "check source" },
+              { revisionId: 1, activatedAt: 0, source: "probe source" },
             ],
           }),
         );
@@ -526,7 +534,7 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
       return () =>
         h("div", [
           h("p", { "data-testid": "main-at" }, String(main.data.value ?? "")),
-          h(CheckInspector, { checkId: "ping", name: "PingCheck" }),
+          h(ProbeInspector, { probeId: "ping", name: "PingProbe" }),
           h(TimelineControl),
         ]);
     },
@@ -544,10 +552,10 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
     .toHaveTextContent(String(start));
   vi.setSystemTime(start + 25_000);
 
-  await page.getByRole("button", { name: "PingCheck" }).click();
-  const dialog = page.getByRole("dialog", { name: "PingCheck" });
+  await page.getByRole("button", { name: "PingProbe" }).click();
+  const dialog = page.getByRole("dialog", { name: "PingProbe" });
   await dialog.getByRole("button", { name: "重试" }).click();
-  await expect.element(dialog.getByText("check source")).toBeVisible();
+  await expect.element(dialog.getByText("probe source")).toBeVisible();
 
   await dialog.getByRole("button", { name: "关闭" }).click();
   await page.getByRole("button", { name: "时间线" }).click();
@@ -555,7 +563,71 @@ it("does not overwrite liveRoundAt or re-fetch active main screen queries when C
   await timeline.getByRole("button", { name: "重试" }).click();
   await expect.element(timeline.getByText("这个时段暂无事件。")).toBeVisible();
 
-  expect(checkAts).toEqual([String(start), String(start)]);
+  expect(probeAts).toEqual([String(start), String(start)]);
   expect(timelineAts).toEqual([null, null]);
   expect(mainAts).toEqual([start]);
+});
+
+it("displays suppressedReason and alert revision attribution on alert transition events", async ({
+  onTestFinished,
+}) => {
+  const at = Date.UTC(2025, 4, 12, 14, 0, 0);
+  const event: Extract<
+    TimelineEvent,
+    { kind: "transitionEvent"; alertKey: string }
+  > = {
+    kind: "transitionEvent",
+    eventId: "alert-transition-1",
+    alertKey: "alerts/disk-usage.ts",
+    alertId: "disk-usage",
+    alertKind: "custom",
+    scope: "node",
+    title: "根分区水位",
+    previousRevisionId: 1,
+    revisionId: 2,
+    subjectNodeId: "forest",
+    observedAt: at,
+    fromState: "ok",
+    toState: "warning",
+    cause: "standardChange",
+    suppressedReason: "静默窗口内跳过通知",
+  };
+  const item: TimelineEventListItem = {
+    ...event,
+    eventRef: encodeTimelineEventRef(event),
+  };
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/timeline") {
+        return Promise.resolve(Response.json({ at, events: [item] }));
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    lockSession();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: TimelineControl }],
+  });
+  await router.push(`/?at=${at}`);
+  await render(TimelineControl, { global: { plugins: [router] } });
+
+  await page.getByRole("button", { name: "时间线" }).click();
+  const dialog = page.getByRole("dialog", { name: "观察时间线" });
+  await expect.element(dialog.getByText("根分区水位")).toBeVisible();
+  await expect
+    .element(dialog.getByText("恢复正常 → 预警 · 告警修订"))
+    .toBeVisible();
+  await expect
+    .element(dialog.getByText("通知已抑制：静默窗口内跳过通知"))
+    .toBeVisible();
 });

@@ -1,10 +1,11 @@
 import {
   lensUnits,
-  type CheckResultsCollection,
+  type ActiveAlertsResponse,
   type LensBlockOutcome,
   type LensDefinitionResponse,
   type LensResultResponse,
   type LensResultsCollection,
+  type ProbeResultsCollection,
   type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -236,10 +237,14 @@ it("renders chart card overlays, underlays, partial badges, and in-place retry r
   onTestFinished(() => lockSession());
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
@@ -452,10 +457,14 @@ it("shows surviving series samples across a history gap and keeps the legend usa
   const at = from + 2 * hour;
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
@@ -616,20 +625,28 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
     error: "fixture failure",
   });
   const router = await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
       versionScope: "current",
       items,
     } satisfies LensResultsCollection,
-    [`/api/check-results?at=${replayAt}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${replayAt}`]: {
+      at: replayAt,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${replayAt}&include=recent%2Cavailability`]: {
       at: replayAt,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${replayAt}`]: {
       at: replayAt,
       scope: "global",
@@ -739,7 +756,7 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
 }) => {
   await page.viewport(1280, 900);
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const baseAt = Date.UTC(2025, 0, 1, 12, 0, 0);
@@ -757,12 +774,20 @@ it("preserves canvas instance, legend toggles, and desktop zoom range across 30s
         input instanceof Request ? input.url : input,
         location.href,
       );
-      if (url.pathname === "/api/check-results") {
+      if (url.pathname === "/api/alerts") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at")),
+            alerts: [],
+          } satisfies ActiveAlertsResponse),
+        );
+      }
+      if (url.pathname === "/api/probe-results") {
         return Promise.resolve(
           Response.json({
             at: Number(url.searchParams.get("at")),
             items: [],
-          } satisfies CheckResultsCollection),
+          } satisfies ProbeResultsCollection),
         );
       }
       if (url.pathname === "/api/lens-results") {
@@ -1082,10 +1107,14 @@ it("never fabricates unallocated remainder on partial parts comparisons and keep
   onTestFinished(() => lockSession());
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",

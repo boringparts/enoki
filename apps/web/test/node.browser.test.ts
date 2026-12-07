@@ -31,6 +31,8 @@ it("retries incomplete node detail at the same encoded path and observation time
   };
   const responses: Record<string, unknown> = {
     [`/api${path}`]: { ...node, topologyConflicts: undefined },
+    [`/api/probe-results?at=0&node=${encodeURIComponent(nodeId)}&include=recent%2Cavailability`]:
+      { at: 0, items: [] },
   };
   await renderSurfaceView(() => h(NodeView, { nodeId }), path, responses, {
     invalidResponses: [`/api${path}`],
@@ -48,20 +50,54 @@ it("retries incomplete node detail at the same encoded path and observation time
 });
 
 it.each(["alwaysOn", "retired"] as const)(
-  "presents independent status, provenance, and retirement snapshot timestamps for a %s node",
+  "presents online status with highest alert severity, unified builtin alerts, and probes for %s node",
   async (lifecycle) => {
     const errorKey = "edge.collector.temperature.last_error";
     const retiredAt = Date.UTC(2025, 0, 1, 10, 0, 0);
     const snapshotAt = Date.UTC(2025, 0, 1, 9, 30, 0);
     const observedAt = Date.UTC(2025, 0, 1, 9, 15, 0);
+    const at = Date.UTC(2025, 0, 1, 11, 0, 0);
     const base = networkSurface().nodes[0]!;
+    const activeAlerts =
+      lifecycle === "retired"
+        ? []
+        : [
+            {
+              alertKey: "builtin:topology-conflict",
+              alertId: "builtin:topology-conflict",
+              kind: "builtin" as const,
+              scope: "node" as const,
+              title: "拓扑冲突",
+              revisionId: 1,
+              severity: "critical" as const,
+              subjectNodeId: base.nodeId,
+              activeSince: observedAt,
+              lastEvaluatedAt: at,
+            },
+            {
+              alertKey: "builtin:collector-error",
+              alertId: "builtin:collector-error",
+              kind: "builtin" as const,
+              scope: "node" as const,
+              title: "采集器错误",
+              revisionId: 1,
+              severity: "warning" as const,
+              subjectNodeId: base.nodeId,
+              activeSince: observedAt,
+              lastEvaluatedAt: at,
+            },
+          ];
     const node = {
       ...base,
       lifecycle,
       ...(lifecycle === "retired" ? { retiredAt, snapshotAt } : {}),
       onlineState: "unmanaged" as const,
-      nodeIndicator: "healthy" as const,
-      activeAlerts: [],
+      nodeIndicator:
+        lifecycle === "retired" ? ("healthy" as const) : ("critical" as const),
+      activeAlerts,
+      ...(lifecycle === "retired"
+        ? {}
+        : { highestAlertSeverity: "critical" as const }),
       guardrail: { pointer: ["Check serial console"], taboo: [] },
       attributes: { [errorKey]: "Probe timed out" },
       attributeRevisions: {
@@ -90,11 +126,14 @@ it.each(["alwaysOn", "retired"] as const)(
         [errorKey]: "Probe timed out",
       },
     };
-    const at = Date.UTC(2025, 0, 1, 11, 0, 0);
     await renderSurfaceView(
       () => h(NodeView, { nodeId: node.nodeId }),
       `${node.href}?at=${at}`,
-      { [`/api${node.href}?at=${at}`]: node },
+      {
+        [`/api${node.href}?at=${at}`]: node,
+        [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability`]:
+          { at, items: [] },
+      },
     );
     await expect
       .element(page.getByRole("heading", { name: node.title }))
@@ -111,23 +150,33 @@ it.each(["alwaysOn", "retired"] as const)(
       await expect
         .element(page.getByRole("group", { name: "节点生命周期" }))
         .toBeVisible();
-      for (const hidden of ["无代理", "全部通过", "拓扑冲突"])
+      for (const hidden of ["无代理", "严重", "预警", "节点健康态", "拓扑冲突"])
         expect(header.textContent).not.toContain(hidden);
     } else {
       await expect
         .element(page.getByRole("group", { name: "节点在线态" }))
         .toBeVisible();
-      for (const pill of ["无代理", "全部通过", "拓扑冲突"])
-        expect(header.textContent).toContain(pill);
+      expect(header.textContent).toContain("无代理");
+      expect(header.textContent).toContain("严重");
+      for (const legacy of ["节点健康态", "全部通过", "拓扑冲突"])
+        expect(header.textContent).not.toContain(legacy);
+      expect(
+        page.getByRole("heading", { name: "拓扑冲突明细" }).query(),
+      ).toBeNull();
+      expect(
+        page.getByRole("heading", { name: "采集器故障" }).query(),
+      ).toBeNull();
+      const alertsSection = page.getByRole("region", { name: "活跃告警" });
       await expect
-        .element(page.getByText(/多个宿主机.*02:00:00:00:00:01/u))
+        .element(alertsSection.getByRole("button", { name: "拓扑冲突" }))
         .toBeVisible();
       await expect
-        .element(page.getByText(/temperature.*Probe timed out/u))
+        .element(alertsSection.getByRole("button", { name: "采集器错误" }))
         .toBeVisible();
-      await expect
-        .element(page.getByText(/north-0 · builtin:temperature · 1\.2\.3/u))
-        .toBeVisible();
+      // NodeOverview omits the redundant node link inside its own alerts list.
+      expect(
+        alertsSection.getByRole("link", { name: node.title }).query(),
+      ).toBeNull();
     }
     await page.getByRole("tab", { name: "护栏与观测" }).click();
     await expect.element(page.getByText("当前保存护栏").first()).toBeVisible();
@@ -139,7 +188,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
 }) => {
   await page.viewport(1280, 720);
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const t0 = Date.UTC(2025, 0, 1, 9, 0, 0);
@@ -211,6 +260,14 @@ it("uses full available width, cancels stale node switches and preserves tab, de
         input instanceof Request ? input.url : input,
         location.href,
       );
+      if (url.pathname === "/api/probe-results") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at") ?? t0),
+            items: [],
+          }),
+        );
+      }
       if (url.pathname === "/api/nodes/node-a") {
         if (pendingA !== undefined) {
           pendingASignal = init?.signal;
@@ -432,6 +489,8 @@ it("expands a disconnection frozen snapshot on demand under the guardrails and o
     `${node.href}?at=${t0}`,
     {
       [`/api${node.href}?at=${t0}`]: node,
+      [`/api/probe-results?at=${t0}&node=${node.nodeId}&include=recent%2Cavailability`]:
+        { at: t0, items: [] },
       [`/api/timeline/${eventRef}?at=${t0}`]: {
         at: t0,
         eventRef,
@@ -462,7 +521,7 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
     "fillText",
   );
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const t0 = Date.UTC(2025, 0, 1, 10, 0, 0);
@@ -518,6 +577,14 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
         input instanceof Request ? input.url : input,
         location.href,
       );
+      if (url.pathname === "/api/probe-results") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at") ?? t0),
+            items: [],
+          }),
+        );
+      }
       if (url.pathname === `/api/nodes/${nodeId}`) {
         const at = Number(url.searchParams.get("at") ?? t0);
         return Promise.resolve(

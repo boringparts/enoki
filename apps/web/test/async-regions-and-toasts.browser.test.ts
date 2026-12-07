@@ -255,18 +255,32 @@ it("drives AsyncRegion through skeleton, centered blocking error, <150ms and >15
     .toHaveTextContent(`settled@${t3}`);
   expect(bodyEl.closest("[aria-busy='true']")).toBeNull();
 
-  // 6. 30s background poll taking >200ms remains silent (no skeleton, no slowTimeSwitch).
+  // Historical mode does not schedule automatic 30s background polling.
+  await vi.advanceTimersByTimeAsync(35_000);
+  expect(callIndex).toBe(4);
+
+  // Return to live mode -> runs initial live load (keeping live anchor t1 since syncLiveClock is false).
+  pending = Promise.withResolvers<string>();
+  await router.push("/");
+  await nextTick();
+  pending.resolve(`settled@${t1}`);
+  await expect
+    .element(page.getByTestId("region-body"))
+    .toHaveTextContent(`settled@${t1}`);
+  const liveBox = bodyEl.getBoundingClientRect();
+
+  // 6. 30s live poll taking >200ms remains silent (no skeleton, no slowTimeSwitch).
   pending = Promise.withResolvers<string>();
   await vi.advanceTimersByTimeAsync(30_000);
   await vi.advanceTimersByTimeAsync(300);
   expect(page.getByTestId("region-skeleton").query()).toBeNull();
   expect(bodyEl.closest("[aria-busy='true']")).toBeNull();
 
-  // 7. Two consecutive poll failures keep retained body + show 1 deduplicated Toast with t3 timestamp; retry clears it.
+  // 7. Two consecutive poll failures keep retained body + show 1 deduplicated Toast with t1 timestamp; retry clears it.
   pending.reject(new Error("poll 1 failed"));
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(toastRegion.getByText(displayObservationTime(t3)))
+    .element(toastRegion.getByText(displayObservationTime(t1)))
     .toBeVisible();
   expect(toastRegion.getByRole("listitem").elements()).toHaveLength(1);
 
@@ -275,14 +289,14 @@ it("drives AsyncRegion through skeleton, centered blocking error, <150ms and >15
   pending.reject(new Error("poll 2 failed"));
   await expect.element(toastRegion.getByText(/已连续失败 2 次/u)).toBeVisible();
   expect(toastRegion.getByRole("listitem").elements()).toHaveLength(1);
-  expect(bodyEl.getBoundingClientRect().top).toBe(initialBox.top);
+  expect(bodyEl.getBoundingClientRect().top).toBe(liveBox.top);
 
   pending = Promise.withResolvers<string>();
   await toastRegion.getByRole("button", { name: "重试" }).click();
-  pending.resolve(`recovered@${t3}`);
+  pending.resolve(`recovered@${t1}`);
   await expect
     .element(page.getByTestId("region-body"))
-    .toHaveTextContent(`recovered@${t3}`);
+    .toHaveTextContent(`recovered@${t1}`);
   await expect
     .element(toastRegion.getByRole("listitem"))
     .not.toBeInTheDocument();
@@ -372,7 +386,7 @@ it("dismisses persistent query toast automatically when its scope unmounts", asy
 });
 
 import App from "../src/App.vue";
-import CheckInspector from "../src/checks/CheckInspector.vue";
+import ProbeInspector from "../src/probes/ProbeInspector.vue";
 import CaseView from "../src/views/CaseView.vue";
 import GlobalView from "../src/views/GlobalView.vue";
 import LensInspector from "../src/views/LensInspector.vue";
@@ -409,10 +423,11 @@ it("renders layout-matched skeletons without generic loading text and centers un
         }
         return Promise.resolve(new Response(null, { status: 204 }));
       }
-      if (url.pathname === "/api/check-results") {
-        return new Promise(() => {});
-      }
-      if (url.pathname === "/api/lens-results") {
+      if (
+        url.pathname === "/api/alerts" ||
+        url.pathname === "/api/probe-results" ||
+        url.pathname === "/api/lens-results"
+      ) {
         return new Promise(() => {});
       }
       return originalFetch(input, init);
@@ -489,7 +504,9 @@ it.each([
     component: GlobalView,
     path: "/",
     matcher: (p: string) =>
-      p === "/api/check-results" || p === "/api/lens-results",
+      p === "/api/alerts" ||
+      p === "/api/probe-results" ||
+      p === "/api/lens-results",
   },
   {
     name: "NodeDirectoryView",
@@ -503,7 +520,8 @@ it.each([
       render: () => h(NodeView, { nodeId: "north-0" }),
     }),
     path: "/nodes/north-0",
-    matcher: (p: string) => p === "/api/nodes/north-0",
+    matcher: (p: string) =>
+      p === "/api/nodes/north-0" || p === "/api/probe-results",
   },
   {
     name: "CaseView",
@@ -554,12 +572,12 @@ it.each([
   },
 );
 
-it("renders quiet skeletons and centered error cards inside TimelineControl, CheckInspector, and LensInspector dialogs", async ({
+it("renders quiet skeletons and centered error cards inside TimelineControl, ProbeInspector, and LensInspector dialogs", async ({
   onTestFinished,
 }) => {
   const originalFetch = window.fetch.bind(window);
   let timelinePending = Promise.withResolvers<Response>();
-  let checkPending = Promise.withResolvers<Response>();
+  let probePending = Promise.withResolvers<Response>();
   let lensPending = Promise.withResolvers<Response>();
   const transport = vi
     .spyOn(window, "fetch")
@@ -569,7 +587,7 @@ it("renders quiet skeletons and centered error cards inside TimelineControl, Che
         location.href,
       );
       if (url.pathname === "/api/timeline") return timelinePending.promise;
-      if (url.pathname.startsWith("/api/checks/")) return checkPending.promise;
+      if (url.pathname.startsWith("/api/probes/")) return probePending.promise;
       if (url.pathname.startsWith("/api/lenses/")) return lensPending.promise;
       return originalFetch(input, init);
     });
@@ -584,7 +602,7 @@ it("renders quiet skeletons and centered error cards inside TimelineControl, Che
       return () =>
         h("div", [
           h(TimelineControl),
-          h(CheckInspector, { checkId: "c1", name: "检查源码" }),
+          h(ProbeInspector, { probeId: "p1", name: "探针源码" }),
           h(LensInspector, { lensId: "l1", title: "透镜源码" }),
           h(ToastHost),
         ]);
@@ -610,14 +628,14 @@ it("renders quiet skeletons and centered error cards inside TimelineControl, Che
     .toBeVisible();
   await dialog.getByRole("button", { name: "关闭" }).click();
 
-  // CheckInspector skeleton -> blocking error -> close
-  await page.getByRole("button", { name: "检查源码" }).click();
-  dialog = page.getByRole("dialog", { name: "检查源码" });
+  // ProbeInspector skeleton -> blocking error -> close
+  await page.getByRole("button", { name: "探针源码" }).click();
+  dialog = page.getByRole("dialog", { name: "探针源码" });
   await expect
     .element(dialog.getByRole("status", { name: "内容加载中" }))
     .toBeVisible();
   expect(dialog.getByText("正在加载…").query()).toBeNull();
-  checkPending.resolve(new Response(null, { status: 500 }));
+  probePending.resolve(new Response(null, { status: 500 }));
   await expect
     .element(dialog.getByRole("alert").getByRole("button", { name: "重试" }))
     .toBeVisible();
@@ -740,6 +758,14 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
       }
       if (url.pathname === "/api/lens-results") {
         return lensesDeferred.promise;
+      }
+      if (url.pathname === "/api/probe-results") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at") ?? 1000),
+            items: [],
+          }),
+        );
       }
       if (url.pathname === "/api/nodes/west-0") {
         return nodeDeferred.promise;

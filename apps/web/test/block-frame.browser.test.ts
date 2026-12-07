@@ -1,10 +1,11 @@
 import {
   lensUnits,
-  type CheckResultsCollection,
+  type ActiveAlertsResponse,
   type LensBlockOutcome,
   type LensDefinitionResponse,
   type LensResultResponse,
   type LensResultsCollection,
+  type ProbeResultsCollection,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -136,10 +137,14 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
   };
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
@@ -268,10 +273,14 @@ it("shows partial table rows without column definitions and aligns values by key
   const at = Date.UTC(2025, 0, 1, 13, 0);
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
@@ -394,9 +403,14 @@ it("keeps table headers, alignment, and row spacing when a frosted table recover
         input instanceof Request ? input.url : input,
         location.href,
       );
-      if (url.pathname === "/api/check-results") {
+      if (url.pathname === "/api/alerts") {
         return Promise.resolve(
-          Response.json({ at, items: [] } satisfies CheckResultsCollection),
+          Response.json({ at, alerts: [] } satisfies ActiveAlertsResponse),
+        );
+      }
+      if (url.pathname === "/api/probe-results") {
+        return Promise.resolve(
+          Response.json({ at, items: [] } satisfies ProbeResultsCollection),
         );
       }
       if (url.pathname === "/api/lens-results") {
@@ -685,10 +699,14 @@ it("renders scalar block states and exposes block source while node card metrics
   ];
 
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",
@@ -1013,8 +1031,10 @@ it.each(["node overview", "topology drawer"])(
         : defineComponent({ setup: () => () => h(NodeView, { nodeId }) }),
       `${inDrawer ? "/topology" : href}?at=${at}`,
       {
-        [`/api/topology?at=${at}&include=status%2CcheckLinks`]:
+        [`/api/topology?at=${at}&include=status%2CprobeLinks`]:
           topologyWithStatus(surface),
+        [`/api/probe-results?at=${at}&node=${nodeId}&include=recent%2Cavailability`]:
+          { at, items: [] } satisfies ProbeResultsCollection,
         [`/api${href}?at=${at}`]: {
           ...node,
           nodeId,

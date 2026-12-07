@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CheckLink } from "@enoki/core";
+import type { ProbeLink } from "@enoki/core";
 import { AlertCircle, LocateFixed, ShieldCheck } from "@lucide/vue";
 import { Toggle } from "reka-ui";
 import {
@@ -13,12 +13,13 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
+import { formatProgrammaticReading } from "../blocks/unit-format.ts";
 import {
   displayObservationTime,
   useObservationTime,
 } from "../state/observation-time.ts";
 import IconTooltip from "../ui/IconTooltip.vue";
-import { checkLabels } from "./node-indicator.ts";
+import { probeStateLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import {
   layoutTopology,
@@ -37,7 +38,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   select: [node: TopologyRenderNode, trigger: HTMLAnchorElement];
-  inspectCheck: [check: CheckLink];
+  inspectProbe: [probe: ProbeLink];
   retryNetwork: [];
 }>();
 function openNode(event: MouseEvent, node: TopologyRenderNode): void {
@@ -70,20 +71,20 @@ const hoveredLink = ref<TopologyPath>();
 const pinnedLink = ref<TopologyPath>();
 const linkHint = ref<{ label: string; x: number; y: number }>();
 const activeLink = computed(() => hoveredLink.value ?? pinnedLink.value);
-const showChecks = ref(false);
+const showProbes = ref(false);
 const paths = computed(
   () =>
     layout.value?.paths.filter(
-      (path) => showChecks.value || !("checkId" in path),
+      (path) => showProbes.value || !("probeId" in path),
     ) ?? [],
 );
 function clearLinkHint(): void {
   hoveredLink.value = undefined;
   linkHint.value = undefined;
 }
-watch(showChecks, () => {
-  if (hoveredLink.value && "checkId" in hoveredLink.value) clearLinkHint();
-  if (pinnedLink.value && "checkId" in pinnedLink.value)
+watch(showProbes, () => {
+  if (hoveredLink.value && "probeId" in hoveredLink.value) clearLinkHint();
+  if (pinnedLink.value && "probeId" in pinnedLink.value)
     pinnedLink.value = undefined;
 });
 const drag = shallowRef<{
@@ -274,9 +275,9 @@ function enterLink(event: PointerEvent, link: TopologyPath): void {
 }
 
 function activateLink(link: TopologyPath): void {
-  if ("checkId" in link) {
+  if ("probeId" in link) {
     clearLinkHint();
-    emit("inspectCheck", link);
+    emit("inspectProbe", link);
     return;
   }
   pinnedLink.value =
@@ -312,35 +313,34 @@ function tileOpacity(nodeId: string): number {
 }
 
 function linkTooltip(link: TopologyPath): string {
-  if (!("checkId" in link)) {
+  if (!("probeId" in link)) {
     return link.kind === "gateway"
       ? `默认网关（${link.sourceTitle} → ${link.targetTitle}）`
       : `拓扑邻居（${link.sourceTitle} ↔ ${link.targetTitle}）`;
   }
   if (link.status === "evaluated") {
+    const reading =
+      "reading" in link.verdict
+        ? formatProgrammaticReading(link.verdict.reading, props.topology?.at)
+        : undefined;
     return [
       link.name,
-      checkLabels[link.verdict.state],
-      ...(link.verdict.detail ? [link.verdict.detail] : []),
+      probeStateLabels[link.verdict.state],
+      ...(reading ? [reading.text] : []),
     ].join(" · ");
   }
   if (link.status === "insufficient") {
     return `${link.name} · 数据不足 · 保留起点 ${displayObservationTime(link.coverage.retainedFrom)}`;
   }
-  const confirmed =
-    link.lastConfirmed === undefined
-      ? ""
-      : `（上次确认：${checkLabels[link.lastConfirmed.verdict.state]} · ${displayObservationTime(link.lastConfirmed.confirmedAt)}）`;
-  return `${link.name} · 检查执行失败 · ${link.error}${confirmed}`;
+  return `${link.name} · 探针执行失败 · ${link.error}`;
 }
 
 function linkStrokeClass(link: TopologyPath): string {
-  if ("checkId" in link && link.status === "evaluated") {
+  if ("probeId" in link && link.status === "evaluated") {
     if (link.verdict.state === "down") return "stroke-rose-700";
-    if (link.verdict.state === "degraded") return "stroke-amber-700";
   }
-  if ("checkId" in link && link.status === "failed") {
-    return "stroke-purple-700";
+  if ("probeId" in link && link.status === "failed") {
+    return "stroke-rose-700";
   }
   if (
     activeLink.value?.linkId === link.linkId ||
@@ -365,13 +365,13 @@ function linkStrokeClass(link: TopologyPath): string {
           <LocateFixed :size="18" />
         </button>
       </IconTooltip>
-      <IconTooltip v-if="topology?.checkLinks.length" label="显示检查连线">
+      <IconTooltip v-if="topology?.probeLinks?.length" label="显示探针连线">
         <Toggle
-          v-model="showChecks"
-          aria-label="显示检查连线"
+          v-model="showProbes"
+          aria-label="显示探针连线"
           class="icon-button shadow-sm"
           :class="
-            showChecks ? 'border-action bg-action/10 text-action' : 'bg-panel'
+            showProbes ? 'border-action bg-action/10 text-action' : 'bg-panel'
           "
         >
           <ShieldCheck :size="18" />
@@ -499,7 +499,7 @@ function linkStrokeClass(link: TopologyPath): string {
           vector-effect="non-scaling-stroke"
           class="pointer-events-none fill-none stroke-1"
           :class="[
-            'checkId' in link ? '[stroke-dasharray:5_4]' : '',
+            'probeId' in link ? '[stroke-dasharray:5_4]' : '',
             linkStrokeClass(link),
           ]"
         />

@@ -1,10 +1,11 @@
 import {
   lensUnits,
-  type CheckResultsCollection,
+  type ActiveAlertsResponse,
   type LensBlockOutcome,
   type LensResultResponse,
   type LensResultsCollection,
   type NodeSurface,
+  type ProbeResultsCollection,
   type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -183,10 +184,14 @@ it("renders empty tables, true zero values, stale annotations, and insufficient 
   ];
 
   await renderSurfaceView(GlobalView, `/?at=${start + 60_000}`, {
-    [`/api/check-results?at=${start + 60_000}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${start + 60_000}`]: {
+      at: start + 60_000,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${start + 60_000}&include=recent%2Cavailability`]: {
       at: start + 60_000,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${start + 60_000}`]: {
       at: start + 60_000,
       scope: "global",
@@ -305,6 +310,8 @@ it("keeps sibling blocks visible when one card fails and recovers the failed car
   };
   const responses: Record<string, unknown> = {
     [`/api${baseNode.href}?at=1000`]: node,
+    [`/api/probe-results?at=1000&node=${baseNode.nodeId}&include=recent%2Cavailability`]:
+      { at: 1000, items: [] },
   };
   await renderSurfaceView(
     () => h(NodeView, { nodeId: baseNode.nodeId }),
@@ -428,10 +435,14 @@ it("recovers a failed global series card with cohesive single-track payload whil
 
   const retryPath = `/api/lenses/proxy-traffic/result?at=${start + 60_000}`;
   const responses: Record<string, unknown> = {
-    [`/api/check-results?at=${start + 60_000}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${start + 60_000}`]: {
+      at: start + 60_000,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${start + 60_000}&include=recent%2Cavailability`]: {
       at: start + 60_000,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${start + 60_000}`]: lensCollection,
     [retryPath]: recovered,
   };
@@ -498,12 +509,20 @@ it("passes live observationAt on single-track series retry, stays in retry when 
         input instanceof Request ? input.url : input,
         location.href,
       );
-      if (url.pathname === "/api/check-results") {
+      if (url.pathname === "/api/alerts") {
+        return Promise.resolve(
+          Response.json({
+            at: serverAt,
+            alerts: [],
+          } satisfies ActiveAlertsResponse),
+        );
+      }
+      if (url.pathname === "/api/probe-results") {
         return Promise.resolve(
           Response.json({
             at: serverAt,
             items: [],
-          } satisfies CheckResultsCollection),
+          } satisfies ProbeResultsCollection),
         );
       }
       if (url.pathname === "/api/lens-results") {

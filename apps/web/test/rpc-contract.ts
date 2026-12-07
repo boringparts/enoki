@@ -1,23 +1,19 @@
 import type { WebAppType } from "@enoki/api";
 import type {
-  BriefSurface,
-  CaseEntriesResponse,
-  CaseEntryDetail,
-  CaseRecord,
-  CaseIndexList,
-  CaseIndexWithIncludes,
+  ActiveAlertsResponse,
   AddressOwnerResponse,
+  AlertDefinitionResponse,
+  AlertRevisionResponse,
   AttributeObservationDetailResponse,
   AttributeObservationsResponse,
   AttributeRevisionDetailResponse,
   AttributeRevisionsResponse,
-  CheckCatalogResponse,
-  CheckDefinitionResponse,
-  CheckEvaluationsResponse,
-  CheckResultResponse,
-  CheckResultsCollection,
-  CheckRevisionResponse,
-  CheckAvailabilityDetail,
+  BriefSurface,
+  CaseEntriesResponse,
+  CaseEntryDetail,
+  CaseIndexList,
+  CaseIndexWithIncludes,
+  CaseRecord,
   EdgeTokenListResponse,
   EdgeTokenSummary,
   Guardrail,
@@ -36,14 +32,21 @@ import type {
   NodeDirectoryWithStatus,
   NodeIdentityResponse,
   NodeMetricsResponse,
-  NodeStatusChecks,
   NodeStatusConflicts,
   NodeStatusFull,
   NodeStatusIndicator,
   NodeStatusOnline,
   NodeSurface,
   NotificationSinkResponse,
-  RecordedCheckEvaluation,
+  ProbeAvailabilityDetail,
+  ProbeCatalogResponse,
+  ProbeDefinitionResponse,
+  ProbeEvaluationsResponse,
+  ProbeHistoryResponse,
+  ProbeResultResponse,
+  ProbeResultsCollection,
+  ProbeRevisionResponse,
+  RecordedProbeEvaluation,
   TimelineEventDetailResponse,
   TopologyClaimsResponse,
   TopologyGraph,
@@ -51,14 +54,14 @@ import type {
   TopologyLinksResponse,
   TopologyScopeDetail,
   TopologyScopesResponse,
-  TopologyWithCheckLinks,
+  TopologyWithProbeLinks,
   TopologyWithStatus,
-  TopologyWithStatusAndCheckLinks,
+  TopologyWithStatusAndProbeLinks,
 } from "@enoki/core";
 import {
-  caseSurfaceSchema,
-  checkHistorySchema,
-  checkResultsCollectionSchema,
+  activeAlertsResponseSchema,
+  alertDefinitionResponseSchema,
+  alertRevisionResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
@@ -66,26 +69,48 @@ import {
   nodeDirectoryWithStatusSchema,
   nodeMetricsResponseSchema,
   nodeSurfaceSchema,
+  probeAvailabilityDetailSchema,
+  probeCatalogResponseSchema,
+  probeDefinitionResponseSchema,
+  probeEvaluationsResponseSchema,
+  probeHistoryResponseSchema,
+  probeResultResponseSchema,
+  probeResultsCollectionSchema,
+  probeRevisionResponseSchema,
+  recordedProbeEvaluationSchema,
   timelineEventDetailResponseSchema,
   timelineSurfaceSchema,
-  topologyWithStatusAndCheckLinksSchema,
+  topologyWithStatusAndProbeLinksSchema,
 } from "@enoki/core";
 import type { hc } from "hono/client";
 import { expectTypeOf } from "vitest";
 
-import type { RpcWireContract } from "../src/state/api.ts";
+import { parseCaseSurface, type RpcWireContract } from "../src/state/api.ts";
 
 type ResponseSchema = { parse(value: unknown): unknown };
 
 const responseSchemas: readonly (readonly [RegExp, ResponseSchema])[] = [
-  [/^\/api\/topology$/u, topologyWithStatusAndCheckLinksSchema],
+  [/^\/api\/topology$/u, topologyWithStatusAndProbeLinksSchema],
   [/^\/api\/nodes$/u, nodeDirectoryWithStatusSchema],
   [/^\/api\/nodes\/[^/]+$/u, nodeSurfaceSchema],
   [/^\/api\/nodes\/[^/]+\/metrics$/u, nodeMetricsResponseSchema],
   [/^\/api\/nodes\/[^/]+\/metrics\/[^/]+$/u, metricWindowSurfaceSchema],
-  [/^\/api\/cases$/u, caseSurfaceSchema],
-  [/^\/api\/checks\/[^/]+$/u, checkHistorySchema],
-  [/^\/api\/check-results$/u, checkResultsCollectionSchema],
+  [/^\/api\/cases$/u, { parse: parseCaseSurface }],
+  [/^\/api\/alerts$/u, activeAlertsResponseSchema],
+  [/^\/api\/alerts\/[^/]+\/definition$/u, alertDefinitionResponseSchema],
+  [/^\/api\/alerts\/[^/]+\/revisions\/[^/]+$/u, alertRevisionResponseSchema],
+  [/^\/api\/probes$/u, probeCatalogResponseSchema],
+  [/^\/api\/probes\/[^/]+\/definition$/u, probeDefinitionResponseSchema],
+  [/^\/api\/probes\/[^/]+\/revisions\/[^/]+$/u, probeRevisionResponseSchema],
+  [/^\/api\/probes\/[^/]+\/result$/u, probeResultResponseSchema],
+  [
+    /^\/api\/probes\/[^/]+\/evaluations\/[^/]+$/u,
+    recordedProbeEvaluationSchema,
+  ],
+  [/^\/api\/probes\/[^/]+\/evaluations$/u, probeEvaluationsResponseSchema],
+  [/^\/api\/probes\/[^/]+\/availability$/u, probeAvailabilityDetailSchema],
+  [/^\/api\/probes\/[^/]+$/u, probeHistoryResponseSchema],
+  [/^\/api\/probe-results$/u, probeResultsCollectionSchema],
   [/^\/api\/lenses\/[^/]+$/u, lensDefinitionResponseSchema],
   [/^\/api\/lenses\/[^/]+\/result$/u, lensResultResponseSchema],
   [/^\/api\/lens-results$/u, lensResultsCollectionSchema],
@@ -100,10 +125,12 @@ export function responseSchemaFor(
   return responseSchemas.find(([pattern]) => pattern.test(pathname))?.[1];
 }
 
-/** Lens definitions accept no observation time; every other Web read forwards one. */
+/** Lens definitions and pinned rule revisions accept no observation time; every other Web read forwards one. */
 export function requireObservationAt(pathname: string): boolean {
   return (
-    pathname !== "/api/session" && !/^\/api\/lenses\/[^/]+$/u.test(pathname)
+    pathname !== "/api/session" &&
+    !/^\/api\/lenses\/[^/]+$/u.test(pathname) &&
+    !/^\/api\/(?:alerts|probes)\/[^/]+\/revisions\/[^/]+$/u.test(pathname)
   );
 }
 
@@ -212,15 +239,15 @@ export async function readTopologyAndNode(
   client: ReturnType<typeof hc<WebAppType>>,
 ) {
   const topology = await client.api.topology.$get({
-    query: { at: "0", include: "status,checkLinks" },
+    query: { at: "0", include: "status,probeLinks" },
   });
   expectTypeOf(topology.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (topology.status === 200) {
     (await topology.json()) satisfies
       | TopologyGraph
       | TopologyWithStatus
-      | TopologyWithCheckLinks
-      | TopologyWithStatusAndCheckLinks;
+      | TopologyWithProbeLinks
+      | TopologyWithStatusAndProbeLinks;
   }
 
   const detail = await client.api.nodes[":nodeId"].$get({
@@ -241,7 +268,7 @@ export async function readTopologyAndNode(
 
   const status = await client.api.nodes[":nodeId"].status.$get({
     param: { nodeId: "n1" },
-    query: { at: "0", part: "online" },
+    query: { at: "0", part: "indicator" },
   });
   expectTypeOf(status.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
@@ -250,9 +277,9 @@ export async function readTopologyAndNode(
     (await status.json()) satisfies
       | NodeStatusFull
       | NodeStatusOnline
-      | NodeStatusChecks
       | NodeStatusConflicts
-      | NodeStatusIndicator;
+      | NodeStatusIndicator
+      | { nodeId: string; at: number };
   }
   await client.api.nodes[":nodeId"].status.$get({
     param: { nodeId: "n1" },
@@ -262,20 +289,6 @@ export async function readTopologyAndNode(
 }
 
 export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
-  const check = await client.api.checks[":checkId"].$get({
-    param: { checkId: "load" },
-    query: { at: "0" },
-  });
-  expectTypeOf(check.status).toEqualTypeOf<200 | 400 | 401 | 404 | 500 | 503>();
-  if (check.status === 200)
-    (await check.json()) satisfies ReturnType<typeof checkHistorySchema.parse>;
-  if (check.status === 404) (await check.json()).code satisfies string;
-  await client.api.checks[":checkId"].$get({
-    // @ts-expect-error The path parameter is named checkId.
-    param: { id: "load" },
-    query: {},
-  });
-
   const timeline = await client.api.timeline.$get({
     query: {
       at: "0",
@@ -284,7 +297,7 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
       cursor: "tc_abc",
       kind: "attributeRevision",
       node: "n1",
-      check: "load",
+      alert: "disk-usage",
     },
   });
   expectTypeOf(timeline.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
@@ -296,7 +309,7 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   await client.api.timeline.$get({ query: { since: "0" } });
 
   const timelineEvent = await client.api.timeline[":eventRef"].$get({
-    param: { eventRef: "transition-1" },
+    param: { eventRef: "alert-transition-1" },
     query: { at: "0" },
   });
   expectTypeOf(timelineEvent.status).toEqualTypeOf<
@@ -305,7 +318,7 @@ export async function readHistory(client: ReturnType<typeof hc<WebAppType>>) {
   if (timelineEvent.status === 200)
     (await timelineEvent.json()) satisfies RpcWireContract<TimelineEventDetailResponse>;
   await client.api.timeline[":eventRef"].$get({
-    param: { eventRef: "transition-1" },
+    param: { eventRef: "alert-transition-1" },
     // @ts-expect-error Timeline event detail accepts only at.
     query: { kind: "transitionEvent" },
   });
@@ -515,120 +528,171 @@ export async function readMetrics(client: ReturnType<typeof hc<WebAppType>>) {
   });
 }
 
-export async function readSingleChecks(
+export async function readProbesAndAlerts(
   client: ReturnType<typeof hc<WebAppType>>,
 ) {
-  const catalog = await client.api.checks.$get({
+  const alerts = await client.api.alerts.$get({
+    query: { at: "0", severity: "critical", node: "n1" },
+  });
+  expectTypeOf(alerts.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
+  if (alerts.status === 200)
+    (await alerts.json()) satisfies ActiveAlertsResponse;
+  // @ts-expect-error Alerts list accepts only at, severity, and node.
+  await client.api.alerts.$get({ query: { typo: "1" } });
+
+  const alertDefinition = await client.api.alerts[":alertId"].definition.$get({
+    param: { alertId: "disk-usage" },
+    query: { at: "0" },
+  });
+  expectTypeOf(alertDefinition.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (alertDefinition.status === 200)
+    (await alertDefinition.json()) satisfies AlertDefinitionResponse;
+  await client.api.alerts[":alertId"].definition.$get({
+    param: { alertId: "disk-usage" },
+    // @ts-expect-error Alert definition accepts only at.
+    query: { node: "n1" },
+  });
+
+  const alertRevision = await client.api.alerts[":alertId"].revisions[
+    ":revisionId"
+  ].$get({
+    param: { alertId: "disk-usage", revisionId: "1" },
+    query: {},
+  });
+  expectTypeOf(alertRevision.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (alertRevision.status === 200)
+    (await alertRevision.json()) satisfies AlertRevisionResponse;
+  await client.api.alerts[":alertId"].revisions[":revisionId"].$get({
+    param: { alertId: "disk-usage", revisionId: "1" },
+    // @ts-expect-error Specific alert revisions accept no query parameters.
+    query: { at: "0" },
+  });
+
+  const catalog = await client.api.probes.$get({
     query: { at: "0", node: "n1" },
   });
   expectTypeOf(catalog.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (catalog.status === 200)
-    (await catalog.json()) satisfies CheckCatalogResponse;
-  // @ts-expect-error Checks catalog only accepts at and node.
-  await client.api.checks.$get({ query: { typo: "1" } });
+    (await catalog.json()) satisfies ProbeCatalogResponse;
+  // @ts-expect-error Probe catalog only accepts at and node.
+  await client.api.probes.$get({ query: { typo: "1" } });
 
-  const definition = await client.api.checks[":checkId"].definition.$get({
-    param: { checkId: "load" },
+  const history = await client.api.probes[":probeId"].$get({
+    param: { probeId: "dns" },
+    query: { at: "0" },
+  });
+  expectTypeOf(history.status).toEqualTypeOf<
+    200 | 400 | 401 | 404 | 500 | 503
+  >();
+  if (history.status === 200)
+    (await history.json()) satisfies ProbeHistoryResponse;
+
+  const definition = await client.api.probes[":probeId"].definition.$get({
+    param: { probeId: "dns" },
     query: { at: "0" },
   });
   expectTypeOf(definition.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (definition.status === 200)
-    (await definition.json()) satisfies CheckDefinitionResponse;
-  await client.api.checks[":checkId"].definition.$get({
-    param: { checkId: "load" },
-    // @ts-expect-error Check definition accepts only at.
+    (await definition.json()) satisfies ProbeDefinitionResponse;
+  await client.api.probes[":probeId"].definition.$get({
+    param: { probeId: "dns" },
+    // @ts-expect-error Probe definition accepts only at.
     query: { node: "n1" },
   });
 
-  const revision = await client.api.checks[":checkId"].revisions[
+  const revision = await client.api.probes[":probeId"].revisions[
     ":revisionId"
   ].$get({
-    param: { checkId: "load", revisionId: "1" },
+    param: { probeId: "dns", revisionId: "1" },
     query: {},
   });
   expectTypeOf(revision.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (revision.status === 200)
-    (await revision.json()) satisfies CheckRevisionResponse;
-  await client.api.checks[":checkId"].revisions[":revisionId"].$get({
-    param: { checkId: "load", revisionId: "1" },
-    // @ts-expect-error Specific revisions accept no query parameters.
+    (await revision.json()) satisfies ProbeRevisionResponse;
+  await client.api.probes[":probeId"].revisions[":revisionId"].$get({
+    param: { probeId: "dns", revisionId: "1" },
+    // @ts-expect-error Specific probe revisions accept no query parameters.
     query: { at: "0" },
   });
 
-  const result = await client.api.checks[":checkId"].result.$get({
-    param: { checkId: "load" },
-    query: { at: "0" },
+  const result = await client.api.probes[":probeId"].result.$get({
+    param: { probeId: "dns" },
+    query: { at: "0", include: "recent,availability" },
   });
   expectTypeOf(result.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (result.status === 200)
-    (await result.json()) satisfies CheckResultResponse;
-  await client.api.checks[":checkId"].result.$get({
-    param: { checkId: "load" },
-    // @ts-expect-error Single check result accepts only at.
+    (await result.json()) satisfies ProbeResultResponse;
+  await client.api.probes[":probeId"].result.$get({
+    param: { probeId: "dns" },
+    // @ts-expect-error Single probe result accepts only at and include.
     query: { node: "n1" },
   });
 
-  const evaluations = await client.api.checks[":checkId"].evaluations.$get({
-    param: { checkId: "load" },
-    query: { at: "10", from: "0", limit: "25", cursor: "cec_abc" },
+  const evaluations = await client.api.probes[":probeId"].evaluations.$get({
+    param: { probeId: "dns" },
+    query: { at: "10", from: "0", limit: "25", cursor: "pec_abc" },
   });
   expectTypeOf(evaluations.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (evaluations.status === 200)
-    (await evaluations.json()) satisfies CheckEvaluationsResponse;
-  await client.api.checks[":checkId"].evaluations.$get({
-    param: { checkId: "load" },
-    // @ts-expect-error Evaluation list accepts only at, from, limit, and cursor.
+    (await evaluations.json()) satisfies ProbeEvaluationsResponse;
+  await client.api.probes[":probeId"].evaluations.$get({
+    param: { probeId: "dns" },
+    // @ts-expect-error Probe evaluations accept only at, from, limit, and cursor.
     query: { node: "n1" },
   });
 
-  const evaluation = await client.api.checks[":checkId"].evaluations[
+  const evaluation = await client.api.probes[":probeId"].evaluations[
     ":evaluationId"
   ].$get({
-    param: { checkId: "load", evaluationId: "ce_abc" },
+    param: { probeId: "dns", evaluationId: "pe_abc" },
     query: {},
   });
   expectTypeOf(evaluation.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (evaluation.status === 200)
-    (await evaluation.json()) satisfies RecordedCheckEvaluation;
-  await client.api.checks[":checkId"].evaluations[":evaluationId"].$get({
-    param: { checkId: "load", evaluationId: "ce_abc" },
-    // @ts-expect-error Single evaluation reads accept no query parameters.
+    (await evaluation.json()) satisfies RecordedProbeEvaluation;
+  await client.api.probes[":probeId"].evaluations[":evaluationId"].$get({
+    param: { probeId: "dns", evaluationId: "pe_abc" },
+    // @ts-expect-error Single probe evaluation reads accept no query parameters.
     query: { at: "0" },
   });
 
-  const availability = await client.api.checks[":checkId"].availability.$get({
-    param: { checkId: "load" },
+  const availability = await client.api.probes[":probeId"].availability.$get({
+    param: { probeId: "dns" },
     query: { at: "0" },
   });
   expectTypeOf(availability.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
   >();
   if (availability.status === 200)
-    (await availability.json()) satisfies CheckAvailabilityDetail;
-  await client.api.checks[":checkId"].availability.$get({
-    param: { checkId: "load" },
-    // @ts-expect-error Check availability accepts only at.
+    (await availability.json()) satisfies ProbeAvailabilityDetail;
+  await client.api.probes[":probeId"].availability.$get({
+    param: { probeId: "dns" },
+    // @ts-expect-error Probe availability accepts only at.
     query: { node: "n1" },
   });
 
-  const results = await client.api["check-results"].$get({
+  const results = await client.api["probe-results"].$get({
     query: { at: "0", node: "n1", include: "recent,availability" },
   });
   expectTypeOf(results.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (results.status === 200)
-    (await results.json()) satisfies CheckResultsCollection;
-  // @ts-expect-error Check results collection only accepts at, node, and include.
-  await client.api["check-results"].$get({ query: { typo: "1" } });
+    (await results.json()) satisfies ProbeResultsCollection;
+  // @ts-expect-error Probe results collection only accepts at, node, and include.
+  await client.api["probe-results"].$get({ query: { typo: "1" } });
 }
 
 export async function readOpsAndCredentials(
@@ -732,7 +796,7 @@ export async function readTopologyEvidence(
   await client.api.topology.links.$get({ query: { scopeKey: "global" } });
 
   const linkDetail = await client.api.topology.links[":linkId"].$get({
-    param: { linkId: "check:vip" },
+    param: { linkId: "probe:vip" },
     query: { at: "0" },
   });
   expectTypeOf(linkDetail.status).toEqualTypeOf<
@@ -741,9 +805,9 @@ export async function readTopologyEvidence(
   if (linkDetail.status === 200)
     (await linkDetail.json()) satisfies TopologyLinkDetailResponse;
   await client.api.topology.links[":linkId"].$get({
-    param: { linkId: "check:vip" },
+    param: { linkId: "probe:vip" },
     // @ts-expect-error Single link detail accepts only at.
-    query: { kind: "check" },
+    query: { kind: "probe" },
   });
 
   const owner = await client.api.topology["address-owner"].$get({
