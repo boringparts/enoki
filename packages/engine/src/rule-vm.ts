@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   createContext,
   Script,
@@ -10,11 +10,22 @@ import { instrumentRuleJavaScript } from "./rule-instrument.ts";
 
 type WireRead = (request: string) => string;
 
+type HostReply =
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly message: string };
+
+type PendingInvocation = {
+  readonly input: string;
+  readonly read?: (request: string) => HostReply;
+  readonly budget: number;
+};
+
 /** Deterministic step ceiling shared by every rule invocation in one evaluation. */
 export const ruleStepBudgetBase = 100_000;
 export const ruleStepBudgetPerNode = 2_000;
 /** Catastrophic native-hang net. Step budgets normally stop rules long before this. */
 export const ruleWallClockLimitMs = 5_000;
+const maxWallClockReplays = 64;
 const artifactCacheLimit = 128;
 
 /**
@@ -64,6 +75,7 @@ type Artifact = {
   readonly globalKeys: ReadonlySet<string | symbol>;
   readonly call: Script;
   readonly clock: { at: number };
+  readonly setPending: (invocation: PendingInvocation | undefined) => void;
 };
 
 const artifacts = new Map<string, Artifact>();
@@ -71,9 +83,10 @@ const artifacts = new Map<string, Artifact>();
 // wide because nested evaluations would also corrupt the shared step budget.
 let sandboxRunning = false;
 
-// These functions run inside the new realm. They must close over no host
-// values except the supplied simulated-clock reader.
+// Runs once inside a newly created VM context. The supplied clock reader must
+// already have a null prototype so freezing never walks host prototypes.
 function freezeRealm(readNow: () => number): void {
+  "use strict";
   const globals = globalThis as Record<string, unknown>;
   const nativeDate = Date;
   function observationDate(this: unknown, ...args: unknown[]) {
@@ -95,6 +108,74 @@ function freezeRealm(readNow: () => number): void {
   });
   globals.Date = observationDate;
   Reflect.deleteProperty(Math, "random");
+
+  // Delete legacy stateful RegExp statics before freezing RegExp so captures
+  // never leak across calls sharing a context.
+  for (const key of [
+    "input",
+    "$_",
+    "lastMatch",
+    "$&",
+    "lastParen",
+    "$+",
+    "leftContext",
+    "$`",
+    "rightContext",
+    "$'",
+    "$1",
+    "$2",
+    "$3",
+    "$4",
+    "$5",
+    "$6",
+    "$7",
+    "$8",
+    "$9",
+  ]) {
+    Reflect.deleteProperty(RegExp, key);
+  }
+
+  // Collect syntax-reachable hidden intrinsic prototypes before freezing or
+  // removing constructors from globalThis.
+  const iteratorGlobal = globals.Iterator as
+    | {
+        prototype?: {
+          map?: (fn: (value: unknown) => unknown) => unknown;
+        };
+        from?: (iterable: unknown) => unknown;
+      }
+    | undefined;
+  const intrinsics: unknown[] = [
+    Object.getPrototypeOf([][Symbol.iterator]()),
+    Object.getPrototypeOf(""[Symbol.iterator]()),
+    Object.getPrototypeOf(new Map()[Symbol.iterator]()),
+    Object.getPrototypeOf(new Set()[Symbol.iterator]()),
+    Object.getPrototypeOf("".matchAll(/a/g)),
+    Object.getPrototypeOf(function* () {}),
+    Object.getPrototypeOf((function* () {})()),
+    Object.getPrototypeOf(async function () {}),
+    Object.getPrototypeOf(async function* () {}),
+    Object.getPrototypeOf((async function* () {})()),
+    Object.getPrototypeOf(Int8Array),
+    typeof Promise === "function" ? Promise.prototype : undefined,
+    iteratorGlobal,
+    iteratorGlobal?.prototype,
+    typeof iteratorGlobal?.prototype?.map === "function"
+      ? Object.getPrototypeOf(
+          Reflect.apply(iteratorGlobal.prototype.map, [].values(), [
+            (value: unknown) => value,
+          ]),
+        )
+      : undefined,
+    typeof iteratorGlobal?.from === "function"
+      ? Object.getPrototypeOf(
+          iteratorGlobal.from({
+            next: () => ({ done: true, value: undefined }),
+          }),
+        )
+      : undefined,
+  ];
+
   for (const key of [
     "Atomics",
     "SharedArrayBuffer",
@@ -105,6 +186,7 @@ function freezeRealm(readNow: () => number): void {
     "WebAssembly",
     "console",
     "Promise",
+    "AsyncDisposableStack",
   ]) {
     Reflect.deleteProperty(globals, key);
   }
@@ -130,6 +212,8 @@ function freezeRealm(readNow: () => number): void {
     freeze(entry?.get);
     freeze(entry?.set);
   }
+  freeze(readNow);
+  for (const intrinsic of intrinsics) freeze(intrinsic);
   for (const key of Reflect.ownKeys(globalThis)) {
     const entry = Object.getOwnPropertyDescriptor(globalThis, key);
     freezeDescriptor(entry);
@@ -142,20 +226,13 @@ function freezeRealm(readNow: () => number): void {
   }
 }
 
-// Freeze every built-in once per reused context, then lock the global property
-// values so a rule cannot replace them between invocations. Node's context
-// global proxy rejects preventExtensions, so extra globals are purged after
-// each call and a context that cannot be purged is discarded.
+// Compiled once per process; returns a one-shot installer for the context's
+// simulated clock reader so no __enoki* property ever touches globalThis.
 const freezeScript = new Script(`
-  ((freeze, readNow) => {
-    delete globalThis.__enokiHostNow;
+  "use strict";
+  ((freeze) => (readNow) => {
     freeze(readNow);
-    Object.defineProperties(globalThis, {
-      __enokiInput: { value: "", writable: true, configurable: false },
-      __enokiRead: { value: undefined, writable: true, configurable: false },
-      __enokiBudget: { value: 0, writable: true, configurable: false },
-    });
-  })((${freezeRealm.toString()}), __enokiHostNow);
+  })((${freezeRealm.toString()}))
 `);
 
 const contextOptions: CreateContextOptions = {
@@ -180,48 +257,97 @@ function artifactFor(
   }
 
   const clock = { at: 0 };
-  const sandbox: Record<string, unknown> = {
-    __enokiHostNow: () => clock.at,
-  };
+  const sandbox: Record<string, unknown> = {};
   const context = createContext(sandbox, contextOptions);
-  freezeScript.runInContext(context);
-  const call = new Script(`
-    ((program, run) => (input, read, budget) => {
+  const installRealm = freezeScript.runInContext(context) as (
+    readNow: () => number,
+  ) => void;
+  const readNow = Object.freeze(Object.setPrototypeOf(() => clock.at, null));
+  installRealm(readNow);
+
+  let pending: PendingInvocation | undefined;
+  const setPending = (invocation: PendingInvocation | undefined): void => {
+    pending = invocation;
+  };
+  const takeInvocation = Object.freeze(
+    Object.setPrototypeOf(() => {
+      const current = pending;
+      pending = undefined;
+      return current;
+    }, null),
+  );
+
+  // Use an unguessable lexical binding outside globalThis so call.runInContext
+  // enters the pre-compiled runner closure directly with VM timeout enforcement.
+  const entryPoint = `__invoke_${randomBytes(16).toString("hex")}`;
+  const instrumented = instrumentRuleJavaScript(javascript);
+  const factoryScript = new Script(`
+    "use strict";
+    let ${entryPoint};
+    ((makeProgram, run) => (takeInvocation) => {
       const encode = JSON.stringify;
-      let remaining = budget;
       const stepError = new Error("Rule exceeded its step budget.");
-      function charge(cost = 1) {
-        if (remaining < cost) throw stepError;
-        remaining -= cost;
-      }
-      try {
-        const params = JSON.parse(input);
-        return encode({
-          value: run(program, params, read, charge),
-          steps: budget - remaining,
-        });
-      } catch (error) {
-        return encode({
-          error:
-            error === stepError
-              ? "Rule exceeded its deterministic step budget of " + budget + " steps."
-              : error instanceof Error
-                ? String(error.message)
-                : "Rule execution interrupted.",
-          errorCode:
-            error === stepError ? "step_budget_exceeded" : "rule_failed",
-          steps: budget - remaining,
-        });
-      }
-    })(function(exports, __enokiCharge) { "use strict";\n${instrumentRuleJavaScript(javascript)}\n }, (${runner.toString()}))(__enokiInput, __enokiRead, __enokiBudget);
+      ${entryPoint} = () => {
+        const invocation = takeInvocation();
+        if (invocation === undefined) {
+          throw new Error("Rule invocation is not active.");
+        }
+        const { input, read: hostRead, budget } = invocation;
+        const sandboxRead = hostRead === undefined
+          ? undefined
+          : (request) => {
+              const reply = hostRead(String(request));
+              if (!reply.ok) throw new Error(reply.message);
+              return reply.value;
+            };
+        let remaining = budget;
+        function charge(cost = 1) {
+          const stepCost =
+            typeof cost === "number" && Number.isFinite(cost) && cost > 0
+              ? cost
+              : 1;
+          if (remaining < stepCost) throw stepError;
+          remaining -= stepCost;
+        }
+        try {
+          const params = JSON.parse(input);
+          return encode({
+            value: run(makeProgram(charge), params, sandboxRead),
+            steps: budget - remaining,
+          });
+        } catch (error) {
+          return encode({
+            error:
+              error === stepError
+                ? "Rule exceeded its deterministic step budget of " + budget + " steps."
+                : error instanceof Error
+                  ? String(error.message)
+                  : "Rule execution interrupted.",
+            errorCode:
+              error === stepError ? "step_budget_exceeded" : "rule_failed",
+            steps: budget - remaining,
+          });
+        }
+      };
+    })(
+      (__enokiCharge) => function(exports) { "use strict";\n${instrumented}\n },
+      (${runner.toString()})
+    )
   `);
-  const artifact = {
+  const installRunner = factoryScript.runInContext(context) as (
+    take: typeof takeInvocation,
+  ) => void;
+  installRunner(takeInvocation);
+
+  const call = new Script(`${entryPoint}();`);
+  const artifact: Artifact = {
     cacheKey: key,
     context,
     sandbox,
     globalKeys: new Set(Reflect.ownKeys(sandbox)),
     call,
     clock,
+    setPending,
   };
   artifacts.set(key, artifact);
   if (artifacts.size > artifactCacheLimit)
@@ -233,106 +359,224 @@ function artifactFor(
  * Runs module initialization, rule execution and serialization in one reused,
  * pre-frozen VM context.
  *
- * Each call re-enters with fresh module scope, a regenerated wrapper and the
- * simulated observation clock set to `at`. Built-in prototypes are frozen once
- * per context and the global object shape is closed, so no rule state survives
- * across calls.
+ * Each call re-enters with fresh module scope, a private host-callback bridge,
+ * and the simulated observation clock set to `at`. Built-in and hidden
+ * intrinsic prototypes are frozen once per context, legacy RegExp statics are
+ * removed, and the global object shape is closed.
  */
 export function createRuleScript(
   javascript: string,
   runner: (...args: never[]) => unknown,
 ) {
   return (
-    input: { at: number; stepBudget?: number } & Record<string, unknown>,
+    input: {
+      at: number;
+      stepBudget?: number;
+      wallClockLimitMs?: number;
+    } & Record<string, unknown>,
     read?: WireRead,
   ): RuleExecution<unknown> => {
     if (sandboxRunning)
       throw new Error("Nested rule sandbox execution is not permitted.");
-    const { stepBudget, ...payload } = input;
+    const { stepBudget, wallClockLimitMs, ...payload } = input;
     const budget = Math.max(1, Math.trunc(stepBudget ?? ruleStepBudget(0)));
-    const artifact = artifactFor(javascript, runner);
-    artifact.clock.at = input.at;
-    artifact.sandbox.__enokiInput = JSON.stringify(payload);
-    artifact.sandbox.__enokiRead = read;
-    artifact.sandbox.__enokiBudget = budget;
-    const startedAt = performance.now();
+    const limitMs = Math.max(
+      1,
+      Math.trunc(wallClockLimitMs ?? ruleWallClockLimitMs),
+    );
+    const encodedInput = JSON.stringify(payload);
+    const readCache = new Map<string, HostReply>();
+    const totalStartedAt = performance.now();
+    let totalPureJsMs = 0;
+    let replays = 0;
+
     sandboxRunning = true;
     try {
-      const output = artifact.call.runInContext(artifact.context, {
-        timeout: ruleWallClockLimitMs,
-      });
-      const durationMs = performance.now() - startedAt;
-      if (typeof output !== "string")
-        return {
-          ok: false,
-          error: new Error("Rule returned an invalid result."),
-          errorCode: "rule_failed",
-          measurement: { steps: 0, durationMs, stepBudget: budget },
-        };
-      const parsed = JSON.parse(output) as {
-        error?: unknown;
-        errorCode?: unknown;
-        steps?: unknown;
-        value?: unknown;
-      };
-      const measurement = {
-        steps:
-          typeof parsed.steps === "number" && Number.isFinite(parsed.steps)
-            ? parsed.steps
-            : 0,
-        durationMs,
-        stepBudget: budget,
-      };
-      if (typeof parsed.error === "string")
-        return {
-          ok: false,
-          error: new Error(parsed.error),
-          errorCode:
-            parsed.errorCode === "step_budget_exceeded"
-              ? "step_budget_exceeded"
-              : "rule_failed",
-          measurement,
-        };
-      return { ok: true, value: parsed.value, measurement };
-    } catch (error) {
-      const durationMs = performance.now() - startedAt;
-      const timedOut =
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        (error as { code?: unknown }).code === "ERR_SCRIPT_EXECUTION_TIMEOUT";
-      // A terminated script may leave its context unusable; rebuild it next time.
-      if (timedOut) artifacts.delete(artifact.cacheKey);
-      return {
-        ok: false,
-        error: new Error(
-          timedOut
-            ? `Rule did not complete within the ${ruleWallClockLimitMs}ms safety limit.`
-            : "Rule execution failed.",
-        ),
-        errorCode: timedOut ? "wall_clock_exceeded" : "rule_failed",
-        measurement: { steps: budget, durationMs, stepBudget: budget },
-      };
-    } finally {
-      sandboxRunning = false;
-      artifact.clock.at = 0;
-      artifact.sandbox.__enokiInput = "";
-      artifact.sandbox.__enokiRead = undefined;
-      artifact.sandbox.__enokiBudget = 0;
-      // A rule can still create new global properties. Remove them so module
-      // scope is the only place state can exist per invocation. If a rule
-      // defines an undeletable global, discard the context to keep calls
-      // isolated and pay the setup cost again on the next evaluation.
-      let clean = true;
-      for (const key of Reflect.ownKeys(artifact.sandbox)) {
-        if (artifact.globalKeys.has(key)) continue;
+      while (true) {
+        let artifact: Artifact;
         try {
-          if (!Reflect.deleteProperty(artifact.sandbox, key)) clean = false;
-        } catch {
-          clean = false;
+          artifact = artifactFor(javascript, runner);
+        } catch (error) {
+          return {
+            ok: false,
+            error:
+              error instanceof Error
+                ? error
+                : new Error("Rule instrumentation failed."),
+            errorCode: "rule_failed",
+            measurement: {
+              steps: 0,
+              durationMs: performance.now() - totalStartedAt,
+              stepBudget: budget,
+            },
+          };
+        }
+
+        let attemptHostMs = 0;
+        let newReads = 0;
+        let inHostCallback = false;
+        let activeHostStart = 0;
+        let activeWire: string | undefined;
+
+        function invokeAndCacheHostRead(wire: string): HostReply {
+          const cached = readCache.get(wire);
+          if (cached !== undefined) return cached;
+          inHostCallback = true;
+          activeHostStart = performance.now();
+          activeWire = wire;
+          let reply: HostReply;
+          try {
+            const result = read!(wire);
+            reply = Object.freeze(
+              Object.assign(Object.create(null), {
+                ok: true as const,
+                value: String(result),
+              }),
+            );
+          } catch (error) {
+            reply = Object.freeze(
+              Object.assign(Object.create(null), {
+                ok: false as const,
+                message: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          } finally {
+            if (inHostCallback) {
+              attemptHostMs += performance.now() - activeHostStart;
+              inHostCallback = false;
+              activeWire = undefined;
+            }
+          }
+          readCache.set(wire, reply);
+          newReads++;
+          return reply;
+        }
+
+        const safeRead =
+          read === undefined
+            ? undefined
+            : Object.freeze(
+                Object.setPrototypeOf(invokeAndCacheHostRead, null),
+              );
+
+        artifact.clock.at = input.at;
+        artifact.setPending(
+          Object.freeze(
+            Object.assign(Object.create(null), {
+              input: encodedInput,
+              read: safeRead,
+              budget,
+            }),
+          ) as PendingInvocation,
+        );
+
+        const remainingJsMs = Math.max(1, Math.ceil(limitMs - totalPureJsMs));
+        const attemptStartedAt = performance.now();
+        let timedOut = false;
+        try {
+          const output = artifact.call.runInContext(artifact.context, {
+            timeout: remainingJsMs,
+          });
+          const durationMs = performance.now() - totalStartedAt;
+          if (typeof output !== "string")
+            return {
+              ok: false,
+              error: new Error("Rule returned an invalid result."),
+              errorCode: "rule_failed",
+              measurement: { steps: 0, durationMs, stepBudget: budget },
+            };
+          const parsed = JSON.parse(output) as {
+            error?: unknown;
+            errorCode?: unknown;
+            steps?: unknown;
+            value?: unknown;
+          };
+          const measurement = {
+            steps:
+              typeof parsed.steps === "number" && Number.isFinite(parsed.steps)
+                ? parsed.steps
+                : 0,
+            durationMs,
+            stepBudget: budget,
+          };
+          if (typeof parsed.error === "string")
+            return {
+              ok: false,
+              error: new Error(parsed.error),
+              errorCode:
+                parsed.errorCode === "step_budget_exceeded"
+                  ? "step_budget_exceeded"
+                  : "rule_failed",
+              measurement,
+            };
+          return { ok: true, value: parsed.value, measurement };
+        } catch (error) {
+          const attemptElapsed = performance.now() - attemptStartedAt;
+          let interruptedWire: string | undefined;
+          if (inHostCallback) {
+            attemptHostMs += performance.now() - activeHostStart;
+            interruptedWire = activeWire;
+            inHostCallback = false;
+            activeWire = undefined;
+          }
+          timedOut =
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            (error as { code?: unknown }).code ===
+              "ERR_SCRIPT_EXECUTION_TIMEOUT";
+          // A terminated script may leave its context unusable; discard it and
+          // replay pure computation from the memoized read cache when host I/O
+          // consumed the wall clock rather than JS execution.
+          if (timedOut) {
+            artifacts.delete(artifact.cacheKey);
+            const attemptPureJsMs = Math.max(0, attemptElapsed - attemptHostMs);
+            totalPureJsMs += attemptPureJsMs;
+            if (totalPureJsMs < limitMs && replays < maxWallClockReplays) {
+              if (interruptedWire !== undefined && read !== undefined) {
+                invokeAndCacheHostRead(interruptedWire);
+              }
+              if (newReads > 0) {
+                replays++;
+                continue;
+              }
+            }
+          }
+          const durationMs = performance.now() - totalStartedAt;
+          return {
+            ok: false,
+            error: new Error(
+              timedOut
+                ? `Rule did not complete within the ${limitMs}ms safety limit.`
+                : "Rule execution failed.",
+            ),
+            errorCode: timedOut ? "wall_clock_exceeded" : "rule_failed",
+            measurement: { steps: budget, durationMs, stepBudget: budget },
+          };
+        } finally {
+          artifact.setPending(undefined);
+          artifact.clock.at = 0;
+          // A rule can still create new global properties. Remove them so module
+          // scope is the only place state can exist per invocation. If a rule
+          // defines an undeletable global, discard the context to keep calls
+          // isolated and pay the setup cost again on the next evaluation.
+          if (!timedOut) {
+            let clean = true;
+            for (const key of Reflect.ownKeys(artifact.sandbox)) {
+              if (artifact.globalKeys.has(key)) continue;
+              try {
+                if (!Reflect.deleteProperty(artifact.sandbox, key))
+                  clean = false;
+              } catch {
+                clean = false;
+              }
+            }
+            if (!clean) artifacts.delete(artifact.cacheKey);
+          }
         }
       }
-      if (!clean) artifacts.delete(artifact.cacheKey);
+    } finally {
+      sandboxRunning = false;
     }
   };
 }

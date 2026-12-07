@@ -5,7 +5,6 @@ import { lensHeaderSchema, type RuleDependencies } from "@enoki/core";
 import ts from "typescript";
 
 import { detectRuleDependencies } from "./rule-dependencies.ts";
-import { instrumentRuleJavaScript } from "./rule-instrument.ts";
 
 const workspaceDirectory = "/workspace";
 const libraryDirectory = "/standard-library";
@@ -140,6 +139,23 @@ export function compileRuleWorkspace(
         ],
       };
     }
+    const reserved = reservedIdentifier(file);
+    if (reserved !== undefined) {
+      const { line, character } = file.getLineAndCharacterOfPosition(
+        reserved.getStart(file),
+      );
+      return {
+        ok: false,
+        diagnostics: [
+          {
+            path: sourcePath,
+            line: line + 1,
+            column: character + 1,
+            message: 'Identifiers starting with "__enoki" are reserved.',
+          },
+        ],
+      };
+    }
     if (sourcePath.startsWith("lenses/")) {
       const checker = program.getTypeChecker();
       const diagnostic = lensHeaderTextDiagnostic(file, checker);
@@ -188,10 +204,6 @@ export function compileRuleWorkspace(
         ],
       };
     }
-    javascript.set(
-      sourcePath,
-      instrumentRuleJavaScript(javascript.get(sourcePath)!),
-    );
   }
 
   return { ok: true, javascript, dependencies };
@@ -661,6 +673,11 @@ function diagnosticAt(node: ts.Node, message: string): RuleDiagnostic {
     column: character + 1,
     message,
   };
+}
+
+function reservedIdentifier(node: ts.Node): ts.Identifier | undefined {
+  if (ts.isIdentifier(node) && node.text.startsWith("__enoki")) return node;
+  return ts.forEachChild(node, reservedIdentifier);
 }
 
 function asynchronousSyntax(node: ts.Node): ts.Node | undefined {

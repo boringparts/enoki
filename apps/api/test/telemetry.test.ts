@@ -72,3 +72,59 @@ void it("keeps bounded samples and ranks entries by measured cost", () => {
       ),
   );
 });
+
+void it("ranks diagnostics lexicographically by max, p95, total, steps.max, calls, and key, while preserving rule scope metadata", () => {
+  const sink = createTelemetrySink();
+  for (let index = 0; index < 2_000; index++) {
+    sink.record({
+      category: "rule",
+      key: "check:many-fast",
+      ruleKind: "check",
+      ruleId: "checks/many-fast.ts",
+      durationMs: 1.0,
+      steps: 10,
+    });
+  }
+  sink.record({
+    category: "rule",
+    key: "check:one-slower",
+    ruleKind: "check",
+    ruleId: "checks/one-slower.ts",
+    durationMs: 1.001,
+    steps: 5,
+  });
+  sink.record({
+    category: "rule",
+    key: "lens:tie-low-steps",
+    ruleKind: "lens",
+    ruleId: "lenses/tie-low-steps.ts",
+    durationMs: 0.5,
+    steps: 20,
+  });
+  sink.record({
+    category: "rule",
+    key: "lens:tie-high-steps",
+    ruleKind: "lens",
+    ruleId: "lenses/tie-high-steps.ts",
+    durationMs: 0.5,
+    steps: 200,
+  });
+  // Subsequent gauge/increment without ruleKind/ruleId must preserve original rule metadata.
+  sink.gauge({ category: "rule", key: "check:one-slower" }, "pending", 2);
+  sink.increment({ category: "rule", key: "check:one-slower" }, "retries");
+
+  const { entries } = sink.snapshot(9_000);
+  assert.deepEqual(
+    entries.map((entry) => entry.key),
+    [
+      "check:one-slower",
+      "check:many-fast",
+      "lens:tie-high-steps",
+      "lens:tie-low-steps",
+    ],
+  );
+  assert.equal(entries[0]?.ruleKind, "check");
+  assert.equal(entries[0]?.ruleId, "checks/one-slower.ts");
+  assert.deepEqual(entries[0]?.gauges, { pending: 2 });
+  assert.deepEqual(entries[0]?.counters, { retries: 1 });
+});

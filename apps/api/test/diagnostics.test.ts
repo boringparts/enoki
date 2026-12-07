@@ -44,6 +44,7 @@ void it("returns the admin diagnostics snapshot and records measured rule, inges
     const pulled = await (await request("/api/workspace/pull")).json();
     const checkPath = "checks/diag-check.ts";
     const lensPath = "lenses/diag-lens.ts";
+    const seriesPath = "lenses/diag-series.ts";
     const files = {
       ...pulled.files,
       [checkPath]: `import type { CheckDefinition } from "@enoki/sdk";
@@ -60,6 +61,16 @@ export default {
   project(ctx) {
     const uptime = ctx.self.metric("sys.uptime_seconds");
     return uptime === undefined ? ctx.insufficient() : ctx.stat({ value: uptime });
+  }
+} satisfies LensDefinition;`,
+      [seriesPath]: `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "series", id: "diag-series", title: "Diag series",
+  project(ctx) {
+    return ctx.series({
+      bucketSeconds: 3600,
+      lines: [{ label: "Uptime", node: ctx.self.id, metricKey: "sys.uptime_seconds" }],
+    });
   }
 } satisfies LensDefinition;`,
     };
@@ -112,6 +123,12 @@ export default {
     assert.ok(lens.stats.calls > 0);
     assert.ok(lens.stats.steps.total > 0);
     assert.ok(lens.stats.dbReads > 0);
+
+    const seriesLens = snapshot.entries.find(
+      (entry) => entry.category === "rule" && entry.ruleId === seriesPath,
+    );
+    assert.ok(seriesLens);
+    assert.equal(seriesLens.stats.dbReads, seriesLens.stats.calls * 2);
 
     const ingest = snapshot.entries.find(
       (entry) => entry.category === "ingest",

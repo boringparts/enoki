@@ -36,13 +36,12 @@ type Invocation = {
 };
 
 function checkProgram(
-  program: (exports: Record<string, unknown>, charge: () => void) => void,
+  program: (exports: Record<string, unknown>) => void,
   { at, context }: Invocation,
   read: (request: string) => string,
-  charge: () => void,
 ): unknown {
   const exports = Object.create(null) as Record<string, unknown>;
-  program(exports, charge);
+  program(exports);
   const definition = exports.default;
   if (
     typeof definition !== "object" ||
@@ -240,6 +239,8 @@ export type CheckInvocation = NonNullable<Invocation["context"]> & {
 export type CheckEvaluationOptions = {
   /** Deterministic sandbox step ceiling. Defaults to the empty-topology budget. */
   readonly stepBudget?: number;
+  /** Optional outer wall-clock safety limit override in milliseconds. */
+  readonly wallClockLimitMs?: number;
 };
 
 /**
@@ -268,6 +269,9 @@ export function createCheckRunner(javascript: string) {
           ...(options.stepBudget === undefined
             ? {}
             : { stepBudget: options.stepBudget }),
+          ...(options.wallClockLimitMs === undefined
+            ? {}
+            : { wallClockLimitMs: options.wallClockLimitMs }),
         },
         (wire) => {
           const request = JSON.parse(wire) as CheckRead;

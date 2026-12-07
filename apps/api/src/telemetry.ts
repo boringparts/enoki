@@ -147,12 +147,19 @@ function entryStats(aggregate: Aggregate): TelemetryEntryStats {
   };
 }
 
-/** Cost order puts the largest measured duration first, then p95 and total work. */
-function cost(entry: DiagnosticsEntry): number {
+/** Lexicographic cost order: max, p95, total duration, max steps, calls, then key. */
+function compareDiagnosticsEntries(
+  left: DiagnosticsEntry,
+  right: DiagnosticsEntry,
+): number {
   return (
-    entry.stats.durationMs.max * 1_000_000 +
-    entry.stats.durationMs.p95 * 1_000 +
-    entry.stats.durationMs.total
+    right.stats.durationMs.max - left.stats.durationMs.max ||
+    right.stats.durationMs.p95 - left.stats.durationMs.p95 ||
+    right.stats.durationMs.total - left.stats.durationMs.total ||
+    right.stats.steps.max - left.stats.steps.max ||
+    right.stats.calls - left.stats.calls ||
+    left.key.localeCompare(right.key) ||
+    left.category.localeCompare(right.category)
   );
 }
 
@@ -166,7 +173,26 @@ export function createTelemetrySink(): TelemetrySink {
     if (aggregate !== undefined) {
       aggregates.delete(id);
       aggregates.set(id, aggregate);
-      aggregate.scope = scope;
+      const merged: TelemetryScope = {
+        category: scope.category,
+        key: scope.key,
+        ...(scope.ruleKind !== undefined
+          ? { ruleKind: scope.ruleKind }
+          : aggregate.scope.ruleKind !== undefined
+            ? { ruleKind: aggregate.scope.ruleKind }
+            : {}),
+        ...(scope.ruleId !== undefined
+          ? { ruleId: scope.ruleId }
+          : aggregate.scope.ruleId !== undefined
+            ? { ruleId: aggregate.scope.ruleId }
+            : {}),
+        ...(scope.nodeId !== undefined
+          ? { nodeId: scope.nodeId }
+          : aggregate.scope.nodeId !== undefined
+            ? { nodeId: aggregate.scope.nodeId }
+            : {}),
+      };
+      aggregate.scope = merged;
       return aggregate;
     }
     aggregate = emptyAggregate(scope);
@@ -248,12 +274,7 @@ export function createTelemetrySink(): TelemetrySink {
           counters: namedValues(aggregate.counters),
         }),
       );
-      entries.sort(
-        (left, right) =>
-          cost(right) - cost(left) ||
-          right.stats.calls - left.stats.calls ||
-          left.key.localeCompare(right.key),
-      );
+      entries.sort(compareDiagnosticsEntries);
       return { generatedAt, entries };
     },
   };

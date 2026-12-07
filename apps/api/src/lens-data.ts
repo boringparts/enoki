@@ -22,9 +22,10 @@ import {
   type RuleMeasurement,
 } from "@enoki/engine";
 
+import type { CheckService } from "./check-service.ts";
 import type { LensEvaluationReport, Observability } from "./observability.ts";
 import { createQueryContext, type ObservationFrame } from "./rule-data.ts";
-import { lensRunnerFor } from "./rule-runners.ts";
+import { lensDependencies, lensRunnerFor } from "./rule-runners.ts";
 
 type SeriesSpec = Extract<ViewBlock, { kind: "series" }>;
 
@@ -243,6 +244,7 @@ export function createLensProjection(
       let lineAvailable = false;
 
       if (spec.bucketSeconds !== undefined) {
+        readCount++;
         const bucketed = query.readMetricBuckets(line.nodeId, line.metricKey, {
           from,
           bucketSeconds: spec.bucketSeconds,
@@ -266,6 +268,7 @@ export function createLensProjection(
           buckets,
         });
       } else {
+        readCount++;
         const seriesData = query.readMetricSeries(
           line.nodeId,
           line.metricKey,
@@ -570,9 +573,36 @@ export function projectNodeLenses(
     telemetry.clock.now(),
     cachedFrame,
   ),
+  checks?: CheckService,
 ) {
   const rules = database.readLenses();
   const frame = cachedFrame ?? query.frame();
+  let resolveCheckState:
+    | ((nodeId: string) => LensNode["nodeCheckState"] | undefined)
+    | undefined;
+  if (checks !== undefined) {
+    const needsAllCheckStates = rules.some((rule) => {
+      const scope = lensMetadata(rule).scope;
+      if (scope === "global" && !includeGlobal) return false;
+      const dependencies = lensDependencies(rule);
+      return (
+        dependencies.nodeCheckState &&
+        (scope === "global" || !dependencies.selfNodeCheckState)
+      );
+    });
+    if (needsAllCheckStates) {
+      const evaluated = checks.readDirectory(
+        topology.at,
+        telemetry.clock.now(),
+        { status: true, checkLinks: false },
+        query,
+      );
+      const states = new Map(
+        evaluated.nodes.map((node) => [node.nodeId, node.nodeCheckState]),
+      );
+      resolveCheckState = (nodeId) => states.get(nodeId);
+    }
+  }
   const projection = createLensProjection(
     database,
     {
@@ -582,7 +612,7 @@ export function projectNodeLenses(
     },
     telemetry.clock.now(),
     query,
-    undefined,
+    resolveCheckState,
     telemetry.lensEvaluationFinished,
   );
   const results: Array<{

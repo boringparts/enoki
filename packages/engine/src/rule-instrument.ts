@@ -1,7 +1,5 @@
 import ts from "typescript";
 
-export const instrumentationMarker = "/*@enoki:instrumented*/";
-
 /**
  * Recursive calls consume several steps each so runaway recursion reaches the
  * deterministic budget before the native call stack overflows. Loop iterations
@@ -9,17 +7,28 @@ export const instrumentationMarker = "/*@enoki:instrumented*/";
  */
 const functionEntryCost = 16;
 
+type Insertion = {
+  readonly position: number;
+  readonly kind: "close" | "open";
+  readonly order: number;
+  readonly text: string;
+};
+
+function findReservedIdentifier(node: ts.Node): ts.Identifier | undefined {
+  if (ts.isIdentifier(node) && node.text.startsWith("__enoki")) return node;
+  return ts.forEachChild(node, findReservedIdentifier);
+}
+
 /**
  * Injects shared step-counter charges into loop iterations and function entries
  * of the emitted rule JavaScript.
  *
- * The charge function is supplied as a parameter of the module wrapper created
- * by `rule-vm.ts`, so a charge never crosses the host boundary. Instrumentation
- * is textual on a parsed JavaScript AST: declarations are preserved and only
- * statements are inserted.
+ * Instrumentation is applied unconditionally at the VM compilation boundary so
+ * user code strings or comments can never suppress it. User identifiers starting
+ * with `__enoki` are rejected before insertion, and same-offset insertions are
+ * ordered by AST nesting so innermost closing tokens precede outer ones.
  */
 export function instrumentRuleJavaScript(javascript: string): string {
-  if (javascript.includes(instrumentationMarker)) return javascript;
   const file = ts.createSourceFile(
     "rule.js",
     javascript,
@@ -27,12 +36,26 @@ export function instrumentRuleJavaScript(javascript: string): string {
     true,
     ts.ScriptKind.JS,
   );
-  const insertions = new Map<number, string[]>();
-  function insert(position: number, text: string): void {
-    const existing = insertions.get(position);
-    if (existing === undefined) insertions.set(position, [text]);
-    else existing.push(text);
+  const reserved = findReservedIdentifier(file);
+  if (reserved !== undefined) {
+    throw new Error('Identifiers starting with "__enoki" are reserved.');
   }
+
+  const insertions = new Map<number, Insertion[]>();
+  let nextOrder = 0;
+
+  function insert(
+    position: number,
+    kind: Insertion["kind"],
+    order: number,
+    text: string,
+  ): void {
+    const entry: Insertion = { position, kind, order, text };
+    const existing = insertions.get(position);
+    if (existing === undefined) insertions.set(position, [entry]);
+    else existing.push(entry);
+  }
+
   function bodyStart(block: ts.Block): number {
     let position = block.getStart(file) + 1;
     for (const statement of block.statements) {
@@ -45,17 +68,21 @@ export function instrumentRuleJavaScript(javascript: string): string {
     }
     return position;
   }
-  function instrumentBlock(block: ts.Block, cost = 1): void {
-    insert(bodyStart(block), `\n__enokiCharge(${cost});`);
+
+  function instrumentBlock(block: ts.Block, order: number, cost = 1): void {
+    insert(bodyStart(block), "open", order, `\n__enokiCharge(${cost});`);
   }
-  function instrumentLoopBody(statement: ts.Statement): void {
-    if (ts.isBlock(statement)) instrumentBlock(statement);
+
+  function instrumentLoopBody(statement: ts.Statement, order: number): void {
+    if (ts.isBlock(statement)) instrumentBlock(statement, order);
     else {
-      insert(statement.getStart(file), "{__enokiCharge();");
-      insert(statement.getEnd(), "}");
+      insert(statement.getStart(file), "open", order, "{__enokiCharge();");
+      insert(statement.getEnd(), "close", order, "}");
     }
   }
+
   function visit(node: ts.Node): void {
+    const order = nextOrder++;
     if (
       (ts.isFunctionDeclaration(node) ||
         ts.isFunctionExpression(node) ||
@@ -66,23 +93,26 @@ export function instrumentRuleJavaScript(javascript: string): string {
         ts.isConstructorDeclaration(node)) &&
       node.body !== undefined
     ) {
-      if (ts.isBlock(node.body)) instrumentBlock(node.body, functionEntryCost);
+      if (ts.isBlock(node.body))
+        instrumentBlock(node.body, order, functionEntryCost);
       else {
         // An expression-bodied arrow becomes a block that charges and returns.
         insert(
           node.body.getStart(file),
+          "open",
+          order,
           `{__enokiCharge(${functionEntryCost});return (`,
         );
-        insert(node.body.getEnd(), ");}");
+        insert(node.body.getEnd(), "close", order, ");}");
       }
     } else if (ts.isClassStaticBlockDeclaration(node)) {
-      instrumentBlock(node.body);
+      instrumentBlock(node.body, order);
     } else if (ts.isForStatement(node) || ts.isForInStatement(node)) {
-      instrumentLoopBody(node.statement);
+      instrumentLoopBody(node.statement, order);
     } else if (ts.isForOfStatement(node)) {
-      instrumentLoopBody(node.statement);
+      instrumentLoopBody(node.statement, order);
     } else if (ts.isWhileStatement(node) || ts.isDoStatement(node)) {
-      instrumentLoopBody(node.statement);
+      instrumentLoopBody(node.statement, order);
     }
     ts.forEachChild(node, visit);
   }
@@ -91,10 +121,17 @@ export function instrumentRuleJavaScript(javascript: string): string {
   const positions = [...insertions.keys()].sort((left, right) => right - left);
   let output = javascript;
   for (const position of positions) {
+    const entries = insertions.get(position)!;
+    entries.sort((left, right) => {
+      if (left.kind !== right.kind) return left.kind === "close" ? -1 : 1;
+      return left.kind === "close"
+        ? right.order - left.order
+        : left.order - right.order;
+    });
     output =
       output.slice(0, position) +
-      insertions.get(position)!.join("") +
+      entries.map(({ text }) => text).join("") +
       output.slice(position);
   }
-  return `${instrumentationMarker}\n${output}`;
+  return output;
 }

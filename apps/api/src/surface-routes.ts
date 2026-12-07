@@ -16,9 +16,10 @@ import {
   scalarQuery,
   type Env,
 } from "./http.ts";
-import { projectNodeLenses } from "./lens-data.ts";
+import { lensMetadata, projectNodeLenses } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
 import { createQueryContext, readMetricCatalog } from "./rule-data.ts";
+import { lensDependencies } from "./rule-runners.ts";
 
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */
 export function readNodeAt(
@@ -29,13 +30,20 @@ export function readNodeAt(
   requestedId: string,
   time: string | undefined,
   evaluateChecks = true,
+  evaluateAllChecks = false,
 ) {
   if (checks === undefined)
     return failure(context, 503, "database_unavailable");
   const at = time === undefined ? now : observedTime(time);
   if (at === undefined)
     return failure(context, 400, "invalid_observation_time");
-  const found = checks.readForNode(requestedId, at, now, evaluateChecks);
+  const found = checks.readForNode(
+    requestedId,
+    at,
+    now,
+    evaluateChecks,
+    evaluateAllChecks,
+  );
   return found ?? failure(context, 404, "node_not_found");
 }
 
@@ -76,6 +84,15 @@ export function surfaceRouter(
         return failure(context, 503, "database_unavailable");
       const now = telemetry.clock.now();
       return database.withReadSnapshot(() => {
+        // Pre-evaluate all topology check states before entering node lenses
+        // when any active node lens may inspect peer `nodeCheckState`.
+        const needsAllCheckStates = database.readLenses().some((rule) => {
+          if (lensMetadata(rule).scope !== "node") return false;
+          const dependencies = lensDependencies(rule);
+          return (
+            dependencies.nodeCheckState && !dependencies.selfNodeCheckState
+          );
+        });
         const found = readNodeAt(
           context,
           database,
@@ -83,10 +100,13 @@ export function surfaceRouter(
           now,
           context.req.param("nodeId"),
           context.req.valid("query").at,
+          true,
+          needsAllCheckStates,
         );
         if (found instanceof Response) return found;
         const { node, at, requestedAt, topology, frame } = found;
-        const query = createQueryContext(database, at, now, frame);
+        const query =
+          found.query ?? createQueryContext(database, at, now, frame);
         const lenses = projectNodeLenses(
           database,
           topology,

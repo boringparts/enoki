@@ -77,13 +77,12 @@ function validateTableShape(
 }
 
 function runLens(
-  program: (exports: Record<string, unknown>, charge: () => void) => void,
+  program: (exports: Record<string, unknown>) => void,
   { at, context, unitKinds = [] }: Invocation,
   read: (message: string) => string,
-  charge: () => void,
 ): unknown {
   const exports = Object.create(null) as Record<string, unknown>;
-  program(exports, charge);
+  program(exports);
   const definition = exports.default;
   if (
     typeof definition !== "object" ||
@@ -1035,10 +1034,17 @@ export function createLensRunner(javascript: string) {
       at: number,
       context: LensContext,
       read: (request: LensRead) => LensWireResult,
+      options: { readonly wallClockLimitMs?: number } = {},
     ): RuleExecution<LensBlockOutcome> {
       const input: Invocation = { at, context, unitKinds: semanticUnitKinds };
       const execution = execute(
-        { ...input, stepBudget: ruleStepBudget(context.nodes.length) },
+        {
+          ...input,
+          stepBudget: ruleStepBudget(context.nodes.length),
+          ...(options.wallClockLimitMs === undefined
+            ? {}
+            : { wallClockLimitMs: options.wallClockLimitMs }),
+        },
         (message) =>
           JSON.stringify(read(JSON.parse(message) as LensRead) ?? null),
       );
