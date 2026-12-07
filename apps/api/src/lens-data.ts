@@ -15,20 +15,22 @@ import {
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import {
-  createLensRunner,
   type LensNode,
   type LensRead,
   type LensReading,
+  type RuleExecution,
+  type RuleMeasurement,
 } from "@enoki/engine";
 
-import type { Observability } from "./observability.ts";
+import type { LensEvaluationReport, Observability } from "./observability.ts";
 import { createQueryContext, type ObservationFrame } from "./rule-data.ts";
+import { lensRunnerFor } from "./rule-runners.ts";
 
 type SeriesSpec = Extract<ViewBlock, { kind: "series" }>;
 
 const freshnessMs = 300_000;
 
-type LensRunner = ReturnType<typeof createLensRunner>;
+type LensRunner = ReturnType<typeof lensRunnerFor>;
 
 export function lensIdForPath(path: string): string {
   return path.slice("lenses/".length, -".ts".length);
@@ -45,7 +47,7 @@ export function lensMetadata(rule: LensActivation): LensCatalogEntry {
   let description = binding.description;
   if (kind === undefined || id === undefined || title === undefined) {
     try {
-      const header = createLensRunner(rule.javascript).header(0);
+      const header = lensRunnerFor(rule).header(0);
       scope = header.scope;
       kind = header.kind;
       id = header.id ?? lensId;
@@ -87,6 +89,7 @@ export function createLensProjection(
   resolveCheckState?: (
     nodeId: string,
   ) => LensNode["nodeCheckState"] | undefined,
+  reportEvaluation?: LensEvaluationReport,
 ) {
   const at = frame.topology.at;
   const deferCheckState = resolveCheckState !== undefined;
@@ -114,6 +117,9 @@ export function createLensProjection(
     );
   const baseRefs = resolveRefs(frame.refs);
   const ruleRefsCache = new Map<string, Record<string, string | null>>();
+  // Database-backed host reads executed for the current synchronous evaluation.
+  // They feed the diagnostics `dbReads` counter without piercing the database layer.
+  let readCount = 0;
 
   function expired(nodeId: string, observedAt: number): boolean {
     return (
@@ -123,6 +129,14 @@ export function createLensProjection(
   }
 
   function read(request: LensRead) {
+    // Attribute and check-state reads come from the prepared frame/map. Metric,
+    // counter, and list reads are the database-backed lookups for this card.
+    if (
+      request.kind === "metric" ||
+      request.kind === "counter" ||
+      request.kind === "list"
+    )
+      readCount++;
     const { kind, nodeId, key } = request;
     if (kind === "checkState") {
       return (
@@ -357,7 +371,7 @@ export function createLensProjection(
     rule: LensActivation,
     nodeId?: string,
     onRead?: (request: LensRead) => void,
-  ): LensBlockOutcome {
+  ): RuleExecution<LensBlockOutcome> {
     let refs = ruleRefsCache.get(rule.path);
     if (refs === undefined) {
       const ruleRefs = rule.binding.refs;
@@ -439,6 +453,28 @@ export function createLensProjection(
     return outcome;
   }
 
+  function failedOutcome(
+    rule: LensActivation,
+    nodeId: string | undefined,
+    error: unknown,
+  ): LensBlockOutcome {
+    const meta = lensMetadata(rule);
+    return {
+      status: "failed",
+      lensId: meta.lensId,
+      blockId: JSON.stringify([rule.path, nodeId ?? null, meta.id]),
+      scope: meta.scope,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      kind: meta.kind,
+      title: meta.title,
+      errorCode: "lens_evaluation_failed",
+      error:
+        error instanceof Error && error.message
+          ? error.message
+          : "Lens evaluation failed.",
+    };
+  }
+
   function projectOutcome(
     runner: LensRunner,
     rule: LensActivation,
@@ -446,25 +482,34 @@ export function createLensProjection(
     onRead?: (request: LensRead) => void,
   ): LensBlockOutcome {
     query.recordLensRun();
+    const startedAt = performance.now();
+    const readsBefore = readCount;
+    let measurement: RuleMeasurement | undefined;
+    let outcome: LensBlockOutcome;
+    let errorCode: "lens_evaluation_failed" | null = null;
     try {
-      return reconcileOutcome(project(runner, rule, nodeId, onRead));
+      const execution = project(runner, rule, nodeId, onRead);
+      measurement = execution.measurement;
+      if (!execution.ok) {
+        errorCode = "lens_evaluation_failed";
+        outcome = failedOutcome(rule, nodeId, execution.error);
+      } else {
+        outcome = reconcileOutcome(execution.value);
+      }
     } catch (error) {
-      const meta = lensMetadata(rule);
-      return {
-        status: "failed",
-        lensId: meta.lensId,
-        blockId: JSON.stringify([rule.path, nodeId ?? null, meta.id]),
-        scope: meta.scope,
+      errorCode = "lens_evaluation_failed";
+      outcome = failedOutcome(rule, nodeId, error);
+    } finally {
+      reportEvaluation?.({
+        ruleId: rule.path,
         ...(nodeId === undefined ? {} : { nodeId }),
-        kind: meta.kind,
-        title: meta.title,
-        errorCode: "lens_evaluation_failed",
-        error:
-          error instanceof Error && error.message
-            ? error.message
-            : "Lens evaluation failed.",
-      };
+        durationMs: measurement?.durationMs ?? performance.now() - startedAt,
+        steps: measurement?.steps ?? 0,
+        dbReads: readCount - readsBefore,
+        errorCode,
+      });
     }
+    return outcome;
   }
 
   return {
@@ -474,24 +519,39 @@ export function createLensProjection(
     preview(
       rule: LensActivation,
       onRead?: (request: LensRead) => void,
-      runner = createLensRunner(rule.javascript),
-    ): LensPreview {
+      runner = lensRunnerFor(rule),
+    ): { preview: LensPreview; measurement: RuleMeasurement } {
       const { description, scope } = lensMetadata(rule);
       const metadata = description === undefined ? {} : { description };
+      const measurement = { steps: 0, durationMs: 0, stepBudget: 0 };
+      function outcomeFor(nodeId?: string): LensBlockOutcome {
+        const execution = project(runner, rule, nodeId, onRead);
+        measurement.steps += execution.measurement.steps;
+        measurement.durationMs += execution.measurement.durationMs;
+        measurement.stepBudget += execution.measurement.stepBudget;
+        if (!execution.ok) throw execution.error;
+        return reconcileOutcome(execution.value);
+      }
       if (scope === "global")
         return {
-          scope: "global",
-          ...metadata,
-          outcome: reconcileOutcome(project(runner, rule, undefined, onRead)),
+          preview: {
+            scope: "global",
+            ...metadata,
+            outcome: outcomeFor(),
+          },
+          measurement,
         };
       return {
-        scope: "node",
-        ...metadata,
-        nodes: nodes.map(({ id, title }) => ({
-          nodeId: id,
-          title,
-          outcome: reconcileOutcome(project(runner, rule, id, onRead)),
-        })),
+        preview: {
+          scope: "node",
+          ...metadata,
+          nodes: nodes.map(({ id, title }) => ({
+            nodeId: id,
+            title,
+            outcome: outcomeFor(id),
+          })),
+        },
+        measurement,
       };
     },
   };
@@ -522,13 +582,15 @@ export function projectNodeLenses(
     },
     telemetry.clock.now(),
     query,
+    undefined,
+    telemetry.lensEvaluationFinished,
   );
   const results: Array<{
     nodeId?: string;
     outcomes: LensBlockOutcome[];
   }> = [];
   for (const rule of rules) {
-    const runner = createLensRunner(rule.javascript);
+    const runner = lensRunnerFor(rule);
     const project = (nodeId?: string) => {
       const outcome = projection.projectOutcome(runner, rule, nodeId);
       if (outcome.status === "failed") {

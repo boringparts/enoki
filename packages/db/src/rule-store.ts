@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import type { CheckHeader } from "@enoki/core";
+import type { CheckHeader, RuleDependencies } from "@enoki/core";
 
 export type CheckBinding = {
   kind: "check";
@@ -10,6 +10,8 @@ export type CheckBinding = {
   /** Stable synthetic endpoint for an address that the observation graph has yet to discover. */
   targetAddress?: { address: string; scopeKey: string; scopeResolved?: true };
   refs: Record<string, string>;
+  /** Static cross-layer reads recorded by the compiler for host-prepared snapshots. */
+  dependencies?: RuleDependencies;
 };
 
 export type RuleActivation = {

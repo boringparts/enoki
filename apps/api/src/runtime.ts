@@ -86,6 +86,9 @@ export function createApp(
     })
     .get("*", compress());
   const app = mountWebRoutes(middleware, database, checks, telemetry)
+    .get("/api/diagnostics", (context) =>
+      context.json(telemetry.diagnosticsSnapshot()),
+    )
     .get("/api/health", (context) => {
       context.header("Cache-Control", "no-store");
       try {
@@ -155,7 +158,7 @@ export function createApp(
         database,
         request.data,
         now,
-        telemetry.checkEvaluationFinished,
+        telemetry,
         (path, revision) => checks?.activate(path, revision, now),
         checks === undefined ? undefined : (at) => checks.read(at, now),
       );
@@ -187,6 +190,7 @@ export function createApp(
     })
     .route("/api", knowledgeRouter(database, checks, telemetry.clock))
     .post("/api/ingest", async (context) => {
+      const ingestStartedAt = performance.now();
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
       const body = await readJson(context.req.raw);
@@ -216,6 +220,11 @@ export function createApp(
           ),
       );
       if (accepted.length > 0) notifications?.flush();
+      telemetry.ingestFinished({
+        startedAt: ingestStartedAt,
+        envelopes: batch.envelopes.length,
+        accepted: accepted.length,
+      });
       return context.json({ ok: true }, 202);
     });
   if (webRoot !== undefined) {

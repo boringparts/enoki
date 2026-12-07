@@ -311,6 +311,7 @@ function buildDefaultActivations(): ReadonlyMap<string, LensActivation> {
         kind: "lens",
         ...meta,
         refs: {},
+        dependencies: result.dependencies.get(path)!,
       },
     });
   }

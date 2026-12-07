@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import type { LensBlockKind, LensScope } from "@enoki/core";
+import type { LensBlockKind, LensScope, RuleDependencies } from "@enoki/core";
 
 export type LensBinding = {
   kind: "lens";
@@ -10,6 +10,8 @@ export type LensBinding = {
   title?: string;
   description?: string;
   refs: Record<string, string>;
+  /** Static cross-layer reads recorded by the compiler for host-prepared snapshots. */
+  dependencies?: RuleDependencies;
 };
 
 export type LensActivation = {

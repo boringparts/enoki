@@ -32,7 +32,7 @@ import {
   type CheckSignal,
   type RuleRevision,
 } from "@enoki/db";
-import { createCheckRunner, type CheckRead } from "@enoki/engine";
+import type { CheckRead } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
 import {
@@ -46,6 +46,7 @@ import {
   type ObservationFrame,
   type QueryContext,
 } from "./rule-data.ts";
+import { checkRunnerFor } from "./rule-runners.ts";
 
 const sweepInterval = 30_000;
 
@@ -72,17 +73,10 @@ export function createCheckService(
   database: CenterDatabase,
   reportEvaluation: Observability["checkEvaluationFinished"],
 ) {
-  const compiled = new Map<number, ReturnType<typeof createCheckRunner>>();
   let lastSweep: number | undefined;
 
   function runnerFor(rule: RuleRevision) {
-    let runner = compiled.get(rule.revisionId);
-    if (runner === undefined) {
-      runner = createCheckRunner(rule.javascript);
-      if (compiled.size >= 512) compiled.delete(compiled.keys().next().value!);
-      compiled.set(rule.revisionId, runner);
-    }
-    return runner;
+    return checkRunnerFor(rule);
   }
 
   type RunResult =
@@ -104,7 +98,7 @@ export function createCheckService(
   ): RunResult {
     const dependencies = new Map<string, CheckSignal>();
     try {
-      const verdict = evaluateCheck(
+      const { verdict } = evaluateCheck(
         database,
         frame,
         rule,

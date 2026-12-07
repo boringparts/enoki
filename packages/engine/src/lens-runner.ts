@@ -14,7 +14,11 @@ import {
 } from "@enoki/core";
 
 import type { CheckRead, CheckReading } from "./check-runner.ts";
-import { createRuleScript } from "./rule-vm.ts";
+import {
+  createRuleScript,
+  ruleStepBudget,
+  type RuleExecution,
+} from "./rule-vm.ts";
 
 export type LensNode = {
   id: string;
@@ -73,12 +77,13 @@ function validateTableShape(
 }
 
 function runLens(
-  program: (exports: Record<string, unknown>) => void,
+  program: (exports: Record<string, unknown>, charge: () => void) => void,
   { at, context, unitKinds = [] }: Invocation,
   read: (message: string) => string,
+  charge: () => void,
 ): unknown {
   const exports = Object.create(null) as Record<string, unknown>;
-  program(exports);
+  program(exports, charge);
   const definition = exports.default;
   if (
     typeof definition !== "object" ||
@@ -1023,37 +1028,67 @@ function runLens(
 export function createLensRunner(javascript: string) {
   const execute = createRuleScript(javascript, runLens);
   const header = (at: number): LensHeader =>
-    lensHeaderSchema.parse(execute({ at }));
+    lensHeaderSchema.parse(unwrapExecution(execute({ at })));
   return {
     header,
     project(
       at: number,
       context: LensContext,
       read: (request: LensRead) => LensWireResult,
-    ): LensBlockOutcome {
+    ): RuleExecution<LensBlockOutcome> {
       const input: Invocation = { at, context, unitKinds: semanticUnitKinds };
-      const raw = execute(input, (message) =>
-        JSON.stringify(read(JSON.parse(message) as LensRead) ?? null),
+      const execution = execute(
+        { ...input, stepBudget: ruleStepBudget(context.nodes.length) },
+        (message) =>
+          JSON.stringify(read(JSON.parse(message) as LensRead) ?? null),
       );
-      const validated = lensBlockOutcomeSchema.safeParse(raw);
-      if (!validated.success) {
-        throw new Error(
-          `Invalid lens block: ${validated.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`,
-        );
-      }
+      if (!execution.ok) return execution;
+      const validated = lensBlockOutcomeSchema.safeParse(execution.value);
+      if (!validated.success)
+        return {
+          ok: false,
+          error: new Error(
+            `Invalid lens block: ${validated.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`,
+          ),
+          errorCode: "rule_failed",
+          measurement: execution.measurement,
+        };
       const outcome = validated.data;
       if (outcome.status === "available" && outcome.block.kind === "table") {
-        validateTableShape(outcome.block.columns, outcome.block.rows);
+        try {
+          validateTableShape(outcome.block.columns, outcome.block.rows);
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error : new Error(String(error)),
+            errorCode: "rule_failed",
+            measurement: execution.measurement,
+          };
+        }
       } else if (
         outcome.status === "insufficient" &&
         outcome.partial?.columns !== undefined &&
         outcome.partial?.rows !== undefined
       ) {
-        validateTableShape(outcome.partial.columns, outcome.partial.rows);
+        try {
+          validateTableShape(outcome.partial.columns, outcome.partial.rows);
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error : new Error(String(error)),
+            errorCode: "rule_failed",
+            measurement: execution.measurement,
+          };
+        }
       }
-      return outcome;
+      return { ok: true, value: outcome, measurement: execution.measurement };
     },
   };
+}
+
+function unwrapExecution(execution: RuleExecution<unknown>): unknown {
+  if (!execution.ok) throw execution.error;
+  return execution.value;
 }
 
 export type { ViewBlock };

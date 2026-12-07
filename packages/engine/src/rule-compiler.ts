@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { lensHeaderSchema } from "@enoki/core";
+import { lensHeaderSchema, type RuleDependencies } from "@enoki/core";
 import ts from "typescript";
+
+import { detectRuleDependencies } from "./rule-dependencies.ts";
+import { instrumentRuleJavaScript } from "./rule-instrument.ts";
 
 const workspaceDirectory = "/workspace";
 const libraryDirectory = "/standard-library";
@@ -33,7 +36,12 @@ export type RuleDiagnostic = {
 
 /** JavaScript is keyed by the original source paths and is available only for the entire batch. */
 export type RuleCompilation =
-  | { readonly ok: true; readonly javascript: ReadonlyMap<string, string> }
+  | {
+      readonly ok: true;
+      readonly javascript: ReadonlyMap<string, string>;
+      /** Static cross-layer dependencies recorded for each source path. */
+      readonly dependencies: ReadonlyMap<string, RuleDependencies>;
+    }
   | { readonly ok: false; readonly diagnostics: readonly RuleDiagnostic[] };
 
 /**
@@ -82,6 +90,7 @@ export function compileRuleWorkspace(
   }
 
   const javascript = new Map<string, string>();
+  const dependencies = new Map<string, RuleDependencies>();
   const host: ts.CompilerHost = {
     getSourceFile(fileName, languageVersion) {
       const source = files.get(fileName);
@@ -113,6 +122,7 @@ export function compileRuleWorkspace(
   for (const [sourcePath] of sources) {
     const file = program.getSourceFile(workspacePath(sourcePath));
     if (file === undefined) continue;
+    dependencies.set(sourcePath, detectRuleDependencies(file));
     const asynchronous = asynchronousSyntax(file);
     if (asynchronous !== undefined) {
       const { line, character } = file.getLineAndCharacterOfPosition(
@@ -178,9 +188,13 @@ export function compileRuleWorkspace(
         ],
       };
     }
+    javascript.set(
+      sourcePath,
+      instrumentRuleJavaScript(javascript.get(sourcePath)!),
+    );
   }
 
-  return { ok: true, javascript };
+  return { ok: true, javascript, dependencies };
 }
 
 function lensHeaderTextDiagnostic(

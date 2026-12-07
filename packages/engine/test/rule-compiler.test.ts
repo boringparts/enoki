@@ -79,6 +79,87 @@ export default {
   assert.equal(rejectedHeader.diagnostics[0]?.path, path);
 });
 
+void it("records static cross-layer dependencies for host-prepared snapshots", () => {
+  const sdk = createRuleSdk({
+    nodeRefs: ["router"],
+    attributes: new Map(),
+    metricKeys: [],
+  });
+  const selfOnly = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/self-state.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "stat", title: "State",
+  project(ctx) { return ctx.stat({ value: ctx.self.nodeCheckState }); },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(selfOnly.ok);
+  if (selfOnly.ok) {
+    assert.deepEqual(selfOnly.dependencies.get("lenses/self-state.ts"), {
+      nodeCheckState: true,
+      selfNodeCheckState: true,
+      probes: false,
+      alerts: false,
+      nodeIndicator: false,
+    });
+  }
+
+  const allNodes = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/all-states.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "stat", title: "States",
+  project(ctx) {
+    const down = ctx.nodes().filter((node) => node.nodeCheckState === "down").length;
+    return ctx.stat({ value: down });
+  },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(allNodes.ok);
+  if (allNodes.ok) {
+    assert.deepEqual(allNodes.dependencies.get("lenses/all-states.ts"), {
+      nodeCheckState: true,
+      selfNodeCheckState: false,
+      probes: false,
+      alerts: false,
+      nodeIndicator: false,
+    });
+  }
+
+  const unrelated = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/load.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "stat", title: "Load",
+  project(ctx) { return ctx.stat({ value: 1 }); },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(unrelated.ok);
+  if (unrelated.ok)
+    assert.deepEqual(unrelated.dependencies.get("lenses/load.ts"), {
+      nodeCheckState: false,
+      selfNodeCheckState: false,
+      probes: false,
+      alerts: false,
+      nodeIndicator: false,
+    });
+});
+
 void it("compiles pure-data unit presets, bucketed bidirectional series, table units, and comparison blocks while rejecting mode and invalid directions", () => {
   const sdk = createRuleSdk({
     nodeRefs: ["router", "nas"],

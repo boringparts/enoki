@@ -155,7 +155,17 @@ export default {
     );
     const published = await request("/api/workspace/push", draft);
     assert.equal(published.status, 200, await published.clone().text());
-    assert.deepEqual((await published.json()).changes, changes);
+    const publishedChanges = (await published.json()).changes;
+    assert.deepEqual(
+      publishedChanges.map(
+        ({ measurement: _measurement, ...change }: { measurement: unknown }) =>
+          change,
+      ),
+      changes.map(
+        ({ measurement: _measurement, ...change }: { measurement: unknown }) =>
+          change,
+      ),
+    );
     const routerId = directory.nodes.find(
       ({ title }: { title: string }) => title === "router",
     ).nodeId;

@@ -244,15 +244,16 @@ function lensPreviewLines(
 }
 
 function previewLines(
-  { path, before, after }: WorkspacePushResult["changes"][number],
+  { path, before, after, measurement }: WorkspacePushResult["changes"][number],
   at: number,
 ): string[] {
+  const measured = `${measurement.steps} steps, ${measurement.durationMs.toFixed(1)} ms`;
   if (
     (before !== null && "scope" in before) ||
     (after !== null && "scope" in after)
   )
     return [
-      path,
+      `${path}  (${measured})`,
       ...lensPreviewLines(
         "Before",
         before !== null && "scope" in before ? before : null,
@@ -266,7 +267,7 @@ function previewLines(
     ];
   const state = (value: typeof before) =>
     value !== null && "state" in value ? value.state : "—";
-  return [`${path}  ${state(before)} → ${state(after)}`];
+  return [`${path}  ${state(before)} → ${state(after)}  (${measured})`];
 }
 
 const previewFields = {

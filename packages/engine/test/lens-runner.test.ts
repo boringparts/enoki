@@ -62,7 +62,13 @@ function lens(definition: string) {
       context: LensObservations,
       read: Parameters<typeof runner.project>[2],
     ) {
-      return runner.project(at, { ...context, header: runner.header(0) }, read);
+      const execution = runner.project(
+        at,
+        { ...context, header: runner.header(0) },
+        read,
+      );
+      if (!execution.ok) throw execution.error;
+      return execution.value;
     },
   };
 }
@@ -231,7 +237,7 @@ void it("rejects dynamic multi-card arrays, forged returns, and a mismatched blo
   );
 });
 
-void it("interrupts a runaway lens projection at the 50ms sandbox limit", () => {
+void it("interrupts a runaway lens projection at the deterministic step budget", () => {
   const runaway = lens(`{
     scope: "global",
     kind: "stat",
@@ -242,7 +248,7 @@ void it("interrupts a runaway lens projection at the 50ms sandbox limit", () => 
   }`);
   assert.throws(
     () => runaway.project(1000, globalContext, () => undefined),
-    /50ms limit/u,
+    /step budget/u,
   );
 });
 

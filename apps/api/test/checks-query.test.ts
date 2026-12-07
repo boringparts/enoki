@@ -656,14 +656,14 @@ export default {
     assert.equal(v2Attr.name, "Attr v2");
     assert.equal(v2Attr.verdict.state, "down");
 
-    // Advance past timeoutAt -> timeout check fails cleanly with 50ms limit error.
+    // Advance past timeoutAt -> the infinite check stops at its deterministic step budget.
     world.clock.advance(timeoutAt - world.clock.now());
     const timedOut = checkResultResponseSchema.parse(
       await (await request("/api/checks/timeout/result")).json(),
     );
     assert.equal(timedOut.status, "failed");
     assert.equal(timedOut.errorCode, "check_evaluation_failed");
-    assert.match(timedOut.error, /50ms/u);
+    assert.match(timedOut.error, /step budget/u);
 
     // At 8 days (inside 365-day retention), metric and counter checks at v2SampleAt remain evaluated.
     assert.equal(rawRetentionMs, 365 * 24 * 3_600_000);

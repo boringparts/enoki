@@ -17,14 +17,13 @@ import type {
 } from "@enoki/db";
 import {
   compileRuleWorkspace,
-  createCheckRunner,
-  createLensRunner,
   createRuleSdk,
   unobservedKeyDiagnostic,
   unobservedLensKeyDiagnostic,
   type CheckRead,
   type LensRead,
   type RuleDiagnostic,
+  type RuleMeasurement,
 } from "@enoki/engine";
 
 import { createLensProjection } from "./lens-data.ts";
@@ -35,6 +34,7 @@ import {
   observedCatalog,
   resolveCheckBinding,
 } from "./rule-data.ts";
+import { checkRunnerFor, lensRunnerFor } from "./rule-runners.ts";
 
 const tsconfig =
   JSON.stringify(
@@ -107,7 +107,7 @@ export function pushWorkspace(
   database: CenterDatabase,
   request: WorkspacePush,
   now: number,
-  reportEvaluation: Observability["checkEvaluationFinished"],
+  telemetry: Observability,
   activated?: (path: string, revision: RuleRevision | undefined) => void,
   topologyAt?: (at: number) => TopologySurface,
 ): WorkspaceResult {
@@ -198,7 +198,14 @@ export function pushWorkspace(
           topology,
           nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
         };
-        projection = createLensProjection(database, projectionFrame, now);
+        projection = createLensProjection(
+          database,
+          projectionFrame,
+          now,
+          undefined,
+          undefined,
+          telemetry.lensEvaluationFinished,
+        );
       }
       return projection;
     }
@@ -286,6 +293,12 @@ export function pushWorkspace(
       }
     }
 
+    const zeroMeasurement: RuleMeasurement = {
+      steps: 0,
+      durationMs: 0,
+      stepBudget: 0,
+    };
+
     for (const path of [...sources.keys()].sort()) {
       const source = sources.get(path)!;
       const previous = current.get(path);
@@ -294,7 +307,8 @@ export function pushWorkspace(
         let before: LensPreview | null = null;
         try {
           const javascript = compilation.javascript.get(path)!;
-          const runner = createLensRunner(javascript);
+          const dependencies = compilation.dependencies.get(path);
+          const runner = lensRunnerFor({ hash: hash(source), javascript });
           const header = runner.header(now);
           const id = header.id ?? path.slice("lenses/".length, -".ts".length);
           const candidate: LensActivation = {
@@ -311,6 +325,7 @@ export function pushWorkspace(
               ...(header.description === undefined
                 ? {}
                 : { description: header.description }),
+              ...(dependencies === undefined ? {} : { dependencies }),
               refs: {
                 ...live.refs,
                 ...(previous?.binding.kind === "lens"
@@ -322,7 +337,10 @@ export function pushWorkspace(
           lenses.set(path, candidate);
           if (changedPath && previous?.binding.kind === "lens") {
             try {
-              before = lensProjection().preview(previous as LensActivation);
+              const preview = lensProjection().preview(
+                previous as LensActivation,
+              );
+              before = preview.preview;
             } catch {
               // A broken active lens remains replaceable and removable.
             }
@@ -333,7 +351,13 @@ export function pushWorkspace(
               collectLensRead(candidate.binding.scope, path, request),
             runner,
           );
-          if (changedPath) previews.set(path, { path, before, after });
+          if (changedPath)
+            previews.set(path, {
+              path,
+              before,
+              after: after.preview,
+              measurement: after.measurement,
+            });
         } catch (error) {
           reject(path, error);
         }
@@ -341,7 +365,8 @@ export function pushWorkspace(
       }
       try {
         const javascript = compilation.javascript.get(path)!;
-        const runner = createCheckRunner(javascript);
+        const dependencies = compilation.dependencies.get(path);
+        const runner = checkRunnerFor({ hash: hash(source), javascript });
         const header = runner.header(now);
         const previousRevision =
           previous !== undefined &&
@@ -354,7 +379,12 @@ export function pushWorkspace(
           source,
           hash: hash(source),
           javascript,
-          binding: resolveCheckBinding(header, live, previousRevision),
+          binding: resolveCheckBinding(
+            header,
+            live,
+            previousRevision,
+            dependencies,
+          ),
         };
         candidates.set(path, candidate);
         retiredWarnings(path, candidate.binding);
@@ -366,8 +396,10 @@ export function pushWorkspace(
               observed,
               previous as RuleActivation,
               now,
-              reportEvaluation,
-            );
+              (result) => {
+                if (changedPath) telemetry.checkEvaluationFinished(result);
+              },
+            ).verdict;
           } catch {
             before = {
               state: "unknown",
@@ -380,13 +412,19 @@ export function pushWorkspace(
           observed,
           candidate,
           now,
-          changedPath ? reportEvaluation : () => {},
+          changedPath ? telemetry.checkEvaluationFinished : () => {},
           {
             onRead: (read) => addWarning(unseen(path, read)),
             getRunner: () => runner,
           },
         );
-        if (changedPath) previews.set(path, { path, before, after });
+        if (changedPath)
+          previews.set(path, {
+            path,
+            before,
+            after: after.verdict,
+            measurement: after.measurement,
+          });
       } catch (error) {
         reject(path, error);
       }
@@ -396,17 +434,22 @@ export function pushWorkspace(
       if (sources.has(path)) continue;
       const previous = current.get(path);
       let before: CheckVerdict | LensPreview | null = null;
+      let measurement: RuleMeasurement = zeroMeasurement;
       try {
         if (previous?.binding.kind === "check") {
-          before = evaluateCheck(
+          const evaluated = evaluateCheck(
             database,
             observed,
             previous as RuleActivation,
             now,
-            reportEvaluation,
+            telemetry.checkEvaluationFinished,
           );
+          before = evaluated.verdict;
+          measurement = evaluated.measurement;
         } else if (previous?.binding.kind === "lens") {
-          before = lensProjection().preview(previous as LensActivation);
+          const preview = lensProjection().preview(previous as LensActivation);
+          before = preview.preview;
+          measurement = preview.measurement;
         }
       } catch {
         // A broken or unresolvable previous revision still disappears.
@@ -416,12 +459,14 @@ export function pushWorkspace(
           path,
           before: before as LensPreview | null,
           after: null,
+          measurement,
         });
       else
         previews.set(path, {
           path,
           before: before as CheckVerdict | null,
           after: null,
+          measurement,
         });
     }
 

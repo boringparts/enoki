@@ -3,6 +3,7 @@ import { z } from "zod";
 import { decodeUtf8Base64Url, encodeUtf8Base64Url } from "./base64url.ts";
 import { lensPreviewSchema } from "./lenses.ts";
 import { observedAtSchema } from "./observation-envelope.ts";
+import { previewMeasurementSchema } from "./rules.ts";
 
 export const checkStateSchema = z.enum(["up", "degraded", "down", "unknown"]);
 export type CheckState = z.infer<typeof checkStateSchema>;
@@ -253,11 +254,13 @@ export const workspacePushResultSchema = z.object({
         path: rulePathSchema.regex(/^checks\//u),
         before: checkVerdictSchema.nullable(),
         after: checkVerdictSchema.nullable(),
+        measurement: previewMeasurementSchema,
       }),
       z.object({
         path: rulePathSchema.regex(/^lenses\//u),
         before: lensPreviewSchema.nullable(),
         after: lensPreviewSchema.nullable(),
+        measurement: previewMeasurementSchema,
       }),
     ]),
   ),

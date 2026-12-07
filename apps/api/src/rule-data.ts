@@ -32,14 +32,16 @@ import {
 } from "@enoki/db";
 import {
   attributeType,
-  createCheckRunner,
+  ruleStepBudget,
   type CheckNode,
   type CheckRead,
   type CheckReading,
   type RuleCatalog,
+  type RuleMeasurement,
 } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
+import { checkRunnerFor } from "./rule-runners.ts";
 
 function readSignals(read: CheckRead): CheckSignal[] {
   const { nodeId, key, kind } = read;
@@ -499,6 +501,7 @@ export function resolveCheckBinding(
   header: CheckHeader,
   frame: ObservationFrame,
   revision?: RuleRevision,
+  dependencies?: CheckBinding["dependencies"],
 ): CheckBinding {
   const previous = revision?.binding;
   function resolve(ref: string): string {
@@ -513,7 +516,16 @@ export function resolveCheckBinding(
       : resolve(header.source);
   const refs = { ...frame.refs, ...previous?.refs };
   refs[header.source] = sourceId;
-  const binding: CheckBinding = { kind: "check", header, sourceId, refs };
+  const bindingDependencies = dependencies ?? previous?.dependencies;
+  const binding: CheckBinding = {
+    kind: "check",
+    header,
+    sourceId,
+    refs,
+    ...(bindingDependencies === undefined
+      ? {}
+      : { dependencies: bindingDependencies }),
+  };
   if (header.target === undefined) return binding;
   if ("node" in header.target) {
     const oldTarget = previous?.header.target;
@@ -1108,9 +1120,9 @@ export function createQueryContext(
     rule: RuleActivation & { activatedAt?: number },
     report: Observability["checkEvaluationFinished"],
     {
-      getRunner = () => createCheckRunner(rule.javascript),
+      getRunner = () => checkRunnerFor(rule),
     }: {
-      getRunner?: () => ReturnType<typeof createCheckRunner>;
+      getRunner?: () => ReturnType<typeof checkRunnerFor>;
     } = {},
   ): CheckEvaluationOutcome {
     const sourceId = resolveEndpoint(rule.binding.sourceId);
@@ -1138,7 +1150,7 @@ export function createQueryContext(
     let incompleteFrom: number | undefined;
     diagnostics.checkRuns++;
     try {
-      const verdict = executeCheck(
+      const { verdict } = executeCheck(
         rule,
         at,
         targetId,
@@ -1160,6 +1172,7 @@ export function createQueryContext(
         },
         report,
         getRunner,
+        ruleStepBudget(frame().nodes.size),
       );
       const signals = [...dependencies.values()];
       if (incompleteFrom !== undefined) {
@@ -1233,14 +1246,17 @@ function executeCheck(
   resolveNode: (id: string) => CheckNode,
   read: (request: CheckRead) => CheckReading | undefined,
   report: Observability["checkEvaluationFinished"],
-  getRunner: () => ReturnType<typeof createCheckRunner>,
-): CheckVerdict {
+  getRunner: () => ReturnType<typeof checkRunnerFor>,
+  stepBudget: number,
+): { verdict: CheckVerdict; measurement: RuleMeasurement } {
   const startedAt = performance.now();
   let errorCode: "check_evaluation_failed" | null = null;
+  let measurement: RuleMeasurement | undefined;
+  let dbReads = 0;
   try {
     const runner = getRunner();
     const { binding } = rule;
-    return runner.evaluate(
+    const execution = runner.evaluate(
       {
         at,
         self: resolveNode(binding.sourceId),
@@ -1253,13 +1269,34 @@ function executeCheck(
         ),
         ttlSeconds: binding.header.ttlSeconds,
       },
-      read,
+      (request) => {
+        // Attribute and health reads are served from the in-memory frame;
+        // metric and counter reads are database-backed.
+        if (
+          request.kind === "metric" ||
+          request.kind === "counter" ||
+          request.kind === "fresh"
+        )
+          dbReads++;
+        return read(request);
+      },
+      { stepBudget },
     );
+    measurement = execution.measurement;
+    if (!execution.ok) throw execution.error;
+    return { verdict: execution.value, measurement };
   } catch (error) {
     errorCode = "check_evaluation_failed";
     throw error;
   } finally {
-    report(startedAt, errorCode);
+    report({
+      ruleId: rule.path,
+      nodeId: target ?? rule.binding.sourceId,
+      durationMs: measurement?.durationMs ?? performance.now() - startedAt,
+      steps: measurement?.steps ?? 0,
+      dbReads,
+      errorCode,
+    });
   }
 }
 
@@ -1286,18 +1323,21 @@ export function evaluateCheck(
   {
     onRead,
     onIncompleteHistory,
-    getRunner = () => createCheckRunner(rule.javascript),
+    getRunner = () => checkRunnerFor(rule),
   }: {
     onRead?: (request: CheckRead) => void;
     onIncompleteHistory?: () => void;
-    getRunner?: () => ReturnType<typeof createCheckRunner>;
+    getRunner?: () => ReturnType<typeof checkRunnerFor>;
   } = {},
-) {
+): { verdict: CheckVerdict; measurement: RuleMeasurement } {
   if (checkIsRetired(rule, frame, database))
     return {
-      state: "unknown",
-      detail: "This node is retired.",
-    } satisfies CheckVerdict;
+      verdict: {
+        state: "unknown",
+        detail: "This node is retired.",
+      },
+      measurement: { steps: 0, durationMs: 0, stepBudget: 0 },
+    } satisfies { verdict: CheckVerdict; measurement: RuleMeasurement };
   const { nodeId: target } = checkTarget(rule, frame, database);
   return executeCheck(
     rule,
@@ -1323,6 +1363,7 @@ export function evaluateCheck(
     },
     report,
     getRunner,
+    ruleStepBudget(frame.nodes.size),
   );
 }
 
