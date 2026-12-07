@@ -1267,3 +1267,217 @@ export default {
     database.close();
   }
 });
+
+void it("does not inflate consecutiveFailures when querying at > latest.observedAt without newer failing observations", async () => {
+  const { openDatabase } = await import("@enoki/db");
+  const { createObservability } = await import("../src/observability.ts");
+  const { pushWorkspace } = await import("../src/workspace.ts");
+  const t10 = Date.UTC(2025, 0, 1) + 10_000;
+  let clockNow = t10;
+  const telemetry = createObservability(
+    { now: () => clockNow, subscribe: () => () => {} },
+    () => {},
+  );
+  const database = openDatabase(":memory:");
+  try {
+    const probes = createProbeService(
+      database,
+      telemetry.probeEvaluationFinished,
+      telemetry.snapshots,
+    );
+    database.appendObservations(
+      [probeEnvelope("host-r", "r-0", t10, { serviceUp: false, rttMs: 50 })],
+      t10,
+      undefined,
+      (obs, corr) => probes.accept(obs, t10, false, corr, true),
+    );
+    const push = pushWorkspace(
+      database,
+      {
+        state: { version: 1, hashes: {} },
+        files: {
+          "probes/single-fail.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Single Fail",
+  source: "host-r",
+  evaluate(ctx) {
+    const rtt = ctx.self.metric("egress.ai.rtt_ms");
+    return ctx.self.attr("service.up")
+      ? ctx.up({ value: rtt })
+      : ctx.down({ value: rtt });
+  },
+} satisfies ProbeDefinition;`,
+        },
+      },
+      t10,
+      telemetry,
+      (path, rev) => probes.activate(path, rev as never, t10),
+    );
+    assert.ok("result" in push);
+
+    // Single recorded failure at t = 10_000 -> queries at +5ms and +1_000ms must keep consecutiveFailures === 1.
+    clockNow = t10 + 5;
+    assert.equal(
+      probes.readProbesAt(clockNow, clockNow)[0]?.consecutiveFailures,
+      1,
+    );
+    clockNow = t10 + 1_000;
+    assert.equal(
+      probes.readProbesAt(clockNow, clockNow)[0]?.consecutiveFailures,
+      1,
+    );
+
+    // Un-drained newer failing L1 observation at t = 15_000 -> consecutiveFailures advances to 2.
+    clockNow = t10 + 5_000;
+    database.appendObservations(
+      [
+        probeEnvelope("host-r", "r-1-undrained", clockNow, {
+          serviceUp: false,
+          rttMs: 65,
+        }),
+      ],
+      clockNow,
+      undefined,
+      () => {},
+    );
+    assert.equal(
+      probes.readProbesAt(clockNow, clockNow)[0]?.consecutiveFailures,
+      2,
+    );
+  } finally {
+    database.close();
+  }
+});
+
+void it("does not re-evaluate adsorbed address-target probes on unrelated node topology heartbeats", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+
+    const { edgeToken: srcToken } = await client.issueEdgeToken("vip-src");
+    const { edgeToken: watcher1Token } =
+      await client.issueEdgeToken("watcher-1");
+    const { edgeToken: watcher2Token } =
+      await client.issueEdgeToken("watcher-2");
+    const { edgeToken: laptopToken } =
+      await client.issueEdgeToken("laptop-noise");
+
+    await client.ingest(srcToken, {
+      observerId: "vip-src",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "src-0",
+      observedAt: t0,
+      leaseMs: 120_000,
+      output: {
+        topology: { anchors: ["wg:vip-src"] },
+        attributes: { "sys.hostname": "vip-src", "vip.ok": true },
+      },
+    });
+    await client.ingest(watcher1Token, {
+      observerId: "watcher-1",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "w1-0",
+      observedAt: t0,
+      leaseMs: 120_000,
+      output: {
+        topology: {
+          anchors: ["wg:watcher-1"],
+          globalAddresses: [{ address: "203.0.113.77", role: "owned" }],
+        },
+        attributes: { "sys.hostname": "watcher-1" },
+      },
+    });
+    await client.ingest(laptopToken, {
+      observerId: "laptop-noise",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "lap-0",
+      observedAt: t0,
+      leaseMs: 120_000,
+      output: {
+        topology: { anchors: ["wg:laptop-noise"] },
+        attributes: { "sys.hostname": "laptop-noise" },
+      },
+    });
+
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/vip-owned.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "VIP Owned",
+  source: "vip-src",
+  target: { address: "203.0.113.77", scope: "global" },
+  evaluate(ctx) {
+    return ctx.source.attr("vip.ok") ? ctx.up() : ctx.down();
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // 3 routine topology heartbeats from unrelated node laptop-noise with observedAt = now - 5ms
+    // (staying under 30s sweep boundary): MUST produce zero spurious probe evaluations!
+    for (let i = 1; i <= 3; i++) {
+      world.clock.advance(2_000);
+      const now = world.clock.now();
+      await client.ingest(laptopToken, {
+        observerId: "laptop-noise",
+        collectorId: "builtin:system",
+        collectorVersion: "1",
+        envelopeId: `lap-${i}`,
+        observedAt: now - 5,
+        leaseMs: 120_000,
+        output: {
+          topology: { anchors: ["wg:laptop-noise"] },
+          attributes: { "sys.hostname": "laptop-noise" },
+        },
+      });
+    }
+    await world.waitForCatchupIdle();
+
+    const tNoise = world.clock.now();
+    const availAfterNoise = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/vip-owned/availability?at=${tNoise}`)
+      ).json(),
+    );
+    assert.equal(availAfterNoise.counts.up, 1);
+
+    // Transferring 203.0.113.77 to watcher-2 genuinely changes resolved target -> DOES trigger recording!
+    world.clock.advance(2_000);
+    const tHandover = world.clock.now();
+    await client.ingest(watcher2Token, {
+      observerId: "watcher-2",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "w2-claim",
+      observedAt: tHandover - 5,
+      leaseMs: 120_000,
+      output: {
+        topology: {
+          anchors: ["wg:watcher-2"],
+          globalAddresses: [{ address: "203.0.113.77", role: "owned" }],
+        },
+        attributes: { "sys.hostname": "watcher-2" },
+      },
+    });
+    await world.waitForCatchupIdle();
+
+    const availAfterTransfer = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/vip-owned/availability?at=${tHandover}`)
+      ).json(),
+    );
+    assert.equal(availAfterTransfer.counts.up, 2);
+  });
+});

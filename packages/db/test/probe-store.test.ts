@@ -321,13 +321,19 @@ void it("supports recent-180 queries, cursor pagination, consecutive failures, a
     verdict: { state: "down", reading: { value: 189 } },
   });
 
-  // Reverse dependency index updates writeGeneration and queries accurately.
+  // Reverse dependency index and resolved target tracking update writeGeneration and query cleanly.
   const genDeps = db.writeGeneration();
-  db.setProbeDependencies(path, [
-    { nodeId: "n00000001", kind: "attr", key: "dns.ok" },
-    { nodeId: "n00000001", kind: "metric", key: "dns.rtt_ms" },
-  ]);
+  db.setProbeDependencies(
+    path,
+    [
+      { nodeId: "n00000001", kind: "attr", key: "dns.ok" },
+      { nodeId: "n00000001", kind: "metric", key: "dns.rtt_ms" },
+    ],
+    "n00000002",
+  );
   assert.equal(db.writeGeneration(), genDeps + 1);
+  assert.equal(db.readProbeTargetId(path), "n00000002");
+  assert.equal(db.readProbeDependencies(path).length, 2);
   assert.deepEqual(
     [
       ...db.probesForSignals([
@@ -343,6 +349,7 @@ void it("supports recent-180 queries, cursor pagination, consecutive failures, a
   );
   db.removeProbeDependencies(path);
   assert.equal(db.writeGeneration(), genDeps + 2);
+  assert.equal(db.readProbeTargetId(path), undefined);
   assert.equal(
     db.probesForSignals([{ nodeId: "n00000001", kind: "attr", key: "dns.ok" }])
       .size,

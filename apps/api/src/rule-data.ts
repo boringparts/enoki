@@ -1618,6 +1618,7 @@ export function createQueryContext(
     ]);
     const dependencies = new Map<string, ProbeSignal>();
     let incompleteFrom: number | undefined;
+    let latestInputAt: number | undefined;
     diagnostics.checkRuns++;
     try {
       const { verdict, measurement } = executeProbe(
@@ -1651,6 +1652,16 @@ export function createQueryContext(
             },
           });
           if (reading === undefined) return undefined;
+          if (request.kind !== "health") {
+            const inputAt =
+              reading.observedAt ?? reading.provenance?.observedAt;
+            if (
+              inputAt !== undefined &&
+              (latestInputAt === undefined || inputAt > latestInputAt)
+            ) {
+              latestInputAt = inputAt;
+            }
+          }
           return {
             value: reading.value,
             observedAt: reading.observedAt,
@@ -1672,6 +1683,7 @@ export function createQueryContext(
           retainedFrom: incompleteFrom,
           signals,
           measurement,
+          ...(latestInputAt === undefined ? {} : { latestInputAt }),
         };
       }
       return {
@@ -1683,6 +1695,7 @@ export function createQueryContext(
         verdict,
         signals,
         measurement,
+        ...(latestInputAt === undefined ? {} : { latestInputAt }),
       };
     } catch (error) {
       return {
@@ -1696,6 +1709,7 @@ export function createQueryContext(
             ? error.message
             : "The probe could not be evaluated.",
         signals: [...dependencies.values()],
+        ...(latestInputAt === undefined ? {} : { latestInputAt }),
       };
     }
   }
@@ -1744,6 +1758,7 @@ export type ProbeEvaluationOutcome =
       verdict: ProbeVerdict;
       signals: ProbeSignal[];
       measurement: RuleMeasurement;
+      latestInputAt?: number;
     }
   | {
       status: "failed";
@@ -1753,6 +1768,7 @@ export type ProbeEvaluationOutcome =
       targetAddress?: { address: string; scopeKey: string };
       error: string;
       signals: ProbeSignal[];
+      latestInputAt?: number;
     }
   | {
       status: "insufficient";
@@ -1763,6 +1779,7 @@ export type ProbeEvaluationOutcome =
       retainedFrom: number;
       signals: ProbeSignal[];
       measurement: RuleMeasurement;
+      latestInputAt?: number;
     }
   | {
       status: "inactive";

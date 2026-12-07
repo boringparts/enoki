@@ -191,7 +191,10 @@ export function createProbeStore(sqlite: DatabaseSync) {
     "SELECT probe_path AS probePath FROM probe_dependencies WHERE node_id = ? AND kind = ? AND key = ?",
   );
   const readSignalsForPath = sqlite.prepare(
-    "SELECT node_id AS nodeId, kind, key FROM probe_dependencies WHERE probe_path = ? ORDER BY node_id, kind, key",
+    "SELECT node_id AS nodeId, kind, key FROM probe_dependencies WHERE probe_path = ? AND kind <> 'target' ORDER BY node_id, kind, key",
+  );
+  const readTargetForPath = sqlite.prepare(
+    "SELECT node_id AS nodeId FROM probe_dependencies WHERE probe_path = ? AND kind = 'target' AND key = '' LIMIT 1",
   );
   const insertEvaluation = sqlite.prepare(`
     INSERT INTO probe_evaluations(
@@ -381,11 +384,21 @@ export function createProbeStore(sqlite: DatabaseSync) {
     setProbeDependencies(
       probePath: string,
       signals: readonly ProbeSignal[],
+      targetId?: string,
     ): void {
       clearSignals.run(probePath);
       for (const { nodeId, kind, key } of signals) {
         addSignal.run(nodeId, kind, key, probePath);
       }
+      if (targetId !== undefined) {
+        addSignal.run(targetId, "target", "", probePath);
+      }
+    },
+    readProbeTargetId(probePath: string): string | undefined {
+      const row = readTargetForPath.get(probePath) as
+        | { nodeId: string }
+        | undefined;
+      return row?.nodeId;
     },
     removeProbeDependencies(probePath: string): void {
       clearSignals.run(probePath);

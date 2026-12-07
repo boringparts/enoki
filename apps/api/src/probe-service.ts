@@ -129,6 +129,15 @@ export function createProbeService(
     }
   }
 
+  function setDependencies(
+    rule: ProbeRevision,
+    frame: ObservationFrame,
+    signals: readonly ProbeSignal[],
+  ): void {
+    const resolvedTargetId = checkTarget(rule, frame, database).nodeId;
+    database.setProbeDependencies(rule.path, signals, resolvedTargetId);
+  }
+
   function record(
     rule: ProbeRevision,
     trigger: string,
@@ -228,7 +237,7 @@ export function createProbeService(
           if (at === now || !recordedHistory) {
             record(rule, trigger, now, result, isCorrection);
           }
-          database.setProbeDependencies(rule.path, result.signals);
+          setDependencies(rule, currentFrame, result.signals);
         },
       };
     }
@@ -286,19 +295,12 @@ export function createProbeService(
         for (const rule of liveRules) {
           let targetChanged = false;
           if (topologyChanged && rule.binding.targetAddress !== undefined) {
-            const sourceId = database.resolveNodeId(rule.binding.sourceId);
             const nextTargetId = checkTarget(rule, frame(now), database).nodeId;
-            if (nextTargetId !== undefined) {
-              const previousTargetIds = database
-                .readProbeDependencies(rule.path)
-                .map((dep) => dep.nodeId)
-                .filter((id) => id !== sourceId);
-              targetChanged =
-                previousTargetIds.length > 0
-                  ? !previousTargetIds.includes(nextTargetId)
-                  : database.resolveNodeId(rule.binding.targetId ?? "") !==
-                    nextTargetId;
-            }
+            const previousTargetId = database.readProbeTargetId(rule.path);
+            targetChanged =
+              previousTargetId === undefined
+                ? nextTargetId !== undefined
+                : database.resolveNodeId(previousTargetId) !== nextTargetId;
           }
           const recordedHistory = historical.has(rule.path);
           if (!livePaths.has(rule.path) && !recordedHistory && !targetChanged)
@@ -617,13 +619,16 @@ export function createProbeService(
       let consecutiveFailures = 0;
       if (outcome.status === "evaluated" && outcome.verdict.state === "down") {
         const dbDown = database.readConsecutiveProbeFailures(entry.path, at);
-        const latest = database.readLatestProbeEvaluation(entry.path, at);
-        const alreadyRecordedDownAtAt =
-          latest !== undefined &&
-          latest.observedAt === at &&
-          latest.outcome.status === "evaluated" &&
-          latest.outcome.verdict.state === "down";
-        consecutiveFailures = alreadyRecordedDownAtAt ? dbDown : dbDown + 1;
+        if (dbDown === 0) {
+          consecutiveFailures = 1;
+        } else {
+          const latest = database.readLatestProbeEvaluation(entry.path, at);
+          const hasNewerInput =
+            outcome.latestInputAt !== undefined &&
+            latest !== undefined &&
+            outcome.latestInputAt > latest.observedAt;
+          consecutiveFailures = hasNewerInput ? dbDown + 1 : dbDown;
+        }
       }
       entries.push({
         probeId: entry.probeId,
@@ -691,7 +696,7 @@ export function createProbeService(
       }
       const result = run(revision, frame, now);
       record(revision, `revision:${revision.revisionId}`, now, result);
-      database.setProbeDependencies(revision.path, result.signals);
+      setDependencies(revision, frame, result.signals);
     },
     sweep(now: number): void {
       if (lastSweep !== undefined && now - lastSweep < sweepInterval) return;
@@ -707,7 +712,7 @@ export function createProbeService(
           if (database.hasProbeEvaluation(rule.path, trigger)) continue;
           const result = run(rule, frame, now);
           record(rule, trigger, now, result);
-          database.setProbeDependencies(rule.path, result.signals);
+          setDependencies(rule, frame, result.signals);
         }
       });
       lastSweep = now;
