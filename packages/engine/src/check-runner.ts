@@ -6,7 +6,7 @@ import {
   type CheckVerdict,
 } from "@enoki/core";
 
-import { createRuleScript } from "./rule-vm.ts";
+import { createRuleScript, type RuleExecution } from "./rule-vm.ts";
 
 export type CheckNode = {
   id: string;
@@ -236,49 +236,93 @@ export type CheckInvocation = NonNullable<Invocation["context"]> & {
   at: number;
 };
 
-/** Creates an isolated, deterministic check runner for the same JavaScript released by the compiler. */
+export type CheckEvaluationOptions = {
+  /** Deterministic sandbox step ceiling. Defaults to the empty-topology budget. */
+  readonly stepBudget?: number;
+  /** Optional outer wall-clock safety limit override in milliseconds. */
+  readonly wallClockLimitMs?: number;
+};
+
+/**
+ * Creates a deterministic check runner for the same JavaScript released by the
+ * compiler. The returned execution carries measured sandbox steps and duration.
+ */
 export function createCheckRunner(javascript: string) {
   const run = createRuleScript(javascript, checkProgram);
   return {
     header(at: number): CheckHeader {
-      return checkHeaderSchema.parse(run({ at }));
+      const execution = run({ at });
+      if (!execution.ok) throw execution.error;
+      return checkHeaderSchema.parse(execution.value);
     },
     evaluate(
       { at, ...context }: CheckInvocation,
       lookup: (request: CheckRead) => CheckReading | undefined,
-    ): CheckVerdict {
+      options: CheckEvaluationOptions = {},
+    ): RuleExecution<CheckVerdict> {
       let unavailable: string | undefined;
       let lookupError: Error | undefined;
-      try {
-        const invocation: Invocation = { at, context };
-        const verdict = checkVerdictSchema.parse(
-          run(invocation, (wire) => {
-            const request = JSON.parse(wire) as CheckRead;
-            try {
-              const reading = lookup(request);
-              if (
-                reading === undefined ||
-                at - reading.observedAt > context.ttlSeconds * 1000
-              )
-                unavailable ??= `${request.key || "node health"} is missing or older than ${context.ttlSeconds}s.`;
-              return JSON.stringify({ reading });
-            } catch (error) {
-              lookupError =
-                error instanceof Error
-                  ? error
-                  : new Error("Could not read observed data.");
-              return JSON.stringify({ error: lookupError.message });
-            }
-          }),
-        );
-        if (lookupError !== undefined) throw lookupError;
-        return verdict;
-      } catch (error) {
-        if (lookupError !== undefined) throw lookupError;
+      const invocation: Invocation = { at, context };
+      const execution = run(
+        {
+          ...invocation,
+          ...(options.stepBudget === undefined
+            ? {}
+            : { stepBudget: options.stepBudget }),
+          ...(options.wallClockLimitMs === undefined
+            ? {}
+            : { wallClockLimitMs: options.wallClockLimitMs }),
+        },
+        (wire) => {
+          const request = JSON.parse(wire) as CheckRead;
+          try {
+            const reading = lookup(request);
+            if (
+              reading === undefined ||
+              at - reading.observedAt > context.ttlSeconds * 1000
+            )
+              unavailable ??= `${request.key || "node health"} is missing or older than ${context.ttlSeconds}s.`;
+            return JSON.stringify({ reading });
+          } catch (error) {
+            lookupError =
+              error instanceof Error
+                ? error
+                : new Error("Could not read observed data.");
+            return JSON.stringify({ error: lookupError.message });
+          }
+        },
+      );
+      if (lookupError !== undefined)
+        return {
+          ok: false,
+          error: lookupError,
+          errorCode: "rule_failed",
+          measurement: execution.measurement,
+        };
+      if (!execution.ok) {
         if (unavailable !== undefined)
-          return { state: "unknown", detail: unavailable };
-        throw error;
+          return {
+            ok: true,
+            value: { state: "unknown", detail: unavailable },
+            measurement: execution.measurement,
+          };
+        return execution;
       }
+      const verdict = checkVerdictSchema.safeParse(execution.value);
+      if (!verdict.success)
+        return {
+          ok: false,
+          error: new Error(
+            `Invalid check verdict: ${verdict.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`,
+          ),
+          errorCode: "rule_failed",
+          measurement: execution.measurement,
+        };
+      return {
+        ok: true,
+        value: verdict.data,
+        measurement: execution.measurement,
+      };
     },
   };
 }

@@ -155,7 +155,17 @@ export default {
     );
     const published = await request("/api/workspace/push", draft);
     assert.equal(published.status, 200, await published.clone().text());
-    assert.deepEqual((await published.json()).changes, changes);
+    const publishedChanges = (await published.json()).changes;
+    assert.deepEqual(
+      publishedChanges.map(
+        ({ measurement: _measurement, ...change }: { measurement: unknown }) =>
+          change,
+      ),
+      changes.map(
+        ({ measurement: _measurement, ...change }: { measurement: unknown }) =>
+          change,
+      ),
+    );
     const routerId = directory.nodes.find(
       ({ title }: { title: string }) => title === "router",
     ).nodeId;
@@ -1797,6 +1807,94 @@ export default {
       ).json(),
     );
     assert.equal(afterRetention.item.status, "insufficient");
+  });
+});
+
+void it("pre-evaluates peer check states on single-node detail when a node lens reads peer nodeCheckState", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const [routerSys] = readScenarioSamples("hybrid-home", {
+      observerId: "router",
+      collectorId: "builtin:system",
+    });
+    const [nasSys] = readScenarioSamples("hybrid-home", {
+      observerId: "nas",
+      collectorId: "builtin:system",
+    });
+    assert.ok(routerSys && nasSys);
+    await send(routerSys);
+    await send(nasSys);
+
+    const request = centerRequest(world);
+    const { nodes } = await (await request("/api/nodes")).json();
+    const routerNode = nodes.find(
+      (n: { title: string }) => n.title === "router",
+    );
+    const nasNode = nodes.find((n: { title: string }) => n.title === "nas");
+    assert.ok(routerNode && nasNode);
+
+    const pulled = await (await request("/api/workspace/pull")).json();
+    const pushRes = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "checks/router-up.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Router up", source: ${JSON.stringify(routerNode.title)}, ttlSeconds: 300,
+  evaluate(ctx) { return ctx.up(); }
+} satisfies CheckDefinition;`,
+        "checks/nas-down.ts": `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "NAS down", source: ${JSON.stringify(nasNode.title)}, ttlSeconds: 300,
+  evaluate(ctx) { return ctx.down("fault"); }
+} satisfies CheckDefinition;`,
+        "lenses/peer-down-count.ts": `import type { LensDefinition } from "@enoki/sdk";
+function isDown(self: { nodeCheckState: string }) {
+  return self.nodeCheckState === "down";
+}
+export default {
+  scope: "node", kind: "stat", id: "peer-down-count", title: "Peer down count",
+  project(ctx) {
+    return ctx.stat({ value: ctx.nodes().filter(isDown).length });
+  }
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(pushRes.status, 200, await pushRes.clone().text());
+
+    const at = world.clock.now();
+    const singleResult = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/peer-down-count/result?at=${at}&node=${encodeURIComponent(routerNode.nodeId)}`,
+        )
+      ).json(),
+    );
+    assert.equal(singleResult.item.status, "available");
+    if (
+      singleResult.item.status === "available" &&
+      singleResult.item.block.kind === "stat"
+    ) {
+      assert.equal(singleResult.item.block.value, 1);
+    }
+
+    const nodeDetail = (await (
+      await request(
+        `/api/nodes/${encodeURIComponent(routerNode.nodeId)}?at=${at}`,
+      )
+    ).json()) as {
+      lensOutcomes?: Array<{
+        lensId: string;
+        status: string;
+        block?: { kind: string; value?: unknown };
+      }>;
+    };
+    const detailOutcome = nodeDetail.lensOutcomes?.find(
+      (outcome) => outcome.lensId === "peer-down-count",
+    );
+    assert.deepEqual(detailOutcome, singleResult.item);
   });
 });
 

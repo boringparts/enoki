@@ -185,13 +185,24 @@ export default {
     assert.deepEqual((await (await pull()).json()).files, files);
     const preview = await push({ ...draft, dryRun: true });
     assert.equal(preview.status, 200, await preview.clone().text());
-    assert.deepEqual((await preview.json()).changes, [
-      {
-        path: "checks/load.ts",
-        before: null,
-        after: { state: "down", detail: "Uptime recorded" },
-      },
-    ]);
+    const previewBody = await preview.json();
+    assert.deepEqual(
+      (previewBody.changes as Array<Record<string, unknown>>).map((change) => {
+        const copy = { ...change };
+        delete copy.measurement;
+        return copy;
+      }),
+      [
+        {
+          path: "checks/load.ts",
+          before: null,
+          after: { state: "down", detail: "Uptime recorded" },
+        },
+      ],
+    );
+    assert.equal(previewBody.changes.length, 1);
+    assert.ok(previewBody.changes[0].measurement.steps > 0);
+    assert.ok(previewBody.changes[0].measurement.durationMs >= 0);
     assert.deepEqual((await (await pull()).json()).files, files);
     assert.equal((await push(draft)).status, 200);
     assert.deepEqual((await (await pull()).json()).files, draft.files);

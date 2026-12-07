@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { lensHeaderSchema } from "@enoki/core";
+import { lensHeaderSchema, type RuleDependencies } from "@enoki/core";
 import ts from "typescript";
+
+import { detectRuleDependencies } from "./rule-dependencies.ts";
 
 const workspaceDirectory = "/workspace";
 const libraryDirectory = "/standard-library";
@@ -33,7 +35,12 @@ export type RuleDiagnostic = {
 
 /** JavaScript is keyed by the original source paths and is available only for the entire batch. */
 export type RuleCompilation =
-  | { readonly ok: true; readonly javascript: ReadonlyMap<string, string> }
+  | {
+      readonly ok: true;
+      readonly javascript: ReadonlyMap<string, string>;
+      /** Static cross-layer dependencies recorded for each source path. */
+      readonly dependencies: ReadonlyMap<string, RuleDependencies>;
+    }
   | { readonly ok: false; readonly diagnostics: readonly RuleDiagnostic[] };
 
 /**
@@ -82,6 +89,7 @@ export function compileRuleWorkspace(
   }
 
   const javascript = new Map<string, string>();
+  const dependencies = new Map<string, RuleDependencies>();
   const host: ts.CompilerHost = {
     getSourceFile(fileName, languageVersion) {
       const source = files.get(fileName);
@@ -113,6 +121,7 @@ export function compileRuleWorkspace(
   for (const [sourcePath] of sources) {
     const file = program.getSourceFile(workspacePath(sourcePath));
     if (file === undefined) continue;
+    dependencies.set(sourcePath, detectRuleDependencies(file));
     const asynchronous = asynchronousSyntax(file);
     if (asynchronous !== undefined) {
       const { line, character } = file.getLineAndCharacterOfPosition(
@@ -126,6 +135,23 @@ export function compileRuleWorkspace(
             line: line + 1,
             column: character + 1,
             message: "Rules must use synchronous JavaScript.",
+          },
+        ],
+      };
+    }
+    const reserved = reservedIdentifier(file);
+    if (reserved !== undefined) {
+      const { line, character } = file.getLineAndCharacterOfPosition(
+        reserved.getStart(file),
+      );
+      return {
+        ok: false,
+        diagnostics: [
+          {
+            path: sourcePath,
+            line: line + 1,
+            column: character + 1,
+            message: 'Identifiers starting with "__enoki" are reserved.',
           },
         ],
       };
@@ -180,7 +206,7 @@ export function compileRuleWorkspace(
     }
   }
 
-  return { ok: true, javascript };
+  return { ok: true, javascript, dependencies };
 }
 
 function lensHeaderTextDiagnostic(
@@ -647,6 +673,11 @@ function diagnosticAt(node: ts.Node, message: string): RuleDiagnostic {
     column: character + 1,
     message,
   };
+}
+
+function reservedIdentifier(node: ts.Node): ts.Identifier | undefined {
+  if (ts.isIdentifier(node) && node.text.startsWith("__enoki")) return node;
+  return ts.forEachChild(node, reservedIdentifier);
 }
 
 function asynchronousSyntax(node: ts.Node): ts.Node | undefined {

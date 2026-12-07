@@ -1,15 +1,26 @@
 export { compileRuleWorkspace } from "./rule-compiler.ts";
 export type { RuleCompilation, RuleDiagnostic } from "./rule-compiler.ts";
+export { detectRuleDependencies } from "./rule-dependencies.ts";
 
 export { attributeType, createRuleSdk, type RuleCatalog } from "./check-sdk.ts";
 export {
   createCheckRunner,
+  type CheckEvaluationOptions,
   type CheckInvocation,
   type CheckNode,
   type CheckRead,
   type CheckReading,
 } from "./check-runner.ts";
-export { createRuleScript } from "./rule-vm.ts";
+export {
+  createRuleScript,
+  ruleStepBudget,
+  ruleStepBudgetBase,
+  ruleStepBudgetPerNode,
+  ruleWallClockLimitMs,
+  type RuleExecution,
+  type RuleExecutionErrorCode,
+  type RuleMeasurement,
+} from "./rule-vm.ts";
 export {
   createLensRunner,
   type LensRead,

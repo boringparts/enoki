@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
-import { createCheckRunner, type CheckInvocation } from "@enoki/engine";
+import {
+  createCheckRunner,
+  type CheckInvocation,
+  type RuleExecution,
+} from "@enoki/engine";
 
 const invocation: CheckInvocation = {
   at: 120_000,
@@ -18,23 +22,47 @@ function check(body: string) {
   };`);
 }
 
-void it("interrupts an infinite evaluation at the 50ms sandbox limit", () => {
+function verdict(execution: RuleExecution<{ state: string }>) {
+  if (!execution.ok) assert.fail(execution.error.message);
+  return execution.value;
+}
+
+void it("stops an infinite evaluation deterministically at the step budget", () => {
   const runner = check("while (true) {}");
-  assert.throws(
-    () => runner.evaluate(invocation, () => undefined),
-    /50ms limit/,
-  );
+  const execution = runner.evaluate(invocation, () => undefined, {
+    stepBudget: 5_000,
+  });
+  assert.equal(execution.ok, false);
+  if (!execution.ok) {
+    assert.equal(execution.errorCode, "step_budget_exceeded");
+    assert.match(execution.error.message, /step budget of 5000 steps/u);
+    assert.ok(execution.measurement.steps <= 5_000);
+  }
 });
 
 void it("freezes built-in objects and their prototypes before evaluating a check", () => {
   const runner = check(`
-    for (const builtin of [Math, Array, Array.prototype, Object.prototype]) {
+    for (const builtin of [
+      Math,
+      Array,
+      Array.prototype,
+      Object.prototype,
+      Date.prototype,
+      Map.prototype,
+      Set.prototype,
+      RegExp.prototype,
+      Function.prototype,
+      Error.prototype,
+    ]) {
       if (!Object.isFrozen(builtin) || Reflect.set(builtin, "checkMarker", 1))
         return ctx.down("Built-in allows writes");
     }
     return ctx.up();
   `);
-  assert.equal(runner.evaluate(invocation, () => undefined).state, "up");
+  assert.equal(
+    verdict(runner.evaluate(invocation, () => undefined)).state,
+    "up",
+  );
 });
 
 void it("short-circuits missing and expired readings while accepting the exact TTL boundary", () => {
@@ -49,11 +77,13 @@ void it("short-circuits missing and expired readings while accepting the exact T
     [{ observedAt: 90_000, value: 2 }, "up", ["sys.load", "sys.role"]],
   ] as const) {
     const keys: string[] = [];
-    const verdict = runner.evaluate(invocation, ({ key }) => {
-      keys.push(key);
-      return reading;
-    });
-    assert.equal(verdict.state, expectedState);
+    const result = verdict(
+      runner.evaluate(invocation, ({ key }) => {
+        keys.push(key);
+        return reading;
+      }),
+    );
+    assert.equal(result.state, expectedState);
     assert.deepEqual(keys, expectedKeys);
   }
 });

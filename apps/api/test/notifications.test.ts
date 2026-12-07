@@ -300,14 +300,14 @@ export default {
     assert.equal(deliveries[0]?.type, "alert");
     assert.equal(deliveries[0]?.event.after.state, "down");
 
-    // s5 -> 50ms timeout while incident is open: keeps stable=down, keeps incidentOpen, no notification.
+    // s5 -> deterministic step budget exceeded while incident is open: keeps stable=down, keeps incidentOpen, no notification.
     world.clock.advance(s5.observedAt - world.clock.now());
     await client.ingest(edgeToken, s5);
     const timeoutResult = checkResultResponseSchema.parse(
       await (await request("/api/checks/guard/result")).json(),
     );
     assert.equal(timeoutResult.status, "failed");
-    assert.match(timeoutResult.error, /50ms/u);
+    assert.match(timeoutResult.error, /step budget/u);
     assert.equal(timeoutResult.lastConfirmed?.verdict.state, "down");
     assert.equal(timeoutResult.lastConfirmed?.confirmedAt, s4.observedAt);
     assert.equal(deliveries.length, 1);

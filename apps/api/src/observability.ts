@@ -1,3 +1,7 @@
+import type { DiagnosticsSnapshot } from "@enoki/core";
+
+import { createTelemetrySink, type TelemetrySink } from "./telemetry.ts";
+
 export type Clock = {
   readonly now: () => number;
   /** A manually driven clock calls listeners after advancing to a new time. */
@@ -22,18 +26,55 @@ type InternalError = {
   readonly durationMs: number;
 };
 
+/** One measured rule evaluation. Failed evaluations still carry their measured work. */
+export type RuleEvaluationRecord = {
+  readonly ruleId: string;
+  readonly nodeId?: string;
+  readonly durationMs: number;
+  readonly steps: number;
+  readonly dbReads: number;
+  readonly errorCode:
+    | "check_evaluation_failed"
+    | "lens_evaluation_failed"
+    | null;
+};
+
+export type CheckEvaluationReport = (
+  result: Omit<RuleEvaluationRecord, "errorCode"> & {
+    readonly errorCode: "check_evaluation_failed" | null;
+  },
+) => void;
+export type LensEvaluationReport = (
+  result: Omit<RuleEvaluationRecord, "errorCode"> & {
+    readonly errorCode: "lens_evaluation_failed" | null;
+  },
+) => void;
+
+type RuleLogFields = {
+  readonly at: number;
+  readonly ruleKind: "check" | "lens";
+  readonly ruleId: string;
+  readonly nodeId: string | null;
+  readonly durationMs: number;
+  readonly steps: number;
+  readonly dbReads: number;
+};
+
 export type CenterLogEvent =
   | (InternalError & {
       readonly event: "internal_error";
       readonly level: "error";
     })
-  | {
+  | (RuleLogFields & {
       readonly event: "check_evaluation";
       readonly level: "info" | "error";
-      readonly at: number;
       readonly errorCode: "check_evaluation_failed" | null;
-      readonly durationMs: number;
-    }
+    })
+  | (RuleLogFields & {
+      readonly event: "lens_evaluation";
+      readonly level: "info" | "error";
+      readonly errorCode: "lens_evaluation_failed" | null;
+    })
   | {
       readonly event: "request";
       readonly level: "info" | "warn" | "error";
@@ -71,6 +112,7 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
   let activeRequests = 0;
   let completedRequests = 0;
   const recentInternalErrors: InternalError[] = [];
+  const telemetry: TelemetrySink = createTelemetrySink();
 
   function diagnostics(): void {
     write({
@@ -87,8 +129,64 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
     if (recentInternalErrors.length > 10) recentInternalErrors.shift();
   }
 
+  function ruleEvaluation(
+    ruleKind: "check" | "lens",
+    result: Omit<RuleEvaluationRecord, "errorCode"> & {
+      readonly errorCode:
+        | "check_evaluation_failed"
+        | "lens_evaluation_failed"
+        | null;
+    },
+  ): void {
+    const at = clock.now();
+    const { ruleId, nodeId, durationMs, steps, dbReads, errorCode } = result;
+    telemetry.record({
+      category: "rule",
+      key: `${ruleKind}:${ruleId}`,
+      ruleKind,
+      ruleId,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      durationMs,
+      steps,
+      dbReads,
+      error: errorCode !== null,
+    });
+    if (ruleKind === "check") {
+      write({
+        event: "check_evaluation",
+        level: errorCode === null ? "info" : "error",
+        at,
+        ruleKind,
+        ruleId,
+        nodeId: nodeId ?? null,
+        errorCode: errorCode as "check_evaluation_failed" | null,
+        durationMs,
+        steps,
+        dbReads,
+      });
+    } else {
+      write({
+        event: "lens_evaluation",
+        level: errorCode === null ? "info" : "error",
+        at,
+        ruleKind,
+        ruleId,
+        nodeId: nodeId ?? null,
+        errorCode: errorCode as "lens_evaluation_failed" | null,
+        durationMs,
+        steps,
+        dbReads,
+      });
+    }
+    if (errorCode !== null) {
+      rememberError({ at, durationMs, errorCode });
+      diagnostics();
+    }
+  }
+
   return {
     clock,
+    telemetry,
     listening(url: URL): void {
       write({
         event: "listening",
@@ -99,6 +197,10 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
       diagnostics();
     },
     diagnostics,
+    /** Full self-observation snapshot for the admin diagnostics endpoint. */
+    diagnosticsSnapshot(): DiagnosticsSnapshot {
+      return telemetry.snapshot(clock.now());
+    },
     internalError(errorCode: string, startedAt: number): void {
       // Driver messages can contain SQL arguments or client input. Retain only controlled error codes.
       const error = {
@@ -110,24 +212,42 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
       write({ event: "internal_error", level: "error", ...error });
       diagnostics();
     },
-    checkEvaluationFinished(
-      this: void,
-      startedAt: number,
-      errorCode: "check_evaluation_failed" | null,
-    ): void {
-      const at = clock.now();
-      const durationMs = performance.now() - startedAt;
-      write({
-        event: "check_evaluation",
-        level: errorCode === null ? "info" : "error",
-        at,
-        errorCode,
-        durationMs,
+    checkEvaluationFinished: ((result) => {
+      ruleEvaluation("check", result);
+    }) satisfies CheckEvaluationReport,
+    lensEvaluationFinished: ((result) => {
+      ruleEvaluation("lens", result);
+    }) satisfies LensEvaluationReport,
+    /** Records an ingest request once its L1 write settles. */
+    ingestFinished(result: {
+      readonly startedAt: number;
+      readonly envelopes: number;
+      readonly accepted: number;
+      readonly errorCode?: string;
+    }): void {
+      telemetry.record({
+        category: "ingest",
+        key: "ingest",
+        durationMs: performance.now() - result.startedAt,
+        error: result.errorCode !== undefined,
       });
-      if (errorCode !== null) {
-        rememberError({ at, durationMs, errorCode });
-        diagnostics();
-      }
+      telemetry.gauge(
+        { category: "ingest", key: "ingest" },
+        "envelopes",
+        result.envelopes,
+      );
+      telemetry.increment(
+        { category: "ingest", key: "ingest" },
+        "accepted",
+        result.accepted,
+      );
+    },
+    /** Records a read-snapshot cache outcome. Ticket 03 calls this seam. */
+    snapshotCache(hit: boolean): void {
+      telemetry.increment(
+        { category: "snapshot", key: "snapshot-cache" },
+        hit ? "hits" : "misses",
+      );
     },
     requestStarted(method: string) {
       const startedAt = performance.now();

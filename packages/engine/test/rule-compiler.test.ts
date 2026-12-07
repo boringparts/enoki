@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
-import { compileRuleWorkspace, createRuleSdk } from "@enoki/engine";
+import {
+  compileRuleWorkspace,
+  createCheckRunner,
+  createRuleSdk,
+  detectRuleDependencies,
+} from "@enoki/engine";
 
 void it("type-checks rules against the supplied catalog and locates errors in the author's source", () => {
   const sdk = createRuleSdk({
@@ -77,6 +82,209 @@ export default {
   );
   assert.ok(!rejectedHeader.ok);
   assert.equal(rejectedHeader.diagnostics[0]?.path, path);
+});
+
+void it("records static cross-layer dependencies for host-prepared snapshots", () => {
+  const sdk = createRuleSdk({
+    nodeRefs: ["router"],
+    attributes: new Map(),
+    metricKeys: [],
+  });
+  const selfOnly = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/self-state.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "stat", title: "State",
+  project(ctx) { return ctx.stat({ value: ctx.self.nodeCheckState }); },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(selfOnly.ok);
+  if (selfOnly.ok) {
+    assert.deepEqual(selfOnly.dependencies.get("lenses/self-state.ts"), {
+      nodeCheckState: true,
+      selfNodeCheckState: true,
+      probes: false,
+      alerts: false,
+      nodeIndicator: false,
+    });
+  }
+
+  const allNodes = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/all-states.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", kind: "stat", title: "States",
+  project(ctx) {
+    const down = ctx.nodes().filter((node) => node.nodeCheckState === "down").length;
+    return ctx.stat({ value: down });
+  },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(allNodes.ok);
+  if (allNodes.ok) {
+    assert.deepEqual(allNodes.dependencies.get("lenses/all-states.ts"), {
+      nodeCheckState: true,
+      selfNodeCheckState: false,
+      probes: false,
+      alerts: false,
+      nodeIndicator: false,
+    });
+  }
+
+  const unrelated = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/load.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "stat", title: "Load",
+  project(ctx) { return ctx.stat({ value: 1 }); },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(unrelated.ok);
+  if (unrelated.ok)
+    assert.deepEqual(unrelated.dependencies.get("lenses/load.ts"), {
+      nodeCheckState: false,
+      selfNodeCheckState: false,
+      probes: false,
+      alerts: false,
+      nodeIndicator: false,
+    });
+
+  const destructured = detectRuleDependencies(`
+export default {
+  scope: "node", kind: "stat", title: "Destructured",
+  project(ctx: any) {
+    const { probes, alerts, nodeIndicator } = ctx;
+    const { "nodeCheckState": selfState } = ctx.self;
+    return ctx.stat({ value: String([probes, alerts, nodeIndicator, selfState].length) });
+  },
+};`);
+  assert.deepEqual(destructured, {
+    nodeCheckState: true,
+    selfNodeCheckState: true,
+    probes: true,
+    alerts: true,
+    nodeIndicator: true,
+  });
+
+  const destructuredNodes = detectRuleDependencies(`
+export default {
+  scope: "node", kind: "stat", title: "Destructured nodes",
+  project(ctx: any) {
+    const { nodes } = ctx;
+    const { ["nodeCheckState"]: selfState } = ctx.self;
+    return ctx.stat({ value: nodes().length + ":" + selfState });
+  },
+};`);
+  assert.deepEqual(destructuredNodes, {
+    nodeCheckState: true,
+    selfNodeCheckState: false,
+    probes: false,
+    alerts: false,
+    nodeIndicator: false,
+  });
+
+  const dynamicSelfAccess = detectRuleDependencies(`
+export default {
+  scope: "node", kind: "stat", title: "Dynamic self",
+  project(ctx: any) {
+    const k = "nodeCheckState";
+    return ctx.stat({ value: String(ctx.self[k]) });
+  },
+};`);
+  assert.equal(dynamicSelfAccess.nodeCheckState, true);
+  assert.equal(dynamicSelfAccess.selfNodeCheckState, true);
+  assert.equal(dynamicSelfAccess.nodeIndicator, true);
+
+  const dynamicCtxAccess = detectRuleDependencies(`
+export default {
+  scope: "node", kind: "stat", title: "Dynamic ctx",
+  project(ctx: any) {
+    const k = "probes";
+    return ctx.stat({ value: String(ctx[k]) });
+  },
+};`);
+  assert.deepEqual(dynamicCtxAccess, {
+    nodeCheckState: true,
+    selfNodeCheckState: false,
+    probes: true,
+    alerts: true,
+    nodeIndicator: true,
+  });
+
+  const helperSelfParam = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/peer-helper.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+function isDown(self: { nodeCheckState: string }) {
+  return self.nodeCheckState === "down";
+}
+export default {
+  scope: "node", kind: "stat", title: "Peer helper",
+  project(ctx) {
+    return ctx.stat({ value: ctx.nodes().filter(isDown).length });
+  },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(helperSelfParam.ok);
+  if (helperSelfParam.ok) {
+    assert.deepEqual(
+      helperSelfParam.dependencies.get("lenses/peer-helper.ts"),
+      {
+        nodeCheckState: true,
+        selfNodeCheckState: false,
+        probes: false,
+        alerts: false,
+        nodeIndicator: false,
+      },
+    );
+  }
+
+  const regexIndex = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "lenses/regex-index.ts",
+        `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node", kind: "stat", title: "Regex index",
+  project(ctx) {
+    const { self } = ctx;
+    const match = /^(.+)$/u.exec(self.id)?.[1] ?? "none";
+    return ctx.stat({ value: match });
+  },
+} satisfies LensDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(regexIndex.ok);
+  if (regexIndex.ok) {
+    assert.deepEqual(regexIndex.dependencies.get("lenses/regex-index.ts"), {
+      nodeCheckState: false,
+      selfNodeCheckState: false,
+      probes: false,
+      alerts: false,
+      nodeIndicator: false,
+    });
+  }
 });
 
 void it("compiles pure-data unit presets, bucketed bidirectional series, table units, and comparison blocks while rejecting mode and invalid directions", () => {
@@ -269,5 +477,128 @@ export default {
       new Map([["lenses/bad.ts", source]]),
     );
     assert.equal(rejected.ok, false, `Expected compile rejection for ${label}`);
+  }
+});
+
+void it("rejects reserved __enoki identifiers and keeps marker strings and braceless arrow loops instrumented", () => {
+  const sdk = createRuleSdk({
+    nodeRefs: ["router"],
+    attributes: new Map(),
+    metricKeys: [],
+  });
+
+  for (const [label, snippet] of [
+    ["var declaration", "var __enokiCharge: unknown = Number;"],
+    ["const block shadowing", "{ const __enokiCharge = Number; }"],
+    [
+      "parameter",
+      "function f(__enokiCharge: unknown) { return __enokiCharge; }",
+    ],
+    [
+      "destructuring binding",
+      "const { __enokiCharge } = { __enokiCharge: 1 };",
+    ],
+    [
+      "property access",
+      "const x = (ctx as unknown as { __enokiRead: unknown }).__enokiRead;",
+    ],
+  ] as const) {
+    const rejected = compileRuleWorkspace(
+      sdk,
+      new Map([
+        [
+          "checks/shadow.ts",
+          `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Shadow", source: "router", ttlSeconds: 30,
+  evaluate(ctx) {
+    ${snippet}
+    return ctx.up();
+  },
+} satisfies CheckDefinition;`,
+        ],
+      ]),
+    );
+    assert.equal(rejected.ok, false, `Expected rejection for ${label}`);
+    if (!rejected.ok) {
+      assert.equal(rejected.diagnostics[0]?.path, "checks/shadow.ts");
+      assert.match(rejected.diagnostics[0]?.message ?? "", /__enoki/u);
+    }
+  }
+
+  const markerCompiled = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "checks/marker.ts",
+        `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Marker", source: "router", ttlSeconds: 30,
+  evaluate() {
+    const marker = "/*@enoki:instrumented*/";
+    if (marker.length > 0) while (true) {}
+    return { state: "up", detail: "" };
+  },
+} satisfies CheckDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(markerCompiled.ok);
+  if (markerCompiled.ok) {
+    const runner = createCheckRunner(
+      markerCompiled.javascript.get("checks/marker.ts")!,
+    );
+    const execution = runner.evaluate(
+      {
+        at: 120_000,
+        self: { id: "router", onlineState: "up" },
+        target: null,
+        nodes: {},
+        ttlSeconds: 30,
+      },
+      () => undefined,
+    );
+    assert.equal(execution.ok, false);
+    if (!execution.ok) {
+      assert.equal(execution.errorCode, "step_budget_exceeded");
+    }
+  }
+
+  const bracelessCompiled = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "checks/braceless.ts",
+        `import type { CheckDefinition } from "@enoki/sdk";
+export default {
+  name: "Braceless", source: "router", ttlSeconds: 30,
+  evaluate(ctx) {
+    let f: (() => number) | undefined;
+    while (false) f = () => 1;
+    let i = 0;
+    while (i++ < 1) f = () => 9;
+    return ctx.up(String(f?.()));
+  },
+} satisfies CheckDefinition;`,
+      ],
+    ]),
+  );
+  assert.ok(bracelessCompiled.ok);
+  if (bracelessCompiled.ok) {
+    const runner = createCheckRunner(
+      bracelessCompiled.javascript.get("checks/braceless.ts")!,
+    );
+    const execution = runner.evaluate(
+      {
+        at: 120_000,
+        self: { id: "router", onlineState: "up" },
+        target: null,
+        nodes: {},
+        ttlSeconds: 30,
+      },
+      () => undefined,
+    );
+    assert.equal(execution.ok, true);
+    if (execution.ok) assert.equal(execution.value.detail, "9");
   }
 });

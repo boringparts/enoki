@@ -32,7 +32,7 @@ import {
   type CheckSignal,
   type RuleRevision,
 } from "@enoki/db";
-import { createCheckRunner, type CheckRead } from "@enoki/engine";
+import type { CheckRead } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
 import {
@@ -46,6 +46,7 @@ import {
   type ObservationFrame,
   type QueryContext,
 } from "./rule-data.ts";
+import { checkRunnerFor } from "./rule-runners.ts";
 
 const sweepInterval = 30_000;
 
@@ -72,17 +73,10 @@ export function createCheckService(
   database: CenterDatabase,
   reportEvaluation: Observability["checkEvaluationFinished"],
 ) {
-  const compiled = new Map<number, ReturnType<typeof createCheckRunner>>();
   let lastSweep: number | undefined;
 
   function runnerFor(rule: RuleRevision) {
-    let runner = compiled.get(rule.revisionId);
-    if (runner === undefined) {
-      runner = createCheckRunner(rule.javascript);
-      if (compiled.size >= 512) compiled.delete(compiled.keys().next().value!);
-      compiled.set(rule.revisionId, runner);
-    }
-    return runner;
+    return checkRunnerFor(rule);
   }
 
   type RunResult =
@@ -104,7 +98,7 @@ export function createCheckService(
   ): RunResult {
     const dependencies = new Map<string, CheckSignal>();
     try {
-      const verdict = evaluateCheck(
+      const { verdict } = evaluateCheck(
         database,
         frame,
         rule,
@@ -545,12 +539,13 @@ export function createCheckService(
     };
   }
 
-  /** Evaluates only the checks owned by `requestedId`, sharing one observation frame. */
+  /** Evaluates only the checks owned by `requestedId`, or all topology checks when `evaluateAllChecks` is set. */
   function readForNode(
     requestedId: string,
     at: number,
     now: number,
     evaluateChecks = true,
+    evaluateAllChecks = false,
   ) {
     const found = findNodeAt(requestedId, at, now);
     if (found === undefined) return undefined;
@@ -572,6 +567,7 @@ export function createCheckService(
           checkLinks: [],
         },
         frame: undefined,
+        query: undefined,
       };
     }
     const { nodeId, query } = found;
@@ -591,6 +587,7 @@ export function createCheckService(
         requestedAt: at,
         topology: baseTopology,
         frame,
+        query,
       };
     }
     const summaries: {
@@ -600,7 +597,7 @@ export function createCheckService(
     for (const rule of database.readRules(at)) {
       const sourceId = query.resolveEndpoint(rule.binding.sourceId);
       const { nodeId: targetId } = query.targetOf(rule);
-      if ((targetId ?? sourceId) !== nodeId) continue;
+      if (!evaluateAllChecks && (targetId ?? sourceId) !== nodeId) continue;
       const summary = evaluateSurfaceCheck(query, rule);
       if (summary !== undefined) summaries.push(summary);
     }
@@ -611,7 +608,7 @@ export function createCheckService(
     );
     const node = topology.nodes.find((entry) => entry.nodeId === nodeId);
     if (node === undefined) return undefined;
-    return { node, at: topology.at, requestedAt: at, topology, frame };
+    return { node, at: topology.at, requestedAt: at, topology, frame, query };
   }
 
   function onlineFields(node: NodeSurface) {

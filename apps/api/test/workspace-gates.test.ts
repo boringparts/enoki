@@ -111,7 +111,7 @@ export default {
         body.diagnostics.map(({ path }: { path: string }) => path),
         ["checks/slow.ts", "checks/unstable.ts"],
       );
-      assert.match(body.diagnostics[0].message, /50ms/u);
+      assert.match(body.diagnostics[0].message, /step budget/u);
       assert.match(body.diagnostics[1].message, /sandbox exploded/u);
     }
     assert.equal(
