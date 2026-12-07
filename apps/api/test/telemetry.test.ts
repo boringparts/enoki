@@ -8,9 +8,9 @@ void it("keeps bounded samples and ranks entries by measured cost", () => {
   for (let index = 1; index <= 100; index++)
     sink.record({
       category: "rule",
-      key: "check:hot",
-      ruleKind: "check",
-      ruleId: "checks/hot.ts",
+      key: "probe:hot",
+      ruleKind: "probe",
+      ruleId: "probes/hot.ts",
       durationMs: index,
       steps: index * 10,
       dbReads: 1,
@@ -30,7 +30,7 @@ void it("keeps bounded samples and ranks entries by measured cost", () => {
   const snapshot = sink.snapshot(7_000);
   assert.equal(snapshot.generatedAt, 7_000);
   assert.ok(snapshot.entries.length >= 3);
-  assert.equal(snapshot.entries[0]?.key, "check:hot");
+  assert.equal(snapshot.entries[0]?.key, "probe:hot");
   assert.equal(snapshot.entries[0]?.stats.calls, 100);
   assert.equal(snapshot.entries[0]?.stats.durationMs.max, 100);
   assert.equal(snapshot.entries[0]?.stats.durationMs.last, 100);
@@ -55,9 +55,9 @@ void it("keeps bounded samples and ranks entries by measured cost", () => {
   for (let index = 0; index < 300; index++)
     sink.record({
       category: "rule",
-      key: `check:rule-${index}`,
-      ruleKind: "check",
-      ruleId: `checks/rule-${index}.ts`,
+      key: `probe:rule-${index}`,
+      ruleKind: "probe",
+      ruleId: `probes/rule-${index}.ts`,
       durationMs: 1,
     });
   assert.ok(sink.snapshot(8_000).entries.length <= 256);
@@ -78,18 +78,18 @@ void it("ranks diagnostics lexicographically by max, p95, total, steps.max, call
   for (let index = 0; index < 2_000; index++) {
     sink.record({
       category: "rule",
-      key: "check:many-fast",
-      ruleKind: "check",
-      ruleId: "checks/many-fast.ts",
+      key: "probe:many-fast",
+      ruleKind: "probe",
+      ruleId: "probes/many-fast.ts",
       durationMs: 1.0,
       steps: 10,
     });
   }
   sink.record({
     category: "rule",
-    key: "check:one-slower",
-    ruleKind: "check",
-    ruleId: "checks/one-slower.ts",
+    key: "probe:one-slower",
+    ruleKind: "probe",
+    ruleId: "probes/one-slower.ts",
     durationMs: 1.001,
     steps: 5,
   });
@@ -110,21 +110,21 @@ void it("ranks diagnostics lexicographically by max, p95, total, steps.max, call
     steps: 200,
   });
   // Subsequent gauge/increment without ruleKind/ruleId must preserve original rule metadata.
-  sink.gauge({ category: "rule", key: "check:one-slower" }, "pending", 2);
-  sink.increment({ category: "rule", key: "check:one-slower" }, "retries");
+  sink.gauge({ category: "rule", key: "probe:one-slower" }, "pending", 2);
+  sink.increment({ category: "rule", key: "probe:one-slower" }, "retries");
 
   const { entries } = sink.snapshot(9_000);
   assert.deepEqual(
     entries.map((entry) => entry.key),
     [
-      "check:one-slower",
-      "check:many-fast",
+      "probe:one-slower",
+      "probe:many-fast",
       "lens:tie-high-steps",
       "lens:tie-low-steps",
     ],
   );
-  assert.equal(entries[0]?.ruleKind, "check");
-  assert.equal(entries[0]?.ruleId, "checks/one-slower.ts");
+  assert.equal(entries[0]?.ruleKind, "probe");
+  assert.equal(entries[0]?.ruleId, "probes/one-slower.ts");
   assert.deepEqual(entries[0]?.gauges, { pending: 2 });
   assert.deepEqual(entries[0]?.counters, { retries: 1 });
 });

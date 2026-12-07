@@ -5,12 +5,9 @@ import {
   edgeTokenListResponseSchema,
   edgeTokenSummarySchema,
   issuedEdgeTokenSchema,
-  notificationSinkResponseSchema,
-  notificationSinkSchema,
   type EdgeTokenListResponse,
   type EdgeTokenSummary,
   type IssuedEdgeToken,
-  type NotificationSinkResponse,
 } from "@enoki/core";
 
 void it("validates edge credential metadata, list responses, and single-use issued tokens", () => {
@@ -53,31 +50,4 @@ void it("validates edge credential metadata, list responses, and single-use issu
     issuedEdgeTokenSchema.safeParse({ ...summary, edgeToken: "short" }).success,
     false,
   );
-});
-
-void it("validates notification sink updates and readable state responses", () => {
-  assert.deepEqual(
-    notificationSinkSchema.parse({ url: "https://hooks.example.test/enoki" }),
-    { url: "https://hooks.example.test/enoki" },
-  );
-  assert.deepEqual(notificationSinkSchema.parse({ url: null }), { url: null });
-  assert.equal(
-    notificationSinkSchema.safeParse({ url: "ftp://hooks.example.test" })
-      .success,
-    false,
-  );
-  assert.equal(
-    notificationSinkSchema.safeParse({ url: null, extra: true }).success,
-    false,
-  );
-
-  const setSink: NotificationSinkResponse =
-    notificationSinkResponseSchema.parse({
-      url: "http://127.0.0.1:8080/events",
-    });
-  const clearedSink: NotificationSinkResponse =
-    notificationSinkResponseSchema.parse({ url: null });
-  assert.equal(setSink.url, "http://127.0.0.1:8080/events");
-  assert.equal(clearedSink.url, null);
-  assert.equal(notificationSinkResponseSchema.safeParse({}).success, false);
 });

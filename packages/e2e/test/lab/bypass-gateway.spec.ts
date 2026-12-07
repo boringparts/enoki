@@ -71,11 +71,11 @@ test("split gateways recover VIP conflicts and replay real offline observations 
           name: "主页",
           exact: true,
         });
-        const [checkResponse, lensResponse] = await Promise.all([
+        const [probeResponse, lensResponse] = await Promise.all([
           page.waitForResponse((r) => {
             const u = new URL(r.url());
             return (
-              u.pathname === "/api/check-results" &&
+              u.pathname === "/api/probe-results" &&
               u.searchParams.get("at") === at
             );
           }),
@@ -89,14 +89,14 @@ test("split gateways recover VIP conflicts and replay real offline observations 
           }),
           homeLink.click(),
         ]);
-        expect(checkResponse.status()).toBe(200);
+        expect(probeResponse.status()).toBe(200);
         expect(lensResponse.status()).toBe(200);
         await expect(page).toHaveURL(lab.center.url + "/?at=" + at);
         await expect(homeLink).toHaveAttribute("aria-current", "page");
-        expect((await checkResponse.json()).items).toEqual(
+        expect((await probeResponse.json()).items).toEqual(
           expect.arrayContaining([
             expect.objectContaining({
-              checkId: "carrier",
+              probeId: "carrier",
               sourceId: lab.splitId,
             }),
           ]),

@@ -27,21 +27,21 @@ const journey: CliJourney = {
       await readFile(join(work, "tsconfig.json"), "utf8"),
       /"strict": true/u,
     );
-    const uptime = join(work, "checks", "uptime.ts");
-    const source = `import type { CheckDefinition } from "@enoki/sdk";
+    const uptime = join(work, "probes", "uptime.ts");
+    const source = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Uptime", source: "nas", ttlSeconds: 20,
-  evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.degraded("Uptime unavailable"); }
-} satisfies CheckDefinition;
+  evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down({ value: "Uptime unavailable" }); }
+} satisfies ProbeDefinition;
 `;
-    const probe = `import type { CheckDefinition } from "@enoki/sdk";
+    const probe = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "NAS reachability", source: "router", target: { node: "nas" }, ttlSeconds: 120,
-  evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down("Router unavailable"); }
-} satisfies CheckDefinition;
+  evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down({ value: "Router unavailable" }); }
+} satisfies ProbeDefinition;
 `;
     await writeFile(uptime, source);
-    await writeFile(join(work, "checks", "reachability.ts"), probe);
+    await writeFile(join(work, "probes", "reachability.ts"), probe);
     const lens = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
@@ -167,11 +167,11 @@ export default {
         dryRun: true,
         changes: [
           {
-            path: "checks/reachability.ts",
+            path: "probes/reachability.ts",
             before: null,
             after: { state: "up" },
           },
-          { path: "checks/uptime.ts", before: null, after: { state: "up" } },
+          { path: "probes/uptime.ts", before: null, after: { state: "up" } },
         ],
       },
     });
@@ -197,11 +197,11 @@ export default {
     );
     const push = await command(["push", work]);
     assert.equal(push.exitCode, 0, push.stderr);
-    assert.match(push.stdout, /checks\/uptime\.ts/u);
+    assert.match(push.stdout, /probes\/uptime\.ts/u);
     assert.match(push.stdout, /nas +Uptime seconds/u);
     assert.equal((await command(["pull", second])).exitCode, 0);
     assert.equal(
-      await readFile(join(second, "checks", "uptime.ts"), "utf8"),
+      await readFile(join(second, "probes", "uptime.ts"), "utf8"),
       source,
     );
     assert.equal(
@@ -210,20 +210,20 @@ export default {
     );
     await writeFile(uptime, source.replace("Uptime", "Uptime on center"));
     assert.equal((await command(["push", work])).exitCode, 0);
-    await rm(join(second, "checks", "reachability.ts"));
+    await rm(join(second, "probes", "reachability.ts"));
     const independent = await command(["push", second]);
     assert.equal(independent.exitCode, 0, independent.stderr);
     const third = join(workDir, "third");
     assert.equal((await command(["pull", third])).exitCode, 0);
     assert.match(
-      await readFile(join(third, "checks", "uptime.ts"), "utf8"),
+      await readFile(join(third, "probes", "uptime.ts"), "utf8"),
       /Uptime on center/u,
     );
-    await assert.rejects(readFile(join(third, "checks", "reachability.ts")), {
+    await assert.rejects(readFile(join(third, "probes", "reachability.ts")), {
       code: "ENOENT",
     });
     await writeFile(
-      join(second, "checks", "uptime.ts"),
+      join(second, "probes", "uptime.ts"),
       source.replace("Uptime", "Conflicting edit"),
     );
     const conflict = await command(["push", second, "--output=structured"]);
@@ -231,7 +231,7 @@ export default {
     assert.partialDeepStrictEqual(JSON.parse(conflict.stderr), {
       data: {
         code: "workspace_conflict",
-        diagnostics: [{ path: "checks/uptime.ts" }],
+        diagnostics: [{ path: "probes/uptime.ts" }],
       },
     });
   },

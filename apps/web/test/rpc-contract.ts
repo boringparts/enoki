@@ -37,7 +37,6 @@ import type {
   NodeStatusIndicator,
   NodeStatusOnline,
   NodeSurface,
-  NotificationSinkResponse,
   ProbeAvailabilityDetail,
   ProbeCatalogResponse,
   ProbeDefinitionResponse,
@@ -60,6 +59,7 @@ import type {
 } from "@enoki/core";
 import {
   activeAlertsResponseSchema,
+  caseSurfaceSchema,
   alertDefinitionResponseSchema,
   alertRevisionResponseSchema,
   lensDefinitionResponseSchema,
@@ -85,7 +85,7 @@ import {
 import type { hc } from "hono/client";
 import { expectTypeOf } from "vitest";
 
-import { parseCaseSurface, type RpcWireContract } from "../src/state/api.ts";
+import type { RpcWireContract } from "../src/state/api.ts";
 
 type ResponseSchema = { parse(value: unknown): unknown };
 
@@ -95,7 +95,7 @@ const responseSchemas: readonly (readonly [RegExp, ResponseSchema])[] = [
   [/^\/api\/nodes\/[^/]+$/u, nodeSurfaceSchema],
   [/^\/api\/nodes\/[^/]+\/metrics$/u, nodeMetricsResponseSchema],
   [/^\/api\/nodes\/[^/]+\/metrics\/[^/]+$/u, metricWindowSurfaceSchema],
-  [/^\/api\/cases$/u, { parse: parseCaseSurface }],
+  [/^\/api\/cases$/u, caseSurfaceSchema],
   [/^\/api\/alerts$/u, activeAlertsResponseSchema],
   [/^\/api\/alerts\/[^/]+\/definition$/u, alertDefinitionResponseSchema],
   [/^\/api\/alerts\/[^/]+\/revisions\/[^/]+$/u, alertRevisionResponseSchema],
@@ -722,13 +722,6 @@ export async function readOpsAndCredentials(
     param: { id: "router" },
     query: {},
   });
-
-  const sink = await client.api["notification-sink"].$get({ query: {} });
-  expectTypeOf(sink.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
-  if (sink.status === 200)
-    (await sink.json()) satisfies NotificationSinkResponse;
-  // @ts-expect-error Notification sink reads accept no query parameters.
-  await client.api["notification-sink"].$get({ query: { at: "0" } });
 }
 
 export async function readTopologyEvidence(
@@ -842,8 +835,8 @@ export function excludedRoutes(client: ReturnType<typeof hc<WebAppType>>) {
   void client.api["edge-tokens"].$post;
   // @ts-expect-error The Web client cannot revoke credentials.
   void client.api["edge-tokens"][":observerId"].$delete;
-  // @ts-expect-error The Web client cannot mutate the notification sink.
-  void client.api["notification-sink"].$put;
+  // @ts-expect-error The Web client cannot configure notification sinks.
+  void client.api["notification-sinks"].$get;
   // @ts-expect-error The anonymous health check is outside the Web contract.
   void client.api.health.$get;
 }

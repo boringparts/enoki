@@ -2,15 +2,7 @@ export { compileRuleWorkspace } from "./rule-compiler.ts";
 export type { RuleCompilation, RuleDiagnostic } from "./rule-compiler.ts";
 export { detectRuleDependencies } from "./rule-dependencies.ts";
 
-export { attributeType, createRuleSdk, type RuleCatalog } from "./check-sdk.ts";
-export {
-  createCheckRunner,
-  type CheckEvaluationOptions,
-  type CheckInvocation,
-  type CheckNode,
-  type CheckRead,
-  type CheckReading,
-} from "./check-runner.ts";
+export { attributeType, createRuleSdk, type RuleCatalog } from "./rule-sdk.ts";
 export {
   createAlertRunner,
   type AlertEvaluationOptions,

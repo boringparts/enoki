@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-import { checkVerdictSchema, lastConfirmedVerdictSchema } from "./checks.ts";
 import {
   provenanceSchema,
   topologyOutputSchema,
@@ -97,22 +96,6 @@ export const topologyScopeDetailSchema = z.object({
 });
 export type TopologyScopeDetail = z.infer<typeof topologyScopeDetailSchema>;
 
-export const checkTopologyLinkItemSchema = z.object({
-  kind: z.literal("check"),
-  linkId: z.string(),
-  checkId: z.string(),
-  name: z.string(),
-  sourceId: z.string(),
-  targetId: z.string(),
-  status: z.enum(["evaluated", "failed", "insufficient"]),
-  verdict: checkVerdictSchema.optional(),
-  errorCode: z.literal("check_evaluation_failed").optional(),
-  error: z.string().optional(),
-  lastConfirmed: lastConfirmedVerdictSchema.optional(),
-  coverage: z.object({ retainedFrom: z.number() }).optional(),
-});
-export type CheckTopologyLinkItem = z.infer<typeof checkTopologyLinkItemSchema>;
-
 export const topologyLinkItemSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("gateway"),
@@ -126,7 +109,6 @@ export const topologyLinkItemSchema = z.discriminatedUnion("kind", [
     sourceId: z.string(),
     targetId: z.string(),
   }),
-  checkTopologyLinkItemSchema,
   probeLinkSchema,
 ]);
 export type TopologyLinkItem = z.infer<typeof topologyLinkItemSchema>;

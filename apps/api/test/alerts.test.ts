@@ -1825,3 +1825,88 @@ export default {
     database.close();
   }
 });
+
+void it("surfaces subjectless global critical alerts and global builtin:rule-failed in GET /api/brief", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const { edgeToken } = await client.issueEdgeToken("gateway");
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("gateway", "g-global", t0, { "sys.load": 15 }),
+    );
+
+    const pull = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const pushed = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "alerts/global-outage.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Global WAN Outage",
+  evaluate(ctx) {
+    return ctx.critical({ value: "wan-down" });
+  }
+} satisfies AlertDefinition;`,
+        "alerts/load-spike.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Load Spike",
+  evaluate(ctx) {
+    return ctx.self.metric("sys.load") >= 50
+      ? ctx.critical({ value: ctx.self.metric("sys.load") })
+      : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "load-spike" && ctx.event.toState === "critical") {
+      throw new Error("global brief policy crash");
+    }
+    return { sinks: [] };
+  }
+} satisfies NotificationPolicyDefinition;`,
+      },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+
+    const t1 = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("gateway", "g-global-crit", t1, { "sys.load": 95 }),
+    );
+
+    for (const query of ["", `?at=${t1}`]) {
+      const brief = briefSurfaceSchema.parse(
+        await (await request(`/api/brief${query}`)).json(),
+      );
+      const outage = brief.activeAlerts.find(
+        (alert) => alert.alertId === "global-outage",
+      );
+      assert.ok(outage, `Missing global-outage in /api/brief${query}`);
+      assert.equal(outage.scope, "global");
+      assert.equal(outage.severity, "critical");
+      assert.equal(outage.subjectNodeId, undefined);
+      assert.deepEqual(outage.reading, { value: "wan-down" });
+
+      const ruleFailed = brief.activeAlerts.find(
+        (alert) => alert.alertId === "builtin:rule-failed",
+      );
+      assert.ok(
+        ruleFailed,
+        `Missing global builtin:rule-failed in /api/brief${query}`,
+      );
+      assert.equal(ruleFailed.scope, "global");
+      assert.equal(ruleFailed.severity, "warning");
+      assert.equal(ruleFailed.subjectNodeId, undefined);
+      assert.match(String(ruleFailed.reading?.value), /notifications\.ts/u);
+    }
+  });
+});

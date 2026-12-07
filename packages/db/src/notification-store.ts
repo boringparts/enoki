@@ -612,7 +612,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
       deleteThreadsForSinkStmt.run(name);
       for (const row of listAllRepeatsStmt.all() as RepeatRow[]) {
         const sinks = JSON.parse(row.sinksJson) as NotificationSinkName[];
-        if (!sinks.includes(name as NotificationSinkName)) continue;
+        if (!sinks.includes(name)) continue;
         const remaining = sinks.filter((entry) => entry !== name);
         if (remaining.length === 0) {
           clearRepeatStmt.run(row.alertKey, row.subjectNodeId);

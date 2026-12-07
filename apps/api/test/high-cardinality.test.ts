@@ -3,15 +3,15 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
-  checkResultsCollectionSchema,
   lensResultsCollectionSchema,
   metricSampleResponseSchema,
   metricWindowSchema,
   nodeDirectoryListSchema,
   nodeDirectoryWithStatusSchema,
   nodeSurfaceSchema,
+  probeResultsCollectionSchema,
   topologyGraphSchema,
-  topologyWithStatusAndCheckLinksSchema,
+  topologyWithStatusAndProbeLinksSchema,
 } from "@enoki/core";
 import { loadHighCardinalityNetwork } from "@enoki/test-scenarios";
 
@@ -41,8 +41,8 @@ void it(
         return data;
       }
       const graph = topologyGraphSchema.parse(await read("/api/topology"));
-      const surface = topologyWithStatusAndCheckLinksSchema.parse(
-        await read("/api/topology?include=status,checkLinks"),
+      const surface = topologyWithStatusAndProbeLinksSchema.parse(
+        await read("/api/topology?include=status,probeLinks"),
       );
       assert.deepEqual(
         graph.nodes.map((n) => n.nodeId),
@@ -60,23 +60,23 @@ void it(
         new Set(["address", "anchor", "parent"]),
       );
       assert.ok(surface.nodes.some((n) => n.parentId));
-      assert.ok(surface.checkLinks.length >= 15);
-      const allChecks = checkResultsCollectionSchema.parse(
-        await read(`/api/check-results?at=${at}`),
+      assert.ok(surface.probeLinks.length >= 15);
+      const allProbes = probeResultsCollectionSchema.parse(
+        await read(`/api/probe-results?at=${at}`),
       );
-      const local = allChecks.items.filter((c) => c.targetId === undefined);
+      const local = allProbes.items.filter((c) => c.targetId === undefined);
       assert.ok(local.length >= 15);
-      for (const check of local) {
-        assert.equal(check.status, "evaluated", check.name);
-        if (check.status === "evaluated")
-          assert.equal(check.verdict.state, "up", check.name);
+      for (const probe of local) {
+        assert.equal(probe.status, "evaluated", probe.name);
+        if (probe.status === "evaluated")
+          assert.equal(probe.verdict.state, "up", probe.name);
       }
       const offline = surface.nodes.find((node) => node.title === "relay-cn-1");
       assert.ok(offline?.onlineState === "offline");
       assert.ok(
-        surface.checkLinks.some((link) => link.targetId === offline.nodeId),
+        surface.probeLinks.some((link) => link.targetId === offline.nodeId),
       );
-      for (const link of surface.checkLinks) {
+      for (const link of surface.probeLinks) {
         assert.notEqual(link.sourceId, link.targetId);
         assert.equal(link.status, "evaluated", link.name);
         if (link.status === "evaluated") {
@@ -127,10 +127,10 @@ void it(
           );
         }
       }
-      const checkResults = checkResultsCollectionSchema.parse(
-        await read("/api/check-results?include=recent,availability"),
+      const probeResults = probeResultsCollectionSchema.parse(
+        await read("/api/probe-results?include=recent,availability"),
       );
-      const heartbeatItem = checkResults.items.find(
+      const heartbeatItem = probeResults.items.find(
         (c) => c.name === "Backup interface counter",
       );
       const heartbeat = heartbeatItem?.availability;
@@ -154,17 +154,17 @@ void it(
       assert.equal(offlineDetail.onlineState, offline.onlineState);
       assert.equal(offlineDetail.nodeIndicator, offline.nodeIndicator);
       assert.deepEqual(
-        checkResults.items.map((c) => c.checkId).sort(),
-        allChecks.items.map((c) => c.checkId).sort(),
+        probeResults.items.map((c) => c.probeId).sort(),
+        allProbes.items.map((c) => c.probeId).sort(),
       );
       // On an ordinary full day, 96 quarter-hour observations and six
-      // four-hour maintenance sweeps each produce a real rule evaluation.
+      // four-hour maintenance sweeps (after the 2-minute collector lease expires)
+      // each produce a real rule evaluation.
       for (const day of [Date.UTC(2025, 0, 25), Date.UTC(2025, 1, 16)]) {
         assert.deepEqual(heartbeat.days.find((d) => d.from === day)?.counts, {
-          up: 102,
+          up: 96,
           down: 0,
-          degraded: 0,
-          unknown: 0,
+          unknown: 6,
         });
       }
       // Exercise default node-scoped series lenses and push high-cardinality global
@@ -440,26 +440,26 @@ export default {
       );
       assert.equal(resetSample.value, 3);
       assert.equal(resetSample.delta, 3);
-      const replayed = checkResultsCollectionSchema.parse(
-        await read(`/api/check-results?at=${at}&include=recent,availability`),
+      const replayed = probeResultsCollectionSchema.parse(
+        await read(`/api/probe-results?at=${at}&include=recent,availability`),
       );
       const retained = replayed.items.find(
-        (c) => c.checkId === heartbeatItem?.checkId,
+        (c) => c.probeId === heartbeatItem?.probeId,
       )?.availability;
       assert.deepEqual(retained, heartbeat);
-      const expired = topologyWithStatusAndCheckLinksSchema.parse(
-        await read("/api/topology?include=status,checkLinks"),
+      const expired = topologyWithStatusAndProbeLinksSchema.parse(
+        await read("/api/topology?include=status,probeLinks"),
       );
       assert.ok(
         expired.nodes.filter((n) => n.onlineState === "up").length <
           surface.nodes.filter((n) => n.onlineState === "up").length,
       );
-      const historical = topologyWithStatusAndCheckLinksSchema.parse(
-        await read("/api/topology?at=" + at + "&include=status,checkLinks"),
+      const historical = topologyWithStatusAndProbeLinksSchema.parse(
+        await read("/api/topology?at=" + at + "&include=status,probeLinks"),
       );
       assert.deepEqual(historical, surface);
       t.diagnostic(
-        `${surface.nodes.length} nodes, ${surface.lanScopes.length} LAN domains, ${local.length} local checks, ${surface.checkLinks.length} cross-node checks, ${heartbeat.counts.up} passing counter evaluations`,
+        `${surface.nodes.length} nodes, ${surface.lanScopes.length} LAN domains, ${local.length} local probes, ${surface.probeLinks.length} cross-node probes, ${heartbeat.counts.up} passing counter evaluations`,
       );
     });
   },

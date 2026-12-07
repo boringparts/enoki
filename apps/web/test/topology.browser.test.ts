@@ -508,7 +508,9 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
           return promise;
         }
         case "/api/nodes/west-1?at=0": {
-          const node = attempted ? second : { ...second, checks: undefined };
+          const node = attempted
+            ? second
+            : { ...second, activeAlerts: undefined };
           attempted = true;
           return Promise.resolve(Response.json(node));
         }

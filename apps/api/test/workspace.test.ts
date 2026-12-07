@@ -7,7 +7,7 @@ import { it } from "node:test";
 
 import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
-import { checkResultsCollectionSchema } from "@enoki/core";
+import { probeResultsCollectionSchema } from "@enoki/core";
 import { rawRetentionMs } from "@enoki/db";
 import {
   readScenarioSamples,
@@ -34,7 +34,7 @@ function uptimeSamples() {
   );
 }
 
-void it("logs timed check evaluations with safe success and failure codes", async () => {
+void it("logs timed probe evaluations with safe success and failure codes", async () => {
   const logs: CenterLogEvent[] = [];
   const world = await createTestWorld({
     writeFailureLog: (event) => logs.push(event),
@@ -60,14 +60,14 @@ void it("logs timed check evaluations with safe success and failure codes", asyn
         state,
         files: {
           ...files,
-          "checks/telemetry.ts": `import type { CheckDefinition } from "@enoki/sdk";
+          "probes/telemetry.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "${sourceMarker}", source: "Bypass client", ttlSeconds: 90,
   evaluate(ctx) {
     if (ctx.self.metric("sys.uptime_seconds") > ${metric(initial, uptime)}) throw new Error("${secret}");
-    return ctx.up("${secret}");
+    return ctx.up({ value: "${secret}" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
         },
       }),
     });
@@ -77,15 +77,15 @@ export default {
     world.dumpLogs();
     const successful = logs.find(
       (log) =>
-        String(log.event) === "check_evaluation" &&
+        String(log.event) === "probe_evaluation" &&
         "errorCode" in log &&
         log.errorCode === null,
     );
     const failure = logs.find(
       (log) =>
-        String(log.event) === "check_evaluation" &&
+        String(log.event) === "probe_evaluation" &&
         "errorCode" in log &&
-        log.errorCode === "check_evaluation_failed",
+        log.errorCode === "probe_evaluation_failed",
     );
     assert.partialDeepStrictEqual(successful, {
       level: "info",
@@ -93,7 +93,7 @@ export default {
     });
     assert.partialDeepStrictEqual(failure, {
       level: "error",
-      errorCode: "check_evaluation_failed",
+      errorCode: "probe_evaluation_failed",
       at: failedAt,
     });
     for (const event of [successful, failure]) {
@@ -117,7 +117,7 @@ void it("validates the whole workspace against the server SDK and previews chang
   ).run(async (world) => {
     const [sample] = uptimeSamples();
     assert.ok(sample);
-    await archivedObserver(world)(sample);
+    await archivedObserver(world)({ ...sample, leaseMs: 30_001 });
     const headers = {
       Authorization: `Bearer ${world.adminToken}`,
       "Content-Type": "application/json",
@@ -134,24 +134,27 @@ void it("validates the whole workspace against the server SDK and previews chang
     assert.equal(pulled.status, 200);
     const { state, files, sdk } = await pulled.json();
     assert.equal(
-      Object.keys(files).some((path) => path.startsWith("checks/")),
+      Object.keys(files).some((path) => path.startsWith("probes/")),
       false,
     );
     assert.match(String(sdk), /"Bypass client"/u);
     assert.match(String(sdk), /"sys.uptime_seconds"/u);
-    const source = `import type { CheckDefinition } from "@enoki/sdk";
+    const source = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Load", source: "Bypass client", ttlSeconds: 60,
   evaluate(ctx) {
-    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.down("Uptime recorded") : ctx.up();
+    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.down({ value: "Uptime recorded" }) : ctx.up();
   }
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
     const invalid = {
       state,
       files: {
         ...files,
-        "checks/load.ts": source,
-        "checks/bad.ts": source.replace('ctx.down("Uptime recorded")', "42"),
+        "probes/load.ts": source,
+        "probes/bad.ts": source.replace(
+          'ctx.down({ value: "Uptime recorded" })',
+          "42",
+        ),
       },
     };
     for (const dryRun of [true, false]) {
@@ -159,10 +162,10 @@ export default {
       assert.equal(rejected.status, 422);
       const result = await rejected.json();
       assert.equal(result.code, "typecheck_failed");
-      assert.equal(result.diagnostics[0].path, "checks/bad.ts");
+      assert.equal(result.diagnostics[0].path, "probes/bad.ts");
     }
 
-    const draft = { state, files: { ...files, "checks/load.ts": source } };
+    const draft = { state, files: { ...files, "probes/load.ts": source } };
     const invalidAt = await push({
       ...draft,
       dryRun: true,
@@ -194,9 +197,9 @@ export default {
       }),
       [
         {
-          path: "checks/load.ts",
+          path: "probes/load.ts",
           before: null,
-          after: { state: "down", detail: "Uptime recorded" },
+          after: { state: "down", reading: { value: "Uptime recorded" } },
         },
       ],
     );
@@ -210,9 +213,9 @@ export default {
       ...draft,
       files: {
         ...draft.files,
-        "checks/load.ts": source.replace(
-          'ctx.down("Uptime recorded")',
-          'ctx.degraded("Uptime recorded")',
+        "probes/load.ts": source.replace(
+          'ctx.down({ value: "Uptime recorded" })',
+          'ctx.up({ value: "stale edit" })',
         ),
       },
     });
@@ -241,10 +244,10 @@ void it("distinguishes a changed standard from a transition that needs changed d
     const source = (
       body: string,
       debounce: number,
-    ) => `import type { CheckDefinition } from "@enoki/sdk";
-export default { name: "Load", source: "Bypass client", ttlSeconds: 60, debounce: ${debounce},
-  evaluate(ctx) { const load = ctx.self.metric("sys.uptime_seconds"); ${body} }
-} satisfies CheckDefinition;`;
+    ) => `import type { AlertDefinition } from "@enoki/sdk";
+export default { scope: "node", title: "Load", ttlSeconds: 60, debounce: ${debounce},
+  evaluate(ctx) { if (ctx.self.title !== "Bypass client") return ctx.notApplicable(); const load = ctx.self.metric("sys.uptime_seconds"); ${body} }
+} satisfies AlertDefinition;`;
     const push = async (files: Record<string, string>) => {
       const { state, files: active } = await read("/api/workspace/pull");
       const response = await fetch(new URL("/api/workspace/push", world.url), {
@@ -256,12 +259,12 @@ export default { name: "Load", source: "Bypass client", ttlSeconds: 60, debounce
       return await response.json();
     };
     const original = {
-      "checks/standard.ts": source(
-        `return load > ${base} ? ctx.down("Busy") : ctx.up();`,
+      "alerts/standard.ts": source(
+        `return load > ${base} ? ctx.critical({ value: "Busy" }) : ctx.ok();`,
         1,
       ),
-      "checks/both.ts": source(
-        `return load > ${base} ? ctx.degraded("Elevated") : ctx.up();`,
+      "alerts/both.ts": source(
+        `return load > ${base} ? ctx.warning({ value: "Elevated" }) : ctx.ok();`,
         2,
       ),
     };
@@ -269,50 +272,64 @@ export default { name: "Load", source: "Bypass client", ttlSeconds: 60, debounce
     const start = world.clock.now();
     world.clock.advance(1);
     const preview = await push({
-      "checks/standard.ts": source(
-        'return load >= 0 ? ctx.down("Busy") : ctx.up();',
+      "alerts/standard.ts": source(
+        'return load >= 0 ? ctx.critical({ value: "Busy" }) : ctx.ok();',
         1,
       ),
-      "checks/both.ts": source(
-        `return load >= ${changed} ? ctx.down("Busy") : ctx.degraded("Elevated");`,
+      "alerts/both.ts": source(
+        `return load >= ${changed} ? ctx.critical({ value: "Busy" }) : ctx.warning({ value: "Elevated" });`,
         2,
       ),
     });
     assert.partialDeepStrictEqual(preview.changes, [
       {
-        path: "checks/both.ts",
-        before: { state: "up" },
-        after: { state: "degraded" },
+        path: "alerts/both.ts",
+        before: {
+          scope: "node",
+          nodes: [{ verdict: { state: "ok" } }],
+        },
+        after: {
+          scope: "node",
+          nodes: [{ verdict: { state: "warning" } }],
+        },
       },
       {
-        path: "checks/standard.ts",
-        before: { state: "up" },
-        after: { state: "down" },
+        path: "alerts/standard.ts",
+        before: {
+          scope: "node",
+          nodes: [{ verdict: { state: "ok" } }],
+        },
+        after: {
+          scope: "node",
+          nodes: [{ verdict: { state: "critical" } }],
+        },
       },
     ]);
-    const historical = await read(`/api/checks/standard?at=${start}`);
+    const historical = await read(
+      `/api/alerts/standard/definition?at=${start}`,
+    );
     assert.deepEqual(
       historical.revisions.map(({ source }: { source: string }) => source),
-      [original["checks/standard.ts"]],
+      [original["alerts/standard.ts"]],
     );
     await sample(first);
     await sample(second);
     const events = (await read("/api/timeline")).events.filter(
-      (event: { kind: string; checkId?: string }) =>
-        event.kind === "transitionEvent" && typeof event.checkId === "string",
+      (event: { kind: string; alertId?: string }) =>
+        event.kind === "transitionEvent" && typeof event.alertId === "string",
     );
     assert.partialDeepStrictEqual(events, [
       {
-        checkId: "both",
-        transitionCause: "both",
-        before: { state: "up" },
-        after: { state: "down" },
+        alertId: "both",
+        cause: "both",
+        fromState: "ok",
+        toState: "critical",
       },
       {
-        checkId: "standard",
-        transitionCause: "standardChange",
-        before: { state: "up" },
-        after: { state: "down" },
+        alertId: "standard",
+        cause: "standardChange",
+        fromState: "ok",
+        toState: "critical",
       },
     ]);
   });
@@ -334,12 +351,18 @@ void it("counts buffered failures in history, ignores retransmissions for deboun
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    files["checks/uptime.ts"] =
-      `import type { CheckDefinition } from "@enoki/sdk";
-export default {name:"Uptime", source:"Bypass client", ttlSeconds:60, debounce:2,
+    files["probes/uptime.ts"] =
+      `import type { ProbeDefinition } from "@enoki/sdk";
+export default {name:"Uptime", source:"Bypass client", ttlSeconds:60,
  evaluate(ctx) { const uptime=ctx.self.metric("sys.uptime_seconds");
- return uptime > ${metric(initial, uptime)} && uptime < ${metric(recovery1, uptime)} ? ctx.down("In test window") : ctx.up(); }
-} satisfies CheckDefinition;`;
+ return uptime > ${metric(initial, uptime)} && uptime < ${metric(recovery1, uptime)} ? ctx.down({ value: "In test window" }) : ctx.up(); }
+} satisfies ProbeDefinition;`;
+    files["alerts/uptime.ts"] =
+      `import type { AlertDefinition } from "@enoki/sdk";
+export default {scope:"node", title:"Uptime", ttlSeconds:60, debounce:2,
+ evaluate(ctx) { if (ctx.self.title !== "Bypass client") return ctx.notApplicable(); const uptime=ctx.self.metric("sys.uptime_seconds");
+ return uptime > ${metric(initial, uptime)} && uptime < ${metric(recovery1, uptime)} ? ctx.critical({ value: "In test window" }) : ctx.ok(); }
+} satisfies AlertDefinition;`;
     const pushed = await request("/api/workspace/push", "POST", {
       state,
       files,
@@ -360,15 +383,16 @@ export default {name:"Uptime", source:"Bypass client", ttlSeconds:60, debounce:2
       );
       assert.equal(response.status, 202);
     }
+    await world.waitForCatchupIdle();
     const transitions = async () =>
       (await (await request("/api/timeline")).json()).events.filter(
-        (e: { kind: string; checkId?: string }) =>
-          e.kind === "transitionEvent" && typeof e.checkId === "string",
+        (e: { kind: string; alertId?: string }) =>
+          e.kind === "transitionEvent" && e.alertId === "uptime",
       );
-    assert.deepEqual(await transitions(), []);
-    const bufferedView = checkResultsCollectionSchema.parse(
+    assert.equal((await transitions()).length, 1);
+    const bufferedView = probeResultsCollectionSchema.parse(
       await (
-        await request(`/api/check-results?at=${buffered1.observedAt}`)
+        await request(`/api/probe-results?at=${buffered1.observedAt}`)
       ).json(),
     );
     assert.ok(bufferedView.items[0]?.status === "evaluated");
@@ -383,15 +407,15 @@ export default {name:"Uptime", source:"Bypass client", ttlSeconds:60, debounce:2
     assert.partialDeepStrictEqual(events, [
       {
         observedAt: recovery2.observedAt,
-        transitionCause: "realityChange",
-        before: { state: "down" },
-        after: { state: "up" },
+        cause: "realityChange",
+        fromState: "critical",
+        toState: "ok",
       },
       {
-        observedAt: live.observedAt,
-        transitionCause: "realityChange",
-        before: { state: "up" },
-        after: { state: "down" },
+        observedAt: buffered2.observedAt,
+        cause: "realityChange",
+        fromState: "ok",
+        toState: "critical",
       },
     ]);
   });
@@ -403,33 +427,45 @@ void it("records an unknown heartbeat and transition when the sweep passes the r
   await (
     await createTestWorld({ now: sample.observedAt })
   ).run(async (world) => {
-    await archivedObserver(world)(sample);
+    await archivedObserver(world)({
+      ...sample,
+      leaseMs: 120_000,
+      output: {
+        ...sample.output,
+        topology: { anchors: ["host:split"] },
+      },
+    });
     const request = centerRequest(world);
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    files["checks/fresh.ts"] =
-      `import type { CheckDefinition } from "@enoki/sdk";
+    files["probes/fresh.ts"] =
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
  evaluate(ctx){ctx.self.metric("sys.uptime_seconds");return ctx.up();}
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
+    files["alerts/fresh.ts"] =
+      `import type { AlertDefinition } from "@enoki/sdk";
+export default {scope:"node", title:"Fresh", ttlSeconds:30,
+ evaluate(ctx){if (ctx.self.title !== "Bypass client") return ctx.notApplicable(); return ctx.self.isFresh("sys.uptime_seconds") ? ctx.ok() : ctx.warning({ value: "stale" });}
+} satisfies AlertDefinition;`;
     const pushed = await request("/api/workspace/push", "POST", {
       state,
       files,
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     world.clock.advance(30_000);
-    const fresh = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=availability")).json(),
+    const fresh = probeResultsCollectionSchema.parse(
+      await (await request("/api/probe-results?include=availability")).json(),
     ).items[0]!;
     assert.ok(fresh.status === "evaluated");
     assert.equal(fresh.verdict.state, "up");
     const betweenSweeps = world.clock.advance(1);
     for (const query of ["", `?at=${betweenSweeps}`]) {
-      const view = checkResultsCollectionSchema.parse(
+      const view = probeResultsCollectionSchema.parse(
         await (
           await request(
-            `/api/check-results${query ? `${query}&` : "?"}include=availability`,
+            `/api/probe-results${query ? `${query}&` : "?"}include=availability`,
           )
         ).json(),
       );
@@ -443,7 +479,7 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
       );
 
       const single = await (
-        await request(`/api/checks/fresh/result${query}`)
+        await request(`/api/probes/fresh/result${query}`)
       ).json();
       assert.equal(single.at, betweenSweeps);
       assert.equal(single.status, "evaluated");
@@ -452,48 +488,55 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
       const nodeDetail = await (
         await request(`/api/nodes/${fresh.sourceId}${query}`)
       ).json();
-      assert.deepEqual(nodeDetail.checks[0].verdict, single.verdict);
+      assert.equal(nodeDetail.nodeIndicator, "warning");
 
       const brief = await (await request(`/api/brief${query}`)).json();
       assert.equal(brief.at, betweenSweeps);
       const briefNode = brief.nodes.find(
         (n: { nodeId: string }) => n.nodeId === fresh.sourceId,
       );
-      assert.deepEqual(briefNode.checks[0].verdict, single.verdict);
+      assert.equal(briefNode.nodeIndicator, "warning");
     }
     const betweenTimeline = await (await request("/api/timeline")).json();
-    assert.deepEqual(
-      betweenTimeline.events.filter(
-        (e: { kind: string; checkId?: string }) =>
-          e.kind === "transitionEvent" && typeof e.checkId === "string",
-      ),
-      [],
-    );
-    assert.deepEqual(
-      checkResultsCollectionSchema.parse(
-        await (await request("/api/check-results?include=availability")).json(),
-      ).items[0]?.availability?.counts,
-      fresh.availability?.counts,
-    );
-    const expiredAt = world.clock.advance(29_999);
-    const timeline = await (await request("/api/timeline")).json();
     assert.partialDeepStrictEqual(
-      timeline.events.filter(
-        (e: { kind: string; checkId?: string }) =>
-          e.kind === "transitionEvent" && typeof e.checkId === "string",
+      betweenTimeline.events.filter(
+        (e: { kind: string; alertId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.alertId === "string",
       ),
       [
         {
-          checkId: "fresh",
-          observedAt: expiredAt,
-          before: { state: "up" },
-          after: { state: "unknown" },
+          alertId: "fresh",
+          observedAt: betweenSweeps,
+          fromState: "ok",
+          toState: "warning",
+        },
+      ],
+    );
+    assert.deepEqual(
+      probeResultsCollectionSchema.parse(
+        await (await request("/api/probe-results?include=availability")).json(),
+      ).items[0]?.availability?.counts,
+      fresh.availability?.counts,
+    );
+    world.clock.advance(29_999);
+    const timeline = await (await request("/api/timeline")).json();
+    assert.partialDeepStrictEqual(
+      timeline.events.filter(
+        (e: { kind: string; alertId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.alertId === "string",
+      ),
+      [
+        {
+          alertId: "fresh",
+          observedAt: betweenSweeps,
+          fromState: "ok",
+          toState: "warning",
         },
       ],
     );
     assert.equal(
-      checkResultsCollectionSchema.parse(
-        await (await request("/api/check-results?include=availability")).json(),
+      probeResultsCollectionSchema.parse(
+        await (await request("/api/probe-results?include=availability")).json(),
       ).items[0]?.availability?.counts.unknown,
       1,
     );
@@ -509,10 +552,10 @@ void it("follows the current owner of a scoped VIP after an archived handover", 
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    files["checks/vip.ts"] = `import type { CheckDefinition } from "@enoki/sdk";
+    files["probes/vip.ts"] = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {name:"VIP",source:"Primary client",target:{address:"192.168.2.254",scope:"lan"},ttlSeconds:60,
- evaluate(ctx){return ctx.up(ctx.target?.id);}
-} satisfies CheckDefinition;`;
+ evaluate(ctx){return ctx.up({ value: ctx.target?.id ?? "unknown" });}
+} satisfies ProbeDefinition;`;
     const pushed = await request("/api/workspace/push", "POST", {
       state,
       files,
@@ -521,20 +564,23 @@ export default {name:"VIP",source:"Primary client",target:{address:"192.168.2.25
     for (const title of ["Primary router", "Bypass router"]) {
       if (title === "Bypass router") await scenario.advance();
       const graph = await (
-        await request("/api/topology?include=status,checkLinks")
+        await request("/api/topology?include=status,probeLinks")
       ).json();
       const owner = graph.nodes.find(
         (n: { title: string }) => n.title === title,
       );
       assert.ok(owner);
-      assert.partialDeepStrictEqual(graph.checkLinks, [
-        { targetId: owner.nodeId, verdict: { detail: owner.nodeId } },
+      assert.partialDeepStrictEqual(graph.probeLinks, [
+        {
+          targetId: owner.nodeId,
+          verdict: { reading: { value: owner.nodeId } },
+        },
       ]);
     }
   });
 });
 
-void it("reattaches unscoped global and LAN checks to new owners while keeping the old black-box guardrail", async () => {
+void it("reattaches unscoped global and LAN probes to new owners while keeping the old black-box guardrail", async () => {
   const [source] = readScenarioSamples("hybrid-home", {
     observerId: "router",
     collectorId: "builtin:network",
@@ -555,7 +601,7 @@ void it("reattaches unscoped global and LAN checks to new owners while keeping t
     await send(source);
     const request = centerRequest(world);
     const graph = async () =>
-      await (await request("/api/topology?include=status,checkLinks")).json();
+      await (await request("/api/topology?include=status,probeLinks")).json();
     const sourceId = (await graph()).nodes.find(
       (n: { claimAuthority: string }) => n.claimAuthority === "self",
     ).nodeId;
@@ -566,9 +612,9 @@ void it("reattaches unscoped global and LAN checks to new owners while keeping t
       ["global", "203.0.113.8"],
       ["lan", "192.168.10.31"],
     ]) {
-      files[`checks/${name}.ts`] =
-        `import type {CheckDefinition} from "@enoki/sdk";
-export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"},ttlSeconds:90,evaluate(ctx){return ctx.down("Unavailable");}} satisfies CheckDefinition;`;
+      files[`probes/${name}.ts`] =
+        `import type {ProbeDefinition} from "@enoki/sdk";
+export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"},ttlSeconds:90,evaluate(ctx){return ctx.down({ value: "Unavailable" });}} satisfies ProbeDefinition;`;
     }
     const pushed = await request("/api/workspace/push", "POST", {
       state,
@@ -576,10 +622,10 @@ export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     const before = await graph();
-    const blackbox = before.checkLinks.find(
+    const blackbox = before.probeLinks.find(
       (l: { name: string }) => l.name === "global",
     ).targetId;
-    const temporary = before.checkLinks.find(
+    const temporary = before.probeLinks.find(
       (l: { name: string }) => l.name === "lan",
     ).targetId;
     const guardrail = { pointer: ["Probe the public address"], taboo: [] };
@@ -595,7 +641,7 @@ export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"
       ["global", "203.0.113.8", "global", blackbox],
       ["lan", "192.168.10.31", "lan", temporary],
     ]) {
-      const target = after.checkLinks.find(
+      const target = after.probeLinks.find(
         (l: { name: string }) => l.name === name,
       ).targetId;
       assert.notEqual(target, previous);
@@ -611,22 +657,28 @@ export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"
           (a) => a.address === address && a.scope === scope,
         ),
       );
+      const afterProbes = probeResultsCollectionSchema.parse(
+        await (await request("/api/probe-results")).json(),
+      );
+      const targetProbe = afterProbes.items.find(
+        (p) => p.probeId === name && p.targetId === target,
+      );
       assert.equal(owner.nodeIndicator, "healthy");
-      assert.equal(ownerDetail.checks[0]?.status, "evaluated");
-      if (ownerDetail.checks[0]?.status === "evaluated") {
-        assert.equal(ownerDetail.checks[0].verdict.state, "down");
+      assert.equal(targetProbe?.status, "evaluated");
+      if (targetProbe?.status === "evaluated") {
+        assert.equal(targetProbe.verdict.state, "down");
       }
       assert.equal(ownerDetail.guardrail, undefined);
     }
     assert.partialDeepStrictEqual(
       await (await request(`/api/nodes/${blackbox}`)).json(),
-      { guardrail, onlineState: "unmanaged", checks: [] },
+      { guardrail, onlineState: "unmanaged" },
     );
     assert.equal((await request(`/api/nodes/${temporary}`)).status, 404);
   });
 });
 
-void it("replays a first-seen old attribute heartbeat once when only retained history can support the check", async () => {
+void it("replays a first-seen old attribute heartbeat once when only retained history can support the probe", async () => {
   const [first, late, newer] = uptimeSamples();
   assert.ok(first && late && newer);
   await (
@@ -642,9 +694,9 @@ void it("replays a first-seen old attribute heartbeat once when only retained hi
       ["attribute", 'ctx.self.attr("sys.hostname")'],
       ["gauge", 'ctx.self.metric("sys.uptime_seconds")'],
     ]) {
-      files[`checks/${name}.ts`] =
-        `import type {CheckDefinition} from "@enoki/sdk";
-export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evaluate(ctx){${read};return ctx.at === "${new Date(late.observedAt).toISOString()}" ? ctx.down("Maintenance window") : ctx.up();}} satisfies CheckDefinition;`;
+      files[`probes/${name}.ts`] =
+        `import type {ProbeDefinition} from "@enoki/sdk";
+export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evaluate(ctx){${read};return ctx.at === "${new Date(late.observedAt).toISOString()}" ? ctx.down({ value: "Maintenance window" }) : ctx.up();}} satisfies ProbeDefinition;`;
     }
     const pushed = await request("/api/workspace/push", "POST", {
       state,
@@ -656,26 +708,26 @@ export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evalu
     const end =
       Math.floor(newer.observedAt / 3_600_000) * 3_600_000 + 3_600_000;
     const history = async () =>
-      checkResultsCollectionSchema.parse(
+      probeResultsCollectionSchema.parse(
         await (
-          await request(`/api/check-results?at=${end}&include=availability`)
+          await request(`/api/probe-results?at=${end}&include=availability`)
         ).json(),
       ).items;
     const before = await history();
-    for (const check of before)
-      assert.equal(check.availability?.counts.down, 0);
+    for (const probe of before)
+      assert.equal(probe.availability?.counts.down, 0);
     for (let i = 0; i < 2; i++) {
       await send(late);
       const after = await history();
       assert.partialDeepStrictEqual(after, [
         {
-          checkId: "attribute",
+          probeId: "attribute",
           availability: {
             counts: { ...before[0]!.availability!.counts, down: 1 },
           },
         },
         {
-          checkId: "gauge",
+          probeId: "gauge",
           availability: {
             counts: { ...before[1]!.availability!.counts, down: 1 },
           },
@@ -685,7 +737,7 @@ export default {name:"${name}",source:"Bypass client",ttlSeconds:2_000_000,evalu
   });
 });
 
-void it("rejects an unscoped check target that matches two of the source's broadcast domains", async () => {
+void it("rejects an unscoped probe target that matches two of the source's broadcast domains", async () => {
   const [router] = readScenarioSamples("hybrid-home", {
     observerId: "router",
     collectorId: "builtin:network",
@@ -701,15 +753,15 @@ void it("rejects an unscoped check target that matches two of the source's broad
   await (
     await createTestWorld({ now: router.observedAt })
   ).run(async (world) => {
-    await archivedObserver(world)(sample);
+    await archivedObserver(world)({ ...sample, leaseMs: 30_001 });
     const request = centerRequest(world);
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    files["checks/unscoped.ts"] =
-      `import type {CheckDefinition} from "@enoki/sdk";
+    files["probes/unscoped.ts"] =
+      `import type {ProbeDefinition} from "@enoki/sdk";
 export default {name:"Unscoped",source:"router",target:{address:"192.168.10.250"},ttlSeconds:90,
- evaluate(ctx){return ctx.up();}} satisfies CheckDefinition;`;
+ evaluate(ctx){return ctx.up();}} satisfies ProbeDefinition;`;
     const rejected = await request("/api/workspace/push", "POST", {
       state,
       files,
@@ -717,12 +769,12 @@ export default {name:"Unscoped",source:"router",target:{address:"192.168.10.250"
     assert.equal(rejected.status, 422, await rejected.clone().text());
     assert.match(
       (await rejected.json()).diagnostics[0].message,
-      /Ambiguous check target address/u,
+      /Ambiguous probe target address/u,
     );
   });
 });
 
-void it("validates check history queries after authentication", async () => {
+void it("validates probe history queries after authentication", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -731,15 +783,15 @@ void it("validates check history queries after authentication", async () => {
       ["?node=unused", 400, "invalid_query"],
       ["?at=0&at=0", 400, "invalid_query"],
       ["?at=0.5", 400, "invalid_observation_time"],
-      ["?at=0", 404, "check_not_found"],
+      ["?at=0", 404, "probe_not_found"],
     ] as const) {
-      const path = `/api/checks/absent${query}`;
+      const path = `/api/probes/absent${query}`;
       const response = await request(path);
       assert.equal(response.status, status, path);
       assert.deepEqual(await response.json(), { code });
     }
     const unauthorized = await fetch(
-      new URL("/api/checks/absent?typo=1", world.url),
+      new URL("/api/probes/absent?typo=1", world.url),
     );
     assert.equal(unauthorized.status, 401);
   });
@@ -759,14 +811,14 @@ void it("keeps a bridge shared only while another endpoint is referenced at obse
     await (
       await createTestWorld({ now: sample.observedAt })
     ).run(async (world) => {
-      await archivedObserver(world)(sample);
+      await archivedObserver(world)({ ...sample, leaseMs: 30_001 });
       const request = centerRequest(world);
       const graph = async (at?: number) =>
         await (
           await request(
             at === undefined
-              ? "/api/topology?include=status,checkLinks"
-              : `/api/topology?at=${at}&include=status,checkLinks`,
+              ? "/api/topology?include=status,probeLinks"
+              : `/api/topology?at=${at}&include=status,probeLinks`,
           )
         ).json();
       const hostAddress = async (at?: number) => {
@@ -795,9 +847,9 @@ void it("keeps a bridge shared only while another endpoint is referenced at obse
       const { state, files } = await (
         await request("/api/workspace/pull")
       ).json();
-      const path = "checks/appliance.ts";
-      const source = `import type {CheckDefinition} from "@enoki/sdk";
-export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies CheckDefinition;`;
+      const path = "probes/appliance.ts";
+      const source = `import type {ProbeDefinition} from "@enoki/sdk";
+export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies ProbeDefinition;`;
       const push = await request("/api/workspace/push", "POST", {
         state,
         files: { ...files, [path]: source },
@@ -806,7 +858,7 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
       const shared = await graph();
       const sharedAddr = await hostAddress();
       assert.equal(sharedAddr?.scope, "lan");
-      const target = shared.checkLinks[0].targetId;
+      const target = shared.probeLinks[0].targetId;
       assert.deepEqual(
         shared.nodes.find((n: { nodeId: string }) => n.nodeId === target)
           .lanScopes,
@@ -826,7 +878,7 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
       assert.equal((await hostAddress())?.scope, "host");
       world.clock.advance(1);
       await performPush({ ...files, [path]: source });
-      assert.equal((await graph()).checkLinks[0].targetId, target);
+      assert.equal((await graph()).probeLinks[0].targetId, target);
       world.clock.advance(1);
       if (knowledge === "guardrail") {
         assert.equal(
@@ -854,7 +906,7 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
       world.clock.advance(1);
       await performPush(files);
       const retained = await graph();
-      assert.equal(retained.checkLinks.length, 0);
+      assert.equal(retained.probeLinks.length, 0);
       assert.equal((await hostAddress())?.scope, "lan");
       assert.equal((await hostAddress(sample.observedAt))?.scope, "host");
       assert.equal((await hostAddress(gap))?.scope, "host");
@@ -862,7 +914,7 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
   }
 });
 
-void it("keeps a bound check and its guardrail on the surviving bridge when a LAN representative expires", async () => {
+void it("keeps a bound probe and its guardrail on the surviving bridge when a LAN representative expires", async () => {
   const samples = (id: string) =>
     readScenarioSamples("all-in-one", {
       observerId: id,
@@ -889,8 +941,8 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
     const request = centerRequest(world);
     const graph = async (time = world.clock.now()) =>
       (await (
-        await request(`/api/topology?at=${time}&include=status,checkLinks`)
-      ).json()) as import("@enoki/core").TopologyWithStatusAndCheckLinks;
+        await request(`/api/topology?at=${time}&include=status,probeLinks`)
+      ).json()) as import("@enoki/core").TopologyWithStatusAndProbeLinks;
     await send({
       ...guest,
       observedAt: at,
@@ -907,14 +959,14 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
       await request("/api/workspace/pull")
     ).json();
     const source =
-      'import type { CheckDefinition } from "@enoki/sdk"; export default {name:"Appliance",source:"hypervisor",target:{address:"10.8.10.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies CheckDefinition;';
+      'import type { ProbeDefinition } from "@enoki/sdk"; export default {name:"Appliance",source:"hypervisor",target:{address:"10.8.10.24"},ttlSeconds:90,evaluate(ctx){return ctx.up();}} satisfies ProbeDefinition;';
     const pushed = await request("/api/workspace/push", "POST", {
       state,
-      files: { ...files, "checks/appliance.ts": source },
+      files: { ...files, "probes/appliance.ts": source },
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     const initial = await graph();
-    const target = initial.checkLinks[0]!.targetId;
+    const target = initial.probeLinks[0]!.targetId;
     const guardrail = { pointer: ["Management port"], taboo: [] };
     assert.equal(
       (await request(`/api/nodes/${target}/guardrail`, "PUT", guardrail))
@@ -953,7 +1005,7 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
       }
       const surface = await graph();
       assert.equal(
-        surface.checkLinks[0]?.targetId,
+        surface.probeLinks[0]?.targetId,
         active ? target : undefined,
       );
       const device = surface.nodes.find((n) => n.nodeId === target)!;
@@ -963,7 +1015,7 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
       assert.deepEqual(deviceDetail.guardrail, guardrail);
       const addresses = (
         (await (
-          await request(`/api/nodes/${initial.checkLinks[0]!.sourceId}`)
+          await request(`/api/nodes/${initial.probeLinks[0]!.sourceId}`)
         ).json()) as import("@enoki/core").NodeSurface
       ).addresses;
       const shared = addresses.find((a) => a.address === bridge.address)!;
@@ -980,7 +1032,7 @@ void it("keeps a bound check and its guardrail on the surviving bridge when a LA
     }
     const historical = await graph(at + 1);
     assert.deepEqual(historical.lanScopes, initial.lanScopes);
-    assert.equal(historical.checkLinks[0]?.targetId, target);
+    assert.equal(historical.probeLinks[0]?.targetId, target);
   });
 });
 
@@ -1004,28 +1056,28 @@ void it("keeps recorded unknown counts when a late normal observation makes hist
       state,
       files: {
         ...files,
-        "checks/fresh.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/fresh.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Fresh",
   source: "Bypass client",
   ttlSeconds: 10,
   evaluate(ctx) {
-    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up("fresh") : ctx.down("neg");
+    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up({ value: "fresh" }) : ctx.down({ value: "neg" });
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(push.status, 200, await push.clone().text());
 
-    // At the sweep, the last received reading is older than the check TTL.
+    // At the sweep, the last received reading is older than the probe TTL.
     world.clock.advance(sweepAt - world.clock.now());
     const beforeBackfill = await (
-      await request(`/api/checks/fresh/result?at=${sweepAt}`)
+      await request(`/api/probes/fresh/result?at=${sweepAt}`)
     ).json();
     assert.equal(beforeBackfill.status, "evaluated");
     assert.equal(beforeBackfill.verdict.state, "unknown");
-    const countsBefore = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results?include=availability")).json(),
+    const countsBefore = probeResultsCollectionSchema.parse(
+      await (await request("/api/probe-results?include=availability")).json(),
     ).items[0]!.availability!.counts;
     assert.equal(countsBefore.unknown, 1);
 
@@ -1035,15 +1087,15 @@ export default {
 
     // Re-evaluating at sweepAt now passes, while the recorded sweep heartbeat remains unknown.
     const afterBackfill = await (
-      await request(`/api/checks/fresh/result?at=${sweepAt}`)
+      await request(`/api/probes/fresh/result?at=${sweepAt}`)
     ).json();
     assert.equal(afterBackfill.status, "evaluated");
     assert.equal(afterBackfill.verdict.state, "up");
-    assert.equal(afterBackfill.verdict.detail, "fresh");
+    assert.deepEqual(afterBackfill.verdict.reading, { value: "fresh" });
 
-    const countsAfter = checkResultsCollectionSchema.parse(
+    const countsAfter = probeResultsCollectionSchema.parse(
       await (
-        await request(`/api/check-results?at=${sweepAt}&include=availability`)
+        await request(`/api/probe-results?at=${sweepAt}&include=availability`)
       ).json(),
     ).items[0]!.availability!.counts;
     assert.equal(countsAfter.unknown, 1);
@@ -1084,13 +1136,13 @@ void it("keeps workspace push dryRun=true free of database writes, write locks, 
       state: pull1.state,
       files: {
         ...pull1.files,
-        "checks/uptime-check.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/uptime-probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Uptime check",
+  name: "Uptime probe",
   source: "${sample.observerId}",
   ttlSeconds: 300,
-  evaluate(ctx) { return ctx.self.metric("${uptime}") >= 0 ? ctx.up("v1") : ctx.down("neg"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.self.metric("${uptime}") >= 0 ? ctx.up({ value: "v1" }) : ctx.down({ value: "neg" }); }
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(pushInitial.status, 200, await pushInitial.clone().text());
@@ -1117,13 +1169,13 @@ export default {
       dryRun: true,
       files: {
         ...pull2.files,
-        "checks/uptime-check.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/uptime-probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Uptime check v2",
+  name: "Uptime probe v2",
   source: "${sample.observerId}",
   ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("v2"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up({ value: "v2" }); }
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(dryPush.status, 200, await dryPush.clone().text());

@@ -1,86 +1,116 @@
-function proxyRegion(
+function proxyRegionProbe(
   name: string,
   target: string,
   allowedRegions: readonly string[],
 ) {
-  return `import type { CheckDefinition } from "@enoki/sdk";
+  return `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: ${JSON.stringify(name)},
   source: "router",
   target: { node: ${JSON.stringify(target)} },
-  ttlSeconds: 60, debounce: 1,
+  ttlSeconds: 60,
   evaluate(ctx) {
     const v4up = ctx.self.attr<boolean>("probe.${target}.v4.reachable");
     const v6up = ctx.self.attr<boolean>("probe.${target}.v6.reachable");
     const v4 = v4up ? ctx.self.attr<string | null>("probe.${target}.v4.region") ?? "未知" : "不可达";
     const v6 = v6up ? ctx.self.attr<string | null>("probe.${target}.v6.region") ?? "未知" : "不可达";
     const allowed = ${JSON.stringify(allowedRegions)};
-    const detail = "IPv4 " + v4 + "，IPv6 " + v6;
-    if (!v4up && !v6up) return ctx.down(detail);
+    const value = v4 + "/" + v6;
+    if (!v4up && !v6up) return ctx.down({ value });
     return allowed.includes(v4) && allowed.includes(v6)
-      ? ctx.up(detail)
-      : ctx.degraded(detail);
+      ? ctx.up({ value })
+      : ctx.down({ value });
   },
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
+}
+
+function proxyRegionAlert(
+  title: string,
+  target: string,
+  allowedRegions: readonly string[],
+) {
+  return `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  subject: "router",
+  title: ${JSON.stringify(title)},
+  debounce: 1,
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    const v4up = ctx.self.attr<boolean>("probe.${target}.v4.reachable");
+    const v6up = ctx.self.attr<boolean>("probe.${target}.v6.reachable");
+    const v4 = v4up ? ctx.self.attr<string | null>("probe.${target}.v4.region") ?? "未知" : "不可达";
+    const v6 = v6up ? ctx.self.attr<string | null>("probe.${target}.v6.region") ?? "未知" : "不可达";
+    const allowed = ${JSON.stringify(allowedRegions)};
+    const value = v4 + "/" + v6;
+    if (!v4up && !v6up) return ctx.critical({ value });
+    return allowed.includes(v4) && allowed.includes(v6)
+      ? ctx.ok()
+      : ctx.warning({ value });
+  },
+} satisfies AlertDefinition;`;
 }
 
 export const hybridRules = {
-  "checks/dns-vip.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  "probes/dns-vip.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "家庭 DNS 虚拟地址归属",
   source: "nas",
   target: { address: "192.168.10.53", scope: "lan" },
-  ttlSeconds: 60, debounce: 1,
+  ttlSeconds: 60,
   evaluate(ctx) {
     const owner = ctx.target;
-    if (owner?.onlineState !== "up") return ctx.unknown("无法确认 DNS 虚拟地址归属");
-    if (owner.id === ctx.node("dns").id) return ctx.up("DNS 来宾持有虚拟地址");
-    if (owner.id === ctx.node("router").id) return ctx.degraded("路由器已接管虚拟地址");
-    return ctx.unknown("DNS 虚拟地址归属不明");
+    if (owner?.onlineState !== "up") return ctx.unknown();
+    if (owner.id === ctx.node("dns").id) return ctx.up({ value: "dns" });
+    if (owner.id === ctx.node("router").id) return ctx.down({ value: "router_failover" });
+    return ctx.unknown();
   },
-} satisfies CheckDefinition;`,
-  "checks/switch-http.ts": `import type { CheckDefinition } from "@enoki/sdk";
+} satisfies ProbeDefinition;`,
+  "probes/switch-http.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "交换机管理页",
   source: "router",
   target: { address: "192.168.10.2", scope: "lan" },
-  ttlSeconds: 60, debounce: 1,
+  ttlSeconds: 60,
   evaluate(ctx) {
     const status = ctx.self.attr("probe.switch_http_status");
-    return status === 200 ? ctx.up("HTTP 200") : ctx.down("HTTP " + status);
+    const value = typeof status === "number" ? "HTTP " + status : "不可达";
+    return status === 200 ? ctx.up({ value }) : ctx.down({ value });
   },
-} satisfies CheckDefinition;`,
-  "checks/proxy-1-region.ts": proxyRegion("主力代理出口地区", "proxy-1", [
+} satisfies ProbeDefinition;`,
+  "probes/proxy-1-region.ts": proxyRegionProbe("主力代理出口地区", "proxy-1", [
     "JP",
   ]),
-  "checks/proxy-2-region.ts": proxyRegion("灾备代理出口地区", "proxy-2", [
+  "alerts/proxy-1-region.ts": proxyRegionAlert("主力代理出口地区", "proxy-1", [
+    "JP",
+  ]),
+  "probes/proxy-2-region.ts": proxyRegionProbe("灾备代理出口地区", "proxy-2", [
     "SG",
   ]),
-  "checks/relay-certificate.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  "probes/relay-certificate.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "中继 TLS 证书",
   source: "relay-cn",
-  ttlSeconds: 60, debounce: 1,
+  ttlSeconds: 60,
   evaluate(ctx) {
     const days = ctx.self.untilDays("probe.tls_expiry");
-    if (days <= 0) return ctx.down("证书已过期");
-    const detail = "证书将在 " + Math.ceil(days) + " 天内到期";
-    return days < 7 ? ctx.degraded(detail) : ctx.up(detail);
+    if (days <= 0) return ctx.down({ value: 0 });
+    return ctx.up({ value: Math.ceil(days) });
   },
-} satisfies CheckDefinition;`,
-  "checks/monthly-traffic.ts": `import type { CheckDefinition } from "@enoki/sdk";
+} satisfies ProbeDefinition;`,
+  "probes/monthly-traffic.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "灾备代理本月流量",
   source: "proxy-2",
-  ttlSeconds: 60, debounce: 1,
+  ttlSeconds: 60,
   evaluate(ctx) {
     const bytes = ctx.self.counterDelta(
       ["net.lan0.rx_bytes", "net.lan0.tx_bytes"],
       { monthlyResetDayAttr: "billing.reset_day" },
     );
-    return ctx.up(String(bytes));
+    return ctx.up({ value: bytes, unit: ctx.units.bytes });
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
   "lenses/relay-certificate.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
@@ -213,7 +243,11 @@ export default {
 };
 
 export const revisedHybridStandard = {
-  "checks/proxy-1-region.ts": proxyRegion("主力代理出口地区", "proxy-1", [
+  "probes/proxy-1-region.ts": proxyRegionProbe("主力代理出口地区", "proxy-1", [
+    "JP",
+    "CN",
+  ]),
+  "alerts/proxy-1-region.ts": proxyRegionAlert("主力代理出口地区", "proxy-1", [
     "JP",
     "CN",
   ]),

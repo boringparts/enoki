@@ -62,18 +62,18 @@ export async function verifyOutage(
     run.ns("switch", "ip", "link", "set", "split-lan0", up ? "up" : "down");
   const connectivity = (state: "up" | "unknown") =>
     until(
-      `carrier and upstream checks are ${state}`,
+      `carrier and upstream probes are ${state}`,
       lab.topology,
-      ({ nodes, checkLinks }) => {
-        const carrierCheck = nodes
-          .find((n) => n.nodeId === nodeId)
-          ?.checks.find((c) => c.checkId === "carrier");
+      ({ probes, probeLinks }) => {
+        const carrierProbe = probes.find(
+          (c) => c.probeId === "carrier" && c.sourceId === nodeId,
+        );
         return (
-          carrierCheck?.status === "evaluated" &&
-          carrierCheck.verdict.state === state &&
-          checkLinks.some(
+          carrierProbe?.status === "evaluated" &&
+          carrierProbe.verdict.state === state &&
+          probeLinks.some(
             (l) =>
-              l.checkId === "upstream" &&
+              l.probeId === "upstream" &&
               l.sourceId === nodeId &&
               l.status === "evaluated" &&
               l.verdict.state === state,

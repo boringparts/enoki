@@ -73,23 +73,10 @@ void it("supports ProbeBinding in rule_revisions, readRules filtering, and addre
     },
     ttlSeconds: 60,
   });
-  db.activateRule("checks/legacy.ts", t0 + 60, {
-    path: "checks/legacy.ts",
-    source: "export default {}",
-    hash: "c1",
-    javascript: "exports.default = {}",
-    binding: {
-      kind: "check",
-      header: { name: "Legacy", source: "forest", ttlSeconds: 30 },
-      sourceId: "forest",
-      refs: {},
-    },
-  });
 
   assert.ok(db.writeGeneration() > genBefore);
   assert.equal(db.readRules(t0 + 100, "probe").length, 2);
-  assert.equal(db.readRules(t0 + 100, "check").length, 1);
-  assert.equal(db.readRules(t0 + 100).length, 3);
+  assert.equal(db.readRules(t0 + 100).length, 2);
   assert.equal(localRev.binding.kind, "probe");
   assert.equal(targetRev.binding.kind, "probe");
 

@@ -13,16 +13,25 @@ const journey: CliJourney = {
   name: "topology",
   async run({ command, world, workDir }) {
     const scenario = await loadNetworkScenario(world, "hybrid-home");
-    const rules = join(workDir, "peer-check");
+    const beforeProbe = await command(["brief"]);
+    assert.equal(beforeProbe.exitCode, 0, beforeProbe.stderr);
+    const unmanagedLine = beforeProbe.stdout
+      .split("\n")
+      .find((line) => line.startsWith("laptop\t"));
+    assert.ok(unmanagedLine);
+    assert.match(unmanagedLine, /\bunmanaged\b/u);
+    assert.doesNotMatch(unmanagedLine, /\boffline\b/u);
+
+    const rules = join(workDir, "peer-probe");
     const pulled = await command(["pull", rules]);
     assert.equal(pulled.exitCode, 0, pulled.stderr);
     await writeFile(
-      join(rules, "checks/laptop-online.ts"),
-      `import type { CheckDefinition } from "@enoki/sdk";
+      join(rules, "probes/laptop-online.ts"),
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Laptop Tailnet status", source: "router", target: { address: "100.64.0.2" }, ttlSeconds: 60,
-  evaluate(ctx) { return ctx.target?.attr("overlay.tailnet.online") === true ? ctx.up() : ctx.down("Peer unavailable"); },
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.target?.attr("overlay.tailnet.online") === true ? ctx.up() : ctx.down({ value: "Peer unavailable" }); },
+} satisfies ProbeDefinition;`,
     );
     const pushed = await command(["push", rules]);
     assert.equal(pushed.exitCode, 0, pushed.stderr);
@@ -32,8 +41,9 @@ export default {
       .split("\n")
       .find((line) => line.startsWith("laptop\t"));
     assert.ok(laptopLine);
-    assert.match(laptopLine, /\bunmanaged\b/u);
+    assert.match(laptopLine, /\bhealthy\b/u);
     assert.doesNotMatch(laptopLine, /\boffline\b/u);
+    assert.match(discovery.stdout, /Online state: unmanaged\tHealth: healthy/u);
     const discoveryData = await command(["brief", "--output=structured"]);
     assert.equal(discoveryData.exitCode, 0, discoveryData.stderr);
     const briefData = JSON.parse(discoveryData.stdout).data;
@@ -42,12 +52,12 @@ export default {
     );
     assert.partialDeepStrictEqual(laptop, {
       onlineState: "unmanaged",
-      nodeIndicator: "unmanaged",
+      nodeIndicator: "healthy",
     });
     assert.equal(
-      briefData.checkLinks.find(
-        (link: { checkId: string; targetId?: string }) =>
-          link.checkId === "laptop-online" && link.targetId === laptop.nodeId,
+      briefData.probeLinks.find(
+        (link: { probeId: string; targetId?: string }) =>
+          link.probeId === "laptop-online" && link.targetId === laptop.nodeId,
       )?.verdict?.state,
       "up",
     );
@@ -216,34 +226,61 @@ export default {
       data: { code: "node_not_found", nodeId: "missing" },
     });
 
-    // Distinguish unknown, failed (with error & lastConfirmed), and insufficient checks in brief/node text & JSON.
+    // Distinguish unknown and failed probes, active alerts, and node view blocks in brief/node text & JSON.
     const pulledForFailure = await command(["pull", rules]);
     assert.equal(pulledForFailure.exitCode, 0, pulledForFailure.stderr);
     const failThreshold = world.clock.now() + 1000;
     await writeFile(
-      join(rules, "checks/fail-after-up.ts"),
-      `import type { CheckDefinition } from "@enoki/sdk";
+      join(rules, "probes/fail-after-up.ts"),
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Fail after up",
   source: "nas",
   ttlSeconds: 300,
   evaluate(ctx) {
-    if (Date.parse(ctx.at) >= ${failThreshold}) throw new Error("boom from cli check");
-    return ctx.up("ok-cli");
+    if (Date.parse(ctx.at) >= ${failThreshold}) throw new Error("boom from cli probe");
+    return ctx.up({ value: "ok-cli" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
     );
     await writeFile(
-      join(rules, "checks/explicit-unknown.ts"),
-      `import type { CheckDefinition } from "@enoki/sdk";
+      join(rules, "probes/explicit-unknown.ts"),
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Explicit CLI unknown",
   source: "nas",
   ttlSeconds: 300,
   evaluate(ctx) {
-    return ctx.unknown("awaiting cli probe");
+    return ctx.unknown();
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
+    );
+    await writeFile(
+      join(rules, "alerts/nas-alert.ts"),
+      `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "NAS Latency",
+  evaluate(ctx) {
+    return ctx.self.title === "nas"
+      ? ctx.warning({ value: 55, unit: ctx.units.duration })
+      : ctx.notApplicable();
+  }
+} satisfies AlertDefinition;`,
+    );
+    await writeFile(
+      join(rules, "lenses/nas-stat.ts"),
+      `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  title: "NAS Stat",
+  project(ctx) {
+    return ctx.self.title === "nas"
+      ? ctx.stat({ value: 42, unit: ctx.units.duration })
+      : ctx.notApplicable();
+  }
+} satisfies LensDefinition;`,
     );
     const pushedFail = await command(["push", rules]);
     assert.equal(pushedFail.exitCode, 0, pushedFail.stderr);
@@ -252,22 +289,32 @@ export default {
     assert.equal(failedBrief.exitCode, 0, failedBrief.stderr);
     assert.match(
       failedBrief.stdout,
-      /Check fail-after-up .*failed \(boom from cli check\).*last confirmed up.*ok-cli/u,
+      /Probe fail-after-up \(Fail after up, .*\): failed \(boom from cli probe\)/u,
     );
     assert.match(
       failedBrief.stdout,
-      /Check explicit-unknown .*unknown — awaiting cli probe/u,
+      /Probe explicit-unknown \(Explicit CLI unknown, .*\): unknown/u,
+    );
+    assert.match(
+      failedBrief.stdout,
+      /Alert \[warning\] nas-alert: NAS Latency \(55 毫秒\) \(active 2s\)/u,
     );
     const failedNode = await command(["node", ids[0]!]);
     assert.equal(failedNode.exitCode, 0, failedNode.stderr);
     assert.match(
       failedNode.stdout,
-      /Fail after up: failed \(boom from cli check\).*last confirmed up.*ok-cli/u,
+      /Probe fail-after-up \(Fail after up, .*\): failed \(boom from cli probe\)/u,
     );
     assert.match(
       failedNode.stdout,
-      /Explicit CLI unknown: unknown — awaiting cli probe/u,
+      /Probe explicit-unknown \(Explicit CLI unknown, .*\): unknown/u,
     );
+    assert.match(
+      failedNode.stdout,
+      /Alert \[warning\] nas-alert: NAS Latency \(55 毫秒\) \(active 2s\)/u,
+    );
+    assert.match(failedNode.stdout, /View blocks:/u);
+    assert.match(failedNode.stdout, /NAS Stat 42 毫秒/u);
   },
 };
 

@@ -117,6 +117,10 @@ void it("validates ProbeHeader, probe paths, and rule paths without debounce", (
   );
   assert.equal(probePathSchema.safeParse("probes/nested/a.ts").success, false);
   assert.equal(rulePathSchema.safeParse("probes/lan-dns-vip.ts").success, true);
+  assert.equal(
+    rulePathSchema.safeParse("checks/lan-dns-vip.ts").success,
+    false,
+  );
 
   assert.deepEqual(
     probeHeaderSchema.parse({
@@ -407,7 +411,6 @@ void it("validates probe API schemas, probe links, topology projections, and wor
   const withProbes = topologyWithProbeLinksSchema.parse(
     projectTopologyGraphWithIncludes(surface, {
       status: false,
-      checkLinks: false,
       probeLinks: true,
     }),
   );
@@ -416,7 +419,6 @@ void it("validates probe API schemas, probe links, topology projections, and wor
   const withStatusAndProbes = topologyWithStatusAndProbeLinksSchema.parse(
     projectTopologyGraphWithIncludes(surface, {
       status: true,
-      checkLinks: false,
       probeLinks: true,
     }),
   );

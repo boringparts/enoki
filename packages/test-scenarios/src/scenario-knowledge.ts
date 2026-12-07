@@ -1,11 +1,11 @@
-import { topologyWithStatusAndCheckLinksSchema } from "@enoki/core";
+import { topologyWithStatusAndProbeLinksSchema } from "@enoki/core";
 
 import type { NetworkScenario } from "./network-scenarios.ts";
 import { scenarioRequest, type ScenarioContext } from "./scenario-client.ts";
 
 const knowledge = {
   "hybrid-home": {
-    targetCheck: "switch-http",
+    targetProbe: "switch-http",
     name: "家庭交换机",
     pointer: "在家庭局域网访问 http://switch.enoki.test:8080 查看管理页。",
     taboo: "保留交换机的管理地址 192.168.10.2。",
@@ -40,16 +40,16 @@ export async function loadScenarioKnowledge(
   const response = await scenarioRequest(
     url,
     "GET",
-    "topology?include=status,checkLinks",
+    "topology?include=status,probeLinks",
     adminToken,
   );
-  const topology = topologyWithStatusAndCheckLinksSchema.parse(
+  const topology = topologyWithStatusAndProbeLinksSchema.parse(
     await response.json(),
   );
   const nodeId =
-    "targetCheck" in scenario
-      ? topology.checkLinks.find(
-          (link) => link.checkId === scenario.targetCheck,
+    "targetProbe" in scenario
+      ? topology.probeLinks.find(
+          (link) => link.probeId === scenario.targetProbe,
         )?.targetId
       : topology.nodes.find((node) => node.title === scenario.node)?.nodeId;
   if (nodeId === undefined)

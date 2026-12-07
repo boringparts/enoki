@@ -169,10 +169,7 @@ export function createLensProjection(
     if (
       resolvedLayers === undefined &&
       typeof loadLayers === "function" &&
-      (dependencies.probes ||
-        dependencies.alerts ||
-        dependencies.nodeIndicator ||
-        dependencies.nodeCheckState)
+      (dependencies.probes || dependencies.alerts || dependencies.nodeIndicator)
     ) {
       resolvedLayers = loadLayers();
     }

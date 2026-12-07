@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import type { CheckLink, CheckSurface } from "@enoki/core";
+import type { ProbeLink, ProbeResultCollectionItem } from "@enoki/core";
 import type { ScenarioArchive } from "@enoki/test-scenarios";
 
 import { docker, command, secret, until } from "./command.ts";
@@ -21,7 +21,6 @@ export interface BriefNode {
 export interface NodeView extends BriefNode {
   onlineState: string;
   nodeIndicator: string;
-  checks: CheckSurface[];
   parentId?: string;
   topologyConflicts: (
     | { kind: "address"; address: string; nodeIds: string[] }
@@ -397,17 +396,23 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     );
   };
   const topology = async () => {
-    const response = await fetch(
-      center.url + "/api/topology?include=status,checkLinks",
-      {
+    const [response, probesResponse] = await Promise.all([
+      fetch(center.url + "/api/topology?include=status,probeLinks", {
         headers: { authorization: `Bearer ${adminToken}` },
-      },
-    );
+      }),
+      fetch(center.url + "/api/probe-results", {
+        headers: { authorization: `Bearer ${adminToken}` },
+      }),
+    ]);
     assert.equal(response.status, 200);
+    assert.equal(probesResponse.status, 200);
     const graph = (await response.json()) as {
       nodes: { nodeId: string }[];
-      checkLinks: CheckLink[];
+      probeLinks: ProbeLink[];
       links: { sourceId: string; targetId: string; kind: string }[];
+    };
+    const probeResults = (await probesResponse.json()) as {
+      items: ProbeResultCollectionItem[];
     };
     const nodes = await Promise.all(
       graph.nodes.map(async ({ nodeId }) => {
@@ -421,7 +426,8 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     );
     return {
       nodes,
-      checkLinks: graph.checkLinks,
+      probes: probeResults.items,
+      probeLinks: graph.probeLinks,
       links: graph.links,
     };
   };

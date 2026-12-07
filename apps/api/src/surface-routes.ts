@@ -9,7 +9,6 @@ import type { CenterDatabase } from "@enoki/db";
 import { Hono, type Context } from "hono";
 
 import { createAlertService, type AlertService } from "./alert-service.ts";
-import type { CheckService } from "./check-service.ts";
 import {
   failure,
   observedTime,
@@ -21,36 +20,32 @@ import { projectNodeLenses } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
 import { createProbeService, type ProbeService } from "./probe-service.ts";
 import { createQueryContext, readMetricCatalog } from "./rule-data.ts";
+import {
+  createSurfaceService,
+  type SurfaceService,
+} from "./surface-service.ts";
 
 /** Node detail and metric windows both follow aliases and read retired nodes at their snapshot time. */
 export function readNodeAt(
   context: Context<Env>,
   _database: CenterDatabase,
-  checks: CheckService | undefined,
+  surfaces: SurfaceService | undefined,
   now: number,
   requestedId: string,
   time: string | undefined,
-  evaluateChecks = true,
-  evaluateAllChecks = false,
 ) {
-  if (checks === undefined)
+  if (surfaces === undefined)
     return failure(context, 503, "database_unavailable");
   const at = time === undefined ? now : observedTime(time);
   if (at === undefined)
     return failure(context, 400, "invalid_observation_time");
-  const found = checks.readForNode(
-    requestedId,
-    at,
-    now,
-    evaluateChecks,
-    evaluateAllChecks,
-  );
+  const found = surfaces.readForNode(requestedId, at, now);
   return found ?? failure(context, 404, "node_not_found");
 }
 
 export function surfaceRouter(
   database: CenterDatabase | undefined,
-  checks: CheckService | undefined,
+  surfaces: SurfaceService | undefined,
   telemetry: Observability,
   probes: ProbeService | undefined = database === undefined
     ? undefined
@@ -70,7 +65,7 @@ export function surfaceRouter(
 ) {
   return new Hono<Env>()
     .get("/topology", scalarQuery("at", "include"), (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined || surfaces === undefined)
         return failure(context, 503, "database_unavailable");
       const now = telemetry.clock.now();
       const { at: atQuery, include: rawInclude } = context.req.valid("query");
@@ -79,7 +74,6 @@ export function surfaceRouter(
         return failure(context, 400, "invalid_observation_time");
       const includes = parseInclude(rawInclude, [
         "status",
-        "checkLinks",
         "probeLinks",
       ] as const);
       if (includes === undefined) return failure(context, 400, "invalid_query");
@@ -93,10 +87,9 @@ export function surfaceRouter(
         );
         const options = {
           status: includes.has("status"),
-          checkLinks: includes.has("checkLinks"),
           probeLinks: includes.has("probeLinks"),
         };
-        const base = checks.readDirectory(at, now, options, query);
+        const base = surfaces.readDirectory(at, now, query);
         const withProbes =
           options.probeLinks && probes !== undefined
             ? {
@@ -118,16 +111,16 @@ export function surfaceRouter(
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
       const now = telemetry.clock.now();
+      const surfaceService =
+        surfaces ?? createSurfaceService(database, telemetry.snapshots);
       return database.withReadSnapshot(() => {
         const found = readNodeAt(
           context,
           database,
-          checks,
+          surfaceService,
           now,
           context.req.param("nodeId"),
           context.req.valid("query").at,
-          true,
-          false,
         );
         if (found instanceof Response) return found;
         const { node, at, requestedAt, topology: baseTopology, frame } = found;
@@ -153,21 +146,13 @@ export function surfaceRouter(
           ({ nodeId }) => nodeId === node.nodeId,
         )!;
         const metrics = readMetricCatalog(database, node.nodeId, at, now);
-        const checkItems = node.checks.map((check) => {
-          const path = `checks/${check.checkId}.ts`;
-          return {
-            ...check,
-            availability: database.readCheckAvailability(path, at, now),
-            recent: database.readRecentCheckEvaluations(path, at, now),
-          };
-        });
         const blame =
           node.lifecycle === "retired"
             ? {}
             : database.readNodeBlame(node.nodeId, at);
         return context.json(
           projectNodeDetail(
-            { ...projected, ...blame, checks: checkItems },
+            { ...projected, ...blame },
             requestedAt,
             database.readCasesAt(requestedAt, {
               includeEntries: false,
@@ -180,7 +165,7 @@ export function surfaceRouter(
       });
     })
     .get("/nodes", scalarQuery("at", "include"), (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined || surfaces === undefined)
         return failure(context, 503, "database_unavailable");
       const now = telemetry.clock.now();
       const { at: atQuery, include: rawInclude } = context.req.valid("query");
@@ -198,12 +183,7 @@ export function surfaceRouter(
           undefined,
           telemetry.snapshots,
         );
-        const baseTopology = checks.readDirectory(
-          at,
-          now,
-          { status: withStatus, checkLinks: false },
-          query,
-        );
+        const baseTopology = surfaces.readDirectory(at, now, query);
         const topology =
           withStatus && alerts !== undefined
             ? alerts.projectTopology(baseTopology, at, now, query)
@@ -217,7 +197,7 @@ export function surfaceRouter(
       });
     })
     .get("/brief", scalarQuery("at", "includeHost"), (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined || surfaces === undefined)
         return failure(context, 503, "database_unavailable");
       const now = telemetry.clock.now();
       const { at: atQuery, includeHost: rawIncludeHost } =
@@ -242,11 +222,22 @@ export function surfaceRouter(
             undefined,
             telemetry.snapshots,
           );
-          const base = checks.read(at, now);
+          const base = surfaces.readDirectory(at, now, query);
+          const withProbes =
+            probes === undefined
+              ? base
+              : {
+                  ...base,
+                  probeLinks: probes.readProbeLinks(at, now, undefined, query),
+                };
           const projected =
             alerts === undefined
-              ? base
-              : alerts.projectTopology(base, at, now, query);
+              ? withProbes
+              : alerts.projectTopology(withProbes, at, now, query);
+          const activeAlerts =
+            alerts === undefined
+              ? []
+              : alerts.readActiveAlertsAt(at, now, undefined, query);
           return createBrief(
             projected,
             database.readCasesAt(at, {
@@ -254,6 +245,7 @@ export function surfaceRouter(
               includeResolution: false,
             }),
             includeHost,
+            activeAlerts,
           );
         }),
         200,

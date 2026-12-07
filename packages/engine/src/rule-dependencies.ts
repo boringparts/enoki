@@ -1,14 +1,6 @@
 import type { RuleDependencies } from "@enoki/core";
 import ts from "typescript";
 
-const dependencyKeys = {
-  nodeCheckState: "nodeCheckState",
-  selfNodeCheckState: "selfNodeCheckState",
-  probes: "probes",
-  alerts: "alerts",
-  nodeIndicator: "nodeIndicator",
-} as const;
-
 type BindingRole = "ctx" | "ctx_self" | "other";
 type Scope = Map<string, BindingRole>;
 
@@ -95,8 +87,7 @@ function bindPatternOther(pattern: ts.BindingName, scope: Scope): void {
  *
  * Detection is intentionally conservative: matching property names and dynamic
  * bracket reads mark the relevant cross-layer dependencies so pre-evaluation is
- * never falsely skipped. `selfNodeCheckState` is enabled only when `nodes` is
- * never accessed and every `nodeCheckState` read targets `ctx.self`.
+ * never falsely skipped.
  */
 export function detectRuleDependencies(
   source: string | ts.SourceFile,
@@ -111,21 +102,15 @@ export function detectRuleDependencies(
           ts.ScriptKind.TS,
         )
       : source;
-  let nodeCheckState = false;
-  let sawNonSelfCheckState = false;
-  let nodesAccessed = false;
   let probes = false;
   let alerts = false;
   let nodeIndicator = false;
 
   function markNamedProperty(
     name: string,
-    role: BindingRole | undefined,
+    _role: BindingRole | undefined,
   ): void {
-    if (name === dependencyKeys.nodeCheckState) {
-      nodeCheckState = true;
-      if (role !== "ctx_self") sawNonSelfCheckState = true;
-    } else if (name === "probe" || name === "probes") {
+    if (name === "probe" || name === "probes") {
       probes = true;
     } else if (
       name === "alert" ||
@@ -136,23 +121,18 @@ export function detectRuleDependencies(
       alerts = true;
     } else if (name === "nodeIndicator" || name === "indicator") {
       nodeIndicator = true;
-    } else if (name === "nodes") {
-      nodesAccessed = true;
     }
   }
 
   function markDynamicAccess(role: BindingRole | undefined): void {
-    nodeCheckState = true;
     probes = true;
     alerts = true;
     nodeIndicator = true;
-    if (role !== "ctx_self") sawNonSelfCheckState = true;
-    if (role === "ctx") nodesAccessed = true;
+    void role;
   }
 
   function markSpread(role: BindingRole | undefined): void {
     if (role === "ctx_self") {
-      nodeCheckState = true;
       nodeIndicator = true;
       alerts = true;
     } else if (role === "ctx") {
@@ -361,9 +341,6 @@ export function detectRuleDependencies(
   visit(file, new Map(), undefined);
 
   return {
-    nodeCheckState,
-    selfNodeCheckState:
-      nodeCheckState && !sawNonSelfCheckState && !nodesAccessed,
     probes,
     alerts,
     nodeIndicator,

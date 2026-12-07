@@ -14,12 +14,12 @@ import { openDatabase } from "@enoki/db";
 import { createScenarioClient } from "@enoki/test-scenarios";
 
 import { tokenHash } from "../src/auth.ts";
-import { createCheckService } from "../src/check-service.ts";
 import {
   createObservability,
   type CenterLogEvent,
 } from "../src/observability.ts";
 import { createApp } from "../src/runtime.ts";
+import { createSurfaceService } from "../src/surface-service.ts";
 import { centerRequest } from "./center.ts";
 
 function hostEnvelope(
@@ -73,15 +73,15 @@ void it("memoizes same-generation same-at snapshots across concurrent API reques
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/memo-check.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/memo-probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Memo check",
+  name: "Memo probe",
   source: "host-v1",
   ttlSeconds: 120,
   evaluate(ctx) {
-    return ctx.self.metric("sys.load") !== undefined ? ctx.up("ok") : ctx.down("missing");
+    return ctx.self.metric("sys.load") !== undefined ? ctx.up({ value: "ok" }) : ctx.down({ value: "missing" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
         "lenses/memo-global.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
@@ -102,13 +102,13 @@ export default {
 
     const evalCountBefore = logs.filter(
       (event) =>
-        event.event === "check_evaluation" &&
-        event.ruleId === "checks/memo-check.ts",
+        event.event === "probe_evaluation" &&
+        event.ruleId === "probes/memo-probe.ts",
     ).length;
 
     const [briefRes, topologyRes, lensRes, nodeRes] = await Promise.all([
       request(`/api/brief?at=${t0}`),
-      request(`/api/topology?at=${t0}&include=status,checkLinks`),
+      request(`/api/topology?at=${t0}&include=status,probeLinks`),
       request(`/api/lens-results?at=${t0}&scope=global`),
       request(`/api/nodes/${nodeId}?at=${t0}`),
     ]);
@@ -121,16 +121,16 @@ export default {
     );
     assert.equal(lensCollection.items.length, 1);
 
-    // Both /api/brief and /api/topology?include=status,checkLinks (plus node check eval)
-    // must NOT re-evaluate /api/topology checks redundantly at the same (writeGeneration, at).
+    // Both /api/brief and /api/topology?include=status,probeLinks
+    // must NOT re-evaluate /api/topology probes redundantly at the same (writeGeneration, at).
     const evalCountAfter = logs.filter(
       (event) =>
-        event.event === "check_evaluation" &&
-        event.ruleId === "checks/memo-check.ts",
+        event.event === "probe_evaluation" &&
+        event.ruleId === "probes/memo-probe.ts",
     ).length;
     assert.ok(
-      evalCountAfter - evalCountBefore <= 2,
-      `Expected check directory reuse across concurrent reads, got ${evalCountAfter - evalCountBefore} evals`,
+      evalCountAfter - evalCountBefore <= 1,
+      `Expected probe directory reuse across concurrent reads, got ${evalCountAfter - evalCountBefore} evals`,
     );
 
     const diag1 = diagnosticsSnapshotSchema.parse(
@@ -213,8 +213,7 @@ export default {
         .entries.find((e) => e.category === "snapshot")?.counters.misses ?? 0;
     assert.ok(missesAfterGuardrail > missesBeforeGuardrail);
 
-    // Optional #1: Even when a node-scoped lens inspects peer `node.nodeIndicator`,
-    // `GET /api/nodes/:nodeId` must reuse the cached `"status"` directory without re-evaluating checks or alerts.
+    // `GET /api/nodes/:nodeId` must reuse the cached directory without re-evaluating alerts.
     const pulled2 = await (await request("/api/workspace/pull")).json();
     const push2 = await request("/api/workspace/push", "POST", {
       state: pulled2.state,
@@ -240,16 +239,16 @@ export default {
     assert.equal(warmBrief.status, 200);
     const evalsBeforeNodeRead = logs.filter(
       (event) =>
-        event.event === "check_evaluation" ||
+        event.event === "probe_evaluation" ||
         event.event === "alert_evaluation",
     ).length;
-    const nodeWithAllChecks = await request(
+    const nodeDetailRes = await request(
       `/api/nodes/${peerNode.nodeId}?at=${tGuard}`,
     );
-    assert.equal(nodeWithAllChecks.status, 200);
+    assert.equal(nodeDetailRes.status, 200);
     const evalsAfterNodeRead = logs.filter(
       (event) =>
-        event.event === "check_evaluation" ||
+        event.event === "probe_evaluation" ||
         event.event === "alert_evaluation",
     ).length;
     assert.equal(evalsAfterNodeRead, evalsBeforeNodeRead);
@@ -289,11 +288,7 @@ void it("computes observationFrame topology convergence only once across concurr
     tokenHash(adminToken),
     telemetry,
     undefined,
-    createCheckService(
-      spiedDb,
-      telemetry.checkEvaluationFinished,
-      telemetry.snapshots,
-    ),
+    createSurfaceService(spiedDb, telemetry.snapshots),
   );
   const fetchApi = (path: string) =>
     app.request(path, {

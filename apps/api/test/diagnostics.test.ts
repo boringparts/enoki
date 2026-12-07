@@ -27,13 +27,20 @@ void it("returns the admin diagnostics snapshot and records measured rule, inges
       await (await request("/api/diagnostics")).json(),
     );
     assert.deepEqual(empty.entries, []);
+    assert.deepEqual(empty.edgeAgents, []);
 
     const [sample] = readScenarioSamples("bypass-gateway", {
       observerId: "split",
       collectorId: "builtin:system",
     });
     assert.ok(sample);
-    await archivedObserver(world)(sample);
+    const sampleObservedAt = sample.observedAt;
+    const sendObs = archivedObserver(world);
+    await sendObs({
+      ...sample,
+      leaseMs: 120_000,
+    });
+    world.clock.advance(sampleObservedAt + 10_000 - world.clock.now());
 
     const { nodes } = await (await request("/api/nodes")).json();
     const node = nodes.find(
@@ -42,19 +49,21 @@ void it("returns the admin diagnostics snapshot and records measured rule, inges
     assert.ok(node);
 
     const pulled = await (await request("/api/workspace/pull")).json();
-    const checkPath = "checks/diag-check.ts";
+    const probePath = "probes/diag-probe.ts";
     const lensPath = "lenses/diag-lens.ts";
     const seriesPath = "lenses/diag-series.ts";
     const files = {
       ...pulled.files,
-      [checkPath]: `import type { CheckDefinition } from "@enoki/sdk";
+      [probePath]: `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Diag check", source: "Bypass client", ttlSeconds: 90,
+  name: "Diag probe", source: "Bypass client", ttlSeconds: 90,
   evaluate(ctx) {
     const uptime = ctx.self.metric("sys.uptime_seconds");
-    return uptime !== undefined && uptime >= 0 ? ctx.up() : ctx.down("missing");
+    return uptime !== undefined && uptime >= 0
+      ? ctx.up({ value: uptime, unit: ctx.units.duration })
+      : ctx.down({ value: "missing" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       [lensPath]: `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node", kind: "stat", id: "diag-lens", title: "Diag lens",
@@ -104,16 +113,16 @@ export default {
     const snapshot = diagnosticsSnapshotSchema.parse(
       await (await request("/api/diagnostics")).json(),
     );
-    const check = snapshot.entries.find(
-      (entry) => entry.category === "rule" && entry.ruleId === checkPath,
+    const probe = snapshot.entries.find(
+      (entry) => entry.category === "rule" && entry.ruleId === probePath,
     );
-    assert.ok(check);
-    assert.equal(check.ruleKind, "check");
-    assert.ok(check.stats.calls > 0);
-    assert.ok(check.stats.steps.total > 0);
-    assert.ok(check.stats.dbReads > 0);
-    assert.ok(check.stats.durationMs.max >= check.stats.durationMs.p95);
-    assert.ok(check.stats.durationMs.max >= check.stats.durationMs.last);
+    assert.ok(probe);
+    assert.equal(probe.ruleKind, "probe");
+    assert.ok(probe.stats.calls > 0);
+    assert.ok(probe.stats.steps.total > 0);
+    assert.ok(probe.stats.dbReads > 0);
+    assert.ok(probe.stats.durationMs.max >= probe.stats.durationMs.p95);
+    assert.ok(probe.stats.durationMs.max >= probe.stats.durationMs.last);
 
     const lens = snapshot.entries.find(
       (entry) => entry.category === "rule" && entry.ruleId === lensPath,
@@ -145,15 +154,15 @@ export default {
       );
     }
 
-    const checkLog = logs.find(
+    const probeLog = logs.find(
       (event) =>
-        event.event === "check_evaluation" && event.ruleId === checkPath,
+        event.event === "probe_evaluation" && event.ruleId === probePath,
     );
-    assert.ok(checkLog && checkLog.event === "check_evaluation");
-    assert.equal(checkLog.ruleKind, "check");
-    assert.ok(checkLog.nodeId !== null);
-    assert.ok(checkLog.steps > 0);
-    assert.ok(checkLog.dbReads > 0);
+    assert.ok(probeLog && probeLog.event === "probe_evaluation");
+    assert.equal(probeLog.ruleKind, "probe");
+    assert.ok(probeLog.nodeId !== null);
+    assert.ok(probeLog.steps > 0);
+    assert.ok(probeLog.dbReads > 0);
 
     const lensLog = logs.find(
       (event) => event.event === "lens_evaluation" && event.ruleId === lensPath,
@@ -162,5 +171,151 @@ export default {
     assert.equal(lensLog.ruleKind, "lens");
     assert.ok(lensLog.nodeId !== null);
     assert.ok(lensLog.steps > 0);
+
+    // Emit edge self-observation metrics for two online collectors on `split`
+    // and one fast collector on `router-2`, then let a third edge expire.
+    const tDiag = world.clock.now();
+    await sendObs({
+      observerId: "split",
+      collectorId: "builtin:network",
+      collectorVersion: "1.0.0",
+      envelopeId: "split-diag-net",
+      observedAt: tDiag,
+      leaseMs: 60_000,
+      output: {
+        topology: { anchors: ["host:split"] },
+        metrics: [
+          {
+            key: "edge.collector.duration_ms",
+            kind: "gauge",
+            unit: "ms",
+            value: 38.5,
+          },
+          {
+            key: "edge.collector.steps",
+            kind: "gauge",
+            unit: "count",
+            value: 310,
+          },
+          {
+            key: "edge.buffer.backlog_count",
+            kind: "gauge",
+            unit: "count",
+            value: 4,
+          },
+          {
+            key: "edge.buffer.backlog_bytes",
+            kind: "gauge",
+            unit: "bytes",
+            value: 2048,
+          },
+          {
+            key: "edge.uplink.last_rtt_ms",
+            kind: "gauge",
+            unit: "ms",
+            value: 14.2,
+          },
+          {
+            key: "edge.uplink.last_success_at",
+            kind: "gauge",
+            unit: "count",
+            value: tDiag - 1_000,
+          },
+        ],
+      },
+    });
+    await sendObs({
+      observerId: "router-2",
+      collectorId: "builtin:system",
+      collectorVersion: "1.0.0",
+      envelopeId: "r2-diag-sys",
+      observedAt: tDiag,
+      leaseMs: 60_000,
+      output: {
+        topology: { anchors: ["host:router-2"] },
+        attributes: { "sys.name": "Gateway 2" },
+        metrics: [
+          {
+            key: "edge.collector.duration_ms",
+            kind: "gauge",
+            unit: "ms",
+            value: 7.5,
+          },
+          {
+            key: "edge.collector.steps",
+            kind: "gauge",
+            unit: "count",
+            value: 45,
+          },
+          {
+            key: "edge.buffer.backlog_count",
+            kind: "gauge",
+            unit: "count",
+            value: 0,
+          },
+          {
+            key: "edge.buffer.backlog_bytes",
+            kind: "gauge",
+            unit: "bytes",
+            value: 0,
+          },
+          {
+            key: "edge.uplink.last_rtt_ms",
+            kind: "gauge",
+            unit: "ms",
+            value: 3.1,
+          },
+          {
+            key: "edge.uplink.last_success_at",
+            kind: "gauge",
+            unit: "count",
+            value: tDiag - 500,
+          },
+        ],
+      },
+    });
+    await sendObs({
+      observerId: "stale-edge",
+      collectorId: "builtin:system",
+      collectorVersion: "1.0.0",
+      envelopeId: "stale-diag-sys",
+      observedAt: tDiag - 40_000,
+      leaseMs: 10_000,
+      output: {
+        topology: { anchors: ["host:stale-edge"] },
+        attributes: { "sys.name": "Offline Edge" },
+        metrics: [
+          {
+            key: "edge.collector.duration_ms",
+            kind: "gauge",
+            unit: "ms",
+            value: 99,
+          },
+        ],
+      },
+    });
+
+    const enriched = diagnosticsSnapshotSchema.parse(
+      await (await request("/api/diagnostics")).json(),
+    );
+    assert.deepEqual(
+      enriched.edgeAgents.map((entry) => entry.observerId),
+      ["split", "router-2"],
+    );
+    const splitEdge = enriched.edgeAgents[0]!;
+    assert.equal(splitEdge.title, "Bypass client");
+    assert.equal(splitEdge.bufferBacklogCount, 4);
+    assert.equal(splitEdge.bufferBacklogBytes, 2048);
+    assert.equal(splitEdge.lastUploadRttMs, 14.2);
+    assert.equal(splitEdge.lastUploadSuccessAt, tDiag - 1_000);
+    assert.deepEqual(splitEdge.collectors, [
+      {
+        collectorId: "builtin:network",
+        durationMs: 38.5,
+        steps: 310,
+        observedAt: tDiag,
+      },
+    ]);
+    assert.equal(enriched.edgeAgents[1]!.title, "Gateway 2");
   });
 });

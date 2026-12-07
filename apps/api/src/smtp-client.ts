@@ -300,7 +300,7 @@ class SmtpConnection {
       upgraded.once("secureConnect", () => {
         clearTimeout(timer);
         upgraded?.off("error", onError);
-        resolve(upgraded!);
+        resolve(upgraded);
       });
     });
 
@@ -359,7 +359,7 @@ async function openInitialSocket(
     socket.once(config.security === "tls" ? "secureConnect" : "connect", () => {
       clearTimeout(timer);
       socket?.off("error", onError);
-      resolve(socket!);
+      resolve(socket);
     });
   });
 }

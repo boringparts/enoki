@@ -8,25 +8,16 @@ import { z } from "zod";
  * another sandbox to answer a read.
  */
 export const ruleDependencySchema = z.object({
-  /** The rule reads per-node check state through `ctx.self` or `ctx.nodes()`. */
-  nodeCheckState: z.boolean(),
-  /**
-   * Every check-state read targets `ctx.self` only. The host may then evaluate
-   * just the projected node instead of the whole node directory.
-   */
-  selfNodeCheckState: z.boolean(),
-  /** The rule reads configured probe results in a later revision of the SDK. */
+  /** The rule reads configured probe results. */
   probes: z.boolean(),
-  /** The rule reads active alert projections in a later revision of the SDK. */
+  /** The rule reads active alert projections. */
   alerts: z.boolean(),
-  /** The rule reads the five-state node indicator in a later revision of the SDK. */
+  /** The rule reads the five-state node indicator. */
   nodeIndicator: z.boolean(),
 });
 export type RuleDependencies = z.infer<typeof ruleDependencySchema>;
 
 export const noRuleDependencies: RuleDependencies = Object.freeze({
-  nodeCheckState: false,
-  selfNodeCheckState: false,
   probes: false,
   alerts: false,
   nodeIndicator: false,

@@ -11,9 +11,6 @@ import {
   type AlertEvaluationResult,
   type AlertHeader,
   type AttributeRevision,
-  type CheckCatalogItem,
-  type CheckHeader,
-  type CheckVerdict,
   type LanScope,
   type MetricCatalogEntry,
   type MetricReading,
@@ -33,9 +30,6 @@ import {
   type AlertBinding,
   type AlertSignal,
   type CenterDatabase,
-  type CheckBinding,
-  type CheckRevision,
-  type CheckSignal,
   type CollectorLease,
   type MetricWindowSummary,
   type ProbeBinding,
@@ -51,9 +45,6 @@ import {
   type AlertNode,
   type AlertProbeSnapshot,
   type AlertRead,
-  type CheckNode,
-  type CheckRead,
-  type CheckReading,
   type ProbeNode,
   type ProbeRead,
   type ProbeReading,
@@ -62,14 +53,10 @@ import {
 } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
-import {
-  alertRunnerFor,
-  checkRunnerFor,
-  probeRunnerFor,
-} from "./rule-runners.ts";
+import { alertRunnerFor, probeRunnerFor } from "./rule-runners.ts";
 import type { SnapshotCache } from "./snapshot-cache.ts";
 
-export function readSignals(read: CheckRead | ProbeRead): CheckSignal[] {
+export function readSignals(read: ProbeRead): ProbeSignal[] {
   const { nodeId, key, kind } = read;
   if (kind === "fresh")
     return [
@@ -79,7 +66,7 @@ export function readSignals(read: CheckRead | ProbeRead): CheckSignal[] {
   return [{ nodeId, key, kind: kind === "counter" ? "metric" : kind }];
 }
 
-export function signalKey({ nodeId, kind, key }: CheckSignal): string {
+export function signalKey({ nodeId, kind, key }: ProbeSignal): string {
   return JSON.stringify([nodeId, kind, key]);
 }
 
@@ -87,8 +74,8 @@ export function envelopeSignals(
   database: CenterDatabase,
   envelope: ObservationEnvelope,
   observed: ObservationFrame,
-): CheckSignal[] {
-  const signals: CheckSignal[] = [];
+): ProbeSignal[] {
+  const signals: ProbeSignal[] = [];
   const source = database.nodeIdForObserver(envelope.observerId);
   if (source !== undefined) {
     signals.push({ nodeId: source, kind: "health", key: "" });
@@ -258,11 +245,13 @@ function buildObservationFrame(
     }
     return successors.size === 1 ? [...successors][0]! : scopeKey;
   }
-  function boundAddress(
-    binding: CheckBinding | ProbeBinding,
-    activatedAt?: number,
-  ) {
-    const target = checkTargetAddress(binding, graphAt, activatedAt, database);
+  function boundAddress(binding: ProbeBinding, activatedAt?: number) {
+    const target = resolveTargetAddress(
+      binding,
+      graphAt,
+      activatedAt,
+      database,
+    );
     return (
       target && {
         address: target.address,
@@ -408,7 +397,7 @@ function buildObservationFrame(
       return ids.size === 1 ? [[ref, [...ids][0]!]] : [];
     }),
   );
-  // Retired identifiers remain valid rule references so editing a bound check
+  // Retired identifiers remain valid rule references so editing a bound rule
   // can be classified as a warning instead of an unknown-node hard error.
   const retiredRefs: Record<string, string> = {};
   const retiredTitleOwners = new Map<string, Set<string>>();
@@ -547,7 +536,7 @@ export function resolveNodeAt(
     : retiredMatch(retiredByTitle);
 }
 
-function checkAddressScopes(
+function findAddressScopes(
   address: string,
   scope: string | undefined,
   sourceId: string,
@@ -660,7 +649,7 @@ export function readMetricCatalog(
   });
 }
 
-function resolveEndpointBinding<B extends CheckBinding | ProbeBinding>(
+function resolveEndpointBinding<B extends ProbeBinding>(
   kind: B["kind"],
   header: B["header"],
   frame: ObservationFrame,
@@ -725,7 +714,7 @@ function resolveEndpointBinding<B extends CheckBinding | ProbeBinding>(
   const sourceScopes =
     evidence.nodes.find((node) => node.nodeId === sourceId)?.lanScopes ?? [];
   const scope = header.target.scope;
-  const knownScopes = checkAddressScopes(
+  const knownScopes = findAddressScopes(
     address,
     scope === undefined ? undefined : frame.scopeForBinding(scope),
     sourceId,
@@ -756,15 +745,6 @@ function resolveEndpointBinding<B extends CheckBinding | ProbeBinding>(
     targetId,
     targetAddress: { address, scopeKey, scopeResolved: true },
   } as B;
-}
-
-export function resolveCheckBinding(
-  header: CheckHeader,
-  frame: ObservationFrame,
-  revision?: CheckRevision,
-  dependencies?: CheckBinding["dependencies"],
-): CheckBinding {
-  return resolveEndpointBinding("check", header, frame, revision, dependencies);
 }
 
 export function resolveProbeBinding(
@@ -802,8 +782,8 @@ export function resolveAlertBinding(
   };
 }
 
-function checkTargetAddress(
-  binding: CheckBinding | ProbeBinding,
+function resolveTargetAddress(
+  binding: ProbeBinding,
   graphAt: (time: number) => ObservationGraph,
   activatedAt: number | undefined,
   database: CenterDatabase,
@@ -819,14 +799,13 @@ function checkTargetAddress(
   )
     return targetAddress;
 
-  // Old unscoped checks picked a fallback by counting the source's LANs.
   // Use the activation frame and preserve the published endpoint ID.
   const { address } = targetAddress;
   const initial = graphAt(activatedAt);
   const sourceId = database.resolveNodeId(binding.sourceId);
   const source = initial.nodes.find(({ nodeId }) => nodeId === sourceId);
   if (source === undefined) return targetAddress;
-  const possible = checkAddressScopes(
+  const possible = findAddressScopes(
     address,
     undefined,
     sourceId,
@@ -838,7 +817,7 @@ function checkTargetAddress(
   return { address, scopeKey: possible[0] ?? "global" };
 }
 
-export function checkTarget(
+export function resolveRuleTarget(
   {
     binding,
     activatedAt,
@@ -881,7 +860,7 @@ export function checkTarget(
 /** Resolve the endpoints at observation time; late evaluation also honors retirements since then. */
 export type QueryDiagnostics = {
   graphBuilds: number;
-  checkRuns: number;
+  ruleRuns: number;
   lensRuns: number;
   attributeReads: number;
   metricPointReads: number;
@@ -896,42 +875,6 @@ type MetricPointDetail = NonNullable<
 type MetricListReading = ReturnType<
   CenterDatabase["readLatestMetricsWithProvenance"]
 >[number];
-
-export type CheckEvaluationOutcome =
-  | {
-      status: "evaluated";
-      sourceId: string;
-      targetId?: string;
-      ownerNodeId: string;
-      targetAddress?: { address: string; scopeKey: string };
-      verdict: CheckVerdict;
-      signals: CheckSignal[];
-    }
-  | {
-      status: "failed";
-      sourceId: string;
-      targetId?: string;
-      ownerNodeId: string;
-      targetAddress?: { address: string; scopeKey: string };
-      error: string;
-      signals: CheckSignal[];
-    }
-  | {
-      status: "insufficient";
-      sourceId: string;
-      targetId?: string;
-      ownerNodeId: string;
-      targetAddress?: { address: string; scopeKey: string };
-      retainedFrom: number;
-      signals: CheckSignal[];
-    }
-  | {
-      status: "inactive";
-      sourceId: string;
-      targetId?: string;
-      ownerNodeId: string;
-      retiredAt: number;
-    };
 
 /** Tiered lazy query context that shares one optional observation frame and caches raw lookups per request. */
 export function createQueryContext(
@@ -962,7 +905,7 @@ export function createQueryContext(
   >();
   const diagnostics: QueryDiagnostics = {
     graphBuilds: 0,
-    checkRuns: 0,
+    ruleRuns: 0,
     lensRuns: 0,
     attributeReads: 0,
     metricPointReads: 0,
@@ -1044,7 +987,7 @@ export function createQueryContext(
       };
     }
     if (rule.binding.targetAddress !== undefined)
-      return checkTarget(rule, frame(), database);
+      return resolveRuleTarget(rule, frame(), database);
     const { targetId } = rule.binding;
     return {
       nodeId: targetId === undefined ? undefined : resolveEndpoint(targetId),
@@ -1230,39 +1173,6 @@ export function createQueryContext(
     return result;
   }
 
-  function readCheckCatalog(nodeFilter?: string): CheckCatalogItem[] {
-    const rules = database.readRules(at, "check");
-    if (rules.length === 0) return [];
-    const filterId =
-      nodeFilter === undefined ? undefined : resolveEndpoint(nodeFilter);
-    const items: CheckCatalogItem[] = [];
-    for (const rule of rules) {
-      const { binding, revisionId, activatedAt, path } = rule;
-      const sourceId = resolveEndpoint(binding.sourceId);
-      const { nodeId: targetId } = targetOf(rule);
-      const ownerNodeId = targetId ?? sourceId;
-      if (filterId !== undefined && ownerNodeId !== filterId) continue;
-      if (
-        retiredAt(sourceId) !== undefined ||
-        (targetId !== undefined && retiredAt(targetId) !== undefined)
-      )
-        continue;
-      const { header } = binding;
-      items.push({
-        checkId: path.slice("checks/".length, -".ts".length),
-        revisionId,
-        activatedAt,
-        name: header.name,
-        sourceId,
-        ...(targetId === undefined ? {} : { targetId }),
-        ...(header.target === undefined ? {} : { target: header.target }),
-        ttlSeconds: header.ttlSeconds,
-        debounce: header.debounce ?? 1,
-      });
-    }
-    return items;
-  }
-
   function readProbeCatalog(nodeFilter?: string): ProbeCatalogItem[] {
     const rules = database.readRules(at, "probe");
     if (rules.length === 0) return [];
@@ -1326,116 +1236,14 @@ export function createQueryContext(
     return point.retainedFrom;
   }
 
-  function readObservedValueForCheck(
-    { nodeId, kind, key, window }: CheckRead,
-    {
-      trustedEndpoints,
-      ttlMs,
-      onIncompleteHistory,
-    }: {
-      trustedEndpoints?: ReadonlySet<string>;
-      ttlMs?: number;
-      onIncompleteHistory?: (retainedFrom: number) => void;
-    } = {},
-  ): CheckReading | undefined {
-    const canonical = resolveKnownNodeId(nodeId);
-    const trusted = trustedEndpoints?.has(canonical) ?? false;
-    if (kind === "health") {
-      return {
-        value: readOnlineState(canonical, trusted),
-        observedAt: at,
-      };
-    }
-    if (kind === "attr" || kind === "fresh") {
-      const attr = readAttribute(canonical, key, trusted);
-      if (attr !== undefined) {
-        return { value: attr.value, observedAt: attr.lastConfirmedMs };
-      }
-      if (kind === "attr") return undefined;
-    }
-    if (kind === "metric" || kind === "fresh") {
-      const metric = readLatestMetricCached(canonical, key);
-      if (metric?.granularity === "raw") {
-        return { value: metric.value, observedAt: metric.observedAt };
-      }
-      if (onIncompleteHistory !== undefined) {
-        const minValidAt = ttlMs === undefined ? at : at - ttlMs;
-        const retainedFrom =
-          metric !== undefined
-            ? now - rawRetentionMs
-            : incompleteMetricRetainedFrom(canonical, key, at, minValidAt);
-        if (retainedFrom !== undefined) {
-          onIncompleteHistory(retainedFrom);
-          return undefined;
-        }
-      }
-      return metric === undefined
-        ? undefined
-        : { value: metric.value, observedAt: metric.observedAt };
-    }
-    if (kind !== "counter" || window === undefined) return undefined;
-    const resetDay =
-      "monthlyResetDayAttr" in window
-        ? readAttribute(canonical, window.monthlyResetDayAttr, trusted)?.value
-        : undefined;
-    const from = counterWindowStart(at, window, resetDay);
-    if (from === undefined) return undefined;
-    const result = readMetricWindowSummaryCached(canonical, key, from);
-    const rawRetainedFrom = now - rawRetentionMs;
-    const hasGapBeforeRetention =
-      from < rawRetainedFrom &&
-      (result === undefined ||
-        result.gaps.some(
-          (gap) => gap.from < rawRetainedFrom && gap.from < gap.to,
-        ));
-    if (
-      onIncompleteHistory !== undefined &&
-      (at < rawRetainedFrom ||
-        result?.status !== "available" ||
-        hasGapBeforeRetention)
-    ) {
-      const boundaryRetainedFrom = hasGapBeforeRetention
-        ? incompleteMetricRetainedFrom(
-            canonical,
-            key,
-            Math.min(at, rawRetainedFrom - 1),
-          )
-        : undefined;
-      const retainedFrom =
-        incompleteMetricRetainedFrom(canonical, key, at) ??
-        boundaryRetainedFrom ??
-        (from < at
-          ? incompleteMetricRetainedFrom(canonical, key, from)
-          : undefined) ??
-        result?.gaps
-          .map((gap) => incompleteMetricRetainedFrom(canonical, key, gap.from))
-          .find((value) => value !== undefined);
-      if (retainedFrom !== undefined) {
-        onIncompleteHistory(retainedFrom);
-        return undefined;
-      }
-    }
-    return result?.kind !== "counter" ||
-      result.status !== "available" ||
-      result.delta === undefined ||
-      result.latestAt === undefined
-      ? undefined
-      : { value: result.delta, observedAt: result.latestAt };
-  }
-
   function readProvenanceReading(
-    request: CheckRead,
+    request: ProbeRead,
     options: {
       trustedEndpoints?: ReadonlySet<string>;
       ttlSeconds?: number;
       onIncompleteHistory?: (retainedFrom: number) => void;
     } = {},
-  ):
-    | (CheckReading & {
-        stale: boolean;
-        provenance?: Provenance;
-      })
-    | undefined {
+  ): (ProbeReading & { provenance?: Provenance }) | undefined {
     const canonical = resolveKnownNodeId(request.nodeId);
     const trusted = options.trustedEndpoints?.has(canonical) ?? false;
     if (request.kind === "health") {
@@ -1563,101 +1371,6 @@ export function createQueryContext(
     };
   }
 
-  function evaluateCheckRule(
-    rule: CheckRevision,
-    report: Observability["checkEvaluationFinished"],
-    {
-      getRunner = () => checkRunnerFor(rule),
-    }: {
-      getRunner?: () => ReturnType<typeof checkRunnerFor>;
-    } = {},
-  ): CheckEvaluationOutcome {
-    const sourceId = resolveEndpoint(rule.binding.sourceId);
-    const { nodeId: targetId, targetAddress } = targetOf(rule);
-    const ownerNodeId = targetId ?? sourceId;
-    const retiredTimes = [
-      retiredAt(sourceId),
-      targetId === undefined ? undefined : retiredAt(targetId),
-    ].filter((value): value is number => value !== undefined);
-    if (retiredTimes.length > 0) {
-      return {
-        status: "inactive",
-        sourceId,
-        ...(targetId === undefined ? {} : { targetId }),
-        ownerNodeId,
-        retiredAt: Math.min(...retiredTimes),
-      };
-    }
-
-    const trustedEndpoints = new Set<string>([
-      sourceId,
-      ...(targetId === undefined ? [] : [targetId]),
-    ]);
-    const dependencies = new Map<string, CheckSignal>();
-    let incompleteFrom: number | undefined;
-    diagnostics.checkRuns++;
-    try {
-      const { verdict } = executeCheck(
-        rule,
-        at,
-        targetId,
-        (id) => ({
-          id: resolveEndpoint(id),
-          onlineState: "unmanaged",
-        }),
-        (request) => {
-          for (const signal of readSignals(request)) {
-            dependencies.set(JSON.stringify(signal), signal);
-          }
-          return readObservedValueForCheck(request, {
-            trustedEndpoints,
-            ttlMs: rule.binding.header.ttlSeconds * 1000,
-            onIncompleteHistory: (retainedFrom) => {
-              incompleteFrom = retainedFrom;
-            },
-          });
-        },
-        report,
-        getRunner,
-        ruleStepBudget(frame().nodes.size),
-      );
-      const signals = [...dependencies.values()];
-      if (incompleteFrom !== undefined) {
-        return {
-          status: "insufficient",
-          sourceId,
-          ...(targetId === undefined ? {} : { targetId }),
-          ownerNodeId,
-          ...(targetAddress === undefined ? {} : { targetAddress }),
-          retainedFrom: incompleteFrom,
-          signals,
-        };
-      }
-      return {
-        status: "evaluated",
-        sourceId,
-        ...(targetId === undefined ? {} : { targetId }),
-        ownerNodeId,
-        ...(targetAddress === undefined ? {} : { targetAddress }),
-        verdict,
-        signals,
-      };
-    } catch (error) {
-      return {
-        status: "failed",
-        sourceId,
-        ...(targetId === undefined ? {} : { targetId }),
-        ownerNodeId,
-        ...(targetAddress === undefined ? {} : { targetAddress }),
-        error:
-          error instanceof Error
-            ? error.message
-            : "The check could not be evaluated.",
-        signals: [...dependencies.values()],
-      };
-    }
-  }
-
   function probeNodeInfo(nodeId: string): ProbeNode {
     const resolved = resolveEndpoint(nodeId);
     const surface = frame().nodes.get(resolved);
@@ -1703,7 +1416,7 @@ export function createQueryContext(
     const dependencies = new Map<string, ProbeSignal>();
     let incompleteFrom: number | undefined;
     let latestInputAt: number | undefined;
-    diagnostics.checkRuns++;
+    diagnostics.ruleRuns++;
     try {
       const { verdict, measurement } = executeProbe(
         rule,
@@ -1820,9 +1533,7 @@ export function createQueryContext(
     readMetricWindowSummary: readMetricWindowSummaryCached,
     readMetricSeries: readMetricSeriesCached,
     readMetricBuckets: readMetricBucketsCached,
-    readCheckCatalog,
     readProbeCatalog,
-    evaluateCheckRule,
     evaluateProbeRule,
     recordLensRun() {
       diagnostics.lensRuns++;
@@ -1957,14 +1668,14 @@ export function evaluateProbe(
   measurement: RuleMeasurement;
   signals: ProbeSignal[];
 } {
-  if (checkIsRetired(rule, frame, database)) {
+  if (ruleTargetsRetired(rule, frame, database)) {
     return {
       verdict: { state: "unknown" },
       measurement: { steps: 0, durationMs: 0, stepBudget: 0 },
       signals: [],
     };
   }
-  const { nodeId: target } = checkTarget(rule, frame, database);
+  const { nodeId: target } = resolveRuleTarget(rule, frame, database);
   const sourceId = database.resolveNodeId(rule.binding.sourceId);
   const trustedEndpoints = new Set<string>([
     sourceId,
@@ -2215,68 +1926,7 @@ export function evaluateAlert(
   }
 }
 
-function executeCheck(
-  rule: RuleActivation<CheckBinding>,
-  at: number,
-  target: string | undefined,
-  resolveNode: (id: string) => CheckNode,
-  read: (request: CheckRead) => CheckReading | undefined,
-  report: Observability["checkEvaluationFinished"],
-  getRunner: () => ReturnType<typeof checkRunnerFor>,
-  stepBudget: number,
-): { verdict: CheckVerdict; measurement: RuleMeasurement } {
-  const startedAt = performance.now();
-  let errorCode: "check_evaluation_failed" | null = null;
-  let measurement: RuleMeasurement | undefined;
-  let dbReads = 0;
-  try {
-    const runner = getRunner();
-    const { binding } = rule;
-    const execution = runner.evaluate(
-      {
-        at,
-        self: resolveNode(binding.sourceId),
-        target: target === undefined ? null : resolveNode(target),
-        nodes: Object.fromEntries(
-          Object.entries(binding.refs).map(([ref, id]) => [
-            ref,
-            resolveNode(id),
-          ]),
-        ),
-        ttlSeconds: binding.header.ttlSeconds,
-      },
-      (request) => {
-        // Attribute and health reads are served from the in-memory frame;
-        // metric and counter reads are database-backed.
-        if (
-          request.kind === "metric" ||
-          request.kind === "counter" ||
-          request.kind === "fresh"
-        )
-          dbReads++;
-        return read(request);
-      },
-      { stepBudget },
-    );
-    measurement = execution.measurement;
-    if (!execution.ok) throw execution.error;
-    return { verdict: execution.value, measurement };
-  } catch (error) {
-    errorCode = "check_evaluation_failed";
-    throw error;
-  } finally {
-    report({
-      ruleId: rule.path,
-      nodeId: target ?? rule.binding.sourceId,
-      durationMs: measurement?.durationMs ?? performance.now() - startedAt,
-      steps: measurement?.steps ?? 0,
-      dbReads,
-      errorCode,
-    });
-  }
-}
-
-export function checkIsRetired(
+export function ruleTargetsRetired(
   rule: RuleActivation,
   frame: ObservationFrame,
   database: CenterDatabase,
@@ -2289,119 +1939,9 @@ export function checkIsRetired(
       retired.has(database.resolveNodeId(rule.binding.subjectNodeId))
     );
   }
-  const { nodeId } = checkTarget(rule, frame, database);
+  const { nodeId } = resolveRuleTarget(rule, frame, database);
   return (
     retired.has(database.resolveNodeId(rule.binding.sourceId)) ||
     (nodeId !== undefined && retired.has(nodeId))
   );
-}
-
-export function evaluateCheck(
-  database: CenterDatabase,
-  frame: ObservationFrame,
-  rule: RuleActivation<CheckBinding>,
-  now: number,
-  report: Observability["checkEvaluationFinished"],
-  {
-    onRead,
-    onIncompleteHistory,
-    getRunner = () => checkRunnerFor(rule),
-  }: {
-    onRead?: (request: CheckRead) => void;
-    onIncompleteHistory?: () => void;
-    getRunner?: () => ReturnType<typeof checkRunnerFor>;
-  } = {},
-): { verdict: CheckVerdict; measurement: RuleMeasurement } {
-  if (checkIsRetired(rule, frame, database))
-    return {
-      verdict: {
-        state: "unknown",
-        detail: "This node is retired.",
-      },
-      measurement: { steps: 0, durationMs: 0, stepBudget: 0 },
-    } satisfies { verdict: CheckVerdict; measurement: RuleMeasurement };
-  const { nodeId: target } = checkTarget(rule, frame, database);
-  return executeCheck(
-    rule,
-    frame.topology.at,
-    target,
-    (id) => {
-      const nodeId = database.resolveNodeId(id);
-      return {
-        id: nodeId,
-        onlineState:
-          frame.nodes.get(nodeId)?.onlineState ?? ("unmanaged" as const),
-      };
-    },
-    (request) => {
-      onRead?.(request);
-      return readObservedValue(
-        database,
-        frame,
-        now,
-        request,
-        onIncompleteHistory,
-      );
-    },
-    report,
-    getRunner,
-    ruleStepBudget(frame.nodes.size),
-  );
-}
-
-export function readObservedValue(
-  database: CenterDatabase,
-  frame: ObservationFrame,
-  now: number,
-  { nodeId, kind, key, window }: CheckRead,
-  onIncompleteHistory?: () => void,
-): CheckReading | undefined {
-  const at = frame.topology.at;
-  const node: NodeSurface | undefined = frame.nodes.get(nodeId);
-  if (kind === "health")
-    return { value: node?.onlineState ?? "unmanaged", observedAt: at };
-  if (
-    (kind === "attr" || kind === "fresh") &&
-    node !== undefined &&
-    Object.hasOwn(node.attributeRevisions, key)
-  ) {
-    const attr = node.attributeRevisions[key]!;
-    return { value: attr.value, observedAt: attr.lastConfirmedMs };
-  }
-  if (kind === "metric" || kind === "fresh") {
-    const point = database.readMetricPoint(nodeId, key, at, now);
-    // An hour summary cannot reconstruct a point read at an arbitrary time in that hour.
-    if (onIncompleteHistory !== undefined && point?.status !== "available") {
-      onIncompleteHistory();
-      return undefined;
-    }
-    return point?.status === "available"
-      ? { value: point.sample.value, observedAt: point.sample.observedAt }
-      : undefined;
-  }
-  if (kind !== "counter" || window === undefined) return undefined;
-  const resetDay =
-    "monthlyResetDayAttr" in window
-      ? node?.attributes[window.monthlyResetDayAttr]
-      : undefined;
-  const from = counterWindowStart(at, window, resetDay);
-  if (from === undefined) return undefined;
-  const result = database.readMetricWindowSummary(nodeId, key, {
-    from,
-    at,
-    now,
-  });
-  if (
-    onIncompleteHistory !== undefined &&
-    (result?.status !== "available" || result.gaps.length > 0)
-  ) {
-    onIncompleteHistory();
-    return undefined;
-  }
-  return result?.kind !== "counter" ||
-    result.status !== "available" ||
-    result.delta === undefined ||
-    result.latestAt === undefined
-    ? undefined
-    : { value: result.delta, observedAt: result.latestAt };
 }

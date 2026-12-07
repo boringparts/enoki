@@ -3,10 +3,11 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
-  checkResultsCollectionSchema,
+  probeEvaluationsResponseSchema,
+  probeResultsCollectionSchema,
   type NodeSurface,
   type ObservationEnvelope,
-  type TopologyWithStatusAndCheckLinks,
+  type TopologyWithStatusAndProbeLinks,
 } from "@enoki/core";
 import {
   createScenarioClient,
@@ -29,7 +30,7 @@ void it("reads the topology at a single observation time", async () => {
       lanScopes: [],
     });
     const replayWithIncludes = await request(
-      "/api/topology?at=0&include=status,checkLinks",
+      "/api/topology?at=0&include=status,probeLinks",
     );
     assert.equal(replayWithIncludes.status, 200);
     assert.deepEqual(await replayWithIncludes.json(), {
@@ -37,7 +38,7 @@ void it("reads the topology at a single observation time", async () => {
       nodes: [],
       links: [],
       lanScopes: [],
-      checkLinks: [],
+      probeLinks: [],
     });
     for (const query of ["time=0", "at=0&at=0"]) {
       const path = `/api/topology?${query}`;
@@ -74,7 +75,6 @@ void it("resolves a node at the requested time after checking its query", async 
     const detailBody = await detail.json();
     assert.partialDeepStrictEqual(detailBody, {
       nodeId,
-      checks: [],
     });
     const missingPath = "/api/nodes/missing%2Fnode%3F%23%2B%25";
     for (const query of ["time=0", "at=0&at=0"]) {
@@ -189,12 +189,12 @@ void it("expires one collector lease while another collector still owns its over
   }).find(
     (s) =>
       s.observedAt > network.observedAt &&
-      s.observedAt < network.observedAt + network.leaseMs! &&
+      s.observedAt < network.observedAt + network.leaseMs &&
       s.output.topology?.globalAddresses?.length,
   );
   assert.ok(overlay);
-  const expiry = network.observedAt + network.leaseMs!;
-  assert.ok(overlay.observedAt + overlay.leaseMs! > expiry);
+  const expiry = network.observedAt + network.leaseMs;
+  assert.ok(overlay.observedAt + overlay.leaseMs > expiry);
   await (
     await createTestWorld({ now: network.observedAt })
   ).run(async (world) => {
@@ -247,33 +247,51 @@ void it("records the lost self lease during a scheduled sweep without another up
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    files["checks/online.ts"] =
-      `import type {CheckDefinition} from "@enoki/sdk";
+    files["probes/online.ts"] =
+      `import type {ProbeDefinition} from "@enoki/sdk";
 export default {name:"Online",source:"nas",ttlSeconds:3600,evaluate(ctx){
- return ctx.self.onlineState==="up"?ctx.up():ctx.unknown("The self lease expired");
-}} satisfies CheckDefinition;`;
+ return ctx.self.onlineState==="up"?ctx.up():ctx.unknown();
+}} satisfies ProbeDefinition;`;
     const pushed = await request("/api/workspace/push", "POST", {
       state,
       files,
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
-    world.clock.advance(network.leaseMs! - 1);
-    const online = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results")).json(),
+    world.clock.advance(network.leaseMs - 1);
+    const online = probeResultsCollectionSchema.parse(
+      await (await request("/api/probe-results")).json(),
     ).items[0];
     assert.ok(online?.status === "evaluated");
     assert.equal(online.verdict.state, "up");
     const at = world.clock.advance(30_000);
+    const probeEvals = probeEvaluationsResponseSchema.parse(
+      await (
+        await request(
+          `/api/probes/online/evaluations?from=${network.observedAt}&at=${at}&limit=10`,
+        )
+      ).json(),
+    );
+    assert.ok(
+      probeEvals.evaluations.some(
+        (item) =>
+          item.observedAt === at &&
+          item.outcome.status === "evaluated" &&
+          item.outcome.verdict.state === "unknown",
+      ),
+    );
     const { events } = await (await request("/api/timeline")).json();
     assert.partialDeepStrictEqual(
-      events.filter((e: { kind: string }) => e.kind === "transitionEvent"),
+      events.filter(
+        (e: { kind: string; alertId?: string }) =>
+          e.kind === "transitionEvent" && e.alertId === "builtin:node-offline",
+      ),
       [
         {
-          checkId: "online",
+          alertId: "builtin:node-offline",
           observedAt: at,
-          transitionCause: "realityChange",
-          before: { state: "up" },
-          after: { state: "unknown", detail: "The self lease expired" },
+          cause: "realityChange",
+          fromState: "ok",
+          toState: "critical",
         },
       ],
     );
@@ -297,8 +315,8 @@ void it("preserves promoted neighbor identity and node knowledge through a share
     await send(nas);
     const read = async () => {
       const topology = (await (
-        await request("/api/topology?include=status,checkLinks")
-      ).json()) as TopologyWithStatusAndCheckLinks;
+        await request("/api/topology?include=status,probeLinks")
+      ).json()) as TopologyWithStatusAndProbeLinks;
       return Promise.all(
         topology.nodes.map(async (node) => {
           const detail = (await (
@@ -340,7 +358,13 @@ void it("preserves promoted neighbor identity and node knowledge through a share
     )) {
       assert.equal(n.claimAuthority, "self");
       assert.deepEqual(n.topologyConflicts, [
-        { kind: "anchor", anchor, nodeIds: [host.nodeId, guest.nodeId].sort() },
+        {
+          kind: "anchor",
+          anchor,
+          nodeIds: [host.nodeId, guest.nodeId].sort((a, b) =>
+            a.localeCompare(b),
+          ),
+        },
       ]);
       assert.equal(n.nodeIndicator, "critical");
       assert.deepEqual(
@@ -415,7 +439,7 @@ void it("attributes peer observations and check signals to the unique live ancho
       const graph = async (step: number) =>
         (await (
           await request(`/api/topology?at=${t + step}&include=status`)
-        ).json()) as TopologyWithStatusAndCheckLinks;
+        ).json()) as TopologyWithStatusAndProbeLinks;
       const detail = async (nodeId: string, step: number) =>
         (await (
           await request(
@@ -436,7 +460,7 @@ void it("attributes peer observations and check signals to the unique live ancho
       )!;
       const third = initial.nodes.find((n) => n.title === "router")!;
       const witnessed = (
-        topology: TopologyWithStatusAndCheckLinks,
+        topology: TopologyWithStatusAndProbeLinks,
         targetId: string,
       ) =>
         topology.links.some(
@@ -476,11 +500,11 @@ void it("attributes peer observations and check signals to the unique live ancho
         state,
         files: {
           ...files,
-          "checks/peer.ts": `import type { CheckDefinition } from "@enoki/sdk";
+          "probes/peer.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Peer transport", source: "${guest.nodeId}", ttlSeconds: 60,
-  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "relay" ? ctx.up() : ctx.down("No relay observation"); },
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "relay" ? ctx.up() : ctx.down({ value: "no_relay" }); },
+} satisfies ProbeDefinition;`,
         },
       });
       assert.equal(push.status, 200, await push.clone().text());
@@ -499,13 +523,13 @@ export default {
         (await detail(host.nodeId, 5)).attributes[transport],
         "unknown",
       );
-      const checkCollection = checkResultsCollectionSchema.parse(
-        await (await request("/api/check-results?include=availability")).json(),
+      const probeCollection = probeResultsCollectionSchema.parse(
+        await (await request("/api/probe-results?include=availability")).json(),
       );
-      const peerCheck = checkCollection.items[0];
-      assert.ok(peerCheck?.status === "evaluated");
-      assert.equal(peerCheck.verdict.state, "up");
-      assert.equal(peerCheck.availability?.counts.up, 1);
+      const peerProbe = probeCollection.items[0];
+      assert.ok(peerProbe?.status === "evaluated");
+      assert.equal(peerProbe.verdict.state, "up");
+      assert.equal(peerProbe.availability?.counts.up, 1);
       const ambiguous = await graph(3);
       for (const id of [host.nodeId, guest.nodeId]) {
         assert.equal(witnessed(ambiguous, id), false);
@@ -550,11 +574,11 @@ void it("preserves compacted check counts when a late anchor claim changes a rec
         state,
         files: {
           ...files,
-          "checks/transport.ts": `import type { CheckDefinition } from "@enoki/sdk";
+          "probes/transport.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "NAS transport", source: "nas", ttlSeconds: 86400,
-  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "unknown" ? ctx.up() : ctx.down("Missing transport"); },
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "unknown" ? ctx.up() : ctx.down({ value: "missing_transport" }); },
+} satisfies ProbeDefinition;`,
         },
       });
       assert.equal(push.status, 200, await push.clone().text());
@@ -571,15 +595,15 @@ export default {
         observedAt: t + 5,
       });
       const oldDay = async () => {
-        const { items } = checkResultsCollectionSchema.parse(
+        const { items } = probeResultsCollectionSchema.parse(
           await (
-            await request("/api/check-results?include=availability")
+            await request("/api/probe-results?include=availability")
           ).json(),
         );
         return items[0]!.availability!.days.find((day) => day.from === start)!
           .counts;
       };
-      const expected = { up: late ? 2 : 1, degraded: 0, down: 0, unknown: 0 };
+      const expected = { up: late ? 2 : 1, down: 0, unknown: 0 };
       assert.deepEqual(await oldDay(), expected);
       world.clock.advance(8 * day);
       assert.deepEqual(await oldDay(), expected);

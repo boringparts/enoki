@@ -28,7 +28,6 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { createAlertStore } from "./alert-store.ts";
-import { createCheckStore } from "./check-store.ts";
 import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
@@ -120,11 +119,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     }
     const knowledge = createKnowledgeStore(sqlite);
     const rules = createRuleStore(sqlite);
-    const checks = createCheckStore(sqlite);
     const observationsStore = createObservationStore(
       sqlite,
       knowledge.mergeNodeKnowledge,
-      checks.invalidateAttributeChecks,
     );
     if (missingObservationMeta && !observationColumns.has("payload")) {
       sqlite.exec("BEGIN IMMEDIATE");
@@ -294,7 +291,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       kind,
       nodeId,
       observerId,
-      checkId,
       alertId,
     }: {
       from: number;
@@ -304,18 +300,16 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       kind?: TimelineEventKind | undefined;
       nodeId?: string | undefined;
       observerId?: string | undefined;
-      checkId?: string | undefined;
       alertId?: string | undefined;
     }): { events: TimelineEventListItem[]; nextCursor?: string } {
       if (from > at || limit < 1) return { events: [] };
       if (
-        (checkId !== undefined || alertId !== undefined) &&
+        alertId !== undefined &&
         kind !== undefined &&
         kind !== "transitionEvent"
       )
         return { events: [] };
-      if (checkId !== undefined && alertId !== undefined) return { events: [] };
-      const ruleFilter = checkId !== undefined || alertId !== undefined;
+      const ruleFilter = alertId !== undefined;
       const merged: TimelineEventListItem[] = [];
       if ((kind === undefined || kind === "attributeRevision") && !ruleFilter) {
         merged.push(
@@ -343,26 +337,14 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         );
       }
       if (kind === undefined || kind === "transitionEvent") {
-        if (alertId === undefined) {
-          merged.push(
-            ...checks.readTransitionTimelineEntries(from, at, limit, {
-              cursor,
-              nodeId,
-              checkId,
-              resolveNodeId: (id) => observationsStore.resolveNodeId(id),
-            }),
-          );
-        }
-        if (checkId === undefined) {
-          merged.push(
-            ...alerts.readTransitionTimelineEntries(from, at, limit, {
-              cursor,
-              nodeId,
-              alertId,
-              resolveNodeId: (id) => observationsStore.resolveNodeId(id),
-            }),
-          );
-        }
+        merged.push(
+          ...alerts.readTransitionTimelineEntries(from, at, limit, {
+            cursor,
+            nodeId,
+            alertId,
+            resolveNodeId: (id) => observationsStore.resolveNodeId(id),
+          }),
+        );
       }
       if ((kind === undefined || kind === "caseArchived") && !ruleFilter) {
         merged.push(
@@ -400,9 +382,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     ): TimelineEventEntry | undefined {
       switch (ref.kind) {
         case "transitionEvent":
-          return ref.source === "alert"
-            ? alerts.readTransitionTimelineEvent(ref.id, at)
-            : checks.readTransitionTimelineEvent(ref.id, at);
+          return alerts.readTransitionTimelineEvent(ref.id, at);
         case "attributeRevision":
           return observationsStore.readAttributeTimelineEvent(ref, at);
         case "disconnectionRecord":
@@ -426,7 +406,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       sqlite,
       ...rules,
       ...lenses,
-      ...checks,
       ...probes,
       ...alerts,
       ...knowledge,
@@ -566,29 +545,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         transact(() => lenses.activateLens(...args)),
       markLensSeed: (...args: Parameters<typeof lenses.markLensSeed>) =>
         transact(() => lenses.markLensSeed(...args)),
-      invalidateAttributeChecks: (
-        ...args: Parameters<typeof checks.invalidateAttributeChecks>
-      ) => transact(() => checks.invalidateAttributeChecks(...args)),
-      writeCheckRuntime: (
-        ...args: Parameters<typeof checks.writeCheckRuntime>
-      ) => transact(() => checks.writeCheckRuntime(...args)),
-      removeCheckRuntime: (
-        ...args: Parameters<typeof checks.removeCheckRuntime>
-      ) => transact(() => checks.removeCheckRuntime(...args)),
-      recordCheckEvaluation: (
-        ...args: Parameters<typeof checks.recordCheckEvaluation>
-      ) => transact(() => checks.recordCheckEvaluation(...args)),
-      maintainEvaluations: (
-        ...args: Parameters<typeof checks.maintainEvaluations>
-      ) => transact(() => checks.maintainEvaluations(...args)),
-      recordTransition: (...args: Parameters<typeof checks.recordTransition>) =>
-        transact(() => checks.recordTransition(...args)),
-      setNotificationSink: (
-        ...args: Parameters<typeof checks.setNotificationSink>
-      ) => transact(() => checks.setNotificationSink(...args)),
-      completeNotification: (
-        ...args: Parameters<typeof checks.completeNotification>
-      ) => transact(() => checks.completeNotification(...args)),
       freezeRetirementSnapshot: (
         ...args: Parameters<typeof knowledge.freezeRetirementSnapshot>
       ) => transact(() => knowledge.freezeRetirementSnapshot(...args)),
@@ -685,7 +641,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       appendObservation(observation: ObservationEnvelope, at = now()): boolean {
         return appendObservations([observation], at).length === 1;
       },
-      /** Derives check effects from the complete accepted upload before committing it. */
+      /** Derives rule effects from the complete accepted upload before committing it. */
       appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
       /** Returns the active collector leases at `at`, at most one per `(observerId, collectorId)`. */
@@ -850,6 +806,31 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       nodeIdForObserver: observationsStore.nodeIdForObserver,
       resolveNodeId: (nodeId: string) =>
         observationsStore.resolveNodeId(nodeId),
+      readOnlineEdgeSelfObservations(at = now(), current = now()) {
+        return withReadSnapshot(() =>
+          observationsStore
+            .readOnlineObservers(at)
+            .map((observer) => ({
+              ...observer,
+              ...metrics.readEdgeObserverSelfObservation(
+                observer.observerId,
+                at,
+                current,
+              ),
+            }))
+            .sort(
+              (left, right) =>
+                (right.collectors[0]?.durationMs ?? -1) -
+                  (left.collectors[0]?.durationMs ?? -1) ||
+                (right.bufferBacklogCount ?? 0) -
+                  (left.bufferBacklogCount ?? 0) ||
+                (right.bufferBacklogBytes ?? 0) -
+                  (left.bufferBacklogBytes ?? 0) ||
+                left.nodeId.localeCompare(right.nodeId) ||
+                left.observerId.localeCompare(right.observerId),
+            ),
+        );
+      },
     };
   } catch (error) {
     sqlite.close();

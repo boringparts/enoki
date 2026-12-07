@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 
-import {
-  metricWindowSchema,
-  nodeSurfaceSchema,
-  timelineSurfaceSchema,
-} from "@enoki/core";
+import { metricWindowSchema, timelineSurfaceSchema } from "@enoki/core";
 import { reviseHybridStandard } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
@@ -122,12 +118,12 @@ UNIT`,
         }),
     );
     await until(
-      "backup proxy check reports " + verdict,
+      "backup proxy probe reports " + verdict,
       lab.topology,
       (graph) =>
-        graph.checkLinks.some(
+        graph.probeLinks.some(
           (l) =>
-            l.checkId === "proxy-2-region" &&
+            l.probeId === "proxy-2-region" &&
             l.status === "evaluated" &&
             l.verdict.state === verdict,
         ),
@@ -208,15 +204,22 @@ UNIT`,
     assert.equal(window.delta, expected);
     total += expected;
   }
-  const historical = nodeSurfaceSchema.parse(
-    await readApi(lab, `nodes/${encodeURIComponent(backupId)}?at=${at}`),
+  const historical = (await readApi(
+    lab,
+    `probe-results?at=${at}&node=${encodeURIComponent(backupId)}`,
+  )) as {
+    items: Array<{
+      probeId: string;
+      status: string;
+      verdict?: { reading?: { value: unknown } };
+    }>;
+  };
+  const trafficProbe = historical.items.find(
+    (c) => c.probeId === "monthly-traffic",
   );
-  const trafficCheck = historical.checks.find(
-    (c) => c.checkId === "monthly-traffic",
-  );
-  assert.equal(trafficCheck?.status, "evaluated");
-  if (trafficCheck?.status === "evaluated") {
-    assert.equal(trafficCheck.verdict.detail, String(total));
+  assert.equal(trafficProbe?.status, "evaluated");
+  if (trafficProbe?.status === "evaluated") {
+    assert.equal(trafficProbe.verdict?.reading?.value, total);
   }
 }
 
@@ -245,13 +248,13 @@ export async function exerciseHybridHome(
   );
   for (const role of ["dns", "router"])
     await trigger(run, role, "builtin:network");
-  await until("backup DNS owner degrades the VIP check", lab.topology, (s) =>
-    s.checkLinks.some(
+  await until("backup DNS owner downscales the VIP probe", lab.topology, (s) =>
+    s.probeLinks.some(
       (l) =>
         l.targetId === ids.routerId &&
-        l.checkId === "dns-vip" &&
+        l.probeId === "dns-vip" &&
         l.status === "evaluated" &&
-        l.verdict.state === "degraded",
+        l.verdict.state === "down",
     ),
   );
   await lab.checkpoint("vip-failover");
@@ -294,26 +297,25 @@ export async function exerciseHybridHome(
       .events.filter(
         (e) =>
           e.kind === "transitionEvent" &&
-          "checkId" in e &&
-          e.checkId === "proxy-1-region",
+          "alertId" in e &&
+          e.alertId === "proxy-1-region",
       );
   await until("cross-cloud link reflects the CN egress", lab.topology, (s) =>
-    s.checkLinks.some(
+    s.probeLinks.some(
       (l) =>
-        l.checkId === "proxy-1-region" &&
+        l.probeId === "proxy-1-region" &&
         l.status === "evaluated" &&
-        l.verdict.state === "degraded",
+        l.verdict.state === "down",
     ),
   );
   await until("same-standard region change", transitions, (events) =>
     events.some(
       (e) =>
         e.kind === "transitionEvent" &&
-        "checkId" in e &&
-        e.transitionCause === "realityChange" &&
-        e.after.state === "degraded" &&
-        e.after.detail.includes("IPv4 CN") &&
-        e.after.detail.includes("IPv6 CN"),
+        "alertId" in e &&
+        e.cause === "realityChange" &&
+        e.toState === "warning" &&
+        e.reading?.value === "CN/CN",
     ),
   );
   await lab.checkpoint("region-drift");
@@ -329,10 +331,10 @@ export async function exerciseHybridHome(
       events.some(
         (e) =>
           e.kind === "transitionEvent" &&
-          "checkId" in e &&
-          e.transitionCause === "standardChange" &&
+          "alertId" in e &&
+          e.cause === "standardChange" &&
           e.revisionId !== e.previousRevisionId &&
-          e.after.state === "up",
+          e.toState === "ok",
       ),
   );
   const revised = Date.now();

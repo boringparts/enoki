@@ -4,7 +4,7 @@ import { it } from "node:test";
 import { unobservedKeyDiagnostic } from "@enoki/engine";
 
 void it("accepts observed keys and suggests the closest observed alternatives for an unknown key", () => {
-  const path = "checks/traffic.ts";
+  const path = "probes/traffic.ts";
   const catalog = ["sys.uptime", "net.rx", "net.tx", "net.rtt"];
   assert.equal(
     unobservedKeyDiagnostic(path, "router", "net.rx", catalog),

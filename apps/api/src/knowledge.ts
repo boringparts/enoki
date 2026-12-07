@@ -1,5 +1,6 @@
 import {
   addressOfGatewayNode,
+  BUILTIN_ALERTS_BY_ID,
   guardrailSchema,
   type AttributeValue,
   type CaseEntryAppendResponse,
@@ -11,7 +12,11 @@ import {
 } from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 
-import { checkIsRetired, checkTarget, observationFrame } from "./rule-data.ts";
+import {
+  observationFrame,
+  resolveRuleTarget,
+  ruleTargetsRetired,
+} from "./rule-data.ts";
 
 type CaseChange =
   | CaseEntryInput
@@ -27,7 +32,7 @@ function dnsShortName(value: AttributeValue | undefined): string | undefined {
   return name === undefined || name === "" ? undefined : name;
 }
 
-/** Resolves a node identifier or merged alias via lightweight DB checks without running check sandboxes. */
+/** Resolves a node identifier or merged alias via lightweight DB queries without running rule sandboxes. */
 export function resolveKnownKnowledgeNode(
   database: CenterDatabase,
   requestedId: string,
@@ -50,8 +55,8 @@ export function resolveKnownKnowledgeNode(
       .readRulesReferencingNode(id, at)
       .some(
         (rule) =>
-          !checkIsRetired(rule, frame, database) &&
-          checkTarget(rule, frame, database).nodeId === id,
+          !ruleTargetsRetired(rule, frame, database) &&
+          resolveRuleTarget(rule, frame, database).nodeId === id,
       )
       ? id
       : undefined;
@@ -68,7 +73,7 @@ export function resolveKnownKnowledgeNode(
   return undefined;
 }
 
-/** Resolves one referenced node's display title at `at` without building the observation graph or running checks. */
+/** Resolves one referenced node's display title at `at` without building the observation graph or running rules. */
 export function resolveCaseNodeTitle(
   database: CenterDatabase,
   nodeId: string,
@@ -106,7 +111,7 @@ export function resolveCaseNodeTitle(
   );
 }
 
-/** Serializes the open-state check with its mutation and any check reference validation. */
+/** Serializes the open-state check with its mutation and any guarding rule validation. */
 export function changeCase(
   database: CenterDatabase,
   caseId: string,
@@ -124,20 +129,43 @@ export function changeCase(
       return { status: 409, code: "case_archived" } as const;
     let entryId: string | undefined;
     if ("kind" in input) entryId = database.appendCaseEntry(caseId, input, at);
-    else if ("checkIds" in input || "exemption" in input) {
+    else if ("ruleIds" in input || "exemption" in input) {
       if (file.verdict === input.verdict)
         return { status: 422, code: "final_verdict_required" } as const;
       let resolution: CaseResolution;
-      if ("checkIds" in input) {
-        const activeChecks = new Set(
-          database
-            .readRules()
-            .filter(({ binding }) => binding.kind === "check")
-            .map(({ path }) => path),
+      if ("ruleIds" in input) {
+        const activeRules = database.readRules();
+        const activeProbes = new Set(
+          activeRules
+            .filter(({ binding }) => binding.kind === "probe")
+            .map(({ path }) => path.slice("probes/".length, -".ts".length)),
         );
-        if (!input.checkIds.every((id) => activeChecks.has(`checks/${id}.ts`)))
-          return { status: 422, code: "guarding_check_not_found" } as const;
-        resolution = { checkIds: [...new Set(input.checkIds)] };
+        const activeAlerts = new Set(
+          activeRules
+            .filter(({ binding }) => binding.kind === "alert")
+            .map(({ path }) => path.slice("alerts/".length, -".ts".length)),
+        );
+        const isKnownActiveRule = (rawId: string): boolean => {
+          if (BUILTIN_ALERTS_BY_ID.has(rawId)) return true;
+          if (rawId.startsWith("alerts/")) {
+            const trimmed = rawId.slice("alerts/".length);
+            const id = trimmed.endsWith(".ts")
+              ? trimmed.slice(0, -".ts".length)
+              : trimmed;
+            return activeAlerts.has(id);
+          }
+          if (rawId.startsWith("probes/")) {
+            const trimmed = rawId.slice("probes/".length);
+            const id = trimmed.endsWith(".ts")
+              ? trimmed.slice(0, -".ts".length)
+              : trimmed;
+            return activeProbes.has(id);
+          }
+          return activeProbes.has(rawId) || activeAlerts.has(rawId);
+        };
+        if (!input.ruleIds.every(isKnownActiveRule))
+          return { status: 422, code: "guarding_rule_not_found" } as const;
+        resolution = { ruleIds: [...new Set(input.ruleIds)] };
       } else {
         resolution = { exemption: input.exemption };
       }
@@ -223,7 +251,6 @@ export function retireNode(
     database.freezeRetirementSnapshot(nodeId, {
       ...node,
       ...database.readNodeBlame(nodeId, snapshotAt),
-      checks: [],
     });
     return result;
   });

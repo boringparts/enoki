@@ -17,7 +17,7 @@ import {
   type WorkspaceState,
 } from "@enoki/core";
 
-const ruleFolders = ["checks", "alerts", "probes", "lenses"] as const;
+const ruleFolders = ["alerts", "probes", "lenses"] as const;
 
 async function stat(path: string) {
   try {

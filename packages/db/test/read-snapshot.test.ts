@@ -144,16 +144,16 @@ void it("reads rule revisions at a time, tracks lifecycle bounds, and resolves s
   t.after(() => db.close());
 
   const t0 = Date.UTC(2025, 0, 1);
-  assert.equal(db.readRuleAt("checks/a.ts", t0), undefined);
-  assert.equal(db.readRuleLifespan("checks/a.ts", t0), undefined);
+  assert.equal(db.readRuleAt("probes/a.ts", t0), undefined);
+  assert.equal(db.readRuleLifespan("probes/a.ts", t0), undefined);
 
-  const r1 = db.activateRule("checks/a.ts", t0 + 100, {
-    path: "checks/a.ts",
+  const r1 = db.activateRule("probes/a.ts", t0 + 100, {
+    path: "probes/a.ts",
     source: "v1",
     hash: "h1",
     javascript: "v1",
     binding: {
-      kind: "check",
+      kind: "probe",
       header: { name: "A", source: "router", ttlSeconds: 60 },
       sourceId: "n00000001",
       refs: {},
@@ -161,36 +161,36 @@ void it("reads rule revisions at a time, tracks lifecycle bounds, and resolves s
   });
   assert.ok(r1);
 
-  assert.equal(db.readRuleAt("checks/a.ts", t0 + 50), undefined);
-  assert.deepEqual(db.readRuleLifespan("checks/a.ts", t0 + 50), {
+  assert.equal(db.readRuleAt("probes/a.ts", t0 + 50), undefined);
+  assert.deepEqual(db.readRuleLifespan("probes/a.ts", t0 + 50), {
     firstActivatedAt: t0 + 100,
   });
 
-  const r2 = db.activateRule("checks/a.ts", t0 + 200, {
-    path: "checks/a.ts",
+  const r2 = db.activateRule("probes/a.ts", t0 + 200, {
+    path: "probes/a.ts",
     source: "v2",
     hash: "h2",
     javascript: "v2",
     binding: {
-      kind: "check",
+      kind: "probe",
       header: { name: "A", source: "router", ttlSeconds: 60 },
       sourceId: "n00000001",
       refs: {},
     },
   });
   assert.ok(r2);
-  db.activateRule("checks/a.ts", t0 + 300);
+  db.activateRule("probes/a.ts", t0 + 300);
 
-  const at150 = db.readRuleAt("checks/a.ts", t0 + 150);
+  const at150 = db.readRuleAt("probes/a.ts", t0 + 150);
   assert.equal(at150?.revisionId, r1.revisionId);
   assert.equal(at150?.endedAt, t0 + 200);
 
-  const at250 = db.readRuleAt("checks/a.ts", t0 + 250);
+  const at250 = db.readRuleAt("probes/a.ts", t0 + 250);
   assert.equal(at250?.revisionId, r2.revisionId);
   assert.equal(at250?.endedAt, t0 + 300);
 
-  assert.equal(db.readRuleAt("checks/a.ts", t0 + 300), undefined);
-  assert.deepEqual(db.readRuleLifespan("checks/a.ts", t0 + 300), {
+  assert.equal(db.readRuleAt("probes/a.ts", t0 + 300), undefined);
+  assert.deepEqual(db.readRuleLifespan("probes/a.ts", t0 + 300), {
     firstActivatedAt: t0 + 100,
     latestEndedAt: t0 + 300,
   });
@@ -284,13 +284,13 @@ void it("increments writeGeneration monotonically on committed transactions only
   );
   assert.equal(db.writeGeneration(), ++expectedGen);
 
-  db.activateRule("checks/g.ts", t0 + 12_000, {
-    path: "checks/g.ts",
+  db.activateRule("probes/g.ts", t0 + 12_000, {
+    path: "probes/g.ts",
     source: "s",
     hash: "hg",
     javascript: "s",
     binding: {
-      kind: "check",
+      kind: "probe",
       header: { name: "G", source: "router", ttlSeconds: 60 },
       sourceId: routerId,
       refs: {},
@@ -314,7 +314,11 @@ void it("increments writeGeneration monotonically on committed transactions only
   });
   assert.equal(db.writeGeneration(), ++expectedGen);
 
-  db.setNotificationSink("http://127.0.0.1:9999/hook");
+  db.upsertNotificationSink(
+    "ops",
+    { kind: "webhook", url: "http://127.0.0.1:9999/hook" },
+    t0,
+  );
   assert.equal(db.writeGeneration(), ++expectedGen);
 
   assert.equal(
@@ -346,7 +350,181 @@ void it("increments writeGeneration monotonically on committed transactions only
       { pointer: ["nested"], taboo: [] },
       t0 + 14_000,
     );
-    db.setNotificationSink(null);
+    db.deleteNotificationSink("ops");
   });
   assert.equal(db.writeGeneration(), ++expectedGen);
+});
+
+void it("summarizes online edge agent self-observation metrics and skips offline or retired observers", (t) => {
+  const at = Date.UTC(2025, 0, 2, 12);
+  const db = openDatabase(":memory:", () => at);
+  t.after(() => db.close());
+
+  const makeEdgeEnvelope = (
+    observerId: string,
+    collectorId: string,
+    envelopeId: string,
+    observedAt: number,
+    leaseMs: number,
+    options: {
+      durationMs: number;
+      steps?: number;
+      backlogCount: number;
+      backlogBytes: number;
+      rttMs: number;
+      successAt: number;
+    },
+  ): ObservationEnvelope => ({
+    ...envelope(observerId, observedAt, {
+      leaseMs,
+      anchors: [`wg:${observerId}`],
+      metrics: [
+        {
+          key: "edge.collector.duration_ms",
+          kind: "gauge",
+          unit: "ms",
+          value: options.durationMs,
+        },
+        ...(options.steps === undefined
+          ? []
+          : [
+              {
+                key: "edge.collector.steps",
+                kind: "gauge" as const,
+                unit: "count" as const,
+                value: options.steps,
+              },
+            ]),
+        {
+          key: "edge.buffer.backlog_count",
+          kind: "gauge",
+          unit: "count",
+          value: options.backlogCount,
+        },
+        {
+          key: "edge.buffer.backlog_bytes",
+          kind: "gauge",
+          unit: "bytes",
+          value: options.backlogBytes,
+        },
+        {
+          key: "edge.uplink.last_rtt_ms",
+          kind: "gauge",
+          unit: "ms",
+          value: options.rttMs,
+        },
+        {
+          key: "edge.uplink.last_success_at",
+          kind: "gauge",
+          unit: "count",
+          value: options.successAt,
+        },
+      ],
+    }),
+    collectorId,
+    envelopeId,
+  });
+
+  db.appendObservations(
+    [
+      makeEdgeEnvelope(
+        "router",
+        "builtin:system",
+        "r-sys-1",
+        at - 20_000,
+        60_000,
+        {
+          durationMs: 12,
+          steps: 90,
+          backlogCount: 3,
+          backlogBytes: 1500,
+          rttMs: 18.5,
+          successAt: at - 20_000,
+        },
+      ),
+      makeEdgeEnvelope(
+        "router",
+        "builtin:network",
+        "r-net-1",
+        at - 5_000,
+        60_000,
+        {
+          durationMs: 42,
+          steps: 240,
+          backlogCount: 1,
+          backlogBytes: 420,
+          rttMs: 9.2,
+          successAt: at - 5_000,
+        },
+      ),
+      makeEdgeEnvelope(
+        "nas",
+        "builtin:system",
+        "n-sys-1",
+        at - 10_000,
+        60_000,
+        {
+          durationMs: 5,
+          backlogCount: 0,
+          backlogBytes: 0,
+          rttMs: 4.1,
+          successAt: at - 10_000,
+        },
+      ),
+      makeEdgeEnvelope(
+        "expired",
+        "builtin:system",
+        "e-sys-1",
+        at - 120_000,
+        10_000,
+        {
+          durationMs: 99,
+          steps: 500,
+          backlogCount: 10,
+          backlogBytes: 4096,
+          rttMs: 55,
+          successAt: at - 120_000,
+        },
+      ),
+    ],
+    at,
+  );
+
+  const routerId = db.nodeIdForObserver("router")!;
+  const nasId = db.nodeIdForObserver("nas")!;
+  const summaries = db.readOnlineEdgeSelfObservations(at, at);
+  assert.deepEqual(
+    summaries.map((item) => item.nodeId),
+    [routerId, nasId],
+  );
+  const routerSummary = summaries.find((item) => item.observerId === "router")!;
+  assert.equal(routerSummary.bufferBacklogCount, 1);
+  assert.equal(routerSummary.bufferBacklogBytes, 420);
+  assert.equal(routerSummary.lastUploadRttMs, 9.2);
+  assert.equal(routerSummary.lastUploadSuccessAt, at - 5_000);
+  assert.deepEqual(routerSummary.collectors, [
+    {
+      collectorId: "builtin:network",
+      durationMs: 42,
+      steps: 240,
+      observedAt: at - 5_000,
+    },
+    {
+      collectorId: "builtin:system",
+      durationMs: 12,
+      steps: 90,
+      observedAt: at - 20_000,
+    },
+  ]);
+
+  db.writeRetirement({
+    nodeId: nasId,
+    retiredAt: at - 1000,
+    snapshotAt: at - 1000,
+    title: "nas",
+  });
+  assert.deepEqual(
+    db.readOnlineEdgeSelfObservations(at, at).map((item) => item.observerId),
+    ["router"],
+  );
 });

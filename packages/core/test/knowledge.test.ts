@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import {
+  archiveCaseSchema,
   caseEntriesResponseSchema,
   caseEntryAppendResponseSchema,
   caseEntryDetailSchema,
@@ -10,6 +11,7 @@ import {
   caseSurfaceSchema,
   decodeCaseEntryCursor,
   decodeCaseEntryId,
+  diagnosticsSnapshotSchema,
   encodeCaseEntryCursor,
   encodeCaseEntryId,
 } from "@enoki/core";
@@ -140,6 +142,57 @@ void it("validates compact case indexes separately from expanded case surfaces a
       from: 100,
       caseId: "dns-loss",
       entries: [entry],
+    }).success,
+    true,
+  );
+
+  for (const ruleIds of [
+    ["high-rtt"],
+    ["alerts/high-rtt.ts"],
+    ["probes/dns-vip.ts"],
+    ["builtin:node-offline"],
+  ]) {
+    assert.equal(
+      archiveCaseSchema.safeParse({ verdict: "Guarded", ruleIds }).success,
+      true,
+    );
+  }
+  assert.equal(
+    archiveCaseSchema.safeParse({ verdict: "Legacy", checkIds: ["old"] })
+      .success,
+    false,
+  );
+  assert.equal(
+    archiveCaseSchema.safeParse({
+      verdict: "Legacy",
+      ruleIds: ["checks/old.ts"],
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    diagnosticsSnapshotSchema.safeParse({
+      generatedAt: 1000,
+      entries: [],
+      edgeAgents: [
+        {
+          nodeId: "n00000001",
+          observerId: "router",
+          title: "Router",
+          bufferBacklogCount: 2,
+          bufferBacklogBytes: 512,
+          lastUploadRttMs: 12.5,
+          lastUploadSuccessAt: 950,
+          collectors: [
+            {
+              collectorId: "builtin:system",
+              durationMs: 14,
+              steps: 120,
+              observedAt: 950,
+            },
+          ],
+        },
+      ],
     }).success,
     true,
   );

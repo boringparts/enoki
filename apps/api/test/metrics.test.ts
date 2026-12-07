@@ -22,7 +22,6 @@ import { openDatabase } from "@enoki/db";
 import { readScenarioSamples } from "@enoki/test-scenarios";
 
 import { tokenHash } from "../src/auth.ts";
-import { createCheckService } from "../src/check-service.ts";
 import { createObservability } from "../src/observability.ts";
 import { createApp } from "../src/runtime.ts";
 import { archivedObserver, centerRequest, metric } from "./center.ts";
@@ -141,7 +140,7 @@ void it("uses the reset day effective at the requested time for the HTTP monthly
   });
 });
 
-void it("reads metric catalog, 365-day point values, sample references and chart surfaces without running checks", async () => {
+void it("reads metric catalog, 365-day point values, sample references and chart surfaces without running probes", async () => {
   const samples = readScenarioSamples("all-in-one", {
     observerId: "nas",
     collectorId: "builtin:network",
@@ -163,7 +162,7 @@ void it("reads metric catalog, 365-day point values, sample references and chart
     await createTestWorld({
       now: g0.observedAt,
       writeFailureLog(event) {
-        if (event.event === "check_evaluation") evaluations.push(event);
+        if (event.event === "probe_evaluation") evaluations.push(event);
       },
     })
   ).run(async (world) => {
@@ -179,7 +178,7 @@ void it("reads metric catalog, 365-day point values, sample references and chart
     await send(firstNetwork);
     const request = centerRequest(world);
 
-    // Install a check so we can assert metric reads never trigger check evaluation.
+    // Install a probe so we can assert metric reads never trigger probe evaluation.
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
@@ -187,24 +186,24 @@ void it("reads metric catalog, 365-day point values, sample references and chart
       state,
       files: {
         ...files,
-        "checks/probe.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Probe", source: "nas", ttlSeconds: 60,
   evaluate() { return { state: "up", detail: "ok" } as never; }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       },
     });
-    // Actually push a valid check and verify zero evaluations happen during metric HTTP reads.
+    // Actually push a valid probe and verify zero evaluations happen during metric HTTP reads.
     assert.equal(pushed.status, 422);
     const validPush = await request("/api/workspace/push", "POST", {
       state,
       files: {
         ...files,
-        "checks/probe.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Probe", source: "nas", ttlSeconds: 60,
-  evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down("missing"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down({ value: "missing" }); }
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(validPush.status, 200, await validPush.clone().text());
@@ -480,7 +479,7 @@ export default {
       404,
     );
 
-    // Confirm none of the metric queries triggered check evaluations!
+    // Confirm none of the metric queries triggered probe evaluations!
     assert.equal(evaluations.length, 0);
   });
 });
@@ -691,18 +690,8 @@ void it("returns 404 node_not_found on /metrics* for expired or reporter-retired
     },
   });
   const telemetry = createObservability({ now: () => now }, () => {});
-  const checkService = createCheckService(
-    spiedDb,
-    telemetry.checkEvaluationFinished,
-  );
   const adminToken = "metric-neighbor-admin";
-  const app = createApp(
-    spiedDb,
-    tokenHash(adminToken),
-    telemetry,
-    undefined,
-    checkService,
-  );
+  const app = createApp(spiedDb, tokenHash(adminToken), telemetry);
   const api = async (path: string, method = "GET", body?: unknown) =>
     app.request(
       new Request(`http://center.test${path}`, {
@@ -845,18 +834,8 @@ void it("aligns /metrics* node visibility with resolveNeighborId for multi-ancho
       },
     });
     const telemetry = createObservability({ now: () => now }, () => {});
-    const checkService = createCheckService(
-      spiedDb,
-      telemetry.checkEvaluationFinished,
-    );
     const adminToken = `metric-anchors-${tag}`;
-    const app = createApp(
-      spiedDb,
-      tokenHash(adminToken),
-      telemetry,
-      undefined,
-      checkService,
-    );
+    const app = createApp(spiedDb, tokenHash(adminToken), telemetry);
     const api = async (path: string, method = "GET", body?: unknown) =>
       app.request(
         new Request(`http://center.test${path}`, {

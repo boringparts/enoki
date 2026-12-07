@@ -109,8 +109,7 @@ function probeProgram(
   if (
     ["name", "source"].some(
       (key) =>
-        typeof header[key] !== "string" ||
-        (header[key] as string).trim().length === 0,
+        typeof header[key] !== "string" || header[key].trim().length === 0,
     ) ||
     /[\r\n]/u.test(header.name as string) ||
     (header.ttlSeconds !== undefined &&

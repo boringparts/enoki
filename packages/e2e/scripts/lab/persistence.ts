@@ -200,14 +200,14 @@ export async function verifyPersistence(
   const directory = await mkdtemp(path.join(tmpdir(), "enoki-rule-workspace-"));
   try {
     await packedCli(center.url, adminToken, ["pull", directory]);
-    const rulePath = "checks/container.ts";
-    const source = `import type { CheckDefinition } from "@enoki/sdk";
+    const rulePath = "probes/container.ts";
+    const source = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Container readiness", source: ${JSON.stringify(nodeId)}, ttlSeconds: 60,
   evaluate(ctx) { return ctx.up(); }
-} satisfies CheckDefinition;
+} satisfies ProbeDefinition;
 `;
-    await mkdir(path.join(directory, "checks"), { recursive: true });
+    await mkdir(path.join(directory, "probes"), { recursive: true });
     await writeFile(path.join(directory, rulePath), source);
     await packedCli(center.url, adminToken, ["push", directory]);
     const saved = await drain(center, adminToken);

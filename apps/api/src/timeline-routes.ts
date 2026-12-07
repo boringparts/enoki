@@ -57,16 +57,7 @@ export function timelineRouter(
   return new Hono<Env>()
     .get(
       "/timeline",
-      scalarQuery(
-        "at",
-        "from",
-        "limit",
-        "cursor",
-        "kind",
-        "node",
-        "check",
-        "alert",
-      ),
+      scalarQuery("at", "from", "limit", "cursor", "kind", "node", "alert"),
       (context) => {
         if (database === undefined)
           return failure(context, 503, "database_unavailable");
@@ -78,7 +69,6 @@ export function timelineRouter(
           cursor: cursorQuery,
           kind: kindQuery,
           node: nodeQuery,
-          check: checkQuery,
           alert: alertQuery,
         } = context.req.valid("query");
         const at = atQuery === undefined ? now : observedTime(atQuery);
@@ -99,7 +89,7 @@ export function timelineRouter(
             : timelineEventKindSchema.safeParse(kindQuery);
         if (parsedKind !== undefined && !parsedKind.success)
           return failure(context, 400, "invalid_query");
-        if (nodeQuery === "" || checkQuery === "" || alertQuery === "")
+        if (nodeQuery === "" || alertQuery === "")
           return failure(context, 400, "invalid_query");
 
         return database.withReadSnapshot(() => {
@@ -121,7 +111,6 @@ export function timelineRouter(
             kind: parsedKind?.data,
             nodeId: resolvedNode?.nodeId,
             observerId: resolvedNode?.observerId,
-            checkId: checkQuery,
             alertId: alertQuery,
           });
           const retainedFrom = retentionCutoff(now);

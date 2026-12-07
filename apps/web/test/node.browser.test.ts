@@ -27,7 +27,6 @@ it("retries incomplete node detail at the same encoded path and observation time
     ...networkSurface().nodes[0]!,
     nodeId,
     href,
-    checks: [],
   };
   const responses: Record<string, unknown> = {
     [`/api${path}`]: { ...node, topologyConflicts: undefined },
@@ -39,7 +38,7 @@ it("retries incomplete node detail at the same encoded path and observation time
   });
   const retry = page.getByRole("button", { name: "重试" });
   await expect.element(retry).toBeVisible();
-  responses[`/api${path}`] = { ...node, checks: undefined };
+  responses[`/api${path}`] = { ...node, activeAlerts: undefined };
   await retry.click();
   await expect.element(retry).toBeVisible();
   responses[`/api${path}`] = node;
@@ -481,7 +480,6 @@ it("expands a disconnection frozen snapshot on demand under the guardrails and o
       },
     ],
     lensOutcomes: [],
-    checks: [],
     metrics: undefined,
   };
   await renderSurfaceView(
@@ -551,7 +549,6 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
     attributeRevisions: {},
     attributeHistory: {},
     lensOutcomes: [],
-    checks: [],
     metrics: metricDescriptors,
   };
   const emptyHistoryNode = {

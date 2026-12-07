@@ -8,12 +8,12 @@ import { it } from "node:test";
 import { startCenter } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
 import {
-  checkResultsCollectionSchema,
   lensCatalogResponseSchema,
   lensDefinitionResponseSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
   lensUnits,
+  probeResultsCollectionSchema,
 } from "@enoki/core";
 import {
   readScenarioSamples,
@@ -28,12 +28,12 @@ void it("reads explicit empty global collections and node directory at a single 
   ).run(async (world) => {
     const request = centerRequest(world);
 
-    const checkCollection = checkResultsCollectionSchema.parse(
+    const probeCollection = probeResultsCollectionSchema.parse(
       await (
-        await request("/api/check-results?at=0&include=recent,availability")
+        await request("/api/probe-results?at=0&include=recent,availability")
       ).json(),
     );
-    assert.deepEqual(checkCollection, { at: 0, items: [] });
+    assert.deepEqual(probeCollection, { at: 0, items: [] });
 
     const lensCollection = lensResultsCollectionSchema.parse(
       await (await request("/api/lens-results?at=0&scope=global")).json(),
@@ -460,8 +460,8 @@ export default {
     const timeline = await (await request("/api/timeline")).json();
     assert.equal(
       timeline.events.some(
-        ({ kind, checkId }: { kind: string; checkId?: string }) =>
-          kind === "transitionEvent" && typeof checkId === "string",
+        ({ kind, alertKind }: { kind: string; alertKind?: string }) =>
+          kind === "transitionEvent" && alertKind === "custom",
       ),
       false,
     );
@@ -800,8 +800,8 @@ void it("rejects static and dynamic multi-card arrays atomically without replaci
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    const validCheck = `import type { CheckDefinition } from "@enoki/sdk";
-export default { name: "Original check", source: "Bypass client", ttlSeconds: 60, evaluate(ctx) { return ctx.up("Initial"); } } satisfies CheckDefinition;`;
+    const validProbe = `import type { ProbeDefinition } from "@enoki/sdk";
+export default { name: "Original probe", source: "Bypass client", ttlSeconds: 60, evaluate(ctx) { return ctx.up({ value: "Initial" }); } } satisfies ProbeDefinition;`;
     const validLens = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
@@ -817,14 +817,14 @@ export default {
       state,
       files: {
         ...files,
-        "checks/guard.ts": validCheck,
+        "probes/guard.ts": validProbe,
         "lenses/valid.ts": validLens,
       },
     });
     assert.equal(seed.status, 200, await seed.clone().text());
     const pulled = await (await request("/api/workspace/pull")).json();
 
-    // Static multi-card array fails typecheck_failed atomically alongside a check edit.
+    // Static multi-card array fails typecheck_failed atomically alongside a probe edit.
     const staticMulti = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
@@ -839,7 +839,7 @@ export default {
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/guard.ts": validCheck.replace("Initial", "Should not activate"),
+        "probes/guard.ts": validProbe.replace("Initial", "Should not activate"),
         "lenses/valid.ts": staticMulti,
       },
     });
@@ -848,7 +848,7 @@ export default {
     assert.equal(staticBody.code, "typecheck_failed");
     assert.equal(staticBody.diagnostics[0].path, "lenses/valid.ts");
 
-    // Dynamic `as any` multi-card array fails preview_failed atomically alongside a check edit.
+    // Dynamic `as any` multi-card array fails preview_failed atomically alongside a probe edit.
     const dynamicMulti = `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",
@@ -863,7 +863,7 @@ export default {
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/guard.ts": validCheck.replace("Initial", "Should not activate"),
+        "probes/guard.ts": validProbe.replace("Initial", "Should not activate"),
         "lenses/valid.ts": dynamicMulti,
       },
     });
@@ -873,16 +873,18 @@ export default {
     assert.equal(dynamicBody.diagnostics[0].path, "lenses/valid.ts");
     assert.match(dynamicBody.diagnostics[0].message, /single result/u);
 
-    // Previously active check and lens remain untouched.
+    // Previously active probe and lens remain untouched.
     const afterPull = await (await request("/api/workspace/pull")).json();
-    assert.equal(afterPull.files["checks/guard.ts"], validCheck);
+    assert.equal(afterPull.files["probes/guard.ts"], validProbe);
     assert.equal(afterPull.files["lenses/valid.ts"], validLens);
-    const checkResults = checkResultsCollectionSchema.parse(
-      await (await request("/api/check-results")).json(),
+    const probeResults = probeResultsCollectionSchema.parse(
+      await (await request("/api/probe-results")).json(),
     );
-    const guardItem = checkResults.items.find((c) => c.checkId === "guard");
-    assert.ok(guardItem?.status === "evaluated");
-    assert.equal(guardItem.verdict.detail, "Initial");
+    const guardItem = probeResults.items.find((c) => c.probeId === "guard");
+    assert.ok(
+      guardItem?.status === "evaluated" && guardItem.verdict.state === "up",
+    );
+    assert.deepEqual(guardItem.verdict.reading, { value: "Initial" });
   });
 });
 
@@ -1534,14 +1536,14 @@ export default {
     assert.equal(push.status, 200, await push.clone().text());
 
     const after = world.clock.advance(1000);
-    const checks = checkResultsCollectionSchema.parse(
+    const probes = probeResultsCollectionSchema.parse(
       await (
         await request(
-          `/api/check-results?at=${after}&include=recent,availability`,
+          `/api/probe-results?at=${after}&include=recent,availability`,
         )
       ).json(),
     );
-    assert.deepEqual(checks, { at: after, items: [] });
+    assert.deepEqual(probes, { at: after, items: [] });
 
     const lenses = lensResultsCollectionSchema.parse(
       await (
@@ -1572,8 +1574,7 @@ export default {
   });
 });
 
-void it("defers probe/check evaluation on lens-results unless a lens reads probes, alerts, or nodeIndicator", async () => {
-  let checkEvals = 0;
+void it("defers probe evaluation on lens-results unless a lens reads probes, alerts, or nodeIndicator", async () => {
   let probeEvals = 0;
   const [routerSys] = readScenarioSamples("hybrid-home", {
     observerId: "router",
@@ -1602,7 +1603,6 @@ void it("defers probe/check evaluation on lens-results unless a lens reads probe
     await createTestWorld({
       now: startAt,
       log(event) {
-        if (event.event === "check_evaluation") checkEvals++;
         if (event.event === "probe_evaluation") probeEvals++;
       },
     })
@@ -1660,7 +1660,6 @@ export default {
     assert.equal(pushRes.status, 200, await pushRes.clone().text());
 
     const at = world.clock.now();
-    checkEvals = 0;
     probeEvals = 0;
     for (const path of [
       `/api/lens-results?at=${at}&scope=global`,
@@ -1672,7 +1671,6 @@ export default {
       const res = await request(path);
       assert.equal(res.status, 200, path);
     }
-    assert.equal(checkEvals, 0);
     assert.equal(
       probeEvals,
       0,
@@ -1711,18 +1709,16 @@ export default {
     );
 
     // Filtered out stat lenses must still skip probe evaluation.
-    checkEvals = 0;
     probeEvals = 0;
     assert.equal(
       (await request(`/api/lens-results?at=${at}&scope=node&kinds=series`))
         .status,
       200,
     );
-    assert.equal(checkEvals, 0);
     assert.equal(probeEvals, 0);
 
-    // Single node lens reading nodeIndicator reflects critical alert without running legacy checks.
-    checkEvals = 0;
+    // Single node lens reading nodeIndicator evaluates probes at most once via SnapshotCache.
+    probeEvals = 0;
     const nasBadge = lensResultResponseSchema.parse(
       await (
         await request(
@@ -1730,7 +1726,7 @@ export default {
         )
       ).json(),
     );
-    assert.equal(checkEvals, 0);
+    assert.equal(probeEvals, 1);
     assert.equal(nasBadge.item.status, "available");
     if (
       nasBadge.item.status === "available" &&

@@ -21,9 +21,9 @@ import { openDatabase } from "@enoki/db";
 import { readScenarioSamples } from "@enoki/test-scenarios";
 
 import { tokenHash } from "../src/auth.ts";
-import { createCheckService } from "../src/check-service.ts";
 import { createObservability } from "../src/observability.ts";
 import { createApp } from "../src/runtime.ts";
+import { createSurfaceService } from "../src/surface-service.ts";
 import { archivedObserver, centerRequest, laptopPeer } from "./center.ts";
 
 void it("validates authentication before attribute parameter and reference checks", async () => {
@@ -150,7 +150,7 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
     await createTestWorld({
       now: Math.min(sysInitial.observedAt, peerDirect.observedAt),
       writeFailureLog(event) {
-        if (event.event === "check_evaluation") evaluations.push(event);
+        if (event.event === "probe_evaluation") evaluations.push(event);
       },
     })
   ).run(async (world) => {
@@ -629,17 +629,14 @@ void it("returns 404 node_not_found on /attributes* for expired or reporter-reti
     },
   });
   const telemetry = createObservability({ now: () => now }, () => {});
-  const checkService = createCheckService(
-    spiedDb,
-    telemetry.checkEvaluationFinished,
-  );
+  const surfaceService = createSurfaceService(spiedDb);
   const adminToken = "attr-neighbor-admin";
   const app = createApp(
     spiedDb,
     tokenHash(adminToken),
     telemetry,
     undefined,
-    checkService,
+    surfaceService,
   );
   const api = async (path: string, method = "GET", body?: unknown) =>
     app.request(
@@ -815,17 +812,14 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
       },
     });
     const telemetry = createObservability({ now: () => now }, () => {});
-    const checkService = createCheckService(
-      spiedDb,
-      telemetry.checkEvaluationFinished,
-    );
+    const surfaceService = createSurfaceService(spiedDb);
     const adminToken = `attr-anchors-${tag}`;
     const app = createApp(
       spiedDb,
       tokenHash(adminToken),
       telemetry,
       undefined,
-      checkService,
+      surfaceService,
     );
     const api = async (path: string, method = "GET", body?: unknown) =>
       app.request(

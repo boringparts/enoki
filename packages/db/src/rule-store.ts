@@ -1,23 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import type {
-  AlertHeader,
-  CheckHeader,
-  ProbeHeader,
-  RuleDependencies,
-} from "@enoki/core";
-
-export type CheckBinding = {
-  kind: "check";
-  header: CheckHeader;
-  sourceId: string;
-  targetId?: string;
-  /** Stable synthetic endpoint for an address that the observation graph has yet to discover. */
-  targetAddress?: { address: string; scopeKey: string; scopeResolved?: true };
-  refs: Record<string, string>;
-  /** Static cross-layer reads recorded by the compiler for host-prepared snapshots. */
-  dependencies?: RuleDependencies;
-};
+import type { AlertHeader, ProbeHeader, RuleDependencies } from "@enoki/core";
 
 export type ProbeBinding = {
   kind: "probe";
@@ -39,7 +22,7 @@ export type AlertBinding = {
   dependencies?: RuleDependencies;
 };
 
-export type RuleBinding = CheckBinding | ProbeBinding | AlertBinding;
+export type RuleBinding = ProbeBinding | AlertBinding;
 
 export type RuleActivation<Binding extends RuleBinding = RuleBinding> = {
   path: string;
@@ -54,7 +37,6 @@ export type RuleRevision<Binding extends RuleBinding = RuleBinding> =
     activatedAt: number;
     endedAt?: number;
   };
-export type CheckRevision = RuleRevision<CheckBinding>;
 export type ProbeRevision = RuleRevision<ProbeBinding>;
 export type AlertRevision = RuleRevision<AlertBinding>;
 
@@ -124,7 +106,7 @@ export function createRuleStore(sqlite: DatabaseSync) {
   const byAddressTarget = sqlite.prepare(`
     SELECT binding, activated_at AS activatedAt FROM rule_revisions
     WHERE activated_at <= ?
-      AND json_extract(binding, '$.kind') IN ('check', 'probe')
+      AND json_extract(binding, '$.kind') = 'probe'
       AND json_extract(binding, '$.targetId') = ?
       AND json_type(binding, '$.targetAddress') = 'object'
     ORDER BY activated_at DESC, revision_id DESC LIMIT 1
@@ -132,21 +114,21 @@ export function createRuleStore(sqlite: DatabaseSync) {
   const hasNodeReference = sqlite.prepare(`
     SELECT 1 FROM rule_revisions
     WHERE activated_at <= ? AND (ended_at IS NULL OR ended_at > ?)
-      AND json_extract(binding, '$.kind') IN ('check', 'probe')
+      AND json_extract(binding, '$.kind') = 'probe'
       AND (json_extract(binding, '$.sourceId') = ? OR json_extract(binding, '$.targetId') = ?)
     LIMIT 1
   `);
   const rulesReferencingNode = sqlite.prepare(`
     SELECT ${revisionColumns} FROM rule_revisions
     WHERE activated_at <= ? AND (ended_at IS NULL OR ended_at > ?)
-      AND json_extract(binding, '$.kind') IN ('check', 'probe')
+      AND json_extract(binding, '$.kind') = 'probe'
       AND (json_extract(binding, '$.sourceId') = ? OR json_extract(binding, '$.targetId') = ?)
     ORDER BY path
   `);
   const byTargetScopeKey = sqlite.prepare(`
     SELECT DISTINCT activated_at AS activatedAt FROM rule_revisions
     WHERE activated_at <= ?
-      AND json_extract(binding, '$.kind') IN ('check', 'probe')
+      AND json_extract(binding, '$.kind') = 'probe'
       AND json_extract(binding, '$.targetAddress.scopeKey') = ?
     ORDER BY activated_at DESC LIMIT 4
   `);
@@ -158,7 +140,6 @@ export function createRuleStore(sqlite: DatabaseSync) {
     VALUES (?, ?, ?, ?, ?, ?) RETURNING ${revisionColumns}
   `);
 
-  function readRules(at: number | undefined, kind: "check"): CheckRevision[];
   function readRules(at: number | undefined, kind: "probe"): ProbeRevision[];
   function readRules(at: number | undefined, kind: "alert"): AlertRevision[];
   function readRules(at?: number): RuleRevision[];
@@ -170,11 +151,6 @@ export function createRuleStore(sqlite: DatabaseSync) {
       : parsed.filter((item) => item.binding.kind === kind);
   }
 
-  function readRuleHistory(
-    path: string,
-    at: number,
-    kind: "check",
-  ): CheckRevision[];
   function readRuleHistory(
     path: string,
     at: number,
@@ -199,10 +175,6 @@ export function createRuleStore(sqlite: DatabaseSync) {
 
   function readRuleRevision(
     revisionId: number,
-    kind: "check",
-  ): CheckRevision | undefined;
-  function readRuleRevision(
-    revisionId: number,
     kind: "probe",
   ): ProbeRevision | undefined;
   function readRuleRevision(
@@ -221,11 +193,6 @@ export function createRuleStore(sqlite: DatabaseSync) {
     return parsed;
   }
 
-  function readRuleAt(
-    path: string,
-    at: number,
-    kind: "check",
-  ): CheckRevision | undefined;
   function readRuleAt(
     path: string,
     at: number,
@@ -278,20 +245,17 @@ export function createRuleStore(sqlite: DatabaseSync) {
         ? undefined
         : {
             ...row,
-            binding: JSON.parse(row.binding) as CheckBinding | ProbeBinding,
+            binding: JSON.parse(row.binding) as ProbeBinding,
           };
     },
-    /** Checks whether any check or probe active at `at` references `nodeId` as source or target. */
+    /** Checks whether any probe active at `at` references `nodeId` as source or target. */
     hasRuleReferenceToNode(nodeId: string, at: number): boolean {
       return hasNodeReference.get(at, at, nodeId, nodeId) !== undefined;
     },
-    readRulesReferencingNode(
-      nodeId: string,
-      at: number,
-    ): Array<CheckRevision | ProbeRevision> {
+    readRulesReferencingNode(nodeId: string, at: number): ProbeRevision[] {
       return (
         rulesReferencingNode.all(at, at, nodeId, nodeId) as RuleRow[]
-      ).map(revision) as Array<CheckRevision | ProbeRevision>;
+      ).map(revision) as ProbeRevision[];
     },
     readAddressTargetTimes(scopeKey: string, at: number): number[] {
       return (

@@ -8,28 +8,23 @@ import {
   type OutputExecutionFactory,
 } from "@boringparts/cli-contract";
 import {
-  formatUnitValue,
   notificationPolicyPath,
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
   type AlertPreview,
   type AlertVerdict,
-  type CheckVerdict,
-  type LensBlockOutcome,
-  type LensPartial,
   type LensPreview,
   type NotificationPolicyPreview,
   type ProbeVerdict,
   type RuleDiagnostic,
-  type UnitFormat,
   type WorkspacePushResult,
 } from "@enoki/core";
-import stringWidth from "fast-string-width";
 import { z } from "zod";
 
 import { centerErrorMessages, type CenterErrorCode } from "./center.ts";
 import type { CliDependencies } from "./edge.ts";
+import { formatLensOutcome, formatReading } from "./format.ts";
 import { workspaceFiles } from "./workspace-files.ts";
 
 const dir = {
@@ -85,141 +80,6 @@ function centerFailure(error: {
   return { code: error.code, diagnostics: error.diagnostics };
 }
 
-function previewValue(
-  value: number | string | boolean | null | undefined,
-  unit: UnitFormat | undefined,
-  at: number,
-): string {
-  if (value === null || value === undefined) return "—";
-  return typeof value === "number"
-    ? formatUnitValue(value, unit, { at })
-    : String(value);
-}
-
-function tableReadings(
-  { columns, rows = [] }: LensPartial,
-  at: number,
-): string[] {
-  if (!columns?.length) return [];
-  const readings = columns.map(({ key, label, unit }, index) => {
-    const values = rows.map((row) => row[key]);
-    const cells = [
-      label,
-      ...values.map((value) => previewValue(value, unit, at)),
-    ];
-    const widths = cells.map((cell) => stringWidth(cell));
-    const width = widths.reduce(
-      (max, cellWidth) => Math.max(max, cellWidth),
-      0,
-    );
-    const rightAligned =
-      unit !== undefined || values.some((value) => typeof value === "number");
-    return cells.map((cell, row) => {
-      const padding = " ".repeat(width - widths[row]!);
-      if (rightAligned) return padding + cell;
-      return index === columns.length - 1 ? cell : cell + padding;
-    });
-  });
-  return Array.from({ length: rows.length + 1 }, (_, row) =>
-    readings.map((column) => column[row]).join(" | "),
-  );
-}
-
-function seriesReadings({ lines, unit }: LensPartial, at: number): string[] {
-  return (lines ?? []).map(({ label, points, buckets }) => {
-    const latest =
-      points?.findLast(([, value]) => value !== null)?.[1] ??
-      buckets?.findLast(([, , value]) => value !== null)?.[2];
-    return `Latest ${label}: ${previewValue(latest, unit, at)}`;
-  });
-}
-
-function comparisonReadings(
-  { fields, items, unit }: LensPartial,
-  at: number,
-): string[] {
-  return (items ?? []).map((item) => {
-    const reading =
-      "values" in item
-        ? fields
-            ?.map(
-              ({ key, label }) =>
-                `${label}: ${previewValue(item.values[key], unit, at)}`,
-            )
-            .join(" | ")
-        : previewValue(item.value, unit, at);
-    return `${item.label}: ${reading ?? "—"}`;
-  });
-}
-
-function meterReading({ current, max, unit }: LensPartial, at: number): string {
-  return `${previewValue(current, unit, at)}/${previewValue(max, unit, at)}`;
-}
-
-function partialReadings(
-  outcome: Extract<LensBlockOutcome, { status: "insufficient" }>,
-  at: number,
-): string[] {
-  const { partial } = outcome;
-  if (partial === undefined) return [];
-  switch (outcome.kind) {
-    case "stat":
-      return partial.value === undefined
-        ? []
-        : [previewValue(partial.value, partial.unit, at)];
-    case "meter":
-      return partial.current === undefined && partial.max === undefined
-        ? []
-        : [meterReading(partial, at)];
-    case "table":
-      return tableReadings(partial, at);
-    case "series":
-      return seriesReadings(partial, at);
-    case "comparison":
-      return comparisonReadings(partial, at);
-  }
-}
-
-function previewOutcome(
-  outcome: LensBlockOutcome,
-  at: number,
-): [string, ...string[]] {
-  if (outcome.status === "not_applicable") return ["not applicable"];
-  if (outcome.status === "insufficient")
-    return [
-      `${outcome.title} (insufficient data)`,
-      ...partialReadings(outcome, at),
-    ];
-  if (outcome.status === "failed")
-    return [`${outcome.title} (failed: ${outcome.error})`];
-  const { block } = outcome;
-  switch (block.kind) {
-    case "stat":
-      return [`${block.title} ${previewValue(block.value, block.unit, at)}`];
-    case "meter":
-      return [`${block.title} ${meterReading(block, at)}`];
-    case "table":
-      return [
-        `${block.title} (${block.rows.length} rows)`,
-        ...tableReadings(block, at),
-      ];
-    case "series": {
-      const count =
-        block.bucketSeconds === undefined
-          ? `${block.lines.length} series`
-          : `${block.lines.length} series, ${block.lines[0]?.buckets?.length ?? 0} buckets @ ${block.bucketSeconds}s`;
-      return [`${block.title} (${count})`, ...seriesReadings(block, at)];
-    }
-    case "comparison": {
-      const count =
-        block.fields === undefined
-          ? `${block.items.length} items`
-          : `${block.items.length} items, ${block.fields.length} fields`;
-      return [`${block.title} (${count})`, ...comparisonReadings(block, at)];
-    }
-  }
-}
-
 function lensPreviewLines(
   side: string,
   preview: LensPreview | null,
@@ -229,7 +89,7 @@ function lensPreviewLines(
   const description =
     preview.description === undefined ? [] : [`    ${preview.description}`];
   if (preview.scope === "global") {
-    const [heading, ...readings] = previewOutcome(preview.outcome, at);
+    const [heading, ...readings] = formatLensOutcome(preview.outcome, at);
     return [
       `  ${side}  ${heading}`,
       ...description,
@@ -240,7 +100,7 @@ function lensPreviewLines(
     `  ${side}  ${preview.nodes.length} nodes`,
     ...description,
     ...preview.nodes.flatMap(({ title, outcome }) => {
-      const [heading, ...readings] = previewOutcome(outcome, at);
+      const [heading, ...readings] = formatLensOutcome(outcome, at);
       return [
         `    ${title}  ${heading}`,
         ...readings.map((reading) => `      ${reading}`),
@@ -250,23 +110,14 @@ function lensPreviewLines(
 }
 
 function verdictLabel(
-  value: AlertVerdict | ProbeVerdict | CheckVerdict | null,
+  value: AlertVerdict | ProbeVerdict | null,
   at: number,
 ): string {
   if (value === null || !("state" in value)) return "—";
   if (!("reading" in value) || value.reading === undefined) {
     return value.state;
   }
-  const { reading } = value;
-  const formatted =
-    typeof reading.value === "number"
-      ? formatUnitValue(
-          reading.value,
-          "unit" in reading ? reading.unit : undefined,
-          { at },
-        )
-      : String(reading.value);
-  return `${value.state} (${formatted})`;
+  return `${value.state} (${formatReading(value.reading, at)})`;
 }
 
 function alertPreviewLines(
@@ -311,14 +162,10 @@ function previewLines(
     (after !== null && "decision" in after)
   ) {
     const beforeLabel = policyPreviewLabel(
-      before !== null && "decision" in before
-        ? (before as NotificationPolicyPreview)
-        : null,
+      before !== null && "decision" in before ? before : null,
     );
     const afterLabel = policyPreviewLabel(
-      after !== null && "decision" in after
-        ? (after as NotificationPolicyPreview)
-        : null,
+      after !== null && "decision" in after ? after : null,
     );
     return [`${path}  ${beforeLabel} → ${afterLabel}  (${measured})`];
   }
@@ -347,8 +194,7 @@ function previewLines(
         at,
       ),
     ];
-  const single = (value: typeof before) =>
-    verdictLabel(value as ProbeVerdict | CheckVerdict | null, at);
+  const single = (value: typeof before) => verdictLabel(value, at);
   return [`${path}  ${single(before)} → ${single(after)}  (${measured})`];
 }
 
@@ -375,7 +221,7 @@ const pushForm = {
   kind: "command",
   name: "push",
   description:
-    "Validate and publish local check and lens changes to the center.",
+    "Validate and publish local rule and lens changes to the center.",
   fields: {
     ...previewFields,
     dryRun: {
@@ -575,7 +421,7 @@ export function workspaceCommands(define: DefineCli<CliDependencies>) {
       kind: "command",
       parent: "workspace",
       name: "diff",
-      description: "Preview local check and lens changes.",
+      description: "Preview local rule and lens changes.",
       fields: previewFields,
       input: previewInput,
       examples: [{ input: {} }, { input: { dir: "./rules" } }],

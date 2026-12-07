@@ -23,7 +23,7 @@ import {
   topologyLinksResponseSchema,
   topologyScopeDetailSchema,
   topologyScopesResponseSchema,
-  topologyWithStatusAndCheckLinksSchema,
+  topologyWithStatusAndProbeLinksSchema,
   type ObservationEnvelope,
 } from "@enoki/core";
 import { rawRetentionMs } from "@enoki/db";
@@ -107,7 +107,7 @@ void it("queries topology claims by observer, collector, envelopeId, and observa
   }).find(
     (s) =>
       s.observedAt > net1!.observedAt &&
-      s.observedAt < net1!.observedAt + net1!.leaseMs!,
+      s.observedAt < net1!.observedAt + net1!.leaseMs,
   );
   assert.ok(net1 && net2 && ts1);
 
@@ -139,7 +139,7 @@ void it("queries topology claims by observer, collector, envelopeId, and observa
       collectorVersion: net1.collectorVersion,
       envelopeId: net1.envelopeId,
       validFrom: net1.observedAt,
-      validTo: net1.observedAt + net1.leaseMs!,
+      validTo: net1.observedAt + net1.leaseMs,
       provenance: {
         observerId: "nas",
         collectorId: "builtin:network",
@@ -188,10 +188,8 @@ void it("queries topology claims by observer, collector, envelopeId, and observa
 
     // Past all leases: active claims are empty, while envelope lookup still resolves.
     const expiredAt =
-      Math.max(
-        ts1.observedAt + ts1.leaseMs!,
-        replaceAt + replacement.leaseMs!,
-      ) + 1;
+      Math.max(ts1.observedAt + ts1.leaseMs, replaceAt + replacement.leaseMs) +
+      1;
     const expired = topologyClaimsResponseSchema.parse(
       await (await request(`/api/topology/claims?at=${expiredAt}`)).json(),
     );
@@ -339,16 +337,16 @@ void it("resolves node identity aliases, addresses, lifecycles, and retirement s
       state,
       files: {
         ...files,
-        "checks/boom.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/boom.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Boom",
   source: "nas",
   ttlSeconds: 60,
   evaluate(ctx) {
-    if (Date.parse(ctx.at) > ${world.clock.now()}) throw new Error("check must not run");
+    if (Date.parse(ctx.at) > ${world.clock.now()}) throw new Error("probe must not run");
     return ctx.up();
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
         "lenses/boom.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
@@ -365,7 +363,7 @@ export default {
     assert.equal(push.status, 200, await push.clone().text());
     world.clock.advance(50);
     const evalsBefore = logs.filter(
-      (e) => e.event === "check_evaluation",
+      (e) => e.event === "probe_evaluation",
     ).length;
     const lensErrsBefore = logs.filter(
       (e) =>
@@ -423,9 +421,9 @@ export default {
       ["10.12.0.11"],
     );
 
-    // Zero checks and zero lenses ran during identity & address queries.
+    // Zero probes and zero lenses ran during identity & address queries.
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
+      logs.filter((e) => e.event === "probe_evaluation").length,
       evalsBefore,
     );
     assert.equal(
@@ -500,7 +498,7 @@ export default {
     });
 
     const evalsBeforeRetiredRead = logs.filter(
-      (e) => e.event === "check_evaluation",
+      (e) => e.event === "probe_evaluation",
     ).length;
     const lensErrsBeforeRetiredRead = logs.filter(
       (e) =>
@@ -546,9 +544,9 @@ export default {
       [nasNode.nodeId],
     );
 
-    // Zero checks and zero lenses ran during retired and historical identity queries.
+    // Zero probes and zero lenses ran during retired and historical identity queries.
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
+      logs.filter((e) => e.event === "probe_evaluation").length,
       evalsBeforeRetiredRead,
     );
     assert.equal(
@@ -583,7 +581,7 @@ void it("distinguishes snapshotAt, retiredAt, and at when retiring an expired un
     );
 
     // Let nasTs lease expire without referencing peer, then retire later.
-    world.clock.advance(nasTs.leaseMs! + 100);
+    world.clock.advance(nasTs.leaseMs + 100);
     const retiredAt = world.clock.now();
     assert.equal(
       (await request(`/api/nodes/${peer.nodeId}/retire`, "POST", {})).status,
@@ -703,7 +701,7 @@ void it("reads global, lan, and host scopes and isolates identical addresses acr
     const at = await loadHighCardinalityNetwork(world);
     const request = centerRequest(world);
     const evalsBefore = logs.filter(
-      (e) => e.event === "check_evaluation",
+      (e) => e.event === "probe_evaluation",
     ).length;
 
     const scopesRes = topologyScopesResponseSchema.parse(
@@ -792,15 +790,15 @@ void it("reads global, lan, and host scopes and isolates identical addresses acr
     assert.equal(hostDetail.scope, "host");
     assert.equal(hostDetail.nodes.length, 1);
 
-    // Zero check sandboxes ran during scopes and address-owner queries.
+    // Zero probe sandboxes ran during scopes and address-owner queries.
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
+      logs.filter((e) => e.event === "probe_evaluation").length,
       evalsBefore,
     );
 
     // All three topology conflict kinds (address, anchor, parent) are separately visible across nodes and claims.
     const topoAll = await (
-      await request(`/api/topology?at=${at}&include=status,checkLinks`)
+      await request(`/api/topology?at=${at}&include=status,probeLinks`)
     ).json();
     const conflictKinds = new Set(
       topoAll.nodes.flatMap((n: { topologyConflicts: { kind: string }[] }) =>
@@ -828,9 +826,9 @@ void it("reads global, lan, and host scopes and isolates identical addresses acr
       assert.equal(id.parentId, undefined);
     }
 
-    // Links endpoints on high-cardinality: kind=network runs 0 checks; single check:<id> runs only 1 check!
+    // Links endpoints on high-cardinality: kind=network runs 0 probes; single probe:<id> runs only 1 probe!
     const evalsBeforeNetLinks = logs.filter(
-      (e) => e.event === "check_evaluation",
+      (e) => e.event === "probe_evaluation",
     ).length;
     const networkLinks = topologyLinksResponseSchema.parse(
       await (await request(`/api/topology/links?at=${at}&kind=network`)).json(),
@@ -840,28 +838,29 @@ void it("reads global, lan, and host scopes and isolates identical addresses acr
         networkLinks.links.some((l) => l.kind === "neighbor"),
     );
     assert.equal(
-      networkLinks.links.some((l) => l.kind === "check"),
+      networkLinks.links.some((l) => l.kind === "probe"),
       false,
     );
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
+      logs.filter((e) => e.event === "probe_evaluation").length,
       evalsBeforeNetLinks,
     );
 
-    const firstCross = topoAll.checkLinks[0];
+    const firstCross = topoAll.probeLinks[0];
     assert.ok(firstCross);
-    const singleCheckLink = topologyLinkDetailResponseSchema.parse(
+    const singleProbeLink = topologyLinkDetailResponseSchema.parse(
       await (
         await request(
           `/api/topology/links/${encodeURIComponent(firstCross.linkId)}?at=${at}`,
         )
       ).json(),
     );
-    assert.equal(singleCheckLink.link.kind, "check");
-    assert.equal(singleCheckLink.link.linkId, firstCross.linkId);
+    assert.equal(singleProbeLink.link.kind, "probe");
+    assert.equal(singleProbeLink.link.linkId, firstCross.linkId);
+    // Reused from SnapshotCache populated by /api/topology?include=status,probeLinks at the same timestamp.
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
-      evalsBeforeNetLinks + 1,
+      logs.filter((e) => e.event === "probe_evaluation").length,
+      evalsBeforeNetLinks,
     );
   });
 });
@@ -956,55 +955,55 @@ void it("distinguishes gateway, neighbor, and check links including evaluated, f
       state,
       files: {
         ...files,
-        "checks/self-only.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/self-only.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Self only",
   source: "nas",
   ttlSeconds: 600,
   evaluate(ctx) {
-    if (Date.parse(ctx.at) > ${activeAt}) throw new Error("self check must not run for network or single link");
+    if (Date.parse(ctx.at) > ${activeAt}) throw new Error("self probe must not run for network or single link");
     return ctx.up();
   },
-} satisfies CheckDefinition;`,
-        "checks/cross-ok.ts": `import type { CheckDefinition } from "@enoki/sdk";
+} satisfies ProbeDefinition;`,
+        "probes/cross-ok.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Cross OK",
   source: "proxy-1",
   target: { node: "proxy-2" },
   ttlSeconds: 600,
-  evaluate(ctx) { return ctx.up("ok"); },
-} satisfies CheckDefinition;`,
-        "checks/cross-metric.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  evaluate(ctx) { return ctx.up({ value: "ok" }); },
+} satisfies ProbeDefinition;`,
+        "probes/cross-metric.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Cross Metric",
   source: "nas",
   target: { node: "proxy-2" },
   ttlSeconds: 600,
   evaluate(ctx) {
-    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up("metric-ok") : ctx.down("bad");
+    return ctx.self.metric("sys.uptime_seconds") >= 0 ? ctx.up({ value: "metric-ok" }) : ctx.down({ value: "bad" });
   },
-} satisfies CheckDefinition;`,
-        "checks/cross-fail.ts": `import type { CheckDefinition } from "@enoki/sdk";
+} satisfies ProbeDefinition;`,
+        "probes/cross-fail.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Cross Fail",
   source: "proxy-2",
   target: { node: "nas" },
   ttlSeconds: 600,
   evaluate(ctx) {
-    if (Date.parse(ctx.at) > ${activeAt}) throw new Error("cross check boom");
-    return ctx.up("ok-before");
+    if (Date.parse(ctx.at) > ${activeAt}) throw new Error("cross probe boom");
+    return ctx.up({ value: "ok-before" });
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(push.status, 200, await push.clone().text());
 
     const failQueryAt = world.clock.advance(50);
     const evalsBefore = logs.filter(
-      (e) => e.event === "check_evaluation",
+      (e) => e.event === "probe_evaluation",
     ).length;
 
-    // kind=gateway, neighbor, network must execute 0 check sandboxes.
+    // kind=gateway, neighbor, network must execute 0 probe sandboxes.
     const gwLinks = topologyLinksResponseSchema.parse(
       await (
         await request(`/api/topology/links?at=${failQueryAt}&kind=gateway`)
@@ -1031,7 +1030,7 @@ export default {
       gwLinks.links.length + nbLinks.links.length,
     );
 
-    // Single network link lookup also executes 0 check sandboxes.
+    // Single network link lookup also executes 0 probe sandboxes.
     const singleGw = topologyLinkDetailResponseSchema.parse(
       await (
         await request(
@@ -1041,60 +1040,63 @@ export default {
     );
     assert.deepEqual(singleGw.link, gwLinks.links[0]);
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
+      logs.filter((e) => e.event === "probe_evaluation").length,
       evalsBefore,
     );
 
-    // Self-only check is NOT a cross-node link and returns 404 without running sandbox.
+    // Self-only probe is NOT a cross-node link; evaluating the probe bundle for probe: links caches all 4 probes at failQueryAt.
     const selfLink = await request(
-      `/api/topology/links/${encodeURIComponent("check:self-only")}?at=${failQueryAt}`,
+      `/api/topology/links/${encodeURIComponent("probe:self-only")}?at=${failQueryAt}`,
     );
     assert.equal(selfLink.status, 404);
     assert.deepEqual(await selfLink.json(), { code: "link_not_found" });
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
-      evalsBefore,
+      logs.filter((e) => e.event === "probe_evaluation").length,
+      evalsBefore + 4,
     );
 
-    // Single check:<id> lookup evaluates ONLY that check (cross-ok, then cross-fail).
+    // Subsequent single probe:<id> and ?node= lookups reuse the cached bundle with 0 additional probe runs.
     const okLink = topologyLinkDetailResponseSchema.parse(
       await (
         await request(
-          `/api/topology/links/${encodeURIComponent("check:cross-ok")}?at=${failQueryAt}`,
+          `/api/topology/links/${encodeURIComponent("probe:cross-ok")}?at=${failQueryAt}`,
         )
       ).json(),
     );
-    assert.equal(okLink.link.kind, "check");
-    if (okLink.link.kind === "check") {
+    assert.equal(okLink.link.kind, "probe");
+    if (okLink.link.kind === "probe") {
       assert.equal(okLink.link.status, "evaluated");
-      assert.deepEqual(okLink.link.verdict, { state: "up", detail: "ok" });
+      assert.deepEqual(okLink.link.verdict, {
+        state: "up",
+        reading: { value: "ok" },
+      });
     }
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
-      evalsBefore + 1,
+      logs.filter((e) => e.event === "probe_evaluation").length,
+      evalsBefore + 4,
     );
 
     const failLink = topologyLinkDetailResponseSchema.parse(
       await (
         await request(
-          `/api/topology/links/${encodeURIComponent("check:cross-fail")}?at=${failQueryAt}`,
+          `/api/topology/links/${encodeURIComponent("probe:cross-fail")}?at=${failQueryAt}`,
         )
       ).json(),
     );
-    assert.equal(failLink.link.kind, "check");
-    if (failLink.link.kind === "check") {
+    assert.equal(failLink.link.kind, "probe");
+    if (failLink.link.kind === "probe") {
       assert.equal(failLink.link.status, "failed");
-      assert.equal(failLink.link.errorCode, "check_evaluation_failed");
-      assert.equal(failLink.link.error, "cross check boom");
+      assert.equal(failLink.link.errorCode, "probe_evaluation_failed");
+      assert.equal(failLink.link.error, "cross probe boom");
     }
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
-      evalsBefore + 2,
+      logs.filter((e) => e.event === "probe_evaluation").length,
+      evalsBefore + 4,
     );
 
     // Filter links by node=proxy-1 (excludes cross-metric & cross-fail between nas and proxy-2).
     const evalsBeforeProxy1 = logs.filter(
-      (e) => e.event === "check_evaluation",
+      (e) => e.event === "probe_evaluation",
     ).length;
     const proxy1Links = topologyLinksResponseSchema.parse(
       await (
@@ -1105,16 +1107,16 @@ export default {
     );
     assertNoLayoutCoords(proxy1Links);
     assert.deepEqual(
-      proxy1Links.links.filter((l) => l.kind === "check").map((l) => l.linkId),
-      ["check:cross-ok"],
+      proxy1Links.links.filter((l) => l.kind === "probe").map((l) => l.linkId),
+      ["probe:cross-ok"],
     );
     assert.ok(proxy1Links.links.some((l) => l.kind === "gateway"));
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
-      evalsBeforeProxy1 + 1,
+      logs.filter((e) => e.event === "probe_evaluation").length,
+      evalsBeforeProxy1,
     );
 
-    // Unknown node filter returns empty links without running check sandboxes.
+    // Unknown node filter returns empty links without running probe sandboxes.
     const absentLinks = topologyLinksResponseSchema.parse(
       await (
         await request(`/api/topology/links?at=${failQueryAt}&node=absent`)
@@ -1122,8 +1124,8 @@ export default {
     );
     assert.deepEqual(absentLinks, { at: failQueryAt, links: [] });
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
-      evalsBeforeProxy1 + 1,
+      logs.filter((e) => e.event === "probe_evaluation").length,
+      evalsBeforeProxy1,
     );
 
     // Advance past 365-day metric retention boundary -> querying cross-metric at activeAt returns insufficient.
@@ -1131,12 +1133,12 @@ export default {
     const oldMetricLink = topologyLinkDetailResponseSchema.parse(
       await (
         await request(
-          `/api/topology/links/${encodeURIComponent("check:cross-metric")}?at=${activeAt}`,
+          `/api/topology/links/${encodeURIComponent("probe:cross-metric")}?at=${activeAt}`,
         )
       ).json(),
     );
-    assert.equal(oldMetricLink.link.kind, "check");
-    if (oldMetricLink.link.kind === "check") {
+    assert.equal(oldMetricLink.link.kind, "probe");
+    if (oldMetricLink.link.kind === "probe") {
       assert.equal(oldMetricLink.link.status, "insufficient");
       assert.equal(
         oldMetricLink.link.coverage?.retainedFrom,
@@ -1278,16 +1280,16 @@ void it("exposes the synthetic address-* VIP target across all node and topology
     const tConflict = world.clock.now();
 
     // At tConflict, both routers claim 192.168.2.254 so gateway-vip falls back to the synthetic address-* node.
-    const conflictExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+    const conflictExpanded = topologyWithStatusAndProbeLinksSchema.parse(
       await (
-        await request(`/api/topology?at=${tConflict}&include=status,checkLinks`)
+        await request(`/api/topology?at=${tConflict}&include=status,probeLinks`)
       ).json(),
     );
-    const vipCheckLink = conflictExpanded.checkLinks.find(
-      (link) => link.checkId === "gateway-vip",
+    const vipProbeLink = conflictExpanded.probeLinks.find(
+      (link) => link.probeId === "gateway-vip",
     );
-    assert.ok(vipCheckLink);
-    const addressId = vipCheckLink.targetId;
+    assert.ok(vipProbeLink);
+    const addressId = vipProbeLink.targetId;
     assert.match(addressId, /^address-/u);
     assert.ok(
       conflictExpanded.nodes.some((node) => node.nodeId === addressId),
@@ -1323,7 +1325,6 @@ void it("exposes the synthetic address-* VIP target across all node and topology
     const status = nodeStatusFullSchema.parse(await statusRes.json());
     assert.equal(status.nodeId, addressId);
     assert.equal(status.onlineState, "unmanaged");
-    assert.equal("nodeCheckState" in status, false);
     assert.equal(status.nodeIndicator, "unmanaged");
     assert.deepEqual(status.topologyConflicts, []);
 
@@ -1411,13 +1412,13 @@ void it("exposes the synthetic address-* VIP target across all node and topology
       [tInitial, primary.nodeId],
       [tHandoff, bypass.nodeId],
     ] as const) {
-      const expanded = topologyWithStatusAndCheckLinksSchema.parse(
+      const expanded = topologyWithStatusAndProbeLinksSchema.parse(
         await (
-          await request(`/api/topology?at=${at}&include=status,checkLinks`)
+          await request(`/api/topology?at=${at}&include=status,probeLinks`)
         ).json(),
       );
       assert.equal(
-        expanded.checkLinks.find((link) => link.checkId === "gateway-vip")
+        expanded.probeLinks.find((link) => link.probeId === "gateway-vip")
           ?.targetId,
         expectedOwnerId,
       );
@@ -1457,7 +1458,7 @@ void it("exposes the synthetic address-* VIP target across all node and topology
   });
 });
 
-void it("hides an unreferenced address-* VIP target once its check source is retired", async () => {
+void it("hides an unreferenced address-* VIP target once its probe source is retired", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -1485,17 +1486,17 @@ void it("hides an unreferenced address-* VIP target once its check source is ret
     await scenario.advance();
     const tConflict = world.clock.now();
 
-    const conflictExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+    const conflictExpanded = topologyWithStatusAndProbeLinksSchema.parse(
       await (
-        await request(`/api/topology?at=${tConflict}&include=status,checkLinks`)
+        await request(`/api/topology?at=${tConflict}&include=status,probeLinks`)
       ).json(),
     );
-    const addressId = conflictExpanded.checkLinks.find(
-      (link) => link.checkId === "gateway-vip",
+    const addressId = conflictExpanded.probeLinks.find(
+      (link) => link.probeId === "gateway-vip",
     )?.targetId;
     assert.ok(addressId?.startsWith("address-"));
 
-    // Retire the check's source node while the VIP conflict is still active.
+    // Retire the probe's source node while the VIP conflict is still active.
     const tSourceRetired = world.clock.advance(10);
     const retireSourceRes = await request(
       `/api/nodes/${client.nodeId}/retire`,
@@ -1514,16 +1515,16 @@ void it("hides an unreferenced address-* VIP target once its check source is ret
     assert.equal(conflictStillActive.status, "conflict");
 
     const afterSourceRetiredExpanded =
-      topologyWithStatusAndCheckLinksSchema.parse(
+      topologyWithStatusAndProbeLinksSchema.parse(
         await (
           await request(
-            `/api/topology?at=${tSourceRetired}&include=status,checkLinks`,
+            `/api/topology?at=${tSourceRetired}&include=status,probeLinks`,
           )
         ).json(),
       );
     assert.equal(
-      afterSourceRetiredExpanded.checkLinks.some(
-        (link) => link.checkId === "gateway-vip",
+      afterSourceRetiredExpanded.probeLinks.some(
+        (link) => link.probeId === "gateway-vip",
       ),
       false,
     );
@@ -1567,14 +1568,14 @@ void it("hides an unreferenced address-* VIP target once its check source is ret
     const missingGuardrail = await request(
       `/api/nodes/${addressId}/guardrail`,
       "PUT",
-      { pointer: ["Should not attach to retired check target"], taboo: [] },
+      { pointer: ["Should not attach to retired probe target"], taboo: [] },
     );
     assert.equal(missingGuardrail.status, 404);
     assert.deepEqual(await missingGuardrail.json(), { code: "node_not_found" });
 
     const missingCase = await request("/api/cases", "POST", {
       caseId: "retired-source-address-case",
-      title: "Retired source check target",
+      title: "Retired source probe target",
       verdict: "Should be rejected",
       nodeIds: [addressId],
     });
@@ -1601,13 +1602,13 @@ void it("retires an active address-* VIP target cleanly and preserves its retire
     await scenario.advance();
     const tConflict = world.clock.now();
 
-    const conflictExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+    const conflictExpanded = topologyWithStatusAndProbeLinksSchema.parse(
       await (
-        await request(`/api/topology?at=${tConflict}&include=status,checkLinks`)
+        await request(`/api/topology?at=${tConflict}&include=status,probeLinks`)
       ).json(),
     );
-    const addressId = conflictExpanded.checkLinks.find(
-      (link) => link.checkId === "gateway-vip",
+    const addressId = conflictExpanded.probeLinks.find(
+      (link) => link.probeId === "gateway-vip",
     )?.targetId;
     assert.ok(addressId?.startsWith("address-"));
 
@@ -1619,16 +1620,16 @@ void it("retires an active address-* VIP target cleanly and preserves its retire
     );
     assert.equal(retireTargetRes.status, 200);
 
-    const afterRetireExpanded = topologyWithStatusAndCheckLinksSchema.parse(
+    const afterRetireExpanded = topologyWithStatusAndProbeLinksSchema.parse(
       await (
         await request(
-          `/api/topology?at=${tTargetRetired}&include=status,checkLinks`,
+          `/api/topology?at=${tTargetRetired}&include=status,probeLinks`,
         )
       ).json(),
     );
     assert.equal(
-      afterRetireExpanded.checkLinks.some(
-        (link) => link.checkId === "gateway-vip",
+      afterRetireExpanded.probeLinks.some(
+        (link) => link.probeId === "gateway-vip",
       ),
       false,
     );
@@ -1716,7 +1717,7 @@ void it("normalizes a historical LAN port alias scopeKey in address-owner when t
     // Expire guest's lease so only host survives on the shared bridge.
     const afterExpiry = world.clock.advance(20);
     // Keep bridge in LAN scope via a case reference on a new address endpoint or guardrail on host's bridge address:
-    // Notice hostPort is a bridge without gatewayIp; install a check targeting 10.8.10.24 so the bridge remains a LAN scope!
+    // Notice hostPort is a bridge without gatewayIp; install a probe targeting 10.8.10.24 so the bridge remains a LAN scope!
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
@@ -1724,14 +1725,14 @@ void it("normalizes a historical LAN port alias scopeKey in address-owner when t
       state,
       files: {
         ...files,
-        "checks/appliance.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/appliance.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Appliance",
   source: "hypervisor",
   target: { address: "10.8.10.24" },
   ttlSeconds: 90,
   evaluate(ctx) { return ctx.up(); },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
@@ -1760,7 +1761,7 @@ export default {
   });
 });
 
-void it("exposes unobserved address-* check targets without guardrails or cases across all identity, address, attribute, metric, link, and scope queries", async () => {
+void it("exposes unobserved address-* probe targets without guardrails or cases across all identity, address, attribute, metric, link, and scope queries", async () => {
   const [nasSys] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:system",
@@ -1776,20 +1777,20 @@ void it("exposes unobserved address-* check targets without guardrails or cases 
       state: pull.state,
       files: {
         ...pull.files,
-        "checks/blackbox.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/blackbox.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Blackbox",
   source: "nas",
   target: { address: "203.0.113.99" },
   ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("reachable"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up({ value: "reachable" }); }
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(push.status, 200, await push.clone().text());
 
     const topo = await (
-      await request("/api/topology?include=status,checkLinks")
+      await request("/api/topology?include=status,probeLinks")
     ).json();
     const blackbox = topo.nodes.find((n: { nodeId: string }) =>
       n.nodeId.startsWith("address-"),
@@ -1828,7 +1829,7 @@ export default {
     );
     assert.ok(
       links.links.some(
-        (l) => l.kind === "check" && l.targetId === blackbox.nodeId,
+        (l) => l.kind === "probe" && l.targetId === blackbox.nodeId,
       ),
     );
 
