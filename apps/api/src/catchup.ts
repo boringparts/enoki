@@ -90,7 +90,7 @@ export function createCatchupQueue({
       if (head.session.isDone()) {
         head.remainingBytes = 0;
         queue.shift();
-        converged = true;
+        converged = head.session.reachesLiveFrontier;
       } else {
         const consumedBytes = Math.min(
           head.remainingBytes,
@@ -138,12 +138,14 @@ export function createCatchupQueue({
       readonly corrections: readonly NeighborCorrection[];
       readonly acceptedAt: number;
       readonly bytes: number;
+      readonly reachesLiveFrontier?: boolean | undefined;
     }): void {
       if (disposed) return;
       const session = checks.prepareCatchup(
         job.envelopes,
         job.acceptedAt,
         job.corrections,
+        job.reachesLiveFrontier ?? true,
       );
       if (session.totalItems === 0) return;
       queue.push({

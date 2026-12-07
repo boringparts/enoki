@@ -30,14 +30,17 @@ export function knowledgeRouter(
       const input = guardrailSchema.safeParse(await readJson(context.req.raw));
       if (!input.success) return failure(context, 400, "invalid_guardrail");
       const now = clock.now();
-      const nodeId = resolveKnownKnowledgeNode(
-        database,
-        context.req.param("nodeId"),
-        now,
-      );
-      if (nodeId === undefined) return failure(context, 404, "node_not_found");
-      database.writeGuardrail(nodeId, input.data, now);
-      return context.json(input.data);
+      return database.transact(() => {
+        const nodeId = resolveKnownKnowledgeNode(
+          database,
+          context.req.param("nodeId"),
+          now,
+        );
+        if (nodeId === undefined)
+          return failure(context, 404, "node_not_found");
+        database.writeGuardrail(nodeId, input.data, now);
+        return context.json(input.data);
+      });
     })
     .post("/nodes/:nodeId/retire", async (context) => {
       if (database === undefined || checks === undefined)

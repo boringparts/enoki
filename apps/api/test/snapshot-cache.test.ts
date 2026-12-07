@@ -27,6 +27,7 @@ function hostEnvelope(
   envelopeId: string,
   observedAt: number,
   hostname: string,
+  includeNeighbor = false,
 ): ObservationEnvelope {
   return {
     observerId,
@@ -36,7 +37,12 @@ function hostEnvelope(
     observedAt,
     leaseMs: 60_000,
     output: {
-      topology: { anchors: [`wg:${observerId}`] },
+      topology: {
+        anchors: [`wg:${observerId}`],
+        ...(includeNeighbor
+          ? { neighbors: [{ anchors: ["hw:peer-guard"] }] }
+          : {}),
+      },
       attributes: { "sys.hostname": hostname },
       metrics: [{ key: "sys.load", kind: "gauge", unit: "count", value: 1 }],
     },
@@ -138,10 +144,11 @@ export default {
     assert.ok((cache1.counters.hits ?? 0) >= 3);
     assert.ok((cache1.counters.misses ?? 0) >= 1);
 
-    // A new write at t0 increments writeGeneration and invalidates cached snapshots immediately.
+    // A new write at t0 + 1s increments writeGeneration and invalidates cached snapshots immediately.
+    world.clock.advance(1_000);
     await client.ingest(
       edgeToken,
-      hostEnvelope("memo-edge", "m-2", t0 + 1_000, "host-v2"),
+      hostEnvelope("memo-edge", "m-2", t0 + 1_000, "host-v2", true),
     );
     const missesBefore = cache1.counters.misses ?? 0;
     const nodeAtUpdated = await (
@@ -157,6 +164,92 @@ export default {
         entry.category === "snapshot" && entry.key === "snapshot-cache",
     );
     assert.ok((cache2?.counters.misses ?? 0) > missesBefore);
+
+    // Non-ingest direct DB write (PUT /api/nodes/:id/guardrail) must also increment
+    // writeGeneration and invalidate cached topology/node snapshots immediately.
+    const tGuard = t0 + 1_000;
+    const warmTopo = await (
+      await request(`/api/topology?at=${tGuard}&include=status`)
+    ).json();
+    const peerNode = warmTopo.nodes.find(
+      (n: { title: string }) => n.title === "hw:peer-guard",
+    );
+    assert.ok(peerNode);
+    const missesBeforeGuardrail =
+      diagnosticsSnapshotSchema
+        .parse(await (await request("/api/diagnostics")).json())
+        .entries.find((e) => e.category === "snapshot")?.counters.misses ?? 0;
+
+    const putGuard = await request(
+      `/api/nodes/${peerNode.nodeId}/guardrail`,
+      "PUT",
+      {
+        pointer: ["inspect uplink"],
+        taboo: ["reboot during peak"],
+        name: "Edge Guard Title",
+      },
+    );
+    assert.equal(putGuard.status, 200);
+
+    const topoAfterGuard = await (
+      await request(`/api/topology?at=${tGuard}&include=status`)
+    ).json();
+    const updatedPeer = topoAfterGuard.nodes.find(
+      (n: { nodeId: string }) => n.nodeId === peerNode.nodeId,
+    );
+    assert.equal(updatedPeer?.title, "Edge Guard Title");
+    const nodeAfterGuard = await (
+      await request(`/api/nodes/${peerNode.nodeId}?at=${tGuard}`)
+    ).json();
+    assert.equal(nodeAfterGuard.title, "Edge Guard Title");
+    assert.deepEqual(nodeAfterGuard.guardrail, {
+      pointer: ["inspect uplink"],
+      taboo: ["reboot during peak"],
+      name: "Edge Guard Title",
+    });
+    const missesAfterGuardrail =
+      diagnosticsSnapshotSchema
+        .parse(await (await request("/api/diagnostics")).json())
+        .entries.find((e) => e.category === "snapshot")?.counters.misses ?? 0;
+    assert.ok(missesAfterGuardrail > missesBeforeGuardrail);
+
+    // Optional #1: Even when a node-scoped lens inspects peer `node.nodeCheckState`
+    // (`evaluateAllChecks === true` in `readForNode`), `GET /api/nodes/:nodeId` must
+    // reuse the cached `"status"` directory without re-evaluating checks.
+    const pulled2 = await (await request("/api/workspace/pull")).json();
+    const push2 = await request("/api/workspace/push", "POST", {
+      state: pulled2.state,
+      files: {
+        ...pulled2.files,
+        "lenses/memo-peer-node.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "memo-peer-node",
+  title: "Memo peer node",
+  project(ctx) {
+    return ctx.stat({
+      value: ctx.nodes().filter((n) => n.nodeCheckState === "up").length,
+    });
+  }
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(push2.status, 200, await push2.clone().text());
+
+    const warmBrief = await request(`/api/brief?at=${tGuard}`);
+    assert.equal(warmBrief.status, 200);
+    const evalsBeforeNodeRead = logs.filter(
+      (event) => event.event === "check_evaluation",
+    ).length;
+    const nodeWithAllChecks = await request(
+      `/api/nodes/${peerNode.nodeId}?at=${tGuard}`,
+    );
+    assert.equal(nodeWithAllChecks.status, 200);
+    const evalsAfterNodeRead = logs.filter(
+      (event) => event.event === "check_evaluation",
+    ).length;
+    assert.equal(evalsAfterNodeRead, evalsBeforeNodeRead);
   });
 });
 

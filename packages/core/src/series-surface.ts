@@ -322,12 +322,10 @@ export function createSeriesBucketAggregator(options: {
 export function projectMetricWindowSurface(
   nodeId: string,
   result: MetricWindow,
-  at: number,
-  stale?: boolean,
+  _at: number,
+  stale: boolean,
 ) {
   const unit = metricUnitFormat(result.unit);
-  const resolvedStale =
-    stale ?? (result.latestAt !== undefined && at - result.latestAt > 300_000);
   return {
     ...result,
     series: {
@@ -335,7 +333,7 @@ export function projectMetricWindowSurface(
       blockId: JSON.stringify([nodeId, result.key, "window"]),
       title: result.key,
       ...(unit === undefined ? {} : { unit }),
-      stale: resolvedStale,
+      stale,
       lines: [
         {
           label: result.key,

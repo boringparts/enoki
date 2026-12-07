@@ -258,6 +258,7 @@ export function createCheckService(
     now: number,
     replay: boolean,
     corrections: readonly NeighborCorrection[],
+    reachesLiveFrontier = true,
   ) {
     type LiveTrigger = {
       rule: RuleRevision;
@@ -272,7 +273,7 @@ export function createCheckService(
             (a, b) => a.observedAt - b.observedAt,
           );
     const pendingReplay = new Map<string, LiveTrigger>();
-    const pendingLive: LiveTrigger[] = [];
+    const pendingLive = new Map<string, LiveTrigger>();
     let nextIndex = 0;
 
     function createSliceReaders() {
@@ -320,7 +321,7 @@ export function createCheckService(
       };
     }
 
-    function runSliceRange(limit: number, immediateFrontier: boolean): number {
+    function runSliceRange(limit: number): number {
       if (nextIndex >= changes.length) return 0;
       const { frame, skipHistorical, updateLive } = createSliceReaders();
       const liveRules = database
@@ -379,33 +380,31 @@ export function createCheckService(
           const live = { rule, at, trigger, recordedHistory };
           if (replay && at < now) {
             pendingReplay.set(rule.path, live);
-          } else if (immediateFrontier) {
-            pendingReplay.delete(rule.path);
-            updateLive(live, false);
           } else {
             pendingReplay.delete(rule.path);
-            pendingLive.push(live);
+            pendingLive.set(rule.path, live);
           }
         }
       }
-      if (nextIndex === changes.length) {
+      if (nextIndex === changes.length && reachesLiveFrontier) {
         for (const live of pendingReplay.values()) updateLive(live, true);
-        for (const live of pendingLive) updateLive(live, false);
+        for (const live of pendingLive.values()) updateLive(live, false);
       }
       return endIndex - sliceStart;
     }
 
     return {
       totalItems: changes.length,
+      reachesLiveFrontier,
       remainingItems: (): number => changes.length - nextIndex,
       oldestRemainingAt: (): number | undefined =>
         changes[nextIndex]?.observedAt,
       isDone: (): boolean => nextIndex >= changes.length,
       runAllSync: (): void => {
         if (changes.length === 0) return;
-        runSliceRange(changes.length, true);
+        runSliceRange(changes.length);
       },
-      runNextSlice: (limit: number): number => runSliceRange(limit, false),
+      runNextSlice: (limit: number): number => runSliceRange(limit),
     };
   }
 
@@ -414,8 +413,15 @@ export function createCheckService(
     now: number,
     replay: boolean,
     corrections: readonly NeighborCorrection[],
+    reachesLiveFrontier = true,
   ): void {
-    createAcceptBatch(envelopes, now, replay, corrections).runAllSync();
+    createAcceptBatch(
+      envelopes,
+      now,
+      replay,
+      corrections,
+      reachesLiveFrontier,
+    ).runAllSync();
   }
 
   /** Prepares a chronologically ordered catchup session for multi-slice async evaluation. */
@@ -423,16 +429,25 @@ export function createCheckService(
     envelopes: readonly ObservationEnvelope[],
     acceptedAt: number,
     corrections: readonly NeighborCorrection[],
+    reachesLiveFrontier = true,
   ) {
     const {
       totalItems,
+      reachesLiveFrontier: convergesFrontier,
       remainingItems,
       oldestRemainingAt,
       isDone,
       runNextSlice,
-    } = createAcceptBatch(envelopes, acceptedAt, true, corrections);
+    } = createAcceptBatch(
+      envelopes,
+      acceptedAt,
+      true,
+      corrections,
+      reachesLiveFrontier,
+    );
     return {
       totalItems,
+      reachesLiveFrontier: convergesFrontier,
       remainingItems,
       oldestRemainingAt,
       isDone,
@@ -676,7 +691,7 @@ export function createCheckService(
     }
     const { nodeId, query } = found;
     const frame = query.frame();
-    if (evaluateChecks && !evaluateAllChecks) {
+    if (evaluateChecks) {
       const cachedStatus = snapshots?.getDirectory(database, at, "status", now);
       const cachedNode = cachedStatus?.nodes.find(
         (entry) => entry.nodeId === nodeId,

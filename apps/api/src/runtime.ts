@@ -30,6 +30,28 @@ function isObserverId(input: unknown): input is string {
   return observerIdSchema.safeParse(input).success;
 }
 
+function hasDistinctCollectorStreams(
+  envelopes: readonly ObservationEnvelope[],
+): boolean {
+  const seen = new Set<string>();
+  for (const { observerId, collectorId } of envelopes) {
+    const key = `${observerId}\0${collectorId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+function allLeasesCover(
+  envelopes: readonly ObservationEnvelope[],
+  at: number,
+): boolean {
+  return envelopes.every(
+    ({ observedAt, leaseMs }) =>
+      leaseMs !== undefined && observedAt <= at && at < observedAt + leaseMs,
+  );
+}
+
 function isApiPath(path: string): boolean {
   return path === "/api" || path.startsWith("/api/");
 }
@@ -208,12 +230,11 @@ export function createApp(
       if (batch.envelopes.some((entry) => entry.observerId !== observerId))
         return failure(context, 403, "observer_mismatch");
       const now = telemetry.clock.now();
-      const asyncCandidate =
-        batch.envelopes.length > 1 || batch.disconnectionRecord !== undefined;
       let deferred:
         | {
             readonly observations: readonly ObservationEnvelope[];
             readonly corrections: readonly NeighborCorrection[];
+            readonly reachesLiveFrontier: boolean;
           }
         | undefined;
       let flushedSync = false;
@@ -224,17 +245,29 @@ export function createApp(
           ? undefined
           : { observerId, report: batch.disconnectionRecord },
         (observations, corrections) => {
-          const useCatchup =
-            catchup !== undefined && (asyncCandidate || corrections.length > 0);
-          if (useCatchup) {
-            deferred = { observations, corrections };
+          const reachesLiveFrontier =
+            batch.disconnectionRecord !== undefined ||
+            observations.some(
+              ({ observedAt, leaseMs }) =>
+                leaseMs !== undefined &&
+                observedAt <= now &&
+                now < observedAt + leaseMs,
+            );
+          const isLiveRealTimeBatch =
+            batch.disconnectionRecord === undefined &&
+            corrections.length === 0 &&
+            hasDistinctCollectorStreams(observations) &&
+            allLeasesCover(observations, now);
+          if (!isLiveRealTimeBatch && catchup !== undefined) {
+            deferred = { observations, corrections, reachesLiveFrontier };
             return;
           }
           checks?.accept(
             observations,
             now,
-            asyncCandidate || corrections.length > 0,
+            !isLiveRealTimeBatch,
             corrections,
+            reachesLiveFrontier,
           );
           flushedSync = true;
         },
@@ -245,6 +278,7 @@ export function createApp(
           corrections: deferred.corrections,
           acceptedAt: now,
           bytes: body.bytes,
+          reachesLiveFrontier: deferred.reachesLiveFrontier,
         });
       } else if (flushedSync && accepted.length > 0) {
         notifications?.flush();
