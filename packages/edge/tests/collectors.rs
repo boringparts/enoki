@@ -1,11 +1,36 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_enoki-edge");
+
+/// Runs a collector command and fails the test instead of hanging forever on a breaker regression.
+fn run_limited(mut command: Command, limit: Duration) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the edge command");
+    let started = Instant::now();
+    loop {
+        if child.try_wait().expect("poll the edge command").is_some() {
+            return child
+                .wait_with_output()
+                .expect("read the finished edge command");
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("The collector command did not terminate within {limit:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 
 fn fixture(fields: &str) -> (TempDir, PathBuf) {
     let directory = tempfile::tempdir().expect("create a fresh config directory");
@@ -228,6 +253,61 @@ fn collectors_use_loopback_tcp_and_http_without_external_tools() {
 }
 
 #[test]
+fn breaks_synchronous_loops_by_deterministic_steps_not_wall_clock_time() {
+    let (dir, config) = fixture(
+        "[[collectors]]\nid = \"finite\"\npath = \"finite.js\"\ntimeout_ms = 50\n\n[[collectors]]\nid = \"loop\"\npath = \"loop.js\"\ntimeout_ms = 50",
+    );
+    fs::write(
+        dir.path().join("finite.js"),
+        r#"export async function collect() {
+            let sum = 0;
+            for (let index = 0; index < 3_000_000; index += 1) sum += index;
+            return { attributes: { "loop.sum": sum } };
+        }"#,
+    )
+    .expect("write a finite bulk computation");
+    fs::write(
+        dir.path().join("loop.js"),
+        "export async function collect() { for (;;) {} }",
+    )
+    .expect("write a non-terminating loop");
+
+    let mut finite = Command::new(BIN);
+    finite
+        .args(["collector", "dry-run", "finite", "--config"])
+        .arg(&config);
+    let started = Instant::now();
+    let finite = run_limited(finite, Duration::from_secs(10));
+    let elapsed = started.elapsed();
+    assert!(
+        finite.status.success(),
+        "{}",
+        String::from_utf8_lossy(&finite.stderr)
+    );
+    // The synchronous loop takes longer than timeout_ms but stays well inside its step budget.
+    assert!(
+        elapsed > Duration::from_millis(80),
+        "The finite loop finished too quickly to prove timeout exclusion: {elapsed:?}"
+    );
+    let output: Value = serde_json::from_slice(&finite.stdout).expect("normalized output");
+    assert_eq!(output["attributes"]["loop.sum"], 4_499_998_500_000.0);
+
+    let mut looping = Command::new(BIN);
+    looping
+        .args(["collector", "dry-run", "loop", "--config"])
+        .arg(&config);
+    let started = Instant::now();
+    let looping = run_limited(looping, Duration::from_secs(10));
+    assert!(!looping.status.success());
+    assert!(
+        String::from_utf8_lossy(&looping.stderr).contains("execution step budget"),
+        "{}",
+        String::from_utf8_lossy(&looping.stderr)
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
 fn times_out_unresolved_promises_and_terminates_allowlisted_subprocess_groups() {
     use std::os::unix::fs::PermissionsExt as _;
     use std::time::{Duration, Instant};
@@ -296,6 +376,61 @@ fn times_out_unresolved_promises_and_terminates_allowlisted_subprocess_groups() 
         );
         std::thread::yield_now();
     }
+}
+
+#[test]
+fn times_out_cumulative_async_waits_across_segments_and_phases() {
+    let (dir, config) = fixture(
+        "[[collectors]]\nid = \"sequential\"\npath = \"sequential.js\"\ntimeout_ms = 100\nallow_exec = [\"/bin/sleep\"]\n\n[[collectors]]\nid = \"idle\"\npath = \"idle.js\"\ntimeout_ms = 200\nallow_exec = [\"/bin/sleep\"]",
+    );
+    fs::write(
+        dir.path().join("sequential.js"),
+        r#"export async function collect(ctx) {
+            for (let i = 0; i < 20; i += 1) {
+                await ctx.exec("/bin/sleep", ["0.04"], { timeoutMs: 1000 });
+            }
+            return { attributes: { "wait.completed": true } };
+        }"#,
+    )
+    .expect("write sequential async wait probe");
+    fs::write(
+        dir.path().join("idle.js"),
+        r#"export async function collect(ctx) {
+            await ctx.exec("/bin/sleep", ["0.13"], { timeoutMs: 1000 });
+            ctx.exec("/bin/sleep", ["0.13"], { timeoutMs: 1000 });
+            return { attributes: { "wait.completed": true } };
+        }"#,
+    )
+    .expect("write cross-phase async wait probe");
+
+    let mut sequential = Command::new(BIN);
+    sequential
+        .args(["collector", "dry-run", "sequential", "--config"])
+        .arg(&config);
+    let sequential = run_limited(sequential, Duration::from_secs(10));
+    assert!(
+        !sequential.status.success(),
+        "sequential short waits exceeded timeout_ms without failing"
+    );
+    assert!(
+        String::from_utf8_lossy(&sequential.stderr).contains("Collector timed out"),
+        "{}",
+        String::from_utf8_lossy(&sequential.stderr)
+    );
+
+    let mut idle = Command::new(BIN);
+    idle.args(["collector", "dry-run", "idle", "--config"])
+        .arg(&config);
+    let idle = run_limited(idle, Duration::from_secs(10));
+    assert!(
+        !idle.status.success(),
+        "collect + idle waits exceeded timeout_ms without failing"
+    );
+    assert!(
+        String::from_utf8_lossy(&idle.stderr).contains("Collector timed out"),
+        "{}",
+        String::from_utf8_lossy(&idle.stderr)
+    );
 }
 
 mod protocols {

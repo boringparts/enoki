@@ -23,7 +23,7 @@ function envelope(
     collectorVersion: "1",
     envelopeId: `${observerId}-${observedAt}-${Math.random()}`,
     observedAt,
-    ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
+    leaseMs: options.leaseMs ?? 60_000,
     output: {
       ...(options.anchors === undefined
         ? {}

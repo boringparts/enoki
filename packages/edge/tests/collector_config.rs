@@ -5,6 +5,33 @@ use std::process::Command;
 use serde_json::Value;
 
 #[test]
+fn rejects_a_collector_interval_outside_the_supported_range() {
+    let directory = tempfile::tempdir().expect("create a fresh config directory");
+    let config = directory.path().join("edge.toml");
+    fs::write(
+        &config,
+        "observer_id = \"device\"\nedge_token = \"credentialcredentialcredentialcredentialcre\"\ncenter_url = \"http://127.0.0.1:1\"\n[[collectors]]\nid = \"sample\"\npath = \"sample.js\"\ninterval_ms = 0\n",
+    )
+    .expect("write edge config");
+    fs::write(
+        directory.path().join("sample.js"),
+        "export async function collect() { return {}; }",
+    )
+    .expect("write a collector script");
+    let output = Command::new(env!("CARGO_BIN_EXE_enoki-edge"))
+        .arg("collector")
+        .arg("list")
+        .arg("--config")
+        .arg(&config)
+        .output()
+        .expect("start the edge binary");
+    assert!(!output.status.success());
+    let logs = String::from_utf8(output.stderr).expect("edge logs are UTF-8");
+    assert!(logs.contains("collectors[0]"), "{logs}");
+    assert!(logs.contains("interval"), "{logs}");
+}
+
+#[test]
 fn reports_the_exact_path_of_invalid_configured_collector_output() {
     let directory = tempfile::tempdir().expect("create a fresh config directory");
     let config = directory.path().join("edge.toml");

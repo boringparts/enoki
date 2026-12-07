@@ -3,7 +3,7 @@ import { it } from "node:test";
 
 import { observationEnvelopeSchema } from "@enoki/core";
 
-void it("requires a finite topology lease and normalizes accepted network evidence", () => {
+void it("requires a positive integer lease on every envelope and normalizes accepted network evidence", () => {
   const envelope = {
     observerId: "router",
     envelopeId: "poll-1",
@@ -19,9 +19,41 @@ void it("requires a finite topology lease and normalizes accepted network eviden
   };
   const { output } = observationEnvelopeSchema.parse(envelope);
   assert.equal(output.topology?.globalAddresses?.[0]?.address, "2001:db8::1");
+  // Pure attribute and metric envelopes carry the same provenance lease as topology.
+  assert.equal(
+    observationEnvelopeSchema.safeParse({
+      ...envelope,
+      output: { attributes: { "sys.name": "router" } },
+    }).success,
+    true,
+  );
+  assert.equal(
+    observationEnvelopeSchema.safeParse({
+      ...envelope,
+      output: {
+        metrics: [{ key: "sys.load", value: 1, unit: "count", kind: "gauge" }],
+      },
+    }).success,
+    true,
+  );
   for (const candidate of [
     { ...envelope, leaseMs: undefined },
     { ...envelope, leaseMs: 0 },
+    { ...envelope, leaseMs: -1 },
+    { ...envelope, leaseMs: 1.5 },
+    {
+      ...envelope,
+      output: { attributes: { "sys.name": "router" } },
+      leaseMs: undefined,
+    },
+    {
+      ...envelope,
+      output: {
+        metrics: [{ key: "sys.load", value: 1, unit: "count", kind: "gauge" }],
+      },
+      leaseMs: 0,
+    },
+    { ...envelope, observedAt: 8_640_000_000_000_000 },
     {
       ...envelope,
       output: {
