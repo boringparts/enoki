@@ -61,7 +61,7 @@ export function checkRouter(
         return failure(context, 400, "invalid_observation_time");
       if (path === undefined) return failure(context, 404, "check_not_found");
       const revisions = database
-        .readRuleHistory(path, at)
+        .readRuleHistory(path, at, "check")
         .map(({ revisionId, activatedAt, endedAt, source }) => ({
           revisionId,
           activatedAt,
@@ -83,7 +83,7 @@ export function checkRouter(
         return failure(context, 400, "invalid_observation_time");
       if (path === undefined) return failure(context, 404, "check_not_found");
       const response = database.withReadSnapshot(() => {
-        const rule = database.readRuleAt(path, at);
+        const rule = database.readRuleAt(path, at, "check");
         if (rule !== undefined) {
           const sourceId = database.resolveNodeId(rule.binding.sourceId);
           const targetId =
@@ -132,7 +132,7 @@ export function checkRouter(
       const path = checkPath(checkId);
       if (path === undefined)
         return failure(context, 404, "check_revision_not_found");
-      const rule = database.readRuleRevision(revisionId);
+      const rule = database.readRuleRevision(revisionId, "check");
       if (rule === undefined || rule.path !== path)
         return failure(context, 404, "check_revision_not_found");
       return context.json(

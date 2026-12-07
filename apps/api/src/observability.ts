@@ -36,6 +36,7 @@ export type RuleEvaluationRecord = {
   readonly dbReads: number;
   readonly errorCode:
     | "check_evaluation_failed"
+    | "probe_evaluation_failed"
     | "lens_evaluation_failed"
     | null;
 };
@@ -43,6 +44,11 @@ export type RuleEvaluationRecord = {
 export type CheckEvaluationReport = (
   result: Omit<RuleEvaluationRecord, "errorCode"> & {
     readonly errorCode: "check_evaluation_failed" | null;
+  },
+) => void;
+export type ProbeEvaluationReport = (
+  result: Omit<RuleEvaluationRecord, "errorCode"> & {
+    readonly errorCode: "probe_evaluation_failed" | null;
   },
 ) => void;
 export type LensEvaluationReport = (
@@ -53,7 +59,7 @@ export type LensEvaluationReport = (
 
 type RuleLogFields = {
   readonly at: number;
-  readonly ruleKind: "check" | "lens";
+  readonly ruleKind: "check" | "probe" | "lens";
   readonly ruleId: string;
   readonly nodeId: string | null;
   readonly durationMs: number;
@@ -70,6 +76,11 @@ export type CenterLogEvent =
       readonly event: "check_evaluation";
       readonly level: "info" | "error";
       readonly errorCode: "check_evaluation_failed" | null;
+    })
+  | (RuleLogFields & {
+      readonly event: "probe_evaluation";
+      readonly level: "info" | "error";
+      readonly errorCode: "probe_evaluation_failed" | null;
     })
   | (RuleLogFields & {
       readonly event: "lens_evaluation";
@@ -131,10 +142,11 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
   }
 
   function ruleEvaluation(
-    ruleKind: "check" | "lens",
+    ruleKind: "check" | "probe" | "lens",
     result: Omit<RuleEvaluationRecord, "errorCode"> & {
       readonly errorCode:
         | "check_evaluation_failed"
+        | "probe_evaluation_failed"
         | "lens_evaluation_failed"
         | null;
     },
@@ -161,6 +173,19 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
         ruleId,
         nodeId: nodeId ?? null,
         errorCode: errorCode as "check_evaluation_failed" | null,
+        durationMs,
+        steps,
+        dbReads,
+      });
+    } else if (ruleKind === "probe") {
+      write({
+        event: "probe_evaluation",
+        level: errorCode === null ? "info" : "error",
+        at,
+        ruleKind,
+        ruleId,
+        nodeId: nodeId ?? null,
+        errorCode: errorCode as "probe_evaluation_failed" | null,
         durationMs,
         steps,
         dbReads,
@@ -225,6 +250,9 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
     checkEvaluationFinished: ((result) => {
       ruleEvaluation("check", result);
     }) satisfies CheckEvaluationReport,
+    probeEvaluationFinished: ((result) => {
+      ruleEvaluation("probe", result);
+    }) satisfies ProbeEvaluationReport,
     lensEvaluationFinished: ((result) => {
       ruleEvaluation("lens", result);
     }) satisfies LensEvaluationReport,

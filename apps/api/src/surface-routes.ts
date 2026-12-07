@@ -18,6 +18,7 @@ import {
 } from "./http.ts";
 import { lensMetadata, projectNodeLenses } from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
+import { createProbeService, type ProbeService } from "./probe-service.ts";
 import { createQueryContext, readMetricCatalog } from "./rule-data.ts";
 import { lensDependencies } from "./rule-runners.ts";
 
@@ -51,6 +52,13 @@ export function surfaceRouter(
   database: CenterDatabase | undefined,
   checks: CheckService | undefined,
   telemetry: Observability,
+  probes: ProbeService | undefined = database === undefined
+    ? undefined
+    : createProbeService(
+        database,
+        telemetry.probeEvaluationFinished,
+        telemetry.snapshots,
+      ),
 ) {
   return new Hono<Env>()
     .get("/topology", scalarQuery("at", "include"), (context) => {
@@ -64,6 +72,7 @@ export function surfaceRouter(
       const includes = parseInclude(rawInclude, [
         "status",
         "checkLinks",
+        "probeLinks",
       ] as const);
       if (includes === undefined) return failure(context, 400, "invalid_query");
       return database.withReadSnapshot(() => {
@@ -77,8 +86,16 @@ export function surfaceRouter(
         const options = {
           status: includes.has("status"),
           checkLinks: includes.has("checkLinks"),
+          probeLinks: includes.has("probeLinks"),
         };
-        const topology = checks.readDirectory(at, now, options, query);
+        const base = checks.readDirectory(at, now, options, query);
+        const topology =
+          options.probeLinks && probes !== undefined
+            ? {
+                ...base,
+                probeLinks: probes.readProbeLinks(at, now, undefined, query),
+              }
+            : base;
         return context.json(
           projectTopologyGraphWithIncludes(topology, options),
           200,

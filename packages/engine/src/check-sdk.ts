@@ -4,6 +4,7 @@ export type RuleCatalog = {
   nodeRefs: Iterable<string>;
   attributes: ReadonlyMap<string, ReadonlySet<string>>;
   metricKeys: Iterable<string>;
+  probeIds?: readonly string[];
 };
 
 function literalUnion(values: Iterable<string>): string {
@@ -35,6 +36,7 @@ export function createRuleSdk(catalog: RuleCatalog): string {
 ${attributes}
   }
   export type MetricKey = ${literalUnion(catalog.metricKeys)};
+  export type ProbeRef = ${literalUnion(catalog.probeIds ?? [])};
   export type CheckVerdict = { state: "up" | "degraded" | "down" | "unknown"; detail: string };
   export interface CheckNodeReader<A = Attributes, M extends string = MetricKey> {
     readonly id: string;
@@ -76,6 +78,55 @@ ${attributes}
   export type LensUnits = {
     readonly [Kind in SemanticUnitKind]: { readonly kind: Kind };
   } & { readonly custom: (spec: CustomUnitSpec) => CustomUnit };
+  export type ProgrammaticReading =
+    | { value: number; unit?: UnitFormat }
+    | { value: string | boolean };
+  export type ProbeVerdict =
+    | { state: "up"; reading?: ProgrammaticReading }
+    | { state: "down"; reading?: ProgrammaticReading }
+    | { state: "unknown" };
+  export interface ProbeNodeReader<A = Attributes, M extends string = MetricKey, N extends string = NodeRef> {
+    readonly id: N | (string & {});
+    readonly title: string;
+    readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
+    attr<K extends keyof A & string>(key: K): A[K];
+    attr<T = unknown>(key: string & {}): T;
+    metric(key: M | (string & {})): number;
+    counterDelta(key: M | (string & {}), window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
+    counterDelta(keys: readonly (M | (string & {}))[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
+    /** Reads finite epoch milliseconds or a complete ISO date, treating absent time and offset as UTC. */
+    timestamp(key: keyof A & string | (string & {})): number | undefined;
+    untilDays(key: keyof A & string | (string & {})): number;
+    sinceSeconds(key: keyof A & string | (string & {})): number;
+    isFresh(key: keyof A & string | M | (string & {}), customTtlSeconds?: number): boolean;
+  }
+  export interface ProbeEvalContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
+    readonly at: string;
+    readonly self: ProbeNodeReader<A, M, N>;
+    readonly source: ProbeNodeReader<A, M, N>;
+    readonly target: ProbeNodeReader<A, M, N> | null;
+    readonly units: LensUnits;
+    node(ref: N): ProbeNodeReader<A, M, N>;
+    nodes(): Array<ProbeNodeReader<A, M, N>>;
+    up<Discrete extends string | boolean = string | boolean>(
+      reading?:
+        | { value: number; unit?: UnitFormat }
+        | { value: Discrete & (Discrete extends "" ? never : unknown); unit?: never },
+    ): ProbeVerdict;
+    down<Discrete extends string | boolean = string | boolean>(
+      reading?:
+        | { value: number; unit?: UnitFormat }
+        | { value: Discrete & (Discrete extends "" ? never : unknown); unit?: never },
+    ): ProbeVerdict;
+    unknown(): ProbeVerdict;
+  }
+  export interface ProbeDefinition<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
+    name: string;
+    source: N;
+    target?: { node: N } | { address: string; scope?: string };
+    ttlSeconds?: number;
+    evaluate(ctx: ProbeEvalContext<N, A, M>): ProbeVerdict;
+  }
   type TableCell = string | number | boolean | null;
   type NumericCellKey<Row> = {
     [Key in keyof Row]-?: Exclude<Row[Key], null> extends number ? Key : never;

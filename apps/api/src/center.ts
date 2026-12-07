@@ -17,6 +17,7 @@ import {
   type Clock,
   writeCenterLog,
 } from "./observability.ts";
+import { createProbeService } from "./probe-service.ts";
 import { observationFrame } from "./rule-data.ts";
 import { createApp } from "./runtime.ts";
 
@@ -88,6 +89,14 @@ export async function startCenter(options: CenterOptions) {
           telemetry.checkEvaluationFinished,
           telemetry.snapshots,
         );
+  const probes =
+    database === undefined
+      ? undefined
+      : createProbeService(
+          database,
+          telemetry.probeEvaluationFinished,
+          telemetry.snapshots,
+        );
   const notifications =
     database === undefined
       ? undefined
@@ -103,6 +112,7 @@ export async function startCenter(options: CenterOptions) {
       : createCatchupQueue({
           database,
           checks,
+          probes,
           telemetry,
           notifications,
         });
@@ -114,6 +124,7 @@ export async function startCenter(options: CenterOptions) {
     checks,
     notifications,
     catchup,
+    probes,
   );
   const listener = getRequestListener(app.fetch, {
     overrideGlobalObjects: false,
@@ -133,6 +144,7 @@ export async function startCenter(options: CenterOptions) {
       const now = telemetry.clock.now();
       database?.maintainMetrics(now);
       checks?.sweep(now);
+      probes?.sweep(now);
       notifications?.flush();
     } catch {
       telemetry.internalError("metric_maintenance_failed", started);

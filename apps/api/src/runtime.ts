@@ -23,6 +23,7 @@ import { readIngestJson } from "./ingest-body.ts";
 import { knowledgeRouter } from "./knowledge-routes.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
+import type { ProbeService } from "./probe-service.ts";
 import { mountWebRoutes } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
@@ -64,6 +65,7 @@ export function createApp(
   checks?: CheckService,
   notifications?: NotificationSink,
   catchup?: CatchupQueue,
+  probes?: ProbeService,
 ) {
   const middleware = new Hono<Env>()
     .onError((_error, context) => {
@@ -111,7 +113,7 @@ export function createApp(
       return await next();
     })
     .get("*", compress());
-  const app = mountWebRoutes(middleware, database, checks, telemetry)
+  const app = mountWebRoutes(middleware, database, checks, telemetry, probes)
     .get("/api/diagnostics", (context) =>
       context.json(telemetry.diagnosticsSnapshot()),
     )
@@ -185,7 +187,24 @@ export function createApp(
         request.data,
         now,
         telemetry,
-        (path, revision) => checks?.activate(path, revision, now),
+        (path, revision) => {
+          if (
+            revision?.binding.kind === "probe" ||
+            path.startsWith("probes/")
+          ) {
+            probes?.activate(
+              path,
+              revision as Parameters<ProbeService["activate"]>[1],
+              now,
+            );
+            return;
+          }
+          checks?.activate(
+            path,
+            revision as Parameters<CheckService["activate"]>[1],
+            now,
+          );
+        },
         checks === undefined ? undefined : (at) => checks.read(at, now),
       );
       if ("status" in result) {
@@ -263,6 +282,13 @@ export function createApp(
             return;
           }
           checks?.accept(
+            observations,
+            now,
+            !isLiveRealTimeBatch,
+            corrections,
+            reachesLiveFrontier,
+          );
+          probes?.accept(
             observations,
             now,
             !isLiveRealTimeBatch,

@@ -16,6 +16,7 @@ import { Hono } from "hono";
 import type { CheckService } from "./check-service.ts";
 import { failure, observedTime, scalarQuery, type Env } from "./http.ts";
 import type { Observability } from "./observability.ts";
+import { createProbeService, type ProbeService } from "./probe-service.ts";
 import {
   createQueryContext,
   observationFrame,
@@ -270,6 +271,13 @@ export function topologyRouter(
   database: CenterDatabase | undefined,
   checks: CheckService | undefined,
   telemetry: Observability,
+  probes: ProbeService | undefined = database === undefined
+    ? undefined
+    : createProbeService(
+        database,
+        telemetry.probeEvaluationFinished,
+        telemetry.snapshots,
+      ),
 ) {
   const { clock } = telemetry;
 
@@ -451,7 +459,9 @@ export function topologyRouter(
         return failure(context, 400, "invalid_observation_time");
       if (
         kindQuery !== undefined &&
-        !["gateway", "neighbor", "check", "network"].includes(kindQuery)
+        !["gateway", "neighbor", "check", "probe", "network"].includes(
+          kindQuery,
+        )
       )
         return failure(context, 400, "invalid_query");
       if (nodeQuery === "") return failure(context, 400, "invalid_query");
@@ -459,6 +469,7 @@ export function topologyRouter(
         | "gateway"
         | "neighbor"
         | "check"
+        | "probe"
         | "network"
         | undefined;
 
@@ -484,7 +495,7 @@ export function topologyRouter(
         }
 
         const items: TopologyLinkItem[] = [];
-        if (kind !== "check") {
+        if (kind !== "check" && kind !== "probe") {
           for (const link of frame.topology.links) {
             if (kind !== undefined && kind !== "network" && link.kind !== kind)
               continue;
@@ -497,15 +508,19 @@ export function topologyRouter(
             items.push(link);
           }
         }
-        if (kind === undefined || kind === "check") {
-          const query = createQueryContext(
-            database,
-            at,
-            now,
-            frame,
-            telemetry.snapshots,
-          );
+        const query =
+          kind === undefined || kind === "check" || kind === "probe"
+            ? createQueryContext(database, at, now, frame, telemetry.snapshots)
+            : undefined;
+        if (query !== undefined && (kind === undefined || kind === "check")) {
           items.push(...checks.readCheckLinks(at, now, filterNodeId, query));
+        }
+        if (
+          query !== undefined &&
+          probes !== undefined &&
+          (kind === undefined || kind === "probe")
+        ) {
+          items.push(...probes.readProbeLinks(at, now, filterNodeId, query));
         }
         return items.sort((left, right) =>
           left.linkId.localeCompare(right.linkId),
@@ -526,6 +541,9 @@ export function topologyRouter(
         () => {
           if (linkId.startsWith("check:")) {
             return checks.readCheckLink(linkId.slice("check:".length), at, now);
+          }
+          if (linkId.startsWith("probe:") && probes !== undefined) {
+            return probes.readProbeLink(linkId.slice("probe:".length), at, now);
           }
           const frame = observationFrame(
             database,

@@ -26,6 +26,7 @@ function freezeTopology(topology: TopologySurface): TopologySurface {
   Object.freeze(topology.lanScopes);
   Object.freeze(topology.links);
   Object.freeze(topology.checkLinks);
+  if (topology.probeLinks !== undefined) Object.freeze(topology.probeLinks);
   return Object.freeze(topology);
 }
 

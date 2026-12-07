@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { lensHeaderSchema, type RuleDependencies } from "@enoki/core";
+import {
+  lensHeaderSchema,
+  probeHeaderSchema,
+  type RuleDependencies,
+} from "@enoki/core";
 import ts from "typescript";
 
 import { detectRuleDependencies } from "./rule-dependencies.ts";
@@ -58,7 +62,7 @@ export function compileRuleWorkspace(
   files.set(workspaceSdk, sdkDeclaration);
 
   for (const [sourcePath, source] of sources) {
-    const match = /^(checks|lenses)\/[^/\\]+\.ts$/u.exec(sourcePath);
+    const match = /^(checks|probes|lenses)\/[^/\\]+\.ts$/u.exec(sourcePath);
     if (!match || sourcePath.includes("\0")) {
       return {
         ok: false,
@@ -71,7 +75,11 @@ export function compileRuleWorkspace(
     const fileName = workspacePath(sourcePath);
     const witness = workspacePath(`.enoki/rule-${witnesses.size}.ts`);
     const definition =
-      match[1] === "checks" ? "CheckDefinition" : "LensDefinition";
+      match[1] === "checks"
+        ? "CheckDefinition"
+        : match[1] === "probes"
+          ? "ProbeDefinition"
+          : "LensDefinition";
     const moduleSpecifier = JSON.stringify(`../${sourcePath.slice(0, -3)}.js`);
 
     // A type-only witness verifies defaults that have no annotation or satisfies clause.
@@ -161,6 +169,11 @@ export function compileRuleWorkspace(
       const diagnostic = lensHeaderTextDiagnostic(file, checker);
       if (diagnostic !== undefined)
         return { ok: false, diagnostics: [diagnostic] };
+    } else if (sourcePath.startsWith("probes/")) {
+      const checker = program.getTypeChecker();
+      const diagnostic = probeHeaderDiagnostic(file, checker);
+      if (diagnostic !== undefined)
+        return { ok: false, diagnostics: [diagnostic] };
     }
   }
   const diagnostics = ts.getPreEmitDiagnostics(program);
@@ -173,7 +186,8 @@ export function compileRuleWorkspace(
 
   const checker = program.getTypeChecker();
   for (const sourcePath of sources.keys()) {
-    if (!sourcePath.startsWith("lenses/")) continue;
+    if (!sourcePath.startsWith("lenses/") && !sourcePath.startsWith("probes/"))
+      continue;
     const file = program.getSourceFile(workspacePath(sourcePath));
     const diagnostic = file && lensInputDiagnostic(file, checker, workspaceSdk);
     if (diagnostic !== undefined)
@@ -209,19 +223,90 @@ export function compileRuleWorkspace(
   return { ok: true, javascript, dependencies };
 }
 
-function lensHeaderTextDiagnostic(
+function defaultExportExpression(
   file: ts.SourceFile,
   checker: ts.TypeChecker,
-): RuleDiagnostic | undefined {
+): ts.Expression | undefined {
   const module = checker.getSymbolAtLocation(file);
   const declaration =
     module &&
     checker.getExportsOfModule(module).find((item) => item.name === "default")
       ?.declarations?.[0];
   if (!declaration) return undefined;
-  const definition = ts.isExportAssignment(declaration)
+  return ts.isExportAssignment(declaration)
     ? declaration.expression
-    : ts.isExportSpecifier(declaration) && declaration.propertyName;
+    : ts.isExportSpecifier(declaration)
+      ? declaration.propertyName
+      : undefined;
+}
+
+function staticNumberValue(
+  expression: ts.Expression,
+  checker: ts.TypeChecker,
+): number | undefined {
+  while (isTypeWrapper(expression)) expression = expression.expression;
+  if (ts.isNumericLiteral(expression)) return Number(expression.text);
+  if (
+    ts.isPrefixUnaryExpression(expression) &&
+    ts.isNumericLiteral(expression.operand)
+  ) {
+    const value = Number(expression.operand.text);
+    if (expression.operator === ts.SyntaxKind.MinusToken) return -value;
+    if (expression.operator === ts.SyntaxKind.PlusToken) return value;
+  }
+  const type = checker.getTypeAtLocation(expression);
+  if (type.isNumberLiteral()) return type.value;
+  return undefined;
+}
+
+function probeHeaderDiagnostic(
+  file: ts.SourceFile,
+  checker: ts.TypeChecker,
+): RuleDiagnostic | undefined {
+  const definition = defaultExportExpression(file, checker);
+  if (!definition) return undefined;
+  for (const field of ["name", "source"] as const) {
+    const reading = staticObjectString(definition, field, checker);
+    if (!reading) continue;
+    const parsed = probeHeaderSchema.shape[field].safeParse(reading.value);
+    if (!parsed.success) {
+      return diagnosticAt(reading.property, parsed.error.issues[0]!.message);
+    }
+  }
+  let unwrapped = definition;
+  while (isTypeWrapper(unwrapped)) unwrapped = unwrapped.expression;
+  if (ts.isObjectLiteralExpression(unwrapped)) {
+    for (const property of unwrapped.properties.toReversed()) {
+      if (
+        !property.name ||
+        (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name))
+      )
+        break;
+      if (property.name.text === "ttlSeconds") {
+        if (ts.isPropertyAssignment(property)) {
+          const ttl = staticNumberValue(property.initializer, checker);
+          if (ttl !== undefined) {
+            const parsed = probeHeaderSchema.shape.ttlSeconds.safeParse(ttl);
+            if (!parsed.success) {
+              return diagnosticAt(
+                property,
+                "Probe ttlSeconds must be a positive integer.",
+              );
+            }
+          }
+        }
+        break;
+      }
+    }
+  }
+  return undefined;
+}
+
+function lensHeaderTextDiagnostic(
+  file: ts.SourceFile,
+  checker: ts.TypeChecker,
+): RuleDiagnostic | undefined {
+  const definition = defaultExportExpression(file, checker);
   if (!definition) return undefined;
   for (const field of ["title", "description"] as const) {
     const reading = staticObjectString(definition, field, checker);
@@ -240,16 +325,37 @@ function lensInputDiagnostic(
   sdkFile: string,
 ): RuleDiagnostic | undefined {
   const blankSuffix = "UnitFormat suffix must be a non-blank string.";
+  const invalidReadingValue =
+    "A reading value must be a non-blank single line.";
   const isSdkSuffix = (type: ts.Type) =>
     type
       .getProperty("suffix")
       ?.declarations?.some(
         (declaration) => declaration.getSourceFile().fileName === sdkFile,
       );
+  const isSdkReading = (type: ts.Type) =>
+    type
+      .getProperty("value")
+      ?.declarations?.some(
+        (declaration) =>
+          declaration.getSourceFile().fileName === sdkFile &&
+          ts.findAncestor(
+            declaration,
+            (parent) =>
+              ts.isTypeAliasDeclaration(parent) &&
+              parent.name.text === "ProgrammaticReading",
+          ) !== undefined,
+      );
   function includesBlankString(type: ts.Type): boolean {
     return type.isUnion()
       ? type.types.some(includesBlankString)
       : type.isStringLiteral() && type.value.trim() === "";
+  }
+  function includesInvalidReadingString(type: ts.Type): boolean {
+    return type.isUnion()
+      ? type.types.some(includesInvalidReadingString)
+      : type.isStringLiteral() &&
+          (type.value.trim() === "" || /[\r\n]/u.test(type.value));
   }
 
   function sdkInput(call: ts.CallExpression) {
@@ -262,7 +368,8 @@ function lensInputDiagnostic(
         declaration,
         (parent) =>
           (ts.isInterfaceDeclaration(parent) &&
-            parent.name.text === "LensProjectContext") ||
+            (parent.name.text === "LensProjectContext" ||
+              parent.name.text === "ProbeEvalContext")) ||
           (ts.isTypeAliasDeclaration(parent) &&
             parent.name.text === "LensUnits"),
       )
@@ -287,7 +394,13 @@ function lensInputDiagnostic(
     )
       return false;
     const method = sdkInput(call)?.method;
-    if (method !== "stat" && method !== "insufficient" && method !== "custom")
+    if (
+      method !== "stat" &&
+      method !== "insufficient" &&
+      method !== "up" &&
+      method !== "down" &&
+      method !== "custom"
+    )
       return false;
 
     // The projection's actual context supplies these methods. Typed copies can be user functions.
@@ -307,13 +420,15 @@ function lensInputDiagnostic(
       parameter.parent.parameters[0] !== parameter
     )
       return false;
-    const project = ts.isMethodDeclaration(parameter.parent)
+    const entrypoint = ts.isMethodDeclaration(parameter.parent)
       ? parameter.parent
       : parameter.parent.parent;
     return (
-      (ts.isMethodDeclaration(project) || ts.isPropertyAssignment(project)) &&
-      ts.isIdentifier(project.name) &&
-      project.name.text === "project"
+      (ts.isMethodDeclaration(entrypoint) ||
+        ts.isPropertyAssignment(entrypoint)) &&
+      ts.isIdentifier(entrypoint.name) &&
+      (entrypoint.name.text === "project" ||
+        entrypoint.name.text === "evaluate")
     );
   }
 
@@ -321,6 +436,7 @@ function lensInputDiagnostic(
     argument: ts.Expression,
     field: "value" | "suffix",
     message: string,
+    rejectMultiline = false,
   ): RuleDiagnostic | undefined {
     const reading = staticObjectString(
       argument,
@@ -328,9 +444,14 @@ function lensInputDiagnostic(
       checker,
       isReadOnlySdkInput,
     );
-    return reading?.value.trim() === ""
-      ? diagnosticAt(reading.property, message)
-      : undefined;
+    if (reading === undefined) return undefined;
+    if (
+      reading.value.trim() === "" ||
+      (rejectMultiline && /[\r\n]/u.test(reading.value))
+    ) {
+      return diagnosticAt(reading.property, message);
+    }
+    return undefined;
   }
 
   // Use TypeScript's resolved SDK shape to check properties that ordinary
@@ -413,11 +534,17 @@ function lensInputDiagnostic(
         const blank =
           sdk.method === "custom"
             ? inspectBlankProperty(argument, "suffix", blankSuffix)
-            : sdk.method === "stat" || sdk.method === "insufficient"
+            : sdk.method === "stat" ||
+                sdk.method === "insufficient" ||
+                sdk.method === "up" ||
+                sdk.method === "down"
               ? inspectBlankProperty(
                   argument,
                   "value",
-                  "A stat value must be a non-blank string.",
+                  sdk.method === "up" || sdk.method === "down"
+                    ? invalidReadingValue
+                    : "A stat value must be a non-blank string.",
+                  sdk.method === "up" || sdk.method === "down",
                 )
               : undefined;
         if (blank) return blank;
@@ -438,6 +565,43 @@ function lensInputDiagnostic(
             );
             if (problem) return diagnosticAt(argument, problem);
           }
+        }
+      }
+    }
+    if (
+      (ts.isPropertyAssignment(node) ||
+        ts.isShorthandPropertyAssignment(node)) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+      node.name.text === "value" &&
+      ts.isObjectLiteralExpression(node.parent)
+    ) {
+      const contextual = checker.getContextualType(node.parent);
+      if (
+        contextual &&
+        (contextual.isUnion()
+          ? contextual.types.some(isSdkReading)
+          : isSdkReading(contextual))
+      ) {
+        if (ts.isPropertyAssignment(node)) {
+          const { initializer } = node;
+          if (
+            ts.isStringLiteralLike(initializer)
+              ? initializer.text.trim() === "" ||
+                /[\r\n]/u.test(initializer.text)
+              : includesInvalidReadingString(
+                  checker.getTypeAtLocation(initializer),
+                )
+          )
+            return diagnosticAt(initializer, invalidReadingValue);
+        } else {
+          const symbol = checker.getShorthandAssignmentValueSymbol(node);
+          if (
+            symbol &&
+            includesInvalidReadingString(
+              checker.getTypeOfSymbolAtLocation(symbol, node.name),
+            )
+          )
+            return diagnosticAt(node, invalidReadingValue);
         }
       }
     }

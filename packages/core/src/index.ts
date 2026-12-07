@@ -19,6 +19,7 @@ export * from "./topology.ts";
 export * from "./topology-queries.ts";
 export * from "./checks.ts";
 export * from "./check-runtime.ts";
+export * from "./probes.ts";
 export * from "./lenses.ts";
 export * from "./knowledge.ts";
 export * from "./series-surface.ts";

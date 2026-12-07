@@ -4,6 +4,11 @@ import type { createApp } from "./runtime.ts";
 import type { mountWebRoutes } from "./web-routes.ts";
 
 export { startCenter, type CenterOptions } from "./center.ts";
+export {
+  createProbeService,
+  type HostProbeSnapshot,
+  type ProbeService,
+} from "./probe-service.ts";
 export type AppType = ReturnType<typeof createApp>;
 /** The mounted Web reads also share the center's Bearer and error middleware. */
 export type WebAppType = ApplyGlobalResponse<
