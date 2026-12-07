@@ -255,13 +255,13 @@ fn collectors_use_loopback_tcp_and_http_without_external_tools() {
 #[test]
 fn breaks_synchronous_loops_by_deterministic_steps_not_wall_clock_time() {
     let (dir, config) = fixture(
-        "[[collectors]]\nid = \"finite\"\npath = \"finite.js\"\ntimeout_ms = 100\n\n[[collectors]]\nid = \"loop\"\npath = \"loop.js\"\ntimeout_ms = 100",
+        "[[collectors]]\nid = \"finite\"\npath = \"finite.js\"\ntimeout_ms = 50\n\n[[collectors]]\nid = \"loop\"\npath = \"loop.js\"\ntimeout_ms = 50",
     );
     fs::write(
         dir.path().join("finite.js"),
         r#"export async function collect() {
             let sum = 0;
-            for (let index = 0; index < 200_000; index += 1) sum += index;
+            for (let index = 0; index < 3_000_000; index += 1) sum += index;
             return { attributes: { "loop.sum": sum } };
         }"#,
     )
@@ -276,14 +276,21 @@ fn breaks_synchronous_loops_by_deterministic_steps_not_wall_clock_time() {
     finite
         .args(["collector", "dry-run", "finite", "--config"])
         .arg(&config);
+    let started = Instant::now();
     let finite = run_limited(finite, Duration::from_secs(10));
+    let elapsed = started.elapsed();
     assert!(
         finite.status.success(),
         "{}",
         String::from_utf8_lossy(&finite.stderr)
     );
+    // The synchronous loop takes longer than timeout_ms but stays well inside its step budget.
+    assert!(
+        elapsed > Duration::from_millis(80),
+        "The finite loop finished too quickly to prove timeout exclusion: {elapsed:?}"
+    );
     let output: Value = serde_json::from_slice(&finite.stdout).expect("normalized output");
-    assert_eq!(output["attributes"]["loop.sum"], 19_999_900_000.0);
+    assert_eq!(output["attributes"]["loop.sum"], 4_499_998_500_000.0);
 
     let mut looping = Command::new(BIN);
     looping

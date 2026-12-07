@@ -16,6 +16,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
 use std::time::{Duration, SystemTime};
 
 use ring::digest::{SHA256, digest};
@@ -26,7 +27,7 @@ use rquickjs::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, sleep};
 
 use crate::collector::{Collection, CollectionContext, Collector};
 
@@ -137,18 +138,21 @@ pub struct Script {
     version: String,
     cached: Option<(Stamp, Sandbox)>,
     host: Host,
+    budget: Rc<ExecutionBudget>,
     /// Timestamp of the last validated observation from this collector.
     pub last_run_at: Option<i64>,
     last_steps: u64,
 }
 
 impl Script {
-    pub fn new(registration: Registration, observer_id: String, limits: Limits) -> Self {
-        let host = Host::new(&registration, limits);
+    /// Each script owns its host limits so one collector's slow operations cannot starve another.
+    pub fn new(registration: Registration, observer_id: String) -> Self {
+        let host = Host::new(&registration, Limits::default());
         Self {
             registration,
             observer_id,
             host,
+            budget: ExecutionBudget::new(),
             cached: None,
             version: "unavailable".to_owned(),
             last_run_at: None,
@@ -156,21 +160,23 @@ impl Script {
         }
     }
 
-    /// Interpreter steps consumed by the last synchronous execution slice.
+    /// Cumulative interpreter steps consumed by the last collector invocation.
     pub const fn last_steps(&self) -> u64 {
         self.last_steps
     }
 
     pub async fn check(&mut self) -> Result<(), String> {
-        let deadline = self.deadline();
-        self.reload(deadline).await
+        self.budget.begin();
+        let result = self.reload().await;
+        self.last_steps = self.budget.steps();
+        result
     }
 
-    fn deadline(&self) -> Instant {
-        Instant::now() + Duration::from_millis(self.registration.timeout_ms)
+    const fn timeout(&self) -> Duration {
+        Duration::from_millis(self.registration.timeout_ms)
     }
 
-    async fn reload(&mut self, deadline: Instant) -> Result<(), String> {
+    async fn reload(&mut self) -> Result<(), String> {
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(nix::libc::O_NONBLOCK | nix::libc::O_NOCTTY)
@@ -194,15 +200,24 @@ impl Script {
             return Err("Collector script exceeds 256 KiB".to_owned());
         }
         self.version = format!("{:x}", Digest(digest(&SHA256, &source)));
-        let sandbox = Sandbox::compile(source, deadline).await?;
+        let sandbox = Sandbox::compile(source, Rc::clone(&self.budget), self.timeout()).await?;
         self.cached = Some((stamp, sandbox));
         Ok(())
     }
 
     async fn run(&mut self, observed_at: i64) -> Result<Value, String> {
-        let deadline = self.deadline();
         self.last_steps = 0;
-        self.reload(deadline).await?;
+        self.budget.begin();
+        let result = self.run_current(observed_at).await;
+        // Steps survive compile, collect, and idle failures alike.
+        self.last_steps = self.budget.steps();
+        result
+    }
+
+    async fn run_current(&mut self, observed_at: i64) -> Result<Value, String> {
+        let timeout = self.timeout();
+        let host = self.host.clone();
+        self.reload().await?;
         let Some((_, sandbox)) = &mut self.cached else {
             return Err("Collector script is unavailable".to_owned());
         };
@@ -216,8 +231,7 @@ impl Script {
             },
             "config": self.registration.config,
         });
-        let output = sandbox.collect(data, self.host.clone(), deadline).await;
-        self.last_steps = sandbox.executed_steps();
+        let output = sandbox.collect(data, host, timeout).await;
         if output.is_err() {
             // A timed-out or rejected promise can still own pending jobs in its runtime.
             self.cached = None;
@@ -288,20 +302,19 @@ struct Sandbox {
     make_context: Persistent<Function<'static>>,
     context: AsyncContext,
     budget: Rc<ExecutionBudget>,
-    executed_steps: Cell<u64>,
     runtime: AsyncRuntime,
 }
 
 impl Sandbox {
-    async fn compile(source: Vec<u8>, deadline: Instant) -> Result<Self, String> {
+    async fn compile(
+        source: Vec<u8>,
+        budget: Rc<ExecutionBudget>,
+        timeout: Duration,
+    ) -> Result<Self, String> {
         let runtime = AsyncRuntime::new().map_err(|error| error.to_string())?;
         runtime.set_memory_limit(HEAP_BYTES).await;
         runtime.set_max_stack_size(256 * 1024).await;
-        let clock = Rc::new(ExecutionBudget {
-            remaining: Cell::new(STEP_BUDGET_CALLS),
-            exhausted: Cell::new(false),
-        });
-        let interrupt = Rc::clone(&clock);
+        let interrupt = Rc::clone(&budget);
         runtime
             .set_interrupt_handler(Some(Box::new(move || interrupt.poll())))
             .await;
@@ -340,8 +353,8 @@ impl Sandbox {
             .await;
             js_result(&ctx, result)
         });
-        let (collect, object_prototype, make_context) = clock
-            .run(deadline, compile)
+        let (collect, object_prototype, make_context) = budget
+            .run_async(timeout, compile)
             .await?
             .map_err(|error| error.to_string())??;
         Ok(Self {
@@ -349,13 +362,12 @@ impl Sandbox {
             object_prototype,
             make_context,
             context,
-            budget: clock,
-            executed_steps: Cell::new(0),
+            budget,
             runtime,
         })
     }
 
-    async fn collect(&self, data: Value, host: Host, deadline: Instant) -> Result<Value, String> {
+    async fn collect(&self, data: Value, host: Host, timeout: Duration) -> Result<Value, String> {
         let collect = self.context.async_with(async |ctx| {
             let result = async {
                 let collect = self.collect.clone().restore(&ctx)?;
@@ -383,19 +395,17 @@ impl Sandbox {
             .await;
             js_result(&ctx, result)
         });
-        let outcome = self.budget.run(deadline, collect).await;
-        self.executed_steps.set(self.budget.steps());
-        let output = outcome?.map_err(|error| error.to_string())??;
-        // Drain host jobs while the invocation's deadline is still in effect.
+        let output = self
+            .budget
+            .run_async(timeout, collect)
+            .await?
+            .map_err(|error| error.to_string())??;
+        // Drain host jobs within the same cumulative step budget and async timeout.
         self.budget
-            .run(deadline, self.runtime.idle())
+            .run_async(timeout, self.runtime.idle())
             .await?
             .map_err(|error| error.to_string())?;
         Ok(output)
-    }
-
-    const fn executed_steps(&self) -> u64 {
-        self.executed_steps.get()
     }
 }
 
@@ -407,14 +417,26 @@ struct ExecutionBudget {
     /// Remaining interrupt callbacks; `QuickJS` invokes the handler after its counter expires.
     remaining: Cell<u64>,
     exhausted: Cell<bool>,
+    /// Interrupt callbacks seen so far. A poll that advances this counter executed JavaScript,
+    /// which distinguishes scheduler yields from genuine asynchronous waits.
+    progress: Cell<u64>,
 }
 
 impl ExecutionBudget {
+    fn new() -> Rc<Self> {
+        Rc::new(Self {
+            remaining: Cell::new(STEP_BUDGET_CALLS),
+            exhausted: Cell::new(false),
+            progress: Cell::new(0),
+        })
+    }
+
     fn poll(&self) -> bool {
         if self.exhausted.get() {
             return true;
         }
         let remaining = self.remaining.get();
+        self.progress.set(self.progress.get() + 1);
         if remaining == 0 {
             self.exhausted.set(true);
             return true;
@@ -423,30 +445,55 @@ impl ExecutionBudget {
         false
     }
 
-    fn reset(&self) {
+    fn begin(&self) {
         self.remaining.set(STEP_BUDGET_CALLS);
         self.exhausted.set(false);
+        self.progress.set(0);
     }
 
     const fn steps(&self) -> u64 {
         (STEP_BUDGET_CALLS - self.remaining.get()) * STEP_INTERRUPT_INTERVAL
     }
 
-    async fn run<T>(
+    /// Runs one phase of a collector invocation. A timer is armed only when the future yields,
+    /// so pure synchronous execution never consumes wall-clock `timeout_ms`; pending host I/O
+    /// and unresolved promises are still bounded.
+    async fn run_async<T>(
         &self,
-        deadline: Instant,
+        timeout: Duration,
         future: impl Future<Output = T>,
     ) -> Result<T, String> {
-        self.reset();
         let mut future = pin!(future);
-        let result = timeout_at(deadline, poll_fn(|task| future.as_mut().poll(task))).await;
+        let mut timer = pin!(sleep(timeout));
+        let mut armed = false;
+        let result = poll_fn(|context| {
+            let progress = self.progress.get();
+            let expired = armed && timer.as_mut().poll(context).is_ready();
+            match future.as_mut().poll(context) {
+                // A Ready poll may represent long synchronous work; it must never be rechecked
+                // against the wall clock after the fact.
+                Poll::Ready(value) => Poll::Ready(Ok(value)),
+                Poll::Pending => {
+                    // An expired timer with no JavaScript progress means a real async wait.
+                    if expired && self.progress.get() == progress {
+                        return Poll::Ready(Err("Collector timed out".to_owned()));
+                    }
+                    // Runnable JavaScript, host completion, or a quick scheduler yield restarts
+                    // the wait budget so only pending I/O time is counted.
+                    timer.as_mut().reset(Instant::now() + timeout);
+                    armed = true;
+                    match timer.as_mut().poll(context) {
+                        Poll::Ready(()) => Poll::Ready(Err("Collector timed out".to_owned())),
+                        Poll::Pending => Poll::Pending,
+                    }
+                }
+            }
+        })
+        .await;
         if self.exhausted.get() {
             return Err("Collector exceeded its execution step budget".to_owned());
         }
-        if Instant::now() >= deadline {
-            return Err("Collector timed out".to_owned());
-        }
-        result.map_err(|_| "Collector timed out".to_owned())
+        result
     }
 }
 

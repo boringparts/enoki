@@ -23,7 +23,7 @@ use crate::collector::{CollectionContext, Collector, normalize};
 use crate::config::Config;
 use crate::local::runtime;
 use crate::observability::{record, record_detail};
-use crate::script::{Limits, Registration, Script};
+use crate::script::{Registration, Script};
 use crate::telemetry::TelemetrySink;
 use crate::trigger::{self, TriggerSocket};
 use crate::uplink::Uplink;
@@ -67,7 +67,6 @@ async fn run_async(config_path: &Path, config: &Config) -> Result<(), String> {
     let builtins = spawn_builtins(collectors, config, &observations);
     let mut scripts = Scripts {
         entries: BTreeMap::new(),
-        limits: Limits::default(),
         observations: Rc::clone(&observations),
         cadence: config.interval(),
     };
@@ -132,6 +131,11 @@ async fn run_inputs(
                 match Config::read(config_path) {
                     Ok(config) => {
                         scripts.reload(config.collectors);
+                        observations.retain_collectors(
+                            builtins
+                                .keys()
+                                .chain(scripts.entries.keys()),
+                        );
                         record("collector_reload", "run", started, None);
                     }
                     Err(error) => record_detail("collector_reload", "run", started, Some("invalid_config"), Some(&error)),
@@ -241,7 +245,6 @@ async fn collect_builtin(
 
 struct Scripts {
     entries: BTreeMap<String, Entry>,
-    limits: Limits,
     observations: Rc<Observations>,
     cadence: Duration,
 }
@@ -285,11 +288,7 @@ impl Scripts {
             let trigger = Rc::new(Notify::new());
             let cadence = config.interval(self.cadence);
             let worker = spawn_local(collect_script(
-                Script::new(
-                    config.clone(),
-                    self.observations.observer_id.clone(),
-                    self.limits.clone(),
-                ),
+                Script::new(config.clone(), self.observations.observer_id.clone()),
                 Rc::clone(&trigger),
                 Rc::clone(&status),
                 Rc::clone(&self.observations),
@@ -411,7 +410,11 @@ impl Observations {
         let duration = started.elapsed();
         self.telemetry
             .record_collection(collector.id(), duration, summary.steps, summary.error);
-        append_metrics(&mut output, self.telemetry.metrics(duration, summary.steps));
+        let backlog = self.buffer.borrow().stats();
+        append_metrics(
+            &mut output,
+            self.telemetry.metrics(duration, summary.steps, backlog),
+        );
         let observation = Envelope {
             observer_id: self.observer_id.clone(),
             id: Uuid::new_v4().to_string(),
@@ -463,6 +466,10 @@ impl Observations {
         let stats = self.buffer.borrow().stats();
         self.telemetry.snapshot(&self.observer_id, stats)
     }
+
+    fn retain_collectors<'a>(&self, active: impl IntoIterator<Item = &'a String>) {
+        self.telemetry.retain_collectors(active);
+    }
 }
 
 /// Appends edge self-observation gauges after collector normalization, which reserves `edge.*`.
@@ -495,6 +502,9 @@ async fn upload_pending(uplink: &Uplink, cadence: Duration, observations: &Obser
             Ok(()) => {
                 let rtt = started.elapsed();
                 log_buffer_error(observations.buffer.borrow_mut().confirm(&upload), started);
+                observations
+                    .telemetry
+                    .record_buffer(observations.buffer.borrow().stats());
                 observations.telemetry.record_upload_success(rtt);
                 record("upload", "ingest", started, None);
                 delay = cadence.clamp(Duration::from_millis(100), Duration::from_secs(1));

@@ -9,6 +9,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { createServer as createUnixServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -622,6 +623,10 @@ type EdgeStatus = {
   }[];
 };
 
+function metricValue(envelope: ObservationEnvelope, key: string) {
+  return envelope.output.metrics?.find((metric) => metric.key === key)?.value;
+}
+
 async function readStatus(socket: string): Promise<EdgeStatus> {
   const { stdout } = await runCommand(binary, [
     "status",
@@ -816,6 +821,310 @@ interval_ms = 60000`,
   }
 });
 
+void test("reports steps when top-level module evaluation hits the step budget", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  try {
+    await writeFile(join(directory, "toplevel.js"), "for (;;) {}\n");
+    const agent = await startEdge(directory, {
+      observerId: "top-level-steps",
+      token,
+      center: "http://127.0.0.1:1",
+      name: "steps",
+      capacity: 10,
+      interval: 60_000,
+      extra: `[[collectors]]
+id = "toplevel"
+path = "toplevel.js"
+timeout_ms = 50
+interval_ms = 60000`,
+    });
+    try {
+      await waitForAsync(async () => {
+        try {
+          await stat(agent.triggerSocket);
+          return true;
+        } catch {
+          return false;
+        }
+      }, "The trigger socket was not bound");
+      await waitForAsync(
+        async () => {
+          const status = await readStatus(agent.triggerSocket);
+          const collector = status.collectors.find(
+            ({ id }) => id === "toplevel",
+          );
+          return (
+            collector !== undefined &&
+            collector.lastSteps !== null &&
+            collector.lastSteps > 0 &&
+            collector.lastError?.includes("step budget") === true
+          );
+        },
+        `Top-level steps were not retained:\n${agent.lines.join("\n")}`,
+      );
+      const status = await readStatus(agent.triggerSocket);
+      const collector = status.collectors.find(({ id }) => id === "toplevel");
+      assert.ok((collector?.lastSteps ?? 0) > 0);
+    } finally {
+      await agent.stop();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("isolates network and process permits per script collector", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  const held: ServerResponse[] = [];
+  try {
+    const target = createServer((request, response) => {
+      if (request.url === "/slow") {
+        held.push(response);
+        return;
+      }
+      if (request.url === "/fast") {
+        response.writeHead(200, { "Content-Type": "text/plain" });
+        response.end("fast");
+        return;
+      }
+      response.writeHead(404).end();
+    });
+    const targetUrl = await listen(target);
+    const accepted = new Map<string, ObservationEnvelope>();
+    const gateway = ingestServer(async (batch, _request, response) => {
+      for (const envelope of batch.envelopes)
+        accepted.set(envelope.envelopeId, envelope);
+      accept(response);
+    });
+    const center = await listen(gateway);
+    const marker = join(directory, "exec.marker");
+    await writeFile(
+      join(directory, "slow.js"),
+      `export async function collect(ctx) {
+        const url = ${JSON.stringify(`${targetUrl}/slow`)};
+        const command = ${JSON.stringify(`echo x >> "${marker}"; sleep 8`)};
+        await Promise.all([
+          ...Array.from({ length: 4 }, () => ctx.net.httpRequest(url, { timeoutMs: 8000 })),
+          ctx.exec("/bin/sh", ["-c", command], { timeoutMs: 8000 }),
+          ctx.exec("/bin/sh", ["-c", command], { timeoutMs: 8000 }),
+        ]);
+        return { attributes: { "slow.done": true } };
+      }`,
+    );
+    await writeFile(
+      join(directory, "fast.js"),
+      `export async function collect(ctx) {
+        const response = await ctx.net.httpRequest(
+          ${JSON.stringify(`${targetUrl}/fast`)},
+          { timeoutMs: 1000 },
+        );
+        const command = await ctx.exec("/bin/true", [], { timeoutMs: 1000 });
+        return { attributes: {
+          "fast.http": response.bodyText,
+          "fast.exec": command.exitCode,
+        } };
+      }`,
+    );
+    const agent = await startEdge(directory, {
+      observerId: "limit-isolation",
+      token,
+      center,
+      name: "limits",
+      capacity: 10,
+      interval: 60_000,
+      extra: `[[collectors]]
+id = "slow"
+path = "slow.js"
+timeout_ms = 15000
+interval_ms = 60000
+allow_exec = ["/bin/sh"]
+
+[[collectors]]
+id = "fast"
+path = "fast.js"
+timeout_ms = 800
+interval_ms = 60000
+allow_exec = ["/bin/true"]`,
+    });
+    try {
+      await waitForAsync(
+        async () => {
+          let markers = "";
+          try {
+            markers = await readFile(marker, "utf8");
+          } catch {
+            return false;
+          }
+          return (
+            held.length >= 4 && markers.split("\n").filter(Boolean).length >= 2
+          );
+        },
+        `The slow collector never saturated its permits:\n${agent.lines.join("\n")}`,
+      );
+      const before = new Set(accepted.keys());
+      await agent.trigger("fast");
+      await waitFor(
+        () =>
+          [...accepted.values()].some(
+            (envelope) =>
+              !before.has(envelope.envelopeId) &&
+              envelope.collectorId === "fast" &&
+              envelope.output.attributes?.["fast.http"] === "fast" &&
+              envelope.output.attributes?.["fast.exec"] === 0,
+          ),
+        `The fast collector was starved:\n${agent.lines.join("\n")}`,
+        3000,
+      );
+    } finally {
+      await agent.stop();
+      await Promise.all([stopServer(gateway), stopServer(target)]);
+      for (const response of held) response.destroy();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("prunes removed collectors from telemetry after SIGHUP", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  try {
+    await writeFile(
+      join(directory, "keep.js"),
+      `export async function collect() { return { attributes: { "keep.value": true } }; }`,
+    );
+    await writeFile(
+      join(directory, "drop.js"),
+      `export async function collect() { return { attributes: { "drop.value": true } }; }`,
+    );
+    const agent = await startEdge(directory, {
+      observerId: "prune-edge",
+      token,
+      center: "http://127.0.0.1:1",
+      name: "prune",
+      capacity: 10,
+      interval: 60_000,
+      extra: `[[collectors]]
+id = "keep"
+path = "keep.js"
+interval_ms = 60000
+
+[[collectors]]
+id = "drop"
+path = "drop.js"
+interval_ms = 60000`,
+    });
+    try {
+      await waitForAsync(async () => {
+        try {
+          await stat(agent.triggerSocket);
+          return true;
+        } catch {
+          return false;
+        }
+      }, "The trigger socket was not bound");
+      await waitForAsync(
+        async () => {
+          const ids = new Set(
+            (await readStatus(agent.triggerSocket)).collectors.map(
+              ({ id }) => id,
+            ),
+          );
+          return (
+            ids.has("keep") && ids.has("drop") && ids.has("builtin:system")
+          );
+        },
+        `Collectors were not recorded before reload:\n${agent.lines.join("\n")}`,
+      );
+      const config = await readFile(agent.path, "utf8");
+      await writeFile(
+        agent.path,
+        config.replace(
+          '\n[[collectors]]\nid = "drop"\npath = "drop.js"\ninterval_ms = 60000',
+          "",
+        ),
+      );
+      agent.reload();
+      await waitForAsync(
+        async () => {
+          const ids = new Set(
+            (await readStatus(agent.triggerSocket)).collectors.map(
+              ({ id }) => id,
+            ),
+          );
+          return (
+            ids.has("keep") && !ids.has("drop") && ids.has("builtin:system")
+          );
+        },
+        `Removed collector telemetry was not pruned:\n${agent.lines.join("\n")}`,
+      );
+    } finally {
+      await agent.stop();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+void test("reads a large status document over the private local socket", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
+  const socketPath = join(directory, "status.sock");
+  try {
+    const collectors = Array.from({ length: 600 }, (_, index) => ({
+      id: `collector-${index}`,
+      runs: 1,
+      failures: 0,
+      lastRunAt: 1,
+      lastDurationMs: 1,
+      p95DurationMs: 1,
+      maxDurationMs: 1,
+      lastSteps: null,
+      maxSteps: null,
+      lastError: "x".repeat(200),
+      lastFailureAt: null,
+    }));
+    const document = {
+      observerId: "large",
+      startedAt: 1,
+      at: 1,
+      buffer: { count: 0, bytes: 0, capacity: 1 },
+      upload: {
+        attempts: 0,
+        successes: 0,
+        failures: 0,
+        consecutiveFailures: 0,
+        lastRttMs: null,
+        lastSuccessAt: null,
+        lastError: null,
+      },
+      collectors,
+    };
+    const server = createUnixServer((socket) => {
+      socket.once("data", () => socket.end(`${JSON.stringify(document)}\n`));
+    });
+    server.listen(socketPath);
+    await once(server, "listening");
+    try {
+      const { stdout } = await runCommand(binary, [
+        "status",
+        "--socket-path",
+        socketPath,
+        "--json",
+      ]);
+      assert.ok(Buffer.byteLength(stdout) > 64 * 1024);
+      const status = JSON.parse(stdout) as {
+        collectors: { id: string }[];
+      };
+      assert.equal(status.collectors.length, 600);
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      await closed;
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 void test("drains bounded chunks after acknowledgement and reports offline status over the local socket", async () => {
   const directory = await mkdtemp(join(tmpdir(), "enoki-edge-e2e-"));
   try {
@@ -824,8 +1133,11 @@ void test("drains bounded chunks after acknowledgement and reports offline statu
     let failedHead: string | undefined;
     let retriedHead = false;
     const accepted = new Map<string, ObservationEnvelope>();
+    const attempted = new Map<string, ObservationEnvelope>();
     const requests: { readonly count: number; readonly bytes: number }[] = [];
     const gateway = ingestServer(async (batch, _request, response) => {
+      for (const envelope of batch.envelopes)
+        attempted.set(envelope.envelopeId, envelope);
       const bytes = batch.envelopes.reduce(
         (total, envelope) =>
           total + Buffer.byteLength(JSON.stringify(envelope)),
@@ -889,6 +1201,13 @@ interval_ms = 60000`,
       assert.equal(offline.upload.lastSuccessAt, null);
       assert.notEqual(offline.upload.lastError, null);
       assert.ok(offline.collectors.some(({ id }) => id === "bulk"));
+      assert.ok(
+        [...attempted.values()].some(
+          (envelope) =>
+            Number(metricValue(envelope, "edge.buffer.backlog_count")) > 0,
+        ),
+        "Buffered envelopes never reported a nonzero backlog",
+      );
 
       mode = "accept";
       await waitFor(
@@ -917,6 +1236,20 @@ interval_ms = 60000`,
       assert.ok(
         requests.filter(({ count }) => count > 1).length >= 2,
         "The backlog was not drained in several chunks",
+      );
+
+      const before = new Set(accepted.keys());
+      await agent.trigger("bulk");
+      await waitFor(
+        () =>
+          [...accepted.values()].some(
+            (envelope) =>
+              !before.has(envelope.envelopeId) &&
+              envelope.collectorId === "bulk" &&
+              metricValue(envelope, "edge.buffer.backlog_count") === 0 &&
+              metricValue(envelope, "edge.buffer.backlog_bytes") === 0,
+          ),
+        `The drained backlog metrics stayed stale:\n${agent.lines.join("\n")}`,
       );
     } finally {
       await agent.stop();

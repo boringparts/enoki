@@ -13,7 +13,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
 const REQUEST_LIMIT: u64 = 128;
-const STATUS_LIMIT: u64 = 64 * 1024;
+/// The private local socket may carry one diagnostic row per configured collector.
+const STATUS_LIMIT: u64 = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Collector IDs cannot contain `@`, so this request cannot collide with a trigger.

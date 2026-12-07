@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -128,9 +128,25 @@ impl TelemetrySink {
         upload.last_error = Some(error);
     }
 
-    /// Envelope metrics describe this run plus the most recently completed buffer and upload state.
-    pub fn metrics(&self, duration: Duration, steps: Option<u64>) -> Vec<Value> {
-        let state = self.state.borrow();
+    /// Drops telemetry for collectors removed by a configuration reload.
+    pub fn retain_collectors<'a>(&self, active: impl IntoIterator<Item = &'a String>) {
+        let active: BTreeSet<_> = active.into_iter().collect();
+        self.state
+            .borrow_mut()
+            .collectors
+            .retain(|id, _| active.contains(id));
+    }
+
+    /// Envelope metrics describe this run plus the live buffer and last upload state.
+    pub fn metrics(
+        &self,
+        duration: Duration,
+        steps: Option<u64>,
+        backlog: BufferStats,
+    ) -> Vec<Value> {
+        let mut state = self.state.borrow_mut();
+        state.backlog_count = backlog.count;
+        state.backlog_bytes = backlog.bytes;
         let mut metrics = vec![metric(
             METRIC_DURATION_MS,
             "ms",

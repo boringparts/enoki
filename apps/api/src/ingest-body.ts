@@ -30,7 +30,10 @@ export async function readIngestJson(request: Request): Promise<IngestBody> {
   const body = request.body;
   if (body === null) return { ok: true, value: undefined };
   const source = Readable.fromWeb(body as WebReadableStream<Uint8Array>);
-  const stream = encoding === "gzip" ? source.pipe(createGunzip()) : source;
+  const decoder = encoding === "gzip" ? createGunzip() : undefined;
+  // compose forwards source and decoder errors and tears both sides down; pipe would leave
+  // source errors unhandled and crash the center when a client aborts mid-body.
+  const stream = decoder === undefined ? source : source.compose(decoder);
   const chunks: Buffer[] = [];
   let total = 0;
   try {
@@ -38,7 +41,6 @@ export async function readIngestJson(request: Request): Promise<IngestBody> {
       const bytes = Buffer.from(chunk as Uint8Array);
       total += bytes.length;
       if (total > MAX_INGEST_BYTES) {
-        stream.destroy();
         return { ok: false, status: 413, code: "payload_too_large" };
       }
       chunks.push(bytes);
@@ -49,6 +51,11 @@ export async function readIngestJson(request: Request): Promise<IngestBody> {
       status: 400,
       code: encoding === "gzip" ? "invalid_gzip" : "invalid_body",
     };
+  } finally {
+    // Every exit path must release the web request body, especially after an overflow return.
+    stream.destroy();
+    decoder?.destroy();
+    source.destroy();
   }
   try {
     return {

@@ -15,7 +15,7 @@ use crate::buffer::now;
 use crate::builtin;
 use crate::collector::{CollectionContext, Collector, normalize};
 use crate::config::{Config, DEFAULT_CONFIG, DEFAULT_TRIGGER_SOCKET, install_crypto_provider};
-use crate::script::{Limits, Script};
+use crate::script::Script;
 use crate::trigger;
 use crate::uplink::Uplink;
 
@@ -48,12 +48,11 @@ pub fn collector(options: &[OsString]) -> Result<(), String> {
 async fn collect(command: &[OsString], config_path: &Path) -> Result<(), String> {
     let config = Config::read(config_path)?;
     let builtins = builtin::collectors(&config).map_err(|error| error.to_string())?;
-    let limits = Limits::default();
     let mut scripts: Vec<_> = config
         .collectors
         .iter()
         .cloned()
-        .map(|registration| Script::new(registration, config.observer_id.clone(), limits.clone()))
+        .map(|registration| Script::new(registration, config.observer_id.clone()))
         .collect();
 
     match command {
