@@ -336,7 +336,10 @@ void it("replays the proxy's region drift under both standards across a center r
       ).json(),
     );
     const changes = timeline.events.filter(
-      (e) => e.kind === "transitionEvent" && e.checkId === "proxy-1-region",
+      (e) =>
+        e.kind === "transitionEvent" &&
+        "checkId" in e &&
+        e.checkId === "proxy-1-region",
     );
     for (const [cause, before, after] of [
       ["realityChange", "up", "degraded"],
@@ -346,6 +349,7 @@ void it("replays the proxy's region drift under both standards across a center r
         changes.some(
           (e) =>
             e.kind === "transitionEvent" &&
+            "checkId" in e &&
             e.transitionCause === cause &&
             e.before?.state === before &&
             e.after.state === after,

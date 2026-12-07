@@ -171,15 +171,16 @@ export default {
     assert.equal(checkEvals(), evalsAtRest + 1);
     assert.equal(lensErrors(), lensErrsAtRest);
 
-    // part=checks, part=indicator, and full status on router only evaluate router's 1 check (not nas/switch).
+    // part=checks evaluates router's 1 check (not nas/switch); part=indicator and full status evaluate 0 checks (alerts/probes drive indicator).
     const evalsBeforeRouter = checkEvals();
     const routerChecks = nodeStatusChecksSchema.parse(
       await (
         await request(`/api/nodes/${router.nodeId}/status?part=checks`)
       ).json(),
     );
-    assert.equal(routerChecks.nodeCheckState, "up");
+    assert.equal("nodeCheckState" in routerChecks, false);
     assert.equal(routerChecks.checks.length, 1);
+    assert.equal(routerChecks.checks[0]?.status, "evaluated");
     assert.equal(checkEvals(), evalsBeforeRouter + 1);
 
     const routerIndicator = nodeStatusIndicatorSchema.parse(
@@ -188,15 +189,17 @@ export default {
       ).json(),
     );
     assert.equal(routerIndicator.nodeIndicator, "healthy");
-    assert.equal(checkEvals(), evalsBeforeRouter + 2);
+    assert.deepEqual(routerIndicator.activeAlerts, []);
+    assert.equal(checkEvals(), evalsBeforeRouter + 1);
 
     const routerFull = nodeStatusFullSchema.parse(
       await (await request(`/api/nodes/${router.nodeId}/status`)).json(),
     );
     assert.equal(routerFull.onlineState, "up");
-    assert.equal(routerFull.nodeCheckState, "up");
+    assert.equal("nodeCheckState" in routerFull, false);
     assert.equal(routerFull.nodeIndicator, "healthy");
-    assert.equal(checkEvals(), evalsBeforeRouter + 3);
+    assert.deepEqual(routerFull.activeAlerts, []);
+    assert.equal(checkEvals(), evalsBeforeRouter + 1);
 
     // /api/nodes?include=status, /api/topology?include=status,checkLinks, and /api/brief never run lens sandboxes.
     nodeDirectoryWithStatusSchema.parse(
@@ -255,13 +258,13 @@ export default {
     assert.equal(push1.status, 200, await push1.clone().text());
     world.clock.advance(10);
 
-    // Online node with single failing check must keep nodeCheckState=unknown while preserving real failure semantics on surfaces.
+    // Online node with failing/down checks keeps healthy alert-driven indicator while preserving real check failure semantics on surfaces.
     const statusChecks = nodeStatusChecksSchema.parse(
       await (
         await request(`/api/nodes/${nas.nodeId}/status?part=checks`)
       ).json(),
     );
-    assert.equal(statusChecks.nodeCheckState, "unknown");
+    assert.equal("nodeCheckState" in statusChecks, false);
     assert.equal(statusChecks.checks[0]?.status, "failed");
     if (statusChecks.checks[0]?.status === "failed") {
       assert.equal(statusChecks.checks[0].errorCode, "check_evaluation_failed");
@@ -271,8 +274,8 @@ export default {
       await (await request(`/api/nodes/${nas.nodeId}/status`)).json(),
     );
     assert.equal(fullStatus.onlineState, "up");
-    assert.equal(fullStatus.nodeCheckState, "unknown");
-    assert.equal(fullStatus.nodeIndicator, "unknown");
+    assert.equal("nodeCheckState" in fullStatus, false);
+    assert.equal(fullStatus.nodeIndicator, "healthy");
 
     const dirStatus = nodeDirectoryWithStatusSchema.parse(
       await (await request("/api/nodes?include=status")).json(),
@@ -293,8 +296,8 @@ export default {
       detail,
       briefNas,
     ]) {
-      assert.equal(surface.nodeCheckState, "unknown");
-      assert.equal(surface.nodeIndicator, "unknown");
+      assert.equal("nodeCheckState" in surface, false);
+      assert.equal(surface.nodeIndicator, "healthy");
     }
     const failingSummary = detail.checks[0];
     assert.equal(failingSummary?.status, "failed");
@@ -354,9 +357,14 @@ export default {
       detailCritical,
       briefCritical,
     ]) {
-      assert.equal(surface.nodeCheckState, "down");
-      assert.equal(surface.nodeIndicator, "critical");
+      assert.equal("nodeCheckState" in surface, false);
+      assert.equal(surface.nodeIndicator, "healthy");
     }
+    assert.ok(
+      detailCritical.checks.some(
+        (c) => c.status === "evaluated" && c.verdict.state === "down",
+      ),
+    );
   });
 });
 
@@ -481,7 +489,9 @@ void it("preserves retired snapshotAt vs requested at, collector error provenanc
     assert.equal(retiredStatus.retiredAt, retiredAt);
     assert.equal(retiredStatus.snapshotAt, snapshotAt);
     assert.equal(retiredStatus.lifecycle, "retired");
-    assert.equal(retiredStatus.nodeCheckState, "unchecked");
+    assert.equal("nodeCheckState" in retiredStatus, false);
+    assert.equal(retiredStatus.nodeIndicator, "unmanaged");
+    assert.deepEqual(retiredStatus.activeAlerts, []);
     assert.equal(
       logs.filter((e) => e.event === "check_evaluation").length,
       evalsBeforeStatus,
@@ -533,7 +543,6 @@ void it(
         const briefNode = brief.nodes.find((n) => n.nodeId === target.nodeId)!;
         for (const peer of [status, detail, topoNode, briefNode]) {
           assert.equal(peer.onlineState, target.onlineState);
-          assert.equal(peer.nodeCheckState, target.nodeCheckState);
           assert.equal(peer.nodeIndicator, target.nodeIndicator);
         }
         assert.deepEqual(status.topologyConflicts, target.topologyConflicts);
@@ -1034,8 +1043,7 @@ export default {
   assert.equal(caseOnline.onlineState, caseFull.onlineState);
   assert.equal(caseOnline.lastSeenAt, caseFull.lastSeenAt);
 
-  // Retained via active check rule pushed at now=2500 (using offlineNeverOnline); ?part=online runs 0 check sandboxes
-  // and reuses the cached query when resolved by title.
+  // Retained via active check rule pushed at now=2500 (using offlineNeverOnline); ?part=online and full /status run 0 check sandboxes.
   const checkEvalsBefore = logs.filter(
     (e) => e.event === "check_evaluation",
   ).length;
@@ -1047,7 +1055,7 @@ export default {
   const evalsAfterFull = logs.filter(
     (e) => e.event === "check_evaluation",
   ).length;
-  assert.equal(evalsAfterFull, checkEvalsBefore + 1);
+  assert.equal(evalsAfterFull, checkEvalsBefore);
   readObservationsCalls = 0;
   const ruleOnline = nodeStatusOnlineSchema.parse(
     await (await api(`/api/nodes/off-never/status?part=online`)).json(),

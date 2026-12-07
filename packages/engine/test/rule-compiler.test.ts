@@ -98,7 +98,7 @@ void it("records static cross-layer dependencies for host-prepared snapshots", (
         `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node", kind: "stat", title: "State",
-  project(ctx) { return ctx.stat({ value: ctx.self.nodeCheckState }); },
+  project(ctx) { return ctx.stat({ value: ctx.self.nodeIndicator }); },
 } satisfies LensDefinition;`,
       ],
     ]),
@@ -106,11 +106,11 @@ export default {
   assert.ok(selfOnly.ok);
   if (selfOnly.ok) {
     assert.deepEqual(selfOnly.dependencies.get("lenses/self-state.ts"), {
-      nodeCheckState: true,
-      selfNodeCheckState: true,
+      nodeCheckState: false,
+      selfNodeCheckState: false,
       probes: false,
       alerts: false,
-      nodeIndicator: false,
+      nodeIndicator: true,
     });
   }
 
@@ -123,7 +123,7 @@ export default {
 export default {
   scope: "global", kind: "stat", title: "States",
   project(ctx) {
-    const down = ctx.nodes().filter((node) => node.nodeCheckState === "down").length;
+    const down = ctx.nodes().filter((node) => node.nodeIndicator === "critical" || node.alerts().length > 0).length;
     return ctx.stat({ value: down });
   },
 } satisfies LensDefinition;`,
@@ -133,11 +133,11 @@ export default {
   assert.ok(allNodes.ok);
   if (allNodes.ok) {
     assert.deepEqual(allNodes.dependencies.get("lenses/all-states.ts"), {
-      nodeCheckState: true,
+      nodeCheckState: false,
       selfNodeCheckState: false,
       probes: false,
-      alerts: false,
-      nodeIndicator: false,
+      alerts: true,
+      nodeIndicator: true,
     });
   }
 
@@ -232,13 +232,13 @@ export default {
       [
         "lenses/peer-helper.ts",
         `import type { LensDefinition } from "@enoki/sdk";
-function isDown(self: { nodeCheckState: string }) {
-  return self.nodeCheckState === "down";
+function isCritical(self: { nodeIndicator: string }) {
+  return self.nodeIndicator === "critical";
 }
 export default {
   scope: "node", kind: "stat", title: "Peer helper",
   project(ctx) {
-    return ctx.stat({ value: ctx.nodes().filter(isDown).length });
+    return ctx.stat({ value: ctx.nodes().filter(isCritical).length });
   },
 } satisfies LensDefinition;`,
       ],
@@ -249,11 +249,11 @@ export default {
     assert.deepEqual(
       helperSelfParam.dependencies.get("lenses/peer-helper.ts"),
       {
-        nodeCheckState: true,
+        nodeCheckState: false,
         selfNodeCheckState: false,
         probes: false,
         alerts: false,
-        nodeIndicator: false,
+        nodeIndicator: true,
       },
     );
   }

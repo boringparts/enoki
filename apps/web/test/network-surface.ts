@@ -8,17 +8,17 @@ import {
 } from "@enoki/core";
 
 const indicators = [
-  ["critical", "up", "down", "down"],
-  ["warning", "up", "degraded", "degraded"],
-  ["asleep", "asleep", "unknown", "unknown"],
-  ["unknown", "offline", "unknown", "unknown"],
-  ["healthy", "up", "up", "up"],
-  ["unchecked", "up", "unchecked", undefined],
+  ["critical", "up", "down"],
+  ["warning", "up", "degraded"],
+  ["asleep", "asleep", "unknown"],
+  ["healthy", "up", "up"],
+  ["unmanaged", "unmanaged", undefined],
 ] as const;
 
 function createNetworkSurface(sites: readonly string[]): TopologySurface {
+  const at = Date.UTC(2025, 0, 1);
   const surface: TopologySurface = {
-    at: Date.UTC(2025, 0, 1),
+    at,
     nodes: [],
     lanScopes: [],
     links: [],
@@ -29,7 +29,7 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
     surface.lanScopes.push({ scopeKey: site, cidrs: [cidr] });
     for (let slot = 0; slot < 8; slot += 1) {
       const nodeId = `${site}-${slot}`;
-      const [nodeIndicator, onlineState, nodeCheckState, state] =
+      const [nodeIndicator, onlineState, state] =
         indicators[slot % indicators.length]!;
       const sourceId = nodeId === "south-0" ? "north-0" : nodeId;
       const check = {
@@ -41,13 +41,37 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
         status: "evaluated" as const,
         verdict: { state: state ?? "unknown", detail: nodeId },
       };
+      const highestAlertSeverity =
+        nodeIndicator === "critical"
+          ? ("critical" as const)
+          : nodeIndicator === "warning"
+            ? ("warning" as const)
+            : undefined;
+      const activeAlerts =
+        highestAlertSeverity === undefined
+          ? []
+          : [
+              {
+                alertKey: `alerts/fixture-${nodeId}.ts`,
+                alertId: `fixture-${nodeId}`,
+                kind: "custom" as const,
+                scope: "node" as const,
+                title: `Fixture ${nodeId}`,
+                revisionId: 1,
+                severity: highestAlertSeverity,
+                subjectNodeId: nodeId,
+                activeSince: at,
+                lastEvaluatedAt: at,
+              },
+            ];
       surface.nodes.push({
         nodeId,
         title: nodeId,
         href: `/nodes/${nodeId}`,
         nodeIndicator,
         onlineState,
-        nodeCheckState,
+        activeAlerts,
+        ...(highestAlertSeverity === undefined ? {} : { highestAlertSeverity }),
         claimAuthority: "self",
         lifecycle: onlineState === "asleep" ? "ephemeral" : "alwaysOn",
         lanScopes: [site],

@@ -1,6 +1,7 @@
 import type { ObservationEnvelope } from "@enoki/core";
 import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
 
+import type { AlertCatchupSession, AlertService } from "./alert-service.ts";
 import type { CheckService, CatchupSession } from "./check-service.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
@@ -12,6 +13,7 @@ const defaultSliceSize = 16;
 type QueuedCatchup = {
   readonly session: CatchupSession;
   readonly probeSession?: ProbeCatchupSession | undefined;
+  readonly alertSession?: AlertCatchupSession | undefined;
   readonly totalBytes: number;
   remainingBytes: number;
 };
@@ -20,19 +22,21 @@ export type CatchupOptions = {
   readonly database: CenterDatabase;
   readonly checks: CheckService;
   readonly probes?: ProbeService | undefined;
+  readonly alerts?: AlertService | undefined;
   readonly telemetry: Observability;
   readonly notifications?: NotificationSink | undefined;
   readonly sliceSize?: number | undefined;
 };
 
 /**
- * In-process single-thread catchup queue that drains historical check and probe
- * evaluations in bounded chronological slices between `setImmediate` yields.
+ * In-process single-thread catchup queue that drains historical check, probe, and
+ * alert evaluations in bounded chronological slices between `setImmediate` yields.
  */
 export function createCatchupQueue({
   database,
   checks,
   probes,
+  alerts,
   telemetry,
   notifications,
   sliceSize = defaultSliceSize,
@@ -96,11 +100,16 @@ export function createCatchupQueue({
           head.probeSession === undefined || head.probeSession.isDone()
             ? 0
             : head.probeSession.runNextSlice(sliceSize);
-        return Math.max(checksProcessed, probesProcessed);
+        const alertsProcessed =
+          head.alertSession === undefined || head.alertSession.isDone()
+            ? 0
+            : head.alertSession.runNextSlice(sliceSize);
+        return Math.max(checksProcessed, probesProcessed, alertsProcessed);
       });
       if (
         head.session.isDone() &&
-        (head.probeSession === undefined || head.probeSession.isDone())
+        (head.probeSession === undefined || head.probeSession.isDone()) &&
+        (head.alertSession === undefined || head.alertSession.isDone())
       ) {
         head.remainingBytes = 0;
         queue.shift();
@@ -167,14 +176,22 @@ export function createCatchupQueue({
         job.corrections,
         job.reachesLiveFrontier ?? true,
       );
+      const alertSession = alerts?.prepareCatchup(
+        job.envelopes,
+        job.acceptedAt,
+        job.corrections,
+        job.reachesLiveFrontier ?? true,
+      );
       if (
         session.totalItems === 0 &&
-        (probeSession === undefined || probeSession.totalItems === 0)
+        (probeSession === undefined || probeSession.totalItems === 0) &&
+        (alertSession === undefined || alertSession.totalItems === 0)
       )
         return;
       queue.push({
         session,
         probeSession,
+        alertSession,
         totalBytes: Math.max(0, job.bytes),
         remainingBytes: Math.max(0, job.bytes),
       });

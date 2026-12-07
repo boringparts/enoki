@@ -256,7 +256,11 @@ function briefLines({
     return [
       nodeLine(node),
       ...diagnosticLines(node),
-      `  Online state: ${node.onlineState}\tCheck state: ${node.nodeCheckState}`,
+      `  Online state: ${node.onlineState}\tHealth: ${node.nodeIndicator}`,
+      ...(node.activeAlerts ?? []).map(
+        (alert) =>
+          `  Alert [${alert.severity}] ${alert.alertId}: ${alert.title}`,
+      ),
       ...(hasGuardrail
         ? [`  Guardrail scope: ${node.guardrailScope ?? guardrailScope}`]
         : []),
@@ -502,7 +506,11 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
               success: {
                 nodes: ({ nodes }) => {
                   const [first, ...rest] = nodes.flatMap((node) => [
-                    `${nodeLine(node)}\tOnline state: ${node.onlineState}\tCheck state: ${node.nodeCheckState}`,
+                    `${nodeLine(node)}\tOnline state: ${node.onlineState}\tHealth: ${node.nodeIndicator}`,
+                    ...(node.activeAlerts ?? []).map(
+                      (alert) =>
+                        `  Alert [${alert.severity}] ${alert.alertId}: ${alert.title}`,
+                    ),
                     ...(node.retiredAt === undefined
                       ? []
                       : [
@@ -632,8 +640,16 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                       return `${time}\t${event.caseId}\tCase archived: ${event.title}\t${event.verdict}`;
                     if (event.kind === "nodeRetired")
                       return `${time}\t${event.nodeId}\tNode retired: ${event.title}${event.rebindTo === undefined ? "" : ` → ${event.rebindTo}`}`;
-                    if (event.kind === "transitionEvent")
+                    if (event.kind === "transitionEvent") {
+                      if ("alertKey" in event) {
+                        const suffix =
+                          event.suppressedReason === undefined
+                            ? ""
+                            : `\t(${event.suppressedReason})`;
+                        return `${time}\t${event.subjectNodeId ?? "global"}\t${event.title}\t${event.fromState} → ${event.toState}\t${event.cause}${suffix}`;
+                      }
                       return `${time}\t${event.nodeId}\t${event.name}\t${event.before.state} → ${event.after.state}\t${event.transitionCause}`;
+                    }
                     const previous = event.revision.previousValue;
                     const { observerId, collectorId } =
                       event.revision.provenance;

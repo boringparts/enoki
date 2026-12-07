@@ -1,4 +1,9 @@
-import type { ProbeLink, TopologySurface } from "@enoki/core";
+import type {
+  ActiveAlert,
+  NodeIndicator,
+  ProbeLink,
+  TopologySurface,
+} from "@enoki/core";
 import type { CenterDatabase } from "@enoki/db";
 
 import type { HostProbeSnapshot } from "./probe-service.ts";
@@ -36,6 +41,14 @@ export type SnapshotHostProbeCache = {
   readonly items: readonly HostProbeSnapshot[];
 };
 
+export type SnapshotAlertBundle = {
+  readonly at: number;
+  readonly alerts: readonly ActiveAlert[];
+  readonly byNode: ReadonlyMap<string, readonly ActiveAlert[]>;
+  readonly indicatorsByNode: ReadonlyMap<string, NodeIndicator>;
+  readonly validUntilNow: number;
+};
+
 type ProbeSnapshotSlot = {
   readonly bundle: SnapshotProbeBundle;
   host?: SnapshotHostProbeCache;
@@ -45,6 +58,7 @@ type DatabaseSnapshotCache = {
   readonly generation: number;
   readonly entries: Map<string, ReadSnapshotEntry>;
   readonly probesByAt: Map<number, ProbeSnapshotSlot>;
+  readonly alertsByAt: Map<number, SnapshotAlertBundle>;
 };
 
 function freezeTopology(topology: TopologySurface): TopologySurface {
@@ -108,6 +122,21 @@ function freezeHostSnapshots(
   return Object.freeze(items);
 }
 
+function freezeAlertBundle(bundle: SnapshotAlertBundle): SnapshotAlertBundle {
+  for (const alert of bundle.alerts) {
+    if (alert.reading !== undefined) {
+      if ("unit" in alert.reading && alert.reading.unit !== undefined) {
+        Object.freeze(alert.reading.unit);
+      }
+      Object.freeze(alert.reading);
+    }
+    Object.freeze(alert);
+  }
+  Object.freeze(bundle.alerts);
+  for (const nodeAlerts of bundle.byNode.values()) Object.freeze(nodeAlerts);
+  return Object.freeze(bundle);
+}
+
 /**
  * Bounded LRU read-snapshot memoizer keyed by `(database, writeGeneration, at, includeRetiredNode)`.
  * Any committed transaction increments `writeGeneration`, discarding prior entries immediately.
@@ -128,6 +157,7 @@ export function createSnapshotCache(
       generation,
       entries: new Map(),
       probesByAt: new Map(),
+      alertsByAt: new Map(),
     };
     byDatabase.set(database, fresh);
     return fresh;
@@ -175,6 +205,14 @@ export function createSnapshotCache(
       includeRetiredNode: string | undefined,
       buildFrame: () => ObservationFrame,
     ): ReadSnapshotEntry {
+      // Uncommitted writes inside a transaction do not bump writeGeneration()
+      // until COMMIT, so bypass cached snapshots while writing.
+      if (database.isWriting()) {
+        return {
+          frame: freezeFrame(buildFrame()),
+          directories: new Map(),
+        };
+      }
       const store = activeStore(database);
       const key = snapshotKey(at, includeRetiredNode);
       const existing = store.entries.get(key);
@@ -198,6 +236,7 @@ export function createSnapshotCache(
       dirKey: SnapshotDirectoryKey,
       now: number,
     ): TopologySurface | undefined {
+      if (database.isWriting()) return undefined;
       const store = byDatabase.get(database);
       if (
         store === undefined ||
@@ -217,9 +256,10 @@ export function createSnapshotCache(
       topology: TopologySurface,
       validUntilNow: number,
     ): TopologySurface {
+      const frozen = freezeTopology(topology);
+      if (database.isWriting()) return frozen;
       const store = activeStore(database);
       const entry = store.entries.get(snapshotKey(at, undefined));
-      const frozen = freezeTopology(topology);
       if (entry !== undefined && nowStillValid(validUntilNow)) {
         entry.directories.set(dirKey, { topology: frozen, validUntilNow });
       }
@@ -231,6 +271,9 @@ export function createSnapshotCache(
       now: number,
       buildBundle: () => SnapshotProbeBundle,
     ): SnapshotProbeBundle {
+      if (database.isWriting()) {
+        return freezeProbeBundle(buildBundle());
+      }
       const { slot, hit } = getOrBuildProbeSlot(database, at, now, buildBundle);
       onLookup?.(hit);
       return slot.bundle;
@@ -245,6 +288,11 @@ export function createSnapshotCache(
         bundle: SnapshotProbeBundle,
       ) => readonly HostProbeSnapshot[],
     ): readonly HostProbeSnapshot[] {
+      if (database.isWriting()) {
+        return freezeHostSnapshots(
+          buildHostItems(freezeProbeBundle(buildBundle())),
+        );
+      }
       const { slot, hit } = getOrBuildProbeSlot(database, at, now, buildBundle);
       onLookup?.(hit);
       if (
@@ -263,6 +311,29 @@ export function createSnapshotCache(
         };
       }
       return items;
+    },
+    getOrBuildAlerts(
+      database: CenterDatabase,
+      at: number,
+      now: number,
+      buildBundle: () => SnapshotAlertBundle,
+    ): SnapshotAlertBundle {
+      if (database.isWriting()) {
+        return freezeAlertBundle(buildBundle());
+      }
+      const store = activeStore(database);
+      const existing = store.alertsByAt.get(at);
+      if (existing !== undefined && now < existing.validUntilNow) {
+        touchSlot(store.alertsByAt, at, existing);
+        onLookup?.(true);
+        return existing;
+      }
+      onLookup?.(false);
+      const frozen = freezeAlertBundle(buildBundle());
+      if (nowStillValid(frozen.validUntilNow) && now < frozen.validUntilNow) {
+        touchSlot(store.alertsByAt, at, frozen);
+      }
+      return frozen;
     },
   };
 }

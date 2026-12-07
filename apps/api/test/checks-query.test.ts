@@ -897,7 +897,8 @@ export default {
     const duringTimeline = await (await request("/api/timeline")).json();
     assert.equal(
       duringTimeline.events.filter(
-        (e: { kind: string }) => e.kind === "transitionEvent",
+        (e: { kind: string; checkId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.checkId === "string",
       ).length,
       0,
     );
@@ -2080,7 +2081,7 @@ export default {
       assert.equal(briefLink.lastConfirmed?.confirmedAt, t15);
     }
     const briefNasAtT2 = briefAtT2.nodes.find((n) => n.nodeId === nas.nodeId)!;
-    assert.equal(briefNasAtT2.nodeCheckState, "unknown");
+    assert.equal("nodeCheckState" in briefNasAtT2, false);
     const nodeCheck = briefNasAtT2.checks.find(
       (c) => c.checkId === "recovery-after-fail",
     );
@@ -2109,14 +2110,14 @@ export default {
     if (insuffCheck?.status === "insufficient") {
       assert.ok(typeof insuffCheck.coverage.retainedFrom === "number");
     }
-    assert.equal(routerPast.nodeCheckState, "unknown");
+    assert.equal("nodeCheckState" in routerPast, false);
     const briefPast = briefSurfaceSchema.parse(
       await (await request(`/api/brief?at=${t3}`)).json(),
     );
     const briefPastRouter = briefPast.nodes.find(
       (n) => n.nodeId === router.nodeId,
     )!;
-    assert.equal(briefPastRouter.nodeCheckState, "unknown");
+    assert.equal("nodeCheckState" in briefPastRouter, false);
     const briefInsuff = briefPastRouter.checks.find(
       (c) => c.checkId === "insufficient-history",
     );

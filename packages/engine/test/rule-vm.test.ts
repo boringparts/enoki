@@ -39,7 +39,7 @@ void it("lets a large linear node traversal finish without a wall-clock failure"
     id: `n${String(index).padStart(8, "0")}`,
     title: `node-${index}`,
     onlineState: index % 2 === 0 ? "up" : "unmanaged",
-    nodeCheckState: "unchecked",
+    nodeIndicator: index % 2 === 0 ? "healthy" : "unmanaged",
   }));
   const context: LensContext = {
     path: "lenses/count-up.ts",

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 import {
+  alertHeaderSchema,
   lensHeaderSchema,
   probeHeaderSchema,
   type RuleDependencies,
@@ -62,7 +63,9 @@ export function compileRuleWorkspace(
   files.set(workspaceSdk, sdkDeclaration);
 
   for (const [sourcePath, source] of sources) {
-    const match = /^(checks|probes|lenses)\/[^/\\]+\.ts$/u.exec(sourcePath);
+    const match = /^(checks|alerts|probes|lenses)\/[^/\\]+\.ts$/u.exec(
+      sourcePath,
+    );
     if (!match || sourcePath.includes("\0")) {
       return {
         ok: false,
@@ -77,9 +80,11 @@ export function compileRuleWorkspace(
     const definition =
       match[1] === "checks"
         ? "CheckDefinition"
-        : match[1] === "probes"
-          ? "ProbeDefinition"
-          : "LensDefinition";
+        : match[1] === "alerts"
+          ? "AlertDefinition"
+          : match[1] === "probes"
+            ? "ProbeDefinition"
+            : "LensDefinition";
     const moduleSpecifier = JSON.stringify(`../${sourcePath.slice(0, -3)}.js`);
 
     // A type-only witness verifies defaults that have no annotation or satisfies clause.
@@ -174,6 +179,11 @@ export function compileRuleWorkspace(
       const diagnostic = probeHeaderDiagnostic(file, checker);
       if (diagnostic !== undefined)
         return { ok: false, diagnostics: [diagnostic] };
+    } else if (sourcePath.startsWith("alerts/")) {
+      const checker = program.getTypeChecker();
+      const diagnostic = alertHeaderDiagnostic(file, checker);
+      if (diagnostic !== undefined)
+        return { ok: false, diagnostics: [diagnostic] };
     }
   }
   const diagnostics = ts.getPreEmitDiagnostics(program);
@@ -186,7 +196,11 @@ export function compileRuleWorkspace(
 
   const checker = program.getTypeChecker();
   for (const sourcePath of sources.keys()) {
-    if (!sourcePath.startsWith("lenses/") && !sourcePath.startsWith("probes/"))
+    if (
+      !sourcePath.startsWith("lenses/") &&
+      !sourcePath.startsWith("probes/") &&
+      !sourcePath.startsWith("alerts/")
+    )
       continue;
     const file = program.getSourceFile(workspacePath(sourcePath));
     const diagnostic = file && lensInputDiagnostic(file, checker, workspaceSdk);
@@ -256,6 +270,82 @@ function staticNumberValue(
   }
   const type = checker.getTypeAtLocation(expression);
   if (type.isNumberLiteral()) return type.value;
+  return undefined;
+}
+
+function alertHeaderDiagnostic(
+  file: ts.SourceFile,
+  checker: ts.TypeChecker,
+): RuleDiagnostic | undefined {
+  const definition = defaultExportExpression(file, checker);
+  if (!definition) return undefined;
+  let scopeValue: string | undefined;
+  const scopeReading = staticObjectString(definition, "scope", checker);
+  if (scopeReading) {
+    scopeValue = scopeReading.value;
+    const parsed = alertHeaderSchema.shape.scope.safeParse(scopeReading.value);
+    if (!parsed.success) {
+      return diagnosticAt(
+        scopeReading.property,
+        parsed.error.issues[0]!.message,
+      );
+    }
+  }
+  for (const field of ["title", "description", "subject"] as const) {
+    const reading = staticObjectString(definition, field, checker);
+    if (!reading) continue;
+    const schema =
+      field === "title"
+        ? alertHeaderSchema.shape.title
+        : field === "description"
+          ? alertHeaderSchema.shape.description
+          : alertHeaderSchema.shape.subject;
+    const parsed = schema.safeParse(reading.value);
+    if (!parsed.success) {
+      return diagnosticAt(reading.property, parsed.error.issues[0]!.message);
+    }
+    if (field === "subject" && scopeValue === "node") {
+      return diagnosticAt(
+        reading.property,
+        'Node-scoped alerts cannot define a static "subject".',
+      );
+    }
+  }
+  let unwrapped = definition;
+  while (isTypeWrapper(unwrapped)) unwrapped = unwrapped.expression;
+  if (ts.isObjectLiteralExpression(unwrapped)) {
+    for (const property of unwrapped.properties.toReversed()) {
+      if (
+        !property.name ||
+        (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name))
+      )
+        continue;
+      const field = property.name.text;
+      if (field === "subject" && scopeValue === "node") {
+        return diagnosticAt(
+          property,
+          'Node-scoped alerts cannot define a static "subject".',
+        );
+      }
+      if (field === "ttlSeconds" || field === "debounce") {
+        if (ts.isPropertyAssignment(property)) {
+          const numeric = staticNumberValue(property.initializer, checker);
+          if (numeric !== undefined) {
+            const parsed =
+              field === "ttlSeconds"
+                ? alertHeaderSchema.shape.ttlSeconds.safeParse(numeric)
+                : alertHeaderSchema.shape.debounce.safeParse(numeric);
+            if (!parsed.success) {
+              return diagnosticAt(
+                property,
+                `Alert ${field} must be a positive integer.`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
   return undefined;
 }
 
@@ -369,7 +459,8 @@ function lensInputDiagnostic(
         (parent) =>
           (ts.isInterfaceDeclaration(parent) &&
             (parent.name.text === "LensProjectContext" ||
-              parent.name.text === "ProbeEvalContext")) ||
+              parent.name.text === "ProbeEvalContext" ||
+              parent.name.text === "AlertEvalContext")) ||
           (ts.isTypeAliasDeclaration(parent) &&
             parent.name.text === "LensUnits"),
       )
@@ -399,6 +490,8 @@ function lensInputDiagnostic(
       method !== "insufficient" &&
       method !== "up" &&
       method !== "down" &&
+      method !== "warning" &&
+      method !== "critical" &&
       method !== "custom"
     )
       return false;
@@ -537,14 +630,22 @@ function lensInputDiagnostic(
             : sdk.method === "stat" ||
                 sdk.method === "insufficient" ||
                 sdk.method === "up" ||
-                sdk.method === "down"
+                sdk.method === "down" ||
+                sdk.method === "warning" ||
+                sdk.method === "critical"
               ? inspectBlankProperty(
                   argument,
                   "value",
-                  sdk.method === "up" || sdk.method === "down"
+                  sdk.method === "up" ||
+                    sdk.method === "down" ||
+                    sdk.method === "warning" ||
+                    sdk.method === "critical"
                     ? invalidReadingValue
                     : "A stat value must be a non-blank string.",
-                  sdk.method === "up" || sdk.method === "down",
+                  sdk.method === "up" ||
+                    sdk.method === "down" ||
+                    sdk.method === "warning" ||
+                    sdk.method === "critical",
                 )
               : undefined;
         if (blank) return blank;

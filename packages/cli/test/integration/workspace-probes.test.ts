@@ -148,6 +148,39 @@ export default {
             { path: "probes/rtt.ts", state: "up" },
           ],
         );
+
+        await writeFile(
+          join(workDir, "alerts", "high-rtt.ts"),
+          `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "High RTT",
+  description: "Warns when RTT exceeds 20 ms.",
+  evaluate(ctx) {
+    const rtt = ctx.self.metric("egress.rtt_ms");
+    return rtt >= 20 ? ctx.warning({ value: rtt, unit: ctx.units.duration }) : ctx.ok();
+  },
+} satisfies AlertDefinition;
+`,
+          "utf8",
+        );
+        const alertDryRun = await execCli(world, [
+          "push",
+          workDir,
+          "--dry-run",
+          "--at",
+          atIso,
+        ]);
+        assert.equal(alertDryRun.exitCode, 0, alertDryRun.stderr);
+        assert.match(alertDryRun.stdout, /alerts\/high-rtt\.ts/u);
+        assert.match(alertDryRun.stdout, /warning \(42 毫秒\)/u);
+
+        const pushAlerts = await execCli(world, ["push", workDir]);
+        assert.equal(pushAlerts.exitCode, 0, pushAlerts.stderr);
+        const briefText = await execCli(world, ["brief"]);
+        assert.equal(briefText.exitCode, 0, briefText.stderr);
+        assert.match(briefText.stdout, /Health: warning/u);
+        assert.match(briefText.stdout, /Alert \[warning\] high-rtt: High RTT/u);
       } finally {
         await rm(workDir, { recursive: true, force: true });
       }

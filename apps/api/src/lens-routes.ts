@@ -1,7 +1,6 @@
 import {
   lensBlockKindSchema,
   rulePathSchema,
-  type RuleDependencies,
   type LensBlockKind,
   type LensBlockOutcome,
   type LensResultResponse,
@@ -10,9 +9,9 @@ import {
   type NodeSurface,
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
-import type { LensNode } from "@enoki/engine";
 import { Hono, type Context } from "hono";
 
+import { createAlertService, type AlertService } from "./alert-service.ts";
 import type { CheckService } from "./check-service.ts";
 import {
   emptyQuery,
@@ -21,10 +20,16 @@ import {
   scalarQuery,
   type Env,
 } from "./http.ts";
-import { createLensProjection, lensMetadata } from "./lens-data.ts";
+import {
+  createHostLensLayerLoader,
+  createLensProjection,
+  lensMetadata,
+  type LensPreloadedLayers,
+} from "./lens-data.ts";
 import type { Observability } from "./observability.ts";
+import { createProbeService, type ProbeService } from "./probe-service.ts";
 import { createQueryContext, observationFrame } from "./rule-data.ts";
-import { lensDependencies, lensRunnerFor } from "./rule-runners.ts";
+import { lensRunnerFor } from "./rule-runners.ts";
 import { readNodeAt } from "./surface-routes.ts";
 
 function parseCsvSet<T extends string>(
@@ -51,63 +56,6 @@ function parseKinds(
   return parsed.ok ? { ok: true, kinds: parsed.values } : { ok: false };
 }
 
-type CheckStateRequirement = "none" | "self" | "all";
-
-/** Derives how much check state a rule needs before its sandbox starts. */
-function checkStateRequirement(
-  scope: LensScope,
-  dependencies: RuleDependencies,
-): CheckStateRequirement {
-  if (!dependencies.nodeCheckState) return "none";
-  if (scope === "node" && dependencies.selfNodeCheckState) return "self";
-  return "all";
-}
-
-/**
- * Evaluates required check state in the host before the lens sandbox starts.
- * The returned resolver only reads the frozen map, so a lens host callback can
- * never start a nested check sandbox.
- */
-function createCheckStateResolver(
-  checks: CheckService,
-  requirement: CheckStateRequirement,
-  effectiveAt: number,
-  now: number,
-  query: ReturnType<typeof createQueryContext>,
-  targetNode?: NodeSurface,
-): ((nodeId: string) => LensNode["nodeCheckState"] | undefined) | undefined {
-  if (requirement === "none") return undefined;
-  const states = new Map<string, LensNode["nodeCheckState"]>();
-  if (requirement === "self" && targetNode !== undefined) {
-    if (targetNode.lifecycle === "retired")
-      states.set(targetNode.nodeId, targetNode.nodeCheckState);
-    else {
-      const status = checks.readNodeStatus(
-        targetNode.nodeId,
-        effectiveAt,
-        now,
-        "checks",
-      );
-      states.set(
-        targetNode.nodeId,
-        status !== undefined && "nodeCheckState" in status
-          ? status.nodeCheckState
-          : targetNode.nodeCheckState,
-      );
-    }
-  } else {
-    const topology = checks.readDirectory(
-      effectiveAt,
-      now,
-      { status: true, checkLinks: false },
-      query,
-    );
-    for (const node of topology.nodes)
-      states.set(node.nodeId, node.nodeCheckState);
-  }
-  return (nodeId) => states.get(nodeId);
-}
-
 function resolveLensScopeContext(
   context: Context<Env>,
   database: CenterDatabase,
@@ -117,7 +65,8 @@ function resolveLensScopeContext(
   at: number,
   scope: LensScope,
   requestedNode: string | undefined,
-  requirement: CheckStateRequirement,
+  probes: ProbeService | undefined,
+  alerts: AlertService | undefined,
 ) {
   if (scope === "global" || requestedNode === undefined) {
     const query = createQueryContext(
@@ -143,13 +92,7 @@ function resolveLensScopeContext(
       },
       targetNodes: scope === "global" ? ([] as NodeSurface[]) : topology.nodes,
       query,
-      resolveCheckState: createCheckStateResolver(
-        checks,
-        requirement,
-        at,
-        now,
-        query,
-      ),
+      loadLayers: createHostLensLayerLoader({ at, now, query, probes, alerts }),
     };
   }
   const found = readNodeAt(
@@ -187,14 +130,13 @@ function resolveLensScopeContext(
     },
     targetNodes: [node],
     query,
-    resolveCheckState: createCheckStateResolver(
-      checks,
-      requirement,
-      effectiveAt,
+    loadLayers: createHostLensLayerLoader({
+      at: effectiveAt,
       now,
       query,
-      node,
-    ),
+      probes,
+      alerts,
+    }),
   };
 }
 
@@ -206,10 +148,8 @@ function evaluateCollection(
   frame: ReturnType<typeof observationFrame>,
   targetNodes: readonly NodeSurface[],
   query: ReturnType<typeof createQueryContext>,
-  resolveCheckState:
-    | ((nodeId: string) => LensNode["nodeCheckState"] | undefined)
-    | undefined,
-  kinds: ReadonlySet<LensBlockKind> | undefined,
+  loadLayers: () => LensPreloadedLayers,
+  _kinds: ReadonlySet<LensBlockKind> | undefined,
   rules: readonly LensActivation[],
 ): LensBlockOutcome[] {
   const projection = createLensProjection(
@@ -217,7 +157,7 @@ function evaluateCollection(
     frame,
     now,
     query,
-    resolveCheckState,
+    loadLayers,
     telemetry.lensEvaluationFinished,
   );
   const runners = new Map(
@@ -255,6 +195,21 @@ export function lensRouter(
   database: CenterDatabase | undefined,
   checks: CheckService | undefined,
   telemetry: Observability,
+  probes: ProbeService | undefined = database === undefined
+    ? undefined
+    : createProbeService(
+        database,
+        telemetry.probeEvaluationFinished,
+        telemetry.snapshots,
+      ),
+  alerts: AlertService | undefined = database === undefined
+    ? undefined
+    : createAlertService({
+        database,
+        probes,
+        reportEvaluation: telemetry.alertEvaluationFinished,
+        snapshots: telemetry.snapshots,
+      }),
 ) {
   return new Hono<Env>()
     .get("/lenses", scalarQuery("scope"), (context) => {
@@ -317,10 +272,6 @@ export function lensRouter(
           return failure(context, 400, "invalid_lens_target");
 
         const runner = lensRunnerFor(lens);
-        const requirement = checkStateRequirement(
-          meta.scope,
-          lensDependencies(lens),
-        );
         const resolved = resolveLensScopeContext(
           context,
           database,
@@ -330,7 +281,8 @@ export function lensRouter(
           at,
           meta.scope,
           requestedNode,
-          requirement,
+          probes,
+          alerts,
         );
         if (resolved instanceof Response) return resolved;
 
@@ -339,7 +291,7 @@ export function lensRouter(
           resolved.frame,
           now,
           resolved.query,
-          resolved.resolveCheckState,
+          resolved.loadLayers,
           telemetry.lensEvaluationFinished,
         );
         const item = projection.projectOutcome(
@@ -392,11 +344,6 @@ export function lensRouter(
                 kinds.kinds === undefined ||
                 kinds.kinds.has(lensMetadata(rule).kind),
             );
-          // Precompute check state once when any selected lens reads it; lenses
-          // that never touch it still trigger zero check evaluations.
-          const needsCheckState = rules.some(
-            (rule) => lensDependencies(rule).nodeCheckState,
-          );
           const resolved = resolveLensScopeContext(
             context,
             database,
@@ -406,7 +353,8 @@ export function lensRouter(
             at,
             scope,
             requestedNode,
-            needsCheckState ? "all" : "none",
+            probes,
+            alerts,
           );
           if (resolved instanceof Response) return resolved;
 
@@ -418,7 +366,7 @@ export function lensRouter(
             resolved.frame,
             resolved.targetNodes,
             resolved.query,
-            resolved.resolveCheckState,
+            resolved.loadLayers,
             kinds.kinds,
             rules,
           );

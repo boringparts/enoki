@@ -36,6 +36,7 @@ export type RuleEvaluationRecord = {
   readonly dbReads: number;
   readonly errorCode:
     | "check_evaluation_failed"
+    | "alert_evaluation_failed"
     | "probe_evaluation_failed"
     | "lens_evaluation_failed"
     | null;
@@ -44,6 +45,11 @@ export type RuleEvaluationRecord = {
 export type CheckEvaluationReport = (
   result: Omit<RuleEvaluationRecord, "errorCode"> & {
     readonly errorCode: "check_evaluation_failed" | null;
+  },
+) => void;
+export type AlertEvaluationReport = (
+  result: Omit<RuleEvaluationRecord, "errorCode"> & {
+    readonly errorCode: "alert_evaluation_failed" | null;
   },
 ) => void;
 export type ProbeEvaluationReport = (
@@ -59,7 +65,7 @@ export type LensEvaluationReport = (
 
 type RuleLogFields = {
   readonly at: number;
-  readonly ruleKind: "check" | "probe" | "lens";
+  readonly ruleKind: "check" | "alert" | "probe" | "lens";
   readonly ruleId: string;
   readonly nodeId: string | null;
   readonly durationMs: number;
@@ -76,6 +82,11 @@ export type CenterLogEvent =
       readonly event: "check_evaluation";
       readonly level: "info" | "error";
       readonly errorCode: "check_evaluation_failed" | null;
+    })
+  | (RuleLogFields & {
+      readonly event: "alert_evaluation";
+      readonly level: "info" | "error";
+      readonly errorCode: "alert_evaluation_failed" | null;
     })
   | (RuleLogFields & {
       readonly event: "probe_evaluation";
@@ -142,10 +153,11 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
   }
 
   function ruleEvaluation(
-    ruleKind: "check" | "probe" | "lens",
+    ruleKind: "check" | "alert" | "probe" | "lens",
     result: Omit<RuleEvaluationRecord, "errorCode"> & {
       readonly errorCode:
         | "check_evaluation_failed"
+        | "alert_evaluation_failed"
         | "probe_evaluation_failed"
         | "lens_evaluation_failed"
         | null;
@@ -173,6 +185,19 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
         ruleId,
         nodeId: nodeId ?? null,
         errorCode: errorCode as "check_evaluation_failed" | null,
+        durationMs,
+        steps,
+        dbReads,
+      });
+    } else if (ruleKind === "alert") {
+      write({
+        event: "alert_evaluation",
+        level: errorCode === null ? "info" : "error",
+        at,
+        ruleKind,
+        ruleId,
+        nodeId: nodeId ?? null,
+        errorCode: errorCode as "alert_evaluation_failed" | null,
         durationMs,
         steps,
         dbReads,
@@ -250,6 +275,9 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
     checkEvaluationFinished: ((result) => {
       ruleEvaluation("check", result);
     }) satisfies CheckEvaluationReport,
+    alertEvaluationFinished: ((result) => {
+      ruleEvaluation("alert", result);
+    }) satisfies AlertEvaluationReport,
     probeEvaluationFinished: ((result) => {
       ruleEvaluation("probe", result);
     }) satisfies ProbeEvaluationReport,

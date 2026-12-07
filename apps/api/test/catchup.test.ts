@@ -457,7 +457,8 @@ export default {
 
     const transitions = async () =>
       (await (await request("/api/timeline")).json()).events.filter(
-        (e: { kind: string }) => e.kind === "transitionEvent",
+        (e: { kind: string; checkId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.checkId === "string",
       );
 
     // Tick 1: micro-batch observed 60ms before now with all collector leases active.
@@ -569,7 +570,8 @@ export default {
 
     const transitions = async () =>
       (await (await request("/api/timeline")).json()).events.filter(
-        (e: { kind: string }) => e.kind === "transitionEvent",
+        (e: { kind: string; checkId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.checkId === "string",
       );
 
     // Intermediate historical chunk wrote historical evaluations, WITHOUT advancing live runtime or firing alerts!

@@ -13,6 +13,7 @@ import {
 import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
+import { createAlertService, type AlertService } from "./alert-service.ts";
 import type { CheckService } from "./check-service.ts";
 import { failure, observedTime, scalarQuery, type Env } from "./http.ts";
 import type { Observability } from "./observability.ts";
@@ -278,6 +279,14 @@ export function topologyRouter(
         telemetry.probeEvaluationFinished,
         telemetry.snapshots,
       ),
+  alerts: AlertService | undefined = database === undefined
+    ? undefined
+    : createAlertService({
+        database,
+        probes,
+        reportEvaluation: telemetry.alertEvaluationFinished,
+        snapshots: telemetry.snapshots,
+      }),
 ) {
   const { clock } = telemetry;
 
@@ -691,6 +700,40 @@ export function topologyRouter(
         const status = checks.readNodeStatus(requestedId, at, now, part);
         if (status === undefined)
           return failure(context, 404, "node_not_found");
+        if (
+          alerts !== undefined &&
+          status.lifecycle !== "retired" &&
+          (part === undefined || part === "indicator")
+        ) {
+          const query = createQueryContext(
+            database,
+            at,
+            now,
+            undefined,
+            telemetry.snapshots,
+          );
+          const surface = query.frame().nodes.get(status.nodeId);
+          if (surface !== undefined) {
+            const alertStatus = alerts.projectNodeStatus(
+              status.nodeId,
+              surface,
+              at,
+              now,
+              query,
+            );
+            return context.json(
+              {
+                ...status,
+                activeAlerts: alertStatus.activeAlerts,
+                ...(alertStatus.highestAlertSeverity === undefined
+                  ? {}
+                  : { highestAlertSeverity: alertStatus.highestAlertSeverity }),
+                nodeIndicator: alertStatus.nodeIndicator,
+              },
+              200,
+            );
+          }
+        }
         return context.json(status, 200);
       });
     });

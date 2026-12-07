@@ -62,7 +62,7 @@ void it("restores peer attribution and live checks on the first read of a legacy
         ).json()) as NodeSurface;
         assert.equal(firstDetail.attributes["test.peer_mark"], "initial");
         assert.equal(secondDetail.attributes["test.peer_mark"], "ok");
-        assert.equal(second.nodeCheckState, "up");
+        assert.equal("nodeCheckState" in second, false);
         assert.equal(second.nodeIndicator, "healthy");
       }
       const earlier = (await (

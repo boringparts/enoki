@@ -8,6 +8,8 @@ import {
   networkAddressSchema,
   projectTopologySurface,
   unobservedAddressNode,
+  type AlertEvaluationResult,
+  type AlertHeader,
   type AttributeRevision,
   type CheckCatalogItem,
   type CheckHeader,
@@ -28,6 +30,8 @@ import {
 } from "@enoki/core";
 import {
   rawRetentionMs,
+  type AlertBinding,
+  type AlertSignal,
   type CenterDatabase,
   type CheckBinding,
   type CheckRevision,
@@ -44,6 +48,9 @@ import {
 import {
   attributeType,
   ruleStepBudget,
+  type AlertNode,
+  type AlertProbeSnapshot,
+  type AlertRead,
   type CheckNode,
   type CheckRead,
   type CheckReading,
@@ -55,7 +62,11 @@ import {
 } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
-import { checkRunnerFor, probeRunnerFor } from "./rule-runners.ts";
+import {
+  alertRunnerFor,
+  checkRunnerFor,
+  probeRunnerFor,
+} from "./rule-runners.ts";
 import type { SnapshotCache } from "./snapshot-cache.ts";
 
 export function readSignals(read: CheckRead | ProbeRead): CheckSignal[] {
@@ -178,11 +189,16 @@ function readGraph(
         ),
     );
   }
-  return collectObservationGraph(
-    at,
-    { ...observations, peerContacts },
-    retired,
-  );
+  let nextIntervalExpiryAt = Number.POSITIVE_INFINITY;
+  for (const interval of observations.intervals) {
+    if (interval.validTo > at && interval.validTo < nextIntervalExpiryAt) {
+      nextIntervalExpiryAt = interval.validTo;
+    }
+  }
+  return {
+    ...collectObservationGraph(at, { ...observations, peerContacts }, retired),
+    nextIntervalExpiryAt,
+  };
 }
 
 export function observationFrame(
@@ -205,10 +221,15 @@ function buildObservationFrame(
   includeRetiredNode?: string,
 ) {
   const retired = database.readRetiredNodeIds(at, includeRetiredNode);
-  const collectorLeases = buildCollectorLeaseIndex(
-    database.readActiveCollectorLeases(at),
-  );
+  const activeCollectorLeases = database.readActiveCollectorLeases(at);
+  const collectorLeases = buildCollectorLeaseIndex(activeCollectorLeases);
   const evidence = readGraph(database, at, retired);
+  let nextLeaseExpiryAt = evidence.nextIntervalExpiryAt;
+  for (const lease of activeCollectorLeases) {
+    if (lease.validTo > at && lease.validTo < nextLeaseExpiryAt) {
+      nextLeaseExpiryAt = lease.validTo;
+    }
+  }
   const { graph } = evidence;
   const snapshots = new Map([[at, evidence]]);
   function evidenceAt(time: number) {
@@ -265,6 +286,11 @@ function buildObservationFrame(
     { address: string; scopeKey: string }
   >();
   for (const { binding, activatedAt } of database.readRules(at)) {
+    if (binding.kind === "alert") {
+      if (binding.subjectNodeId !== undefined)
+        referenced.add(binding.subjectNodeId);
+      continue;
+    }
     referenced.add(binding.sourceId);
     if (binding.targetId !== undefined && binding.targetAddress === undefined)
       referenced.add(binding.targetId);
@@ -423,6 +449,7 @@ function buildObservationFrame(
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
     collectorLeases,
+    nextLeaseExpiryAt,
   };
 }
 
@@ -565,7 +592,7 @@ export function observedCatalog(
   frame: ObservationFrame,
   active: readonly {
     path?: string;
-    binding: { refs: Record<string, string> };
+    binding: RuleBinding | { refs?: Record<string, string> };
   }[],
   extraProbeIds?: Iterable<string>,
 ): RuleCatalog {
@@ -578,7 +605,11 @@ export function observedCatalog(
     if (entry.path?.startsWith("probes/")) {
       probeIds.add(entry.path.slice("probes/".length, -".ts".length));
     }
-    for (const ref of Object.keys(entry.binding.refs)) nodeRefs.add(ref);
+    const refs =
+      "refs" in entry.binding && entry.binding.refs !== undefined
+        ? entry.binding.refs
+        : {};
+    for (const ref of Object.keys(refs)) nodeRefs.add(ref);
   }
 
   for (const node of frame.nodes.values()) {
@@ -620,7 +651,7 @@ export function readMetricCatalog(
   });
 }
 
-function resolveEndpointBinding<B extends RuleBinding>(
+function resolveEndpointBinding<B extends CheckBinding | ProbeBinding>(
   kind: B["kind"],
   header: B["header"],
   frame: ObservationFrame,
@@ -736,6 +767,32 @@ export function resolveProbeBinding(
   return resolveEndpointBinding("probe", header, frame, revision, dependencies);
 }
 
+export function resolveAlertBinding(
+  header: AlertHeader,
+  frame: ObservationFrame,
+  dependencies?: AlertBinding["dependencies"],
+): AlertBinding {
+  let subjectNodeId: string | undefined;
+  if (header.subject !== undefined) {
+    if (Object.hasOwn(frame.refs, header.subject)) {
+      subjectNodeId = frame.refs[header.subject]!;
+    } else {
+      const retired = frame.retiredRef(header.subject);
+      if (retired !== undefined) subjectNodeId = retired;
+      else
+        throw new Error(
+          `Unknown or ambiguous node reference: ${header.subject}.`,
+        );
+    }
+  }
+  return {
+    kind: "alert",
+    header,
+    ...(subjectNodeId === undefined ? {} : { subjectNodeId }),
+    ...(dependencies === undefined ? {} : { dependencies }),
+  };
+}
+
 function checkTargetAddress(
   binding: CheckBinding | ProbeBinding,
   graphAt: (time: number) => ObservationGraph,
@@ -780,6 +837,15 @@ export function checkTarget(
   frame: ObservationFrame,
   database: CenterDatabase,
 ) {
+  if (binding.kind === "alert") {
+    return {
+      nodeId:
+        binding.subjectNodeId === undefined
+          ? undefined
+          : database.resolveNodeId(binding.subjectNodeId),
+      targetAddress: undefined,
+    };
+  }
   const { targetId } = binding;
   const targetAddress = frame.boundAddress(binding, activatedAt);
   if (targetAddress !== undefined) {
@@ -959,6 +1025,15 @@ export function createQueryContext(
   function targetOf(
     rule: Pick<RuleActivation, "binding"> & { activatedAt?: number },
   ) {
+    if (rule.binding.kind === "alert") {
+      return {
+        nodeId:
+          rule.binding.subjectNodeId === undefined
+            ? undefined
+            : resolveEndpoint(rule.binding.subjectNodeId),
+        targetAddress: undefined,
+      };
+    }
     if (rule.binding.targetAddress !== undefined)
       return checkTarget(rule, frame(), database);
     const { targetId } = rule.binding;
@@ -1940,6 +2015,197 @@ export function evaluateProbe(
   };
 }
 
+export function evaluateAlert(
+  database: CenterDatabase,
+  frame: ObservationFrame,
+  rule: RuleActivation<AlertBinding>,
+  subjectNodeId: string | undefined,
+  probes: readonly AlertProbeSnapshot[],
+  now: number,
+  report: Observability["alertEvaluationFinished"],
+  {
+    onRead,
+    getRunner = () => alertRunnerFor(rule),
+    query = createQueryContext(database, frame.topology.at, now, frame),
+  }: {
+    onRead?: (request: AlertRead) => void;
+    getRunner?: () => ReturnType<typeof alertRunnerFor>;
+    query?: QueryContext;
+  } = {},
+): {
+  result: AlertEvaluationResult;
+  measurement: RuleMeasurement;
+  signals: AlertSignal[];
+  nextExpiryAt: number;
+} {
+  const { binding } = rule;
+  const resolveNode = (id: string): AlertNode => {
+    const resolved = database.resolveNodeId(id);
+    const surface = frame.nodes.get(resolved);
+    return {
+      id: resolved,
+      title: surface?.title ?? resolved,
+      onlineState: surface?.onlineState ?? "unmanaged",
+    };
+  };
+  const selfNode: AlertNode =
+    subjectNodeId === undefined
+      ? { id: "", title: "", onlineState: "unmanaged" }
+      : resolveNode(subjectNodeId);
+  const allNodes: AlertNode[] = [...frame.nodes.values()].map((node) => ({
+    id: node.nodeId,
+    title: node.title,
+    onlineState: node.onlineState,
+  }));
+  const nodesByRef: Record<string, AlertNode> = {};
+  for (const [ref, id] of Object.entries(frame.refs)) {
+    nodesByRef[ref] = resolveNode(id);
+  }
+  for (const node of allNodes) {
+    nodesByRef[node.id] ??= node;
+  }
+  const trustedEndpoints = new Set<string>(
+    subjectNodeId === undefined ? [] : [subjectNodeId],
+  );
+  const dependencies = new Map<string, AlertSignal>();
+  if (binding.dependencies?.probes) {
+    dependencies.set(JSON.stringify(["*", "probe", "*"]), {
+      nodeId: "*",
+      kind: "probe",
+      key: "*",
+    });
+  }
+  const startedAt = performance.now();
+  let dbReads = 0;
+  let errorCode: "alert_evaluation_failed" | null = null;
+  let nextExpiryAt = Number.POSITIVE_INFINITY;
+  let measurement: RuleMeasurement = {
+    steps: 0,
+    durationMs: 0,
+    stepBudget: ruleStepBudget(allNodes.length),
+  };
+  try {
+    const runner = getRunner();
+    const execution = runner.evaluate(
+      {
+        at: frame.topology.at,
+        self: selfNode,
+        nodes: nodesByRef,
+        allNodes,
+        probes,
+        ...(binding.header.ttlSeconds === undefined
+          ? {}
+          : { ttlSeconds: binding.header.ttlSeconds }),
+      },
+      (request) => {
+        onRead?.(request);
+        if (
+          request.kind === "metric" ||
+          request.kind === "counter" ||
+          request.kind === "fresh"
+        ) {
+          dbReads++;
+        }
+        for (const signal of readSignals(request)) {
+          const wildcardSelf =
+            binding.header.scope === "node" &&
+            subjectNodeId !== undefined &&
+            signal.nodeId === subjectNodeId;
+          const storedSignal: AlertSignal = wildcardSelf
+            ? { ...signal, nodeId: "*" }
+            : signal;
+          dependencies.set(
+            JSON.stringify([
+              storedSignal.nodeId,
+              storedSignal.kind,
+              storedSignal.key,
+            ]),
+            storedSignal,
+          );
+        }
+        const headerTtl = binding.header.ttlSeconds;
+        const ttlSeconds =
+          request.ttlSeconds === undefined
+            ? headerTtl
+            : headerTtl === undefined
+              ? request.ttlSeconds
+              : Math.min(request.ttlSeconds, headerTtl);
+        const reading = query.readProvenanceReading(request, {
+          trustedEndpoints,
+          ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+        });
+        if (reading === undefined) return undefined;
+        if (!reading.stale) {
+          const effectiveAt =
+            reading.observedAt ?? reading.provenance?.observedAt;
+          if (ttlSeconds !== undefined && effectiveAt !== undefined) {
+            nextExpiryAt = Math.min(
+              nextExpiryAt,
+              effectiveAt + ttlSeconds * 1000 + 1,
+            );
+          }
+          if (reading.provenance !== undefined) {
+            const lease = frame.collectorLeases.get(
+              `${reading.provenance.observerId}\0${reading.provenance.collectorId}`,
+            );
+            if (lease !== undefined && lease.validTo > frame.topology.at) {
+              nextExpiryAt = Math.min(nextExpiryAt, lease.validTo);
+            }
+          }
+        }
+        return {
+          value: reading.value,
+          observedAt: reading.observedAt,
+          stale: reading.stale,
+        };
+      },
+      { stepBudget: ruleStepBudget(allNodes.length) },
+    );
+    measurement = execution.measurement;
+    if (!execution.ok) {
+      errorCode = "alert_evaluation_failed";
+      return {
+        result: {
+          status: "failed",
+          errorCode: execution.errorCode,
+          error: execution.error.message,
+        },
+        measurement,
+        signals: [...dependencies.values()],
+        nextExpiryAt,
+      };
+    }
+    return {
+      result: { status: "evaluated", verdict: execution.value },
+      measurement,
+      signals: [...dependencies.values()],
+      nextExpiryAt,
+    };
+  } catch (error) {
+    errorCode = "alert_evaluation_failed";
+    return {
+      result: {
+        status: "failed",
+        errorCode: "rule_failed",
+        error:
+          error instanceof Error ? error.message : "Alert evaluation failed.",
+      },
+      measurement,
+      signals: [...dependencies.values()],
+      nextExpiryAt,
+    };
+  } finally {
+    report({
+      ruleId: rule.path,
+      ...(subjectNodeId === undefined ? {} : { nodeId: subjectNodeId }),
+      durationMs: measurement.durationMs || performance.now() - startedAt,
+      steps: measurement.steps,
+      dbReads,
+      errorCode,
+    });
+  }
+}
+
 function executeCheck(
   rule: RuleActivation<CheckBinding>,
   at: number,
@@ -2008,6 +2274,12 @@ export function checkIsRetired(
   retired = frame.retired,
 ): boolean {
   if (retired.size === 0) return false;
+  if (rule.binding.kind === "alert") {
+    return (
+      rule.binding.subjectNodeId !== undefined &&
+      retired.has(database.resolveNodeId(rule.binding.subjectNodeId))
+    );
+  }
   const { nodeId } = checkTarget(rule, frame, database);
   return (
     retired.has(database.resolveNodeId(rule.binding.sourceId)) ||

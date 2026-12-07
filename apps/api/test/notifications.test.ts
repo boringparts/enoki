@@ -103,7 +103,8 @@ export default { name: "Route", source: "Primary router", ttlSeconds: 60,
       await fetch(new URL("/api/timeline", world.url), { headers })
     ).json();
     const transitions = timeline.events.filter(
-      (e: { kind: string }) => e.kind === "transitionEvent",
+      (e: { kind: string; checkId?: string }) =>
+        e.kind === "transitionEvent" && typeof e.checkId === "string",
     );
     const [
       { eventRef: recoveryRef, ...recoveryEvent },
@@ -233,7 +234,8 @@ export default {
       await (await request(`/api/nodes/${nodeId}`)).json();
     const transitions = async () =>
       (await (await request("/api/timeline")).json()).events.filter(
-        (e: { kind: string }) => e.kind === "transitionEvent",
+        (e: { kind: string; checkId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.checkId === "string",
       );
 
     assert.deepEqual(await countsAt(), {
@@ -268,8 +270,8 @@ export default {
       unknown: 0,
     });
     const greyNode = await nodeAt();
-    assert.equal(greyNode.nodeCheckState, "unknown");
-    assert.equal(greyNode.nodeIndicator, "unknown");
+    assert.equal("nodeCheckState" in greyNode, false);
+    assert.equal(greyNode.nodeIndicator, "critical");
 
     // Repeated read-only queries and re-submitting a batch of historical failure envelopes never advance debounce.
     for (let i = 0; i < 2; i++) {
@@ -331,8 +333,13 @@ export default {
     });
     assert.equal(pushCrit.status, 200);
     const redNode = await nodeAt();
-    assert.equal(redNode.nodeCheckState, "down");
+    assert.equal("nodeCheckState" in redNode, false);
     assert.equal(redNode.nodeIndicator, "critical");
+    assert.equal(
+      redNode.checks.find((c: { checkId: string }) => c.checkId === "critical")
+        ?.verdict?.state,
+      "down",
+    );
 
     // s6 -> up (pendingCount = 1), s7 -> throw (resets pendingCount = 0, keeps incidentOpen),
     // s8 -> up (pendingCount = 1, still no recovery), s9 -> up (pendingCount = 2 -> recovery!).
@@ -525,10 +532,11 @@ export default {
     assert.equal(hook2Deliveries.length, 1);
 
     const timeline = (await (await request("/api/timeline")).json()) as {
-      events: { kind: string; after?: { state: string } }[];
+      events: { kind: string; checkId?: string; after?: { state: string } }[];
     };
     const transitions = timeline.events.filter(
-      (event) => event.kind === "transitionEvent",
+      (event) =>
+        event.kind === "transitionEvent" && typeof event.checkId === "string",
     );
     assert.equal(transitions.length, 2);
     assert.equal(transitions[0]?.after?.state, "up");

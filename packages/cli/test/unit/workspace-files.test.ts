@@ -18,6 +18,7 @@ void describe("workspace files", () => {
       const files = await workspaceFiles(dir);
       const remoteFiles = {
         "checks/a.ts": "// check\n",
+        "alerts/al.ts": "// alert\n",
         "probes/p.ts": "// probe\n",
         "lenses/l.ts": "// lens\n",
       };
@@ -44,6 +45,7 @@ void describe("workspace files", () => {
       await writeFile(join(dir, "probes", "local.ts"), "// added\n", "utf8");
       const snapshot = await workspaceFiles(dir);
       assert.deepStrictEqual(Object.keys(snapshot.files).sort(), [
+        "alerts/al.ts",
         "checks/a.ts",
         "lenses/l.ts",
         "probes/local.ts",

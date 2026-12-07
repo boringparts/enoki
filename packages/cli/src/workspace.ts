@@ -12,9 +12,13 @@ import {
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
+  type AlertPreview,
+  type AlertVerdict,
+  type CheckVerdict,
   type LensBlockOutcome,
   type LensPartial,
   type LensPreview,
+  type ProbeVerdict,
   type RuleDiagnostic,
   type UnitFormat,
   type WorkspacePushResult,
@@ -243,12 +247,60 @@ function lensPreviewLines(
   ];
 }
 
+function verdictLabel(
+  value: AlertVerdict | ProbeVerdict | CheckVerdict | null,
+  at: number,
+): string {
+  if (value === null || !("state" in value)) return "—";
+  if (!("reading" in value) || value.reading === undefined) {
+    return value.state;
+  }
+  const { reading } = value;
+  const formatted =
+    typeof reading.value === "number"
+      ? formatUnitValue(
+          reading.value,
+          "unit" in reading ? reading.unit : undefined,
+          { at },
+        )
+      : String(reading.value);
+  return `${value.state} (${formatted})`;
+}
+
+function alertPreviewLines(
+  side: string,
+  preview: AlertPreview | null,
+  at: number,
+): string[] {
+  if (preview === null) return [`  ${side}  —`];
+  const description =
+    preview.description === undefined ? [] : [`    ${preview.description}`];
+  if (preview.scope === "global") {
+    return [`  ${side}  ${verdictLabel(preview.verdict, at)}`, ...description];
+  }
+  return [
+    `  ${side}  ${preview.nodes.length} nodes`,
+    ...description,
+    ...preview.nodes.map(
+      ({ title, verdict }) => `    ${title}  ${verdictLabel(verdict, at)}`,
+    ),
+  ];
+}
+
 function previewLines(
   { path, before, after, measurement }: WorkspacePushResult["changes"][number],
   at: number,
 ): string[] {
   const measured = `${measurement.steps} steps, ${measurement.durationMs.toFixed(1)} ms`;
+  if (path.startsWith("alerts/")) {
+    return [
+      `${path}  (${measured})`,
+      ...alertPreviewLines("Before", before as AlertPreview | null, at),
+      ...alertPreviewLines("After", after as AlertPreview | null, at),
+    ];
+  }
   if (
+    path.startsWith("lenses/") ||
     (before !== null && "scope" in before) ||
     (after !== null && "scope" in after)
   )
@@ -256,32 +308,18 @@ function previewLines(
       `${path}  (${measured})`,
       ...lensPreviewLines(
         "Before",
-        before !== null && "scope" in before ? before : null,
+        before !== null && "scope" in before ? (before as LensPreview) : null,
         at,
       ),
       ...lensPreviewLines(
         "After",
-        after !== null && "scope" in after ? after : null,
+        after !== null && "scope" in after ? (after as LensPreview) : null,
         at,
       ),
     ];
-  const state = (value: typeof before) => {
-    if (value === null || !("state" in value)) return "—";
-    if (!("reading" in value) || value.reading === undefined) {
-      return value.state;
-    }
-    const { reading } = value;
-    const formatted =
-      typeof reading.value === "number"
-        ? formatUnitValue(
-            reading.value,
-            "unit" in reading ? reading.unit : undefined,
-            { at },
-          )
-        : String(reading.value);
-    return `${value.state} (${formatted})`;
-  };
-  return [`${path}  ${state(before)} → ${state(after)}  (${measured})`];
+  const single = (value: typeof before) =>
+    verdictLabel(value as ProbeVerdict | CheckVerdict | null, at);
+  return [`${path}  ${single(before)} → ${single(after)}  (${measured})`];
 }
 
 const previewFields = {

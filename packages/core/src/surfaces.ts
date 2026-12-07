@@ -1,6 +1,12 @@
 import { z } from "zod";
 
 import {
+  activeAlertSchema,
+  alertSeveritySchema,
+  type ActiveAlert,
+  type AlertSeverity,
+} from "./alerts.ts";
+import {
   attributeRevisionSchema,
   claimAuthoritySchema,
   isCollectorErrorAttributeKey,
@@ -10,9 +16,6 @@ import {
   checkAvailabilitySchema,
   checkLinkSchema,
   checkResultCollectionItemSchema,
-  type CheckState,
-  type CheckSurface,
-  type CheckVerdict,
 } from "./checks.ts";
 import {
   caseIndexSchema,
@@ -75,22 +78,12 @@ export type TopologyConflict = z.infer<typeof topologyConflictSchema>;
 
 const onlineStateFieldSchema = z.enum(["up", "asleep", "offline", "unmanaged"]);
 
-export const nodeCheckStateSchema = z.enum([
-  "up",
-  "degraded",
-  "down",
-  "unknown",
-  "unchecked",
-]);
-export type NodeCheckState = z.infer<typeof nodeCheckStateSchema>;
-
 export const nodeIndicatorSchema = z.enum([
   "critical",
   "warning",
   "asleep",
-  "unknown",
   "healthy",
-  "unchecked",
+  "unmanaged",
 ]);
 export type NodeIndicator = z.infer<typeof nodeIndicatorSchema>;
 
@@ -107,8 +100,9 @@ export const nodeSurfaceSchema = z.object({
   retiredAt: z.number().optional(),
   snapshotAt: z.number().optional(),
   onlineState: onlineStateFieldSchema,
-  nodeCheckState: nodeCheckStateSchema,
   nodeIndicator: nodeIndicatorSchema,
+  activeAlerts: z.array(activeAlertSchema),
+  highestAlertSeverity: alertSeveritySchema.optional(),
   claimAuthority: claimAuthoritySchema,
   lifecycle: lifecycleFieldSchema,
   lanScopes: z.array(z.string()),
@@ -156,9 +150,9 @@ export type TopologySurface = z.infer<typeof topologySurfaceSchema>;
 
 export const nodeStatusFieldsSchema = z.object({
   onlineState: onlineStateFieldSchema,
-  nodeCheckState: nodeCheckStateSchema,
   topologyConflicts: z.array(topologyConflictSchema),
   nodeIndicator: nodeIndicatorSchema,
+  highestAlertSeverity: alertSeveritySchema.optional(),
 });
 export type NodeStatusFields = z.infer<typeof nodeStatusFieldsSchema>;
 
@@ -284,7 +278,6 @@ export const nodeStatusOnlineSchema = nodeStatusBaseSchema.extend({
 export type NodeStatusOnline = z.infer<typeof nodeStatusOnlineSchema>;
 
 export const nodeStatusChecksSchema = nodeStatusBaseSchema.extend({
-  nodeCheckState: nodeCheckStateSchema,
   checks: z.array(checkResultCollectionItemSchema),
 });
 export type NodeStatusChecks = z.infer<typeof nodeStatusChecksSchema>;
@@ -296,14 +289,17 @@ export type NodeStatusConflicts = z.infer<typeof nodeStatusConflictsSchema>;
 
 export const nodeStatusIndicatorSchema = nodeStatusBaseSchema.extend({
   nodeIndicator: nodeIndicatorSchema,
+  activeAlerts: z.array(activeAlertSchema),
+  highestAlertSeverity: alertSeveritySchema.optional(),
 });
 export type NodeStatusIndicator = z.infer<typeof nodeStatusIndicatorSchema>;
 
 export const nodeStatusFullSchema = nodeStatusBaseSchema.extend({
   onlineState: onlineStateFieldSchema,
-  nodeCheckState: nodeCheckStateSchema,
   topologyConflicts: z.array(topologyConflictSchema),
   nodeIndicator: nodeIndicatorSchema,
+  activeAlerts: z.array(activeAlertSchema),
+  highestAlertSeverity: alertSeveritySchema.optional(),
   lastSelfAt: z.number().optional(),
   lastSeenAt: z.number().optional(),
   collectorErrors: nodeSurfaceSchema.shape.collectorErrors,
@@ -331,14 +327,8 @@ export function projectNodeSurface(
   { observerId, identityAnchor, ...node }: ObservedNode,
   _query?: SurfaceQuery,
 ): NodeSurface {
-  const {
-    nodeId,
-    addresses,
-    attributeRevisions,
-    claimAuthority,
-    onlineState,
-    topologyConflicts,
-  } = node;
+  const { nodeId, addresses, attributeRevisions, claimAuthority, onlineState } =
+    node;
   const protocolName =
     stringAttribute(attributeRevisions, "overlay.dns_name")?.split(".")[0] ||
     undefined;
@@ -368,8 +358,8 @@ export function projectNodeSurface(
       identityAnchor ??
       nodeId,
     ...(role === undefined ? {} : { role }),
-    nodeCheckState: "unchecked",
-    nodeIndicator: nodeIndicator(onlineState, topologyConflicts, "unchecked"),
+    activeAlerts: [],
+    nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
     checks: [],
     attributes,
     ...collectorErrors(attributes),
@@ -409,64 +399,59 @@ export function withGuardrail(
   };
 }
 
-export type CheckIndicatorInput =
-  | { verdict: CheckVerdict }
-  | { status: "evaluated"; verdict: CheckVerdict }
-  | { status: "failed" | "insufficient" };
+export type DeriveNodeIndicatorInput = {
+  onlineState: NodeSurface["onlineState"];
+  activeAlerts: readonly Pick<ActiveAlert, "severity">[];
+  hasUpProbe?: boolean;
+};
 
-/** Aggregates check outcomes into a node check state, treating execution failures and gaps as unknown. */
-export function aggregateNodeCheckState(
-  checks: readonly CheckIndicatorInput[],
-): NodeSurface["nodeCheckState"] {
-  const states = new Set<CheckState>(
-    checks.map((check) =>
-      "status" in check
-        ? check.status === "evaluated"
-          ? check.verdict.state
-          : "unknown"
-        : check.verdict.state,
-    ),
-  );
-  return (
-    (["down", "degraded", "unknown", "up"] as const).find((state) =>
-      states.has(state),
-    ) ?? "unchecked"
-  );
+/** Returns the highest severity present across `activeAlerts`, if any. */
+export function highestAlertSeverity(
+  activeAlerts: readonly Pick<ActiveAlert, "severity">[],
+): AlertSeverity | undefined {
+  if (activeAlerts.some((alert) => alert.severity === "critical"))
+    return "critical";
+  if (activeAlerts.some((alert) => alert.severity === "warning"))
+    return "warning";
+  return undefined;
 }
 
-/** Check responsibility follows the link's target, or its source for a self-check. */
-export function withCheckIndicators(
+/**
+ * Derives the alert-driven five-state node indicator dot following `critical > warning > asleep > healthy > unmanaged`.
+ */
+export function deriveNodeIndicator({
+  onlineState,
+  activeAlerts,
+  hasUpProbe = false,
+}: DeriveNodeIndicatorInput): NodeIndicator {
+  const severity = highestAlertSeverity(activeAlerts);
+  if (severity !== undefined) return severity;
+  if (onlineState === "asleep") return "asleep";
+  if (onlineState === "up" || hasUpProbe) return "healthy";
+  return "unmanaged";
+}
+
+/** Attaches evaluated active alerts and recomputes `highestAlertSeverity` + five-state `nodeIndicator`. */
+export function withAlertIndicators(
   node: NodeSurface,
-  checks: CheckSurface[],
+  activeAlerts: readonly ActiveAlert[],
+  hasUpProbe = false,
 ): NodeSurface {
-  const nodeCheckState = aggregateNodeCheckState(checks);
+  const { highestAlertSeverity: _prevSeverity, ...rest } = node;
+  const severity = highestAlertSeverity(activeAlerts);
   return {
-    ...node,
-    checks,
-    nodeCheckState,
-    nodeIndicator: nodeIndicator(
-      node.onlineState,
-      node.topologyConflicts,
-      nodeCheckState,
-    ),
+    ...rest,
+    activeAlerts: [...activeAlerts],
+    ...(severity === undefined ? {} : { highestAlertSeverity: severity }),
+    nodeIndicator: deriveNodeIndicator({
+      onlineState: node.onlineState,
+      activeAlerts,
+      hasUpProbe,
+    }),
   };
 }
 
-/** Derives the unified six-state node indicator dot from connectivity, conflicts, and checks. */
-export function nodeIndicator(
-  onlineState: NodeSurface["onlineState"],
-  conflicts: readonly TopologyConflict[],
-  nodeCheckState: NodeSurface["nodeCheckState"],
-): NodeSurface["nodeIndicator"] {
-  if (conflicts.length > 0 || nodeCheckState === "down") return "critical";
-  if (nodeCheckState === "degraded") return "warning";
-  if (onlineState === "asleep") return "asleep";
-  if (onlineState === "offline" || nodeCheckState === "unknown")
-    return "unknown";
-  return nodeCheckState === "up" ? "healthy" : "unchecked";
-}
-
-/** Retirement preserves observation evidence and ends current check responsibility. */
+/** Retirement preserves observation evidence and clears all active alerts and check responsibility. */
 export function projectRetiredNode(
   node: NodeSurface,
   retirement: {
@@ -478,7 +463,12 @@ export function projectRetiredNode(
   guardrail?: Guardrail,
 ): NodeSurface {
   const { nodeId, title, retiredAt, snapshotAt } = retirement;
-  const { guardrail: oldGuardrail, role, ...observations } = node;
+  const {
+    guardrail: oldGuardrail,
+    role,
+    highestAlertSeverity: _prevSeverity,
+    ...observations
+  } = node;
   const onlineState = node.claimAuthority === "self" ? "offline" : "unmanaged";
   const archivedRole =
     node.claimAuthority === "neighbor" && oldGuardrail?.role !== undefined
@@ -495,12 +485,8 @@ export function projectRetiredNode(
     ...(snapshotAt === undefined ? {} : { snapshotAt }),
     lifecycle: "retired",
     onlineState,
-    nodeCheckState: "unchecked",
-    nodeIndicator: nodeIndicator(
-      onlineState,
-      node.topologyConflicts,
-      "unchecked",
-    ),
+    activeAlerts: [],
+    nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
     checks: [],
   };
 }
@@ -518,9 +504,10 @@ export const briefNodeSchema = nodeSurfaceSchema
     title: true,
     role: true,
     onlineState: true,
-    nodeCheckState: true,
     claimAuthority: true,
     nodeIndicator: true,
+    activeAlerts: true,
+    highestAlertSeverity: true,
     lanScopes: true,
     lastSeenAt: true,
     guardrail: true,

@@ -19,6 +19,8 @@ export * from "./topology.ts";
 export * from "./topology-queries.ts";
 export * from "./checks.ts";
 export * from "./check-runtime.ts";
+export * from "./alerts.ts";
+export * from "./alert-runtime.ts";
 export * from "./probes.ts";
 export * from "./lenses.ts";
 export * from "./knowledge.ts";

@@ -15,14 +15,14 @@ const nodeContext: LensObservations = {
     id: "n00000001",
     title: "router",
     onlineState: "up",
-    nodeCheckState: "up",
+    nodeIndicator: "healthy",
   },
   nodes: [
     {
       id: "n00000001",
       title: "router",
       onlineState: "up",
-      nodeCheckState: "up",
+      nodeIndicator: "healthy",
     },
   ],
   refs: { router: "n00000001", n00000001: "n00000001" },
@@ -36,13 +36,13 @@ const globalContext: LensObservations = {
       id: "n00000001",
       title: "router",
       onlineState: "up",
-      nodeCheckState: "up",
+      nodeIndicator: "healthy",
     },
     {
       id: "n00000002",
       title: "proxy-2",
       onlineState: "up",
-      nodeCheckState: "up",
+      nodeIndicator: "healthy",
     },
   ],
   refs: {
@@ -399,66 +399,102 @@ void it("tracks per-read provenance and windows across metric, counter, and list
   }
 });
 
-void it("resolves nodeCheckState lazily inside the sandbox only when accessed", () => {
-  const lazyContext: LensObservations = {
-    path: "lenses/lazy-check-state.ts",
+void it("reads pre-injected nodeIndicator, active alerts, and probe snapshots with zero nested callbacks", () => {
+  const preInjectedContext: LensObservations = {
+    path: "lenses/pre-injected-layers.ts",
     self: {
       id: "n00000001",
       title: "router",
       onlineState: "up",
+      nodeIndicator: "warning",
+      alerts: [
+        {
+          alertKey: "builtin:collector-error",
+          alertId: "builtin:collector-error",
+          kind: "builtin",
+          scope: "node",
+          title: "采集器报错",
+          severity: "warning",
+          subjectNodeId: "n00000001",
+          activeSince: 500,
+        },
+      ],
     },
     nodes: [
-      { id: "n00000001", title: "router", onlineState: "up" },
-      { id: "n00000002", title: "proxy-2", onlineState: "up" },
+      {
+        id: "n00000001",
+        title: "router",
+        onlineState: "up",
+        nodeIndicator: "warning",
+      },
+      {
+        id: "n00000002",
+        title: "nas",
+        onlineState: "offline",
+        nodeIndicator: "critical",
+      },
     ],
-    refs: { router: "n00000001", "proxy-2": "n00000002" },
+    refs: { router: "n00000001", nas: "n00000002" },
+    probes: [
+      {
+        id: "lan-dns",
+        name: "LAN DNS",
+        sourceId: "n00000001",
+        ownerNodeId: "n00000001",
+        status: "evaluated",
+        state: "up",
+        consecutiveFailures: 0,
+        availability: 1,
+      },
+    ],
+    alerts: [
+      {
+        alertKey: "builtin:collector-error",
+        alertId: "builtin:collector-error",
+        kind: "builtin",
+        scope: "node",
+        title: "采集器报错",
+        severity: "warning",
+        subjectNodeId: "n00000001",
+        activeSince: 500,
+      },
+      {
+        alertKey: "builtin:node-offline",
+        alertId: "builtin:node-offline",
+        kind: "builtin",
+        scope: "node",
+        title: "节点失联",
+        severity: "critical",
+        subjectNodeId: "n00000002",
+        activeSince: 400,
+      },
+    ],
   };
   const requested: string[] = [];
-
-  const metricOnly = lens(`{
+  const layerReader = lens(`{
     scope: "node",
     kind: "stat",
-    id: "metric-only",
-    title: "Metric only",
+    id: "layer-reader",
+    title: "Layer reader",
     project(ctx) {
-      const upCount = ctx.nodes().filter((n) => n.onlineState === "up").length;
-      return ctx.stat({ value: String(upCount) });
+      const selfInd = ctx.self.nodeIndicator;
+      const peerInd = ctx.nodes()[1].nodeIndicator;
+      const selfAlerts = ctx.self.alerts().length;
+      const allAlerts = ctx.alerts().length;
+      const dns = ctx.probe("lan-dns")?.state ?? "missing";
+      const count = ctx.probes().length;
+      return ctx.stat({ value: [selfInd, peerInd, selfAlerts, allAlerts, dns, count].join("/") });
     }
   }`);
-  const metricOutcome = metricOnly.project(1000, lazyContext, (req) => {
+  const outcome = layerReader.project(1000, preInjectedContext, (req) => {
     requested.push(`${req.kind}:${req.nodeId}`);
     return undefined;
   });
-  assert.equal(metricOutcome.status, "available");
-  assert.equal(requested.length, 0);
-
-  const checkReader = lens(`{
-    scope: "node",
-    kind: "stat",
-    id: "check-reader",
-    title: "Check reader",
-    project(ctx) {
-      const first = ctx.self.nodeCheckState;
-      const again = ctx.self.nodeCheckState;
-      const spreadOther = { ...ctx.nodes()[1] }.nodeCheckState;
-      return ctx.stat({ value: [first, again, spreadOther].join("/") });
-    }
-  }`);
-  const checkOutcome = checkReader.project(1000, lazyContext, (req) => {
-    requested.push(`${req.kind}:${req.nodeId}`);
-    if (req.kind === "checkState") {
-      return req.nodeId === "n00000001" ? "degraded" : "down";
-    }
-    return undefined;
-  });
-  assert.equal(checkOutcome.status, "available");
-  if (
-    checkOutcome.status === "available" &&
-    checkOutcome.block.kind === "stat"
-  ) {
-    assert.equal(checkOutcome.block.value, "degraded/degraded/down");
+  assert.equal(outcome.status, "available");
+  if (outcome.status === "available" && outcome.block.kind === "stat") {
+    assert.equal(outcome.block.value, "warning/critical/1/2/up/1");
   }
-  assert.deepEqual(requested, ["checkState:n00000001", "checkState:n00000002"]);
+  assert.deepEqual(requested, []);
 });
 
 void it("validates UnitFormat presets, rejects visual fields and invalid series options, and evaluates comparison lenses with provenance", () => {
@@ -610,7 +646,7 @@ void it("marks series lines that target the projected self node as relative read
     id: "n00000002",
     title: "peer",
     onlineState: "up",
-    nodeCheckState: "up",
+    nodeIndicator: "healthy",
   } as const;
   const context: LensObservations = {
     ...nodeContext,

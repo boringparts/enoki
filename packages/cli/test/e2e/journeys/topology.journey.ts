@@ -32,17 +32,25 @@ export default {
       .split("\n")
       .find((line) => line.startsWith("laptop\t"));
     assert.ok(laptopLine);
-    assert.match(laptopLine, /\bhealthy\b/u);
+    assert.match(laptopLine, /\bunmanaged\b/u);
     assert.doesNotMatch(laptopLine, /\boffline\b/u);
     const discoveryData = await command(["brief", "--output=structured"]);
     assert.equal(discoveryData.exitCode, 0, discoveryData.stderr);
-    const laptop = JSON.parse(discoveryData.stdout).data.nodes.find(
+    const briefData = JSON.parse(discoveryData.stdout).data;
+    const laptop = briefData.nodes.find(
       (node: { title: string }) => node.title === "laptop",
     );
     assert.partialDeepStrictEqual(laptop, {
       onlineState: "unmanaged",
-      nodeCheckState: "up",
+      nodeIndicator: "unmanaged",
     });
+    assert.equal(
+      briefData.checkLinks.find(
+        (link: { checkId: string; targetId?: string }) =>
+          link.checkId === "laptop-online" && link.targetId === laptop.nodeId,
+      )?.verdict?.state,
+      "up",
+    );
     assert.equal(laptop.offlineForMs, undefined);
     await scenario.advance(); // Enrollment adds the laptop self claim before roaming.
     const compact = await command(["brief"]);
@@ -74,7 +82,7 @@ export default {
           {
             nodeId: ids[0],
             title: "nas",
-            nodeIndicator: "unchecked",
+            nodeIndicator: "healthy",
           },
           { nodeId: ids[1], title: "router" },
         ],
@@ -178,7 +186,6 @@ export default {
       );
       assert.partialDeepStrictEqual(n, {
         onlineState: "up",
-        nodeCheckState: "unchecked",
         nodeIndicator: "critical",
         collectorErrors: { [errorKey]: "Invalid gateway" },
       });
@@ -194,10 +201,7 @@ export default {
       assert.ok(details.stdout.includes(anchor));
       assert.match(details.stdout, /Collector.*route.*Invalid gateway/u);
       if (args[0] === "node") {
-        assert.match(
-          details.stdout,
-          /Online state: up.*Check state: unchecked/u,
-        );
+        assert.match(details.stdout, /Online state: up.*Health: critical/u);
         assert.match(
           details.stdout,
           /Collector error:.*\(copy\/builtin:tailscale at /u,

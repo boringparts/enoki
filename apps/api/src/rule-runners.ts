@@ -1,6 +1,7 @@
 import type { RuleDependencies } from "@enoki/core";
 import type { RuleActivation } from "@enoki/db";
 import {
+  createAlertRunner,
   createCheckRunner,
   createLensRunner,
   createProbeRunner,
@@ -23,6 +24,7 @@ function cached<T>(cache: Map<string, T>, key: string, create: () => T): T {
 }
 
 const checkRunners = new Map<string, ReturnType<typeof createCheckRunner>>();
+const alertRunners = new Map<string, ReturnType<typeof createAlertRunner>>();
 const probeRunners = new Map<string, ReturnType<typeof createProbeRunner>>();
 const lensRunners = new Map<string, ReturnType<typeof createLensRunner>>();
 const dependencyCache = new Map<string, RuleDependencies>();
@@ -37,6 +39,12 @@ type RuleSource = Pick<RuleActivation, "hash" | "javascript">;
 export function checkRunnerFor(rule: RuleSource) {
   return cached(checkRunners, rule.hash, () =>
     createCheckRunner(rule.javascript),
+  );
+}
+
+export function alertRunnerFor(rule: RuleSource) {
+  return cached(alertRunners, rule.hash, () =>
+    createAlertRunner(rule.javascript),
   );
 }
 

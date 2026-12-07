@@ -298,7 +298,8 @@ export default { name: "Load", source: "Bypass client", ttlSeconds: 60, debounce
     await sample(first);
     await sample(second);
     const events = (await read("/api/timeline")).events.filter(
-      (event: { kind: string }) => event.kind === "transitionEvent",
+      (event: { kind: string; checkId?: string }) =>
+        event.kind === "transitionEvent" && typeof event.checkId === "string",
     );
     assert.partialDeepStrictEqual(events, [
       {
@@ -361,7 +362,8 @@ export default {name:"Uptime", source:"Bypass client", ttlSeconds:60, debounce:2
     }
     const transitions = async () =>
       (await (await request("/api/timeline")).json()).events.filter(
-        (e: { kind: string }) => e.kind === "transitionEvent",
+        (e: { kind: string; checkId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.checkId === "string",
       );
     assert.deepEqual(await transitions(), []);
     const bufferedView = checkResultsCollectionSchema.parse(
@@ -462,7 +464,8 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
     const betweenTimeline = await (await request("/api/timeline")).json();
     assert.deepEqual(
       betweenTimeline.events.filter(
-        (e: { kind: string }) => e.kind === "transitionEvent",
+        (e: { kind: string; checkId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.checkId === "string",
       ),
       [],
     );
@@ -476,7 +479,8 @@ export default {name:"Fresh", source:"Bypass client", ttlSeconds:30,
     const timeline = await (await request("/api/timeline")).json();
     assert.partialDeepStrictEqual(
       timeline.events.filter(
-        (e: { kind: string }) => e.kind === "transitionEvent",
+        (e: { kind: string; checkId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.checkId === "string",
       ),
       [
         {
@@ -607,7 +611,11 @@ export default {name:"${name}",source:"${sourceId}",target:{address:"${address}"
           (a) => a.address === address && a.scope === scope,
         ),
       );
-      assert.equal(owner.nodeIndicator, "critical");
+      assert.equal(owner.nodeIndicator, "healthy");
+      assert.equal(ownerDetail.checks[0]?.status, "evaluated");
+      if (ownerDetail.checks[0]?.status === "evaluated") {
+        assert.equal(ownerDetail.checks[0].verdict.state, "down");
+      }
       assert.equal(ownerDetail.guardrail, undefined);
     }
     assert.partialDeepStrictEqual(

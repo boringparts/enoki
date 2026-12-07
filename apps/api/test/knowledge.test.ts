@@ -372,12 +372,12 @@ export default {
     assert.deepEqual(archived.attributes, frozen.attributes);
     assert.partialDeepStrictEqual(archived, {
       onlineState: "offline",
-      nodeCheckState: "unchecked",
-      nodeIndicator: "unknown",
+      nodeIndicator: "unmanaged",
       lifecycle: "retired",
       retiredAt,
       title: "laptop",
     });
+    assert.equal("nodeCheckState" in archived, false);
     assert.partialDeepStrictEqual(
       await (await request(`${nodePath}?at=${beforeRetirement}`)).json(),
       {
@@ -598,7 +598,7 @@ void it("captures a timestamp-only retirement when an older database first reope
     assert.equal(archived.title, node.title);
     assert.deepEqual(archived.attributes, node.attributes);
     assert.deepEqual(archived.addresses, node.addresses);
-    assert.equal(archived.nodeCheckState, "unchecked");
+    assert.equal("nodeCheckState" in archived, false);
     assert.deepEqual(archived.checks, []);
   }
 });
@@ -907,14 +907,14 @@ void it("migrates a materialized retirement without losing its frozen conflicts 
   const archived = await response.json();
   assert.partialDeepStrictEqual(archived, {
     onlineState: "offline",
-    nodeCheckState: "unchecked",
-    nodeIndicator: "critical",
+    nodeIndicator: "unmanaged",
     attributes: node.attributes,
     topologyConflicts: [{ kind: "address", ...conflict }],
     collectorErrors: {
       "edge.collector.network.last_error": "Gateway disappeared",
     },
   });
+  assert.equal("nodeCheckState" in archived, false);
   for (const key of ["healthState", "coverageState", "addressConflicts"])
     assert.equal(Object.hasOwn(archived, key), false);
 });

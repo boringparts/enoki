@@ -30,6 +30,24 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
       transitionCause: "realityChange",
     },
     {
+      kind: "transitionEvent",
+      eventId: "alert-transition-42",
+      observedAt: baseTime,
+      alertKey: "alerts/high-temp.ts",
+      alertId: "high-temp",
+      alertKind: "custom",
+      scope: "node",
+      title: "High temperature",
+      subjectNodeId: "n00000001",
+      previousRevisionId: 1,
+      revisionId: 2,
+      fromState: "ok",
+      toState: "critical",
+      cause: "realityChange",
+      reading: { value: 92.4, unit: { kind: "celsius" } },
+      activeSince: baseTime,
+    },
+    {
       kind: "attributeRevision",
       observedAt: baseTime,
       nodeId: "n00000001",
@@ -81,7 +99,14 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
     assert.ok(decoded, event.kind);
     assert.equal(decoded.kind, event.kind);
     if (event.kind === "transitionEvent") {
-      assert.equal(eventRef, "transition-12");
+      assert.equal(
+        eventRef,
+        "alertKey" in event ? "alert-transition-42" : "transition-12",
+      );
+      assert.equal(
+        "source" in decoded ? decoded.source : undefined,
+        "alertKey" in event ? "alert" : "check",
+      );
     } else {
       assert.match(eventRef, /^te_[A-Za-z0-9_-]+$/u);
     }
@@ -115,6 +140,8 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
     "transition-0",
     "transition--1",
     "transition-abc",
+    "alert-transition-0",
+    "alert-transition-abc",
     "te_",
     "te_not!base64",
     "te_" + Buffer.from('["unknown","a"]').toString("base64url"),

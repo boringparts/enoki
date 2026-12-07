@@ -397,7 +397,10 @@ void it("paginates same-millisecond timeline events across all five kinds withou
   assert.equal(transitionsForCpu.events.length, 2);
   assert.ok(
     transitionsForCpu.events.every(
-      (event) => event.kind === "transitionEvent" && event.checkId === "cpu",
+      (event) =>
+        event.kind === "transitionEvent" &&
+        "checkId" in event &&
+        event.checkId === "cpu",
     ),
   );
 
@@ -412,7 +415,9 @@ void it("paginates same-millisecond timeline events across all five kinds withou
     nasEvents.events.every((event) =>
       event.kind === "caseArchived"
         ? event.nodeIds.includes(nasId)
-        : event.nodeId === nasId,
+        : event.kind === "transitionEvent" && "alertKey" in event
+          ? event.subjectNodeId === nasId
+          : event.nodeId === nasId,
     ),
   );
 });

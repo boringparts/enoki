@@ -1,6 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import type { CheckHeader, ProbeHeader, RuleDependencies } from "@enoki/core";
+import type {
+  AlertHeader,
+  CheckHeader,
+  ProbeHeader,
+  RuleDependencies,
+} from "@enoki/core";
 
 export type CheckBinding = {
   kind: "check";
@@ -26,7 +31,15 @@ export type ProbeBinding = {
   dependencies?: RuleDependencies;
 };
 
-export type RuleBinding = CheckBinding | ProbeBinding;
+export type AlertBinding = {
+  kind: "alert";
+  header: AlertHeader;
+  subjectNodeId?: string;
+  /** Static cross-layer reads recorded by the compiler for host-prepared snapshots. */
+  dependencies?: RuleDependencies;
+};
+
+export type RuleBinding = CheckBinding | ProbeBinding | AlertBinding;
 
 export type RuleActivation<Binding extends RuleBinding = RuleBinding> = {
   path: string;
@@ -43,6 +56,7 @@ export type RuleRevision<Binding extends RuleBinding = RuleBinding> =
   };
 export type CheckRevision = RuleRevision<CheckBinding>;
 export type ProbeRevision = RuleRevision<ProbeBinding>;
+export type AlertRevision = RuleRevision<AlertBinding>;
 
 type RuleRow = {
   revisionId: number;
@@ -146,6 +160,7 @@ export function createRuleStore(sqlite: DatabaseSync) {
 
   function readRules(at: number | undefined, kind: "check"): CheckRevision[];
   function readRules(at: number | undefined, kind: "probe"): ProbeRevision[];
+  function readRules(at: number | undefined, kind: "alert"): AlertRevision[];
   function readRules(at?: number): RuleRevision[];
   function readRules(at?: number, kind?: RuleBinding["kind"]): RuleRevision[] {
     const rows = at === undefined ? allCurrent.all() : allAt.all(at, at);
@@ -165,6 +180,11 @@ export function createRuleStore(sqlite: DatabaseSync) {
     at: number,
     kind: "probe",
   ): ProbeRevision[];
+  function readRuleHistory(
+    path: string,
+    at: number,
+    kind: "alert",
+  ): AlertRevision[];
   function readRuleHistory(path: string, at: number): RuleRevision[];
   function readRuleHistory(
     path: string,
@@ -185,6 +205,10 @@ export function createRuleStore(sqlite: DatabaseSync) {
     revisionId: number,
     kind: "probe",
   ): ProbeRevision | undefined;
+  function readRuleRevision(
+    revisionId: number,
+    kind: "alert",
+  ): AlertRevision | undefined;
   function readRuleRevision(revisionId: number): RuleRevision | undefined;
   function readRuleRevision(
     revisionId: number,
@@ -207,6 +231,11 @@ export function createRuleStore(sqlite: DatabaseSync) {
     at: number,
     kind: "probe",
   ): ProbeRevision | undefined;
+  function readRuleAt(
+    path: string,
+    at: number,
+    kind: "alert",
+  ): AlertRevision | undefined;
   function readRuleAt(path: string, at: number): RuleRevision | undefined;
   function readRuleAt(
     path: string,
