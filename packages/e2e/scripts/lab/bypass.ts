@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
+import { activeAlertsResponseSchema } from "@enoki/core";
 import { loadScenarioContent } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
@@ -83,7 +84,11 @@ export async function bypassGateway(run: LabRun) {
       collectors.push({ id: "default-route", allowExec: ["/usr/bin/cat"] });
     if (role === "split")
       collectors.push(
-        { id: "carrier", allowExec: ["/usr/bin/cat", "/usr/bin/sleep"] },
+        {
+          id: "carrier",
+          allowExec: ["/usr/bin/cat", "/usr/bin/sleep"],
+          intervalMs: 2000,
+        },
         { id: "upstream" },
       );
     await lab.install(role, {
@@ -207,9 +212,44 @@ export async function bypassGateway(run: LabRun) {
         l.verdict.state === "down",
     ),
   );
+  await until(
+    "gateway-vip critical alert opens on failover",
+    async () =>
+      activeAlertsResponseSchema.parse(
+        await (
+          await fetch(`${lab.center.url}/api/alerts`, {
+            headers: { authorization: `Bearer ${lab.adminToken}` },
+          })
+        ).json(),
+      ),
+    ({ alerts }) =>
+      alerts.some(
+        (a) => a.alertId === "gateway-vip" && a.severity === "critical",
+      ),
+  );
   await lab.checkpoint("handoff");
   await run.ns("router", "ip", "addr", "add", vip + "/24", "dev", "lan0");
   await ownership([primary, secondary], true);
+  await until(
+    "builtin topology-conflict alerts open on both routers",
+    async () =>
+      activeAlertsResponseSchema.parse(
+        await (
+          await fetch(`${lab.center.url}/api/alerts`, {
+            headers: { authorization: `Bearer ${lab.adminToken}` },
+          })
+        ).json(),
+      ),
+    ({ alerts }) =>
+      [primary, secondary].every((id) =>
+        alerts.some(
+          (a) =>
+            a.alertId === "builtin:topology-conflict" &&
+            a.severity === "critical" &&
+            a.subjectNodeId === id,
+        ),
+      ),
+  );
   await lab.checkpoint("conflict");
   await run.ns("router", "ip", "addr", "del", vip + "/24", "dev", "lan0");
   await ownership([secondary], false);
@@ -261,8 +301,14 @@ export async function bypassGateway(run: LabRun) {
     center: lab.center,
     adminToken: lab.adminToken,
     acceptedBatches: lab.acceptedBatches,
+    ingestEncodings: lab.ingestEncodings,
+    edgeStatus: lab.edgeStatus,
+    briefSurface: lab.briefSurface,
+    topology: lab.topology,
     capture: () => lab.archive("recovered"),
     roles: hosts.map(([role]) => role),
     splitId,
+    primaryId: primary,
+    secondaryId: secondary,
   };
 }

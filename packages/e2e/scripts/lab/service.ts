@@ -284,6 +284,37 @@ export async function verifyServices(run: LabRun) {
           ).then(() => true),
         Boolean,
       );
+      const offlineStatusJson = JSON.parse(
+        await exec(binary, "status", "--socket-path", socket, "--json"),
+      ) as {
+        observerId: string;
+        buffer: { count: number; bytes: number };
+        collectors: Array<{
+          id: string;
+          runs: number;
+          lastSteps: number | null;
+          maxSteps: number | null;
+        }>;
+      };
+      assert.equal(offlineStatusJson.observerId, system);
+      assert.ok(offlineStatusJson.buffer.count >= 1);
+      assert.ok(offlineStatusJson.buffer.bytes > 0);
+      assert.ok(
+        offlineStatusJson.collectors.some(
+          (c) =>
+            c.id === "sample" &&
+            c.runs > 0 &&
+            c.lastSteps !== null &&
+            c.maxSteps !== null,
+        ),
+      );
+      const offlineStatusText = await exec(
+        binary,
+        "status",
+        "--socket-path",
+        socket,
+      );
+      assert.match(offlineStatusText, new RegExp(`Observer: ${system}`, "u"));
       await exec(
         "/tmp/service-cli",
         "service",
@@ -430,6 +461,11 @@ export async function verifyVolatileInit(run: LabRun) {
         (e) => e.collectorId === "sample" && e.observedAt >= disconnected,
       ),
   );
+  const volatileStatus = JSON.parse(
+    await exec(binary, "status", "--config", "/boot/enoki/edge.toml", "--json"),
+  ) as { observerId: string; buffer: { count: number } };
+  assert.equal(volatileStatus.observerId, role);
+  assert.ok(volatileStatus.buffer.count >= 1);
   const reboot = Date.now();
   await docker("restart", "-t", "3", name);
   await until(

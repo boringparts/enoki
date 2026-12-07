@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 
+import {
+  activeAlertsResponseSchema,
+  lensResultResponseSchema,
+} from "@enoki/core";
 import { loadScenarioContent } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
 import { exerciseHybridHome } from "./hybrid-exercise.ts";
 import { createHybridHomeNetwork } from "./hybrid-network.ts";
 import { enrollHybridNode, startHybridServices } from "./hybrid-services.ts";
+import { packedCli } from "./production.ts";
 import type { LabRun } from "./run.ts";
 
 /** Start the healthy resident scenario. Only the capture journey changes real devices and rules. */
@@ -77,7 +82,12 @@ export async function hybridHome(run: LabRun) {
   const laptopId = before.nodes.find((n) =>
     n.addresses.some((a) => a.address === ip),
   )!.nodeId;
+  assert.equal(
+    before.nodes.find((n) => n.nodeId === laptopId)?.nodeIndicator,
+    "unmanaged",
+  );
   await lab.checkpoint("discovery");
+  const discoveryAt = (await lab.recorded()).at(-1)!.receivedAt;
   await enrollHybridNode(lab, "laptop");
   const base = await until(
     "seven managed nodes, hosted DNS and shared cloud gateway",
@@ -218,6 +228,43 @@ export async function hybridHome(run: LabRun) {
         );
       }),
   );
+  await packedCli(lab.center.url, lab.adminToken, [
+    "sink",
+    "set",
+    "smtp",
+    "--kind",
+    "smtp",
+    "--host",
+    "10.77.0.3",
+    "--port",
+    "2525",
+    "--security",
+    "none",
+    "--from",
+    "alerts@enoki.lab",
+    "--to",
+    "ops@enoki.lab",
+  ]);
+  await packedCli(lab.center.url, lab.adminToken, [
+    "sink",
+    "set",
+    "webhook",
+    "--kind",
+    "webhook",
+    "--url",
+    "http://10.77.0.3:8088/hook",
+    "--bearer-token",
+    "lab-webhook-token",
+    "--secret",
+    "lab-webhook-secret",
+  ]);
+  const listedSinks = await packedCli(lab.center.url, lab.adminToken, [
+    "sink",
+    "list",
+    "--output=json",
+  ]);
+  assert.equal(listedSinks.includes("lab-webhook-token"), false);
+  assert.equal(listedSinks.includes("lab-webhook-secret"), false);
   const context = { url: lab.center.url, adminToken: lab.adminToken };
   await loadScenarioContent(context, "hybrid-home");
   const ready = await until(
@@ -233,18 +280,31 @@ export async function hybridHome(run: LabRun) {
               l.verdict.state === "up",
           ),
       ) &&
-      [
-        ["monthly-traffic", "up"],
-        ["relay-certificate", "up"],
-      ].every(([id, state]) =>
-        probes.some(
-          (c) =>
-            c.probeId === id &&
-            c.status === "evaluated" &&
-            c.verdict.state === state,
-        ),
+      probes.some(
+        (c) =>
+          c.probeId === "relay-certificate" &&
+          c.status === "evaluated" &&
+          c.verdict.state === "up",
       ),
   );
+  const baselineAlerts = activeAlertsResponseSchema.parse(
+    await (
+      await fetch(`${lab.center.url}/api/alerts`, {
+        headers: { authorization: `Bearer ${lab.adminToken}` },
+      })
+    ).json(),
+  );
+  assert.deepEqual(baselineAlerts.alerts, []);
+  const billingTraffic = lensResultResponseSchema.parse(
+    await (
+      await fetch(
+        `${lab.center.url}/api/lenses/billing-traffic/result?node=${encodeURIComponent(backup.nodeId)}`,
+        { headers: { authorization: `Bearer ${lab.adminToken}` } },
+      )
+    ).json(),
+  );
+  assert.equal(billingTraffic.item.status, "available");
+  assert.equal(billingTraffic.item.block.kind, "meter");
   const switchId = ready.probeLinks.find(
     (l) => l.probeId === "switch-http",
   )!.targetId;
@@ -259,8 +319,14 @@ export async function hybridHome(run: LabRun) {
   return {
     ...lab,
     roles,
+    discoveryAt,
     laptopId,
     nasId,
+    routerId: nodes.router!.nodeId,
+    backupId: backup.nodeId,
+    switchId,
+    dnsId: nodes.dns!.nodeId,
+    proxy1Id: nodes["proxy-1"]!.nodeId,
     capture: () =>
       exerciseHybridHome(run, lab, {
         ip,

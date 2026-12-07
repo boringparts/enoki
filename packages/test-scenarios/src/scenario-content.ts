@@ -18,11 +18,19 @@ export async function pushScenarioRules(
     await pull.body?.cancel();
     throw new Error(`Workspace pull failed with HTTP ${pull.status}`);
   }
-  const { state, files } = workspacePullSchema.parse(await pull.json());
+  const { state, files, sdk } = workspacePullSchema.parse(await pull.json());
+  const nextFiles = { ...files, ...additions };
+  if (nextFiles["notifications.ts"] !== undefined) {
+    const sinkMatch = /^  export type SinkName = (.+);$/mu.exec(sdk);
+    const sinkDecl = sinkMatch?.[1] ?? "";
+    if (!sinkDecl.includes('"smtp"') || !sinkDecl.includes('"webhook"')) {
+      delete nextFiles["notifications.ts"];
+    }
+  }
   const push = await fetch(new URL("/api/workspace/push", url), {
     method: "POST",
     headers,
-    body: JSON.stringify({ state, files: { ...files, ...additions } }),
+    body: JSON.stringify({ state, files: nextFiles }),
   });
   if (!push.ok) {
     throw new Error(
@@ -183,6 +191,61 @@ export default {
     return ctx.unknown();
   },
 } satisfies ProbeDefinition;`,
+  "alerts/gateway-vip.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  subject: "Primary router",
+  title: "虚拟网关归属",
+  debounce: 1,
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    const vip = ctx.probe("gateway-vip");
+    if (vip.status !== "evaluated" || vip.state === "unknown") return ctx.unknown();
+    if (vip.state === "down") {
+      return ctx.critical(vip.reading ?? { value: "bypass" });
+    }
+    return ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+  "alerts/carrier-link.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "链路载波",
+  debounce: 1,
+  ttlSeconds: 30,
+  evaluate(ctx) {
+    if (ctx.self.onlineState !== "up" || !ctx.self.isFresh("lan.stable_carrier")) {
+      return ctx.notApplicable();
+    }
+    return ctx.self.metric("lan.stable_carrier") === 1
+      ? ctx.ok()
+      : ctx.critical({ value: "disconnected" });
+  },
+} satisfies AlertDefinition;`,
+  "alerts/disk-usage.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "根分区磁盘空间",
+  debounce: 1,
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    if (
+      ctx.self.onlineState !== "up" ||
+      !ctx.self.isFresh("sys.disk_used_bytes") ||
+      !ctx.self.isFresh("sys.disk_total_bytes")
+    ) {
+      return ctx.notApplicable();
+    }
+    const used = ctx.self.metric("sys.disk_used_bytes");
+    const total = ctx.self.metric("sys.disk_total_bytes");
+    if (total <= 0) return ctx.unknown();
+    const usedPct = (used / total) * 100;
+    const reading = { value: usedPct, unit: ctx.units.percent };
+    if (usedPct >= 99) return ctx.critical(reading);
+    if (usedPct >= 97) return ctx.warning(reading);
+    return ctx.ok();
+  },
+} satisfies AlertDefinition;`,
 };
 
 function guestOnline(name: string, target: string) {
@@ -341,6 +404,70 @@ export default {
     });
   },
 } satisfies LensDefinition;`,
+  "alerts/host-memory.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  subject: "Virtualization host",
+  title: "宿主机可用内存",
+  debounce: 1,
+  ttlSeconds: 30,
+  evaluate(ctx) {
+    const probe = ctx.probe("host-memory");
+    if (probe.status !== "evaluated" || probe.state === "unknown") return ctx.unknown();
+    if (probe.state === "down") {
+      return ctx.critical(probe.reading ?? { value: "low" });
+    }
+    return ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+  "alerts/node-memory.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "节点内存压力",
+  debounce: 1,
+  ttlSeconds: 30,
+  evaluate(ctx) {
+    if (
+      ctx.self.onlineState !== "up" ||
+      !ctx.self.isFresh("sys.mem_avail_bytes") ||
+      !ctx.self.isFresh("sys.mem_total_bytes")
+    ) {
+      return ctx.notApplicable();
+    }
+    const avail = ctx.self.metric("sys.mem_avail_bytes");
+    const total = ctx.self.metric("sys.mem_total_bytes");
+    if (total <= 0) return ctx.unknown();
+    const availPct = (avail / total) * 100;
+    const reading = { value: availPct, unit: ctx.units.percent };
+    if (availPct < 5) return ctx.critical(reading);
+    if (availPct < 10) return ctx.warning(reading);
+    return ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+  "alerts/disk-usage.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "根分区磁盘空间",
+  debounce: 1,
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    if (
+      ctx.self.onlineState !== "up" ||
+      !ctx.self.isFresh("sys.disk_used_bytes") ||
+      !ctx.self.isFresh("sys.disk_total_bytes")
+    ) {
+      return ctx.notApplicable();
+    }
+    const used = ctx.self.metric("sys.disk_used_bytes");
+    const total = ctx.self.metric("sys.disk_total_bytes");
+    if (total <= 0) return ctx.unknown();
+    const usedPct = (used / total) * 100;
+    const reading = { value: usedPct, unit: ctx.units.percent };
+    if (usedPct >= 99) return ctx.critical(reading);
+    if (usedPct >= 97) return ctx.warning(reading);
+    return ctx.ok();
+  },
+} satisfies AlertDefinition;`,
 };
 
 /** Install rules and troubleshooting memory once the scenario's baseline nodes have reported. */

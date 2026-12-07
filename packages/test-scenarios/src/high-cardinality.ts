@@ -257,7 +257,49 @@ export default {
   },
 } satisfies ProbeDefinition;`;
   }
-  steps.push({ kind: "rules", files });
+  steps.push({
+    kind: "rules",
+    files: {
+      ...files,
+      "alerts/hc-disk.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "High-cardinality disk usage",
+  debounce: 1,
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    if (
+      ctx.self.onlineState !== "up" ||
+      !ctx.self.isFresh("sys.disk_used_bytes") ||
+      !ctx.self.isFresh("sys.disk_total_bytes")
+    ) {
+      return ctx.notApplicable();
+    }
+    const used = ctx.self.metric("sys.disk_used_bytes");
+    const total = ctx.self.metric("sys.disk_total_bytes");
+    if (total <= 0) return ctx.unknown();
+    const pct = (used / total) * 100;
+    const reading = { value: pct, unit: ctx.units.percent };
+    if (pct >= 99) return ctx.critical(reading);
+    if (pct >= 97) return ctx.warning(reading);
+    return ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+      "alerts/hc-backup-counter.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  subject: "proxy-2-9",
+  title: "High-cardinality backup counter",
+  debounce: 1,
+  ttlSeconds: 86400,
+  evaluate(ctx) {
+    const probe = ctx.probe("backup-counter");
+    if (probe.status !== "evaluated" || probe.state === "unknown") return ctx.unknown();
+    return probe.state === "down" ? ctx.critical(probe.reading ?? { value: "missing" }) : ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+    },
+  });
   return { steps, at: inspection };
 }
 

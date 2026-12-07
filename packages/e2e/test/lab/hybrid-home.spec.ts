@@ -1,12 +1,17 @@
 import {
+  diagnosticsSnapshotSchema,
   lensResultResponseSchema,
   lensResultsCollectionSchema,
+  notificationWebhookPayloadSchema,
+  timelineSurfaceSchema,
 } from "@enoki/core";
 import { expect, test } from "@playwright/test";
 
+import { docker, until } from "../../scripts/lab/command.ts";
 import { hybridHome } from "../../scripts/lab/hybrid-home.ts";
 import { withLab } from "../../scripts/lab/lifecycle.ts";
 import { verifyPersistence } from "../../scripts/lab/persistence.ts";
+import { packedCli } from "../../scripts/lab/production.ts";
 import { proxyIpv6GapAt, verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
 
@@ -34,6 +39,78 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
         await expect(
           page.getByRole("group", { name: "节点在线态" }),
         ).toHaveText("在线");
+        await expect(
+          page.getByRole("region", { name: "活跃告警" }),
+        ).toHaveCount(0);
+
+        await page.goto(lab.center.url + "/?at=" + lab.discoveryAt);
+        const tailnetTable = page.getByRole("table", {
+          name: "Tailnet 节点概览",
+        });
+        const unmanagedRow = tailnetTable
+          .getByRole("row")
+          .filter({ hasText: /laptop/u });
+        await expect(unmanagedRow).toContainText("unmanaged");
+        const tailnetCard = page
+          .locator("[data-block-id]")
+          .filter({ has: tailnetTable });
+        await expect(
+          tailnetCard.getByText("数据过期", { exact: true }),
+        ).toHaveCount(0);
+        const discoveryTailnet = await fetch(
+          lab.center.url +
+            "/api/lenses/tailnet-overview/result?at=" +
+            lab.discoveryAt,
+          { headers: { authorization: "Bearer " + lab.adminToken } },
+        );
+        expect(discoveryTailnet.status).toBe(200);
+        const parsedTailnet = lensResultResponseSchema.parse(
+          await discoveryTailnet.json(),
+        );
+        if (parsedTailnet.item.status !== "available") {
+          throw new Error(
+            "Expected tailnet-overview to be available at discoveryAt",
+          );
+        }
+        expect(parsedTailnet.item.block.stale).toBe(false);
+        await page.goto(lab.center.url + "/nodes?at=" + lab.discoveryAt);
+        await expect(
+          page
+            .getByRole("article", { name: /laptop/u })
+            .getByRole("img", { name: "未纳管" }),
+        ).toBeVisible();
+        const discoveryBrief = await lab.briefSurface(lab.discoveryAt);
+        expect(
+          discoveryBrief.nodes.find((n) => n.nodeId === lab.laptopId)
+            ?.nodeIndicator,
+        ).toBe("unmanaged");
+
+        await page.goto(lab.center.url + "/");
+        await expect(
+          page.getByRole("region", { name: "活跃告警" }),
+        ).toHaveCount(0);
+        const baselineProbes = page.getByRole("region", { name: "探针" });
+        for (const probeName of [
+          "交换机管理页",
+          "家庭 DNS 虚拟地址归属",
+          "中继 TLS 证书",
+        ]) {
+          await expect(
+            baselineProbes.getByRole("button", {
+              name: probeName,
+              exact: true,
+            }),
+          ).toBeVisible();
+        }
+        await expect(
+          baselineProbes
+            .getByRole("button", { name: /^90 天可用率 /u })
+            .first(),
+        ).toBeVisible();
+        await expect(
+          baselineProbes.getByRole("group", { name: "近期求值记录" }).first(),
+        ).toBeVisible();
+
         const archive = await lab.capture();
         const capturedAt = archive.phases.at(-1)!.batches.at(-1)!.receivedAt;
         for (const [title, lensId, kind] of [
@@ -59,19 +136,125 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
             expect(Number(item.block.value)).toBeGreaterThan(capturedAt);
           }
         }
-        await page.reload();
+        await page.goto(lab.center.url + "/nodes/" + lab.laptopId);
         await expect(
           page.getByRole("group", { name: "节点在线态" }),
         ).toHaveText("预期休眠");
         await expect(
-          page.getByRole("group", { name: "节点检查态" }),
-        ).toHaveText("未设检查");
-        const drift = archive.phases
+          page.getByRole("region", { name: "活跃告警" }),
+        ).toHaveCount(0);
+        await page.goto(lab.center.url + "/nodes");
+        for (const [title, label] of [
+          ["laptop", "预期休眠"],
+          ["nas", "正常"],
+          ["dns", "严重"],
+        ] as const) {
+          await expect(
+            page
+              .getByRole("article", { name: title, exact: true })
+              .getByRole("img", { name: label }),
+          ).toBeVisible();
+        }
+        const liveBrief = await lab.briefSurface();
+        expect(
+          liveBrief.nodes.find((n) => n.nodeId === lab.laptopId)?.nodeIndicator,
+        ).toBe("asleep");
+        expect(
+          liveBrief.nodes.find((n) => n.nodeId === lab.nasId)?.nodeIndicator,
+        ).toBe("healthy");
+        expect(
+          liveBrief.nodes.find((n) => n.nodeId === lab.dnsId)?.nodeIndicator,
+        ).toBe("critical");
+
+        const driftBatchAt = archive.phases
           .find((p) => p.name === "region-drift")!
           .batches.at(-1)!.receivedAt;
+        const transitionTlRes = await fetch(
+          lab.center.url + "/api/timeline?kind=transitionEvent&limit=1000",
+          { headers: { authorization: "Bearer " + lab.adminToken } },
+        );
+        expect(transitionTlRes.status).toBe(200);
+        const proxy1WarnEvent = timelineSurfaceSchema
+          .parse(await transitionTlRes.json())
+          .events.find(
+            (e) =>
+              e.kind === "transitionEvent" &&
+              "alertId" in e &&
+              e.alertId === "proxy-1-region" &&
+              e.toState === "warning",
+          );
+        const drift = Math.max(
+          driftBatchAt,
+          proxy1WarnEvent?.observedAt ?? driftBatchAt,
+        );
+        await page.goto(lab.center.url + "/?at=" + drift);
+        const driftAlerts = page.getByRole("region", { name: "活跃告警" });
+        await expect(driftAlerts).toBeVisible();
+        await expect(driftAlerts.getByRole("heading")).toHaveCount(0);
+        await expect(
+          driftAlerts
+            .getByRole("listitem")
+            .filter({ hasText: "家庭 DNS 虚拟地址归属" }),
+        ).toContainText("严重");
+        const proxyAlertRow = driftAlerts
+          .getByRole("listitem")
+          .filter({ hasText: "主力代理出口地区" });
+        await expect(proxyAlertRow).toContainText("预警");
+        await proxyAlertRow
+          .getByRole("button", { name: "主力代理出口地区", exact: true })
+          .click();
+        const alertDialog = page.getByRole("dialog", {
+          name: "主力代理出口地区",
+        });
+        await expect(
+          alertDialog.getByText("alerts/proxy-1-region.ts", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          alertDialog.getByRole("button", { name: "源码", exact: true }),
+        ).toBeVisible();
+        await expect(
+          alertDialog.getByRole("combobox", { name: "修订" }),
+        ).toBeVisible();
+        await alertDialog.getByRole("button", { name: "关闭" }).click();
+        await page
+          .getByRole("region", { name: "探针" })
+          .getByRole("button", { name: "交换机管理页", exact: true })
+          .click();
+        const switchProbeDialog = page.getByRole("dialog", {
+          name: "交换机管理页",
+        });
+        await expect(
+          switchProbeDialog.getByText("probes/switch-http.ts", { exact: true }),
+        ).toBeVisible();
+        await switchProbeDialog.getByRole("button", { name: "关闭" }).click();
+
+        await page.goto(lab.center.url + "/nodes?at=" + drift);
+        for (const [title, label] of [
+          ["dns", "严重"],
+          ["router", "预警"],
+          ["nas", "正常"],
+        ] as const) {
+          await expect(
+            page
+              .getByRole("article", { name: title, exact: true })
+              .getByRole("img", { name: label }),
+          ).toBeVisible();
+        }
+        const driftBrief = await lab.briefSurface(drift);
+        expect(
+          driftBrief.nodes.find((n) => n.nodeId === lab.dnsId)?.nodeIndicator,
+        ).toBe("critical");
+        expect(
+          driftBrief.nodes.find((n) => n.nodeId === lab.routerId)
+            ?.nodeIndicator,
+        ).toBe("warning");
+        expect(
+          driftBrief.nodes.find((n) => n.nodeId === lab.nasId)?.nodeIndicator,
+        ).toBe("healthy");
+
         await page.goto(lab.center.url + "/topology?at=" + drift);
         const canvas = page.getByRole("group", { name: "网络拓扑" });
-        await page.getByRole("button", { name: "显示检查连线" }).click();
+        await page.getByRole("button", { name: "显示探针连线" }).click();
         const cross = canvas.getByRole("img", { name: /主力代理出口地区/u });
         await expect(cross).toHaveCount(1);
         await cross.dispatchEvent("pointerenter", {
@@ -79,9 +262,11 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
           clientX: 300,
           clientY: 300,
         });
-        await expect(
-          page.getByRole("tooltip").filter({ hasText: "主力代理出口地区" }),
-        ).toContainText("IPv4 CN，IPv6 CN");
+        const crossTooltip = page
+          .getByRole("tooltip")
+          .filter({ hasText: "主力代理出口地区" });
+        await expect(crossTooltip).toContainText("故障");
+        await expect(crossTooltip).toContainText("CN/CN");
         const endpoints = await cross
           .locator("path")
           .first()
@@ -114,6 +299,16 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
               p.y <= box.y + box.height,
           ).toBe(true);
         }
+        await cross.dispatchEvent("click");
+        const proxyProbeDialog = page.getByRole("dialog", {
+          name: "主力代理出口地区",
+        });
+        await expect(
+          proxyProbeDialog.getByText("probes/proxy-1-region.ts", {
+            exact: true,
+          }),
+        ).toBeVisible();
+        await proxyProbeDialog.getByRole("button", { name: "关闭" }).click();
         await page
           .getByRole("navigation", { name: "主导航" })
           .getByRole("link", { name: "主页" })
@@ -228,6 +423,206 @@ test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replay
           backupRow.getByRole("cell", { name: "—", exact: true }),
         ).toBeVisible();
         await verifyArchive("hybrid-home", archive);
+
+        // Post-capture live verification of upstream suppression, CLI diag & edge status.
+        await docker(
+          "exec",
+          "-d",
+          run.container("blackbox"),
+          "python3",
+          "-c",
+          [
+            "import http.server",
+            "class H(http.server.BaseHTTPRequestHandler):",
+            "  def do_GET(s):",
+            "    s.send_response(503); s.end_headers()",
+            "  def log_message(s, *a): pass",
+            "http.server.HTTPServer(('0.0.0.0', 18080), H).serve_forever()",
+          ].join("\n"),
+        );
+        await until(
+          "blackbox 503 handler accepts HTTP",
+          () =>
+            run.ns(
+              "router",
+              "curl",
+              "--noproxy",
+              "*",
+              "-s",
+              "-o",
+              "/dev/null",
+              "-w",
+              "%{http_code}",
+              "http://192.168.10.2:18080/",
+            ),
+          (code) => code === "503",
+        );
+        await run.ns(
+          "blackbox",
+          "iptables",
+          "-t",
+          "nat",
+          "-A",
+          "PREROUTING",
+          "-p",
+          "tcp",
+          "--dport",
+          "8080",
+          "-j",
+          "REDIRECT",
+          "--to-ports",
+          "18080",
+        );
+        for (const role of ["dns", "router"]) {
+          await docker(
+            "exec",
+            run.container(role),
+            "/usr/local/bin/enoki-edge",
+            "trigger",
+            "builtin:network",
+            "--config",
+            "/etc/enoki/edge.toml",
+          );
+        }
+        await docker(
+          "exec",
+          run.container("router"),
+          "/usr/local/bin/enoki-edge",
+          "trigger",
+          "home-probes",
+          "--config",
+          "/etc/enoki/edge.toml",
+        );
+        const suppressedTimeline = await until(
+          "switch-http transition with upstream suppression",
+          async () => {
+            const r = await fetch(lab.center.url + "/api/timeline?limit=1000", {
+              headers: { authorization: "Bearer " + lab.adminToken },
+            });
+            expect(r.status).toBe(200);
+            return timelineSurfaceSchema.parse(await r.json());
+          },
+          (tl) =>
+            tl.events.some(
+              (e) =>
+                e.kind === "transitionEvent" &&
+                "alertId" in e &&
+                e.alertId === "switch-http" &&
+                e.toState === "critical" &&
+                e.suppressedReason === "upstream-dns-vip-down",
+            ),
+        );
+        const suppressedEvent = suppressedTimeline.events.find(
+          (e) =>
+            e.kind === "transitionEvent" &&
+            "alertId" in e &&
+            e.alertId === "switch-http" &&
+            e.toState === "critical" &&
+            e.suppressedReason === "upstream-dns-vip-down",
+        )!;
+        await page.goto(lab.center.url + "/?at=" + suppressedEvent.observedAt);
+        await page.getByRole("button", { name: "时间线" }).click();
+        const timelineDialog = page.getByRole("dialog", { name: "观察时间线" });
+        await expect(
+          timelineDialog.getByText("通知已抑制：upstream-dns-vip-down"),
+        ).toBeVisible();
+        await timelineDialog.getByRole("button", { name: "关闭" }).click();
+
+        const cliTimelineText = await packedCli(
+          lab.center.url,
+          lab.adminToken,
+          ["timeline", "--alert", "switch-http"],
+        );
+        expect(cliTimelineText).toContain("upstream-dns-vip-down");
+
+        const capturedSmtp = await lab.smtpMessages();
+        const capturedWebhooks = await lab.webhookRequests();
+        expect(capturedSmtp.some((m) => /switch-http/.test(m.body))).toBe(
+          false,
+        );
+        expect(
+          capturedWebhooks.some(
+            (r) =>
+              notificationWebhookPayloadSchema.parse(JSON.parse(r.body))
+                .alertId === "switch-http",
+          ),
+        ).toBe(false);
+        const queriedSmtpRaw = await run.ns(
+          "router",
+          "curl",
+          "--noproxy",
+          "*",
+          "-sf",
+          "http://10.77.0.3:8088/captured/smtp",
+        );
+        const queriedWebhooksRaw = await run.ns(
+          "router",
+          "curl",
+          "--noproxy",
+          "*",
+          "-sf",
+          "http://10.77.0.3:8088/captured/webhooks",
+        );
+        expect(
+          JSON.parse(queriedSmtpRaw).messages.length,
+        ).toBeGreaterThanOrEqual(capturedSmtp.length);
+        expect(
+          JSON.parse(queriedWebhooksRaw).requests.length,
+        ).toBeGreaterThanOrEqual(capturedWebhooks.length);
+
+        const diagJson = diagnosticsSnapshotSchema.parse(
+          JSON.parse(
+            await packedCli(lab.center.url, lab.adminToken, [
+              "diag",
+              "--output=json",
+            ]),
+          ).data,
+        );
+        expect(
+          diagJson.entries.some(
+            (entry) => entry.category === "rule" && entry.stats.calls > 0,
+          ),
+        ).toBe(true);
+        expect(
+          diagJson.entries.some((entry) => entry.category === "ingest"),
+        ).toBe(true);
+        expect(
+          diagJson.entries.some((entry) => entry.category === "snapshot"),
+        ).toBe(true);
+        expect(
+          diagJson.entries.some((entry) => entry.category === "delivery"),
+        ).toBe(true);
+        expect(
+          diagJson.edgeAgents.some((agent) => agent.title === "router"),
+        ).toBe(true);
+        const diagText = await packedCli(lab.center.url, lab.adminToken, [
+          "diag",
+        ]);
+        expect(diagText).toContain("Rule evaluations (sorted by cost):");
+        expect(diagText).toContain("Snapshot cache:");
+        expect(diagText).toContain("Notification outbox & delivery:");
+        expect(diagText).toContain("Online edge self-observation:");
+
+        const routerEdgeStatus = await lab.edgeStatus("router");
+        expect(
+          routerEdgeStatus.collectors.some(
+            (c) =>
+              c.id === "home-probes" &&
+              c.runs > 0 &&
+              c.lastSteps !== null &&
+              c.maxSteps !== null,
+          ),
+        ).toBe(true);
+        const routerEdgeStatusText = await docker(
+          "exec",
+          run.container("router"),
+          "/usr/local/bin/enoki-edge",
+          "status",
+          "--config",
+          "/etc/enoki/edge.toml",
+        );
+        expect(routerEdgeStatusText).toContain("home-probes");
+
         await verifyPersistence(
           lab.center,
           lab.adminToken,

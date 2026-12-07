@@ -3,7 +3,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-import type { ProbeLink, ProbeResultCollectionItem } from "@enoki/core";
+import type {
+  ActiveAlert,
+  BriefSurface,
+  ProbeLink,
+  ProbeResultCollectionItem,
+} from "@enoki/core";
 import type { ScenarioArchive } from "@enoki/test-scenarios";
 
 import { docker, command, secret, until } from "./command.ts";
@@ -15,12 +20,14 @@ export interface BriefNode {
   nodeId: string;
   title: string;
   claimAuthority: string;
+  onlineState: string;
+  nodeIndicator: string;
+  activeAlerts?: ActiveAlert[];
+  highestAlertSeverity?: "warning" | "critical";
   lanScopes: string[];
   addresses: { address: string; scope: string; scopeKey?: string }[];
 }
 export interface NodeView extends BriefNode {
-  onlineState: string;
-  nodeIndicator: string;
   parentId?: string;
   topologyConflicts: (
     | { kind: "address"; address: string; nodeIds: string[] }
@@ -33,6 +40,28 @@ export interface NodeView extends BriefNode {
     claimAuthority: string;
     addressRole: string;
   }[];
+}
+export interface IngestEncodingEntry {
+  receivedAt: number;
+  observerId: string;
+  contentEncoding: string;
+  compressedBytes: number;
+  uncompressedBytes: number;
+}
+export interface CapturedSmtpMessage {
+  receivedAt: number;
+  mailFrom: string;
+  rcptTo: string[];
+  headers: Record<string, string>;
+  body: string;
+  raw: string;
+}
+export interface CapturedWebhookRequest {
+  receivedAt: number;
+  method: string;
+  url: string;
+  headers: Record<string, string | string[] | undefined>;
+  body: string;
 }
 export interface Recovery {
   startedAt: number;
@@ -260,7 +289,12 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     options: {
       title: string;
       config?: string;
-      collectors?: { id: string; allowExec?: string[]; readRoots?: string[] }[];
+      collectors?: {
+        id: string;
+        allowExec?: string[];
+        readRoots?: string[];
+        intervalMs?: number;
+      }[];
       intervalMs?: number;
       attributes?: Record<string, string | number>;
     },
@@ -297,7 +331,12 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     );
     const dir = system === "volatile-init" ? "/boot/enoki" : "/etc/enoki";
     const collectorConfig: string[] = [];
-    for (const { id, allowExec = [], readRoots } of options.collectors ?? []) {
+    for (const {
+      id,
+      allowExec = [],
+      readRoots,
+      intervalMs,
+    } of options.collectors ?? []) {
       const path = fileURLToPath(
         import.meta.resolve(`@enoki/test-scenarios/collectors/${id}.js`),
       );
@@ -314,6 +353,9 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         `path = "${id}.js"`,
         `allow_exec = ${JSON.stringify(allowExec)}`,
       );
+      if (intervalMs !== undefined) {
+        collectorConfig.push(`interval_ms = ${intervalMs}`);
+      }
       if (readRoots)
         collectorConfig.push(`read_roots = ${JSON.stringify(readRoots)}`);
     }
@@ -431,23 +473,76 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       links: graph.links,
     };
   };
-  const brief = async (): Promise<BriefNode[]> =>
+  const briefSurface = async (at?: number): Promise<BriefSurface> =>
     JSON.parse(
-      await packedCli(center.url, adminToken, ["brief", "--output=structured"]),
-    ).data.nodes;
+      await packedCli(center.url, adminToken, [
+        "brief",
+        ...(at === undefined ? [] : ["--at", new Date(at).toISOString()]),
+        "--output=structured",
+      ]),
+    ).data;
+  const brief = async (): Promise<BriefNode[]> =>
+    (await briefSurface()).nodes as unknown as BriefNode[];
+  const readRecorderNdjson = async <T>(file: string): Promise<T[]> =>
+    (await docker("exec", run.container("recorder"), "cat", file))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as T);
   const recorded = async (): Promise<
     ScenarioArchive["phases"][number]["batches"]
   > =>
-    (
-      await docker(
-        "exec",
-        run.container("recorder"),
-        "cat",
-        "/tmp/accepted.ndjson",
-      )
-    )
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    readRecorderNdjson<ScenarioArchive["phases"][number]["batches"][number]>(
+      "/tmp/accepted.ndjson",
+    );
+  const ingestEncodings = () =>
+    readRecorderNdjson<IngestEncodingEntry>("/tmp/ingest-encodings.ndjson");
+  const smtpMessages = () =>
+    readRecorderNdjson<CapturedSmtpMessage>("/tmp/smtp-messages.ndjson");
+  const webhookRequests = () =>
+    readRecorderNdjson<CapturedWebhookRequest>("/tmp/webhook-requests.ndjson");
+  const edgeStatus = async (
+    role: string,
+    options: { configPath?: string; socketPath?: string } = {},
+  ): Promise<{
+    observerId: string;
+    startedAt: number;
+    at: number;
+    buffer: { count: number; bytes: number; capacity: number };
+    upload: {
+      attempts: number;
+      successes: number;
+      failures: number;
+      consecutiveFailures: number;
+      lastRttMs: number | null;
+      lastSuccessAt: number | null;
+      lastError: string | null;
+    };
+    collectors: Array<{
+      id: string;
+      runs: number;
+      failures: number;
+      lastRunAt: number;
+      lastDurationMs: number;
+      p95DurationMs: number;
+      maxDurationMs: number;
+      lastSteps: number | null;
+      maxSteps: number | null;
+      lastError: string | null;
+      lastFailureAt: number | null;
+    }>;
+  }> => {
+    const args = ["/usr/local/bin/enoki-edge", "status", "--json"];
+    if (options.socketPath !== undefined) {
+      args.push("--socket-path", options.socketPath);
+    } else if (options.configPath !== undefined) {
+      args.push("--config", options.configPath);
+    } else {
+      const dir =
+        systems.get(role) === "volatile-init" ? "/boot/enoki" : "/etc/enoki";
+      args.push("--config", `${dir}/edge.toml`);
+    }
+    return JSON.parse(await docker("exec", run.container(role), ...args));
+  };
   const phases: ScenarioArchive["phases"] = [];
   let cursor = 0;
   const checkpoint = async (name: string) => {
@@ -509,6 +604,11 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
     archive,
     checkpoint,
     brief,
+    briefSurface,
+    ingestEncodings,
+    smtpMessages,
+    webhookRequests,
+    edgeStatus,
     topology,
     restart: () => startCenter("center2"),
   };
