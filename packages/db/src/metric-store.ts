@@ -930,7 +930,7 @@ export function createMetricStore(sqlite: DatabaseSync) {
       if (resolved === undefined) return undefined;
       const { from, at } = bounds;
       const { series, historicalFrom, historicalTo, rawFrom } = resolved;
-      const { id, kind, unit } = series;
+      const { id, kind, unit, observerId, collectorId } = series;
       const hours: Array<{ from: number; avg?: number; delta?: number }> = [];
       const samples: Array<{
         observedAt: number;
@@ -1014,6 +1014,8 @@ export function createMetricStore(sqlite: DatabaseSync) {
         key,
         kind,
         unit,
+        observerId,
+        collectorId,
         from,
         to: at,
         status: sufficient ? "available" : "insufficient",
@@ -1037,6 +1039,8 @@ export function createMetricStore(sqlite: DatabaseSync) {
           key: string;
           kind: "gauge" | "counter";
           unit: Series["unit"];
+          observerId: string;
+          collectorId: string;
           from: number;
           to: number;
           latestAt?: number;
@@ -1050,7 +1054,7 @@ export function createMetricStore(sqlite: DatabaseSync) {
       if (resolved === undefined) return undefined;
       const { from, at, bucketSeconds, transform = "raw", scale = 1 } = options;
       const { series, cutoff, historicalFrom, historicalTo } = resolved;
-      const { id, kind, unit } = series;
+      const { id, kind, unit, observerId, collectorId } = series;
       const aggregator = createSeriesBucketAggregator({
         from,
         to: at,
@@ -1097,6 +1101,8 @@ export function createMetricStore(sqlite: DatabaseSync) {
         key,
         kind,
         unit,
+        observerId,
+        collectorId,
         from,
         to: at,
         ...(latestAt === undefined ? {} : { latestAt }),

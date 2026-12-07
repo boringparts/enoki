@@ -237,8 +237,10 @@ void it("validates and formats declarative UnitFormat rules and lensUnits preset
       gaps: [],
     },
     30_000,
+    false,
   );
   assert.deepEqual(rawWindowSurface.series.unit, lensUnits.bytes);
+  assert.equal(rawWindowSurface.series.stale, false);
 });
 
 void it("validates pure-data meter, table, bucketed series, and comparison block contracts", () => {

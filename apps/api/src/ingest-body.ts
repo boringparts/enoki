@@ -6,7 +6,7 @@ import { createGunzip } from "node:zlib";
 export const MAX_INGEST_BYTES = 16 * 1024 * 1024;
 
 export type IngestBody =
-  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: true; readonly value: unknown; readonly bytes: number }
   | {
       readonly ok: false;
       readonly status: 400 | 413 | 415;
@@ -28,7 +28,7 @@ export async function readIngestJson(request: Request): Promise<IngestBody> {
     return { ok: false, status: 415, code: "unsupported_encoding" };
   }
   const body = request.body;
-  if (body === null) return { ok: true, value: undefined };
+  if (body === null) return { ok: true, value: undefined, bytes: 0 };
   const source = Readable.fromWeb(body as WebReadableStream<Uint8Array>);
   const decoder = encoding === "gzip" ? createGunzip() : undefined;
   // compose forwards source and decoder errors and tears both sides down; pipe would leave
@@ -61,6 +61,7 @@ export async function readIngestJson(request: Request): Promise<IngestBody> {
     return {
       ok: true,
       value: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown,
+      bytes: total,
     };
   } catch {
     return { ok: false, status: 400, code: "invalid_envelope" };

@@ -1,5 +1,6 @@
 import type { DiagnosticsSnapshot } from "@enoki/core";
 
+import { createSnapshotCache } from "./snapshot-cache.ts";
 import { createTelemetrySink, type TelemetrySink } from "./telemetry.ts";
 
 export type Clock = {
@@ -184,9 +185,18 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
     }
   }
 
+  function snapshotCache(hit: boolean): void {
+    telemetry.increment(
+      { category: "snapshot", key: "snapshot-cache" },
+      hit ? "hits" : "misses",
+    );
+  }
+  const snapshots = createSnapshotCache(snapshotCache);
+
   return {
     clock,
     telemetry,
+    snapshots,
     listening(url: URL): void {
       write({
         event: "listening",
@@ -242,13 +252,8 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
         result.accepted,
       );
     },
-    /** Records a read-snapshot cache outcome. Ticket 03 calls this seam. */
-    snapshotCache(hit: boolean): void {
-      telemetry.increment(
-        { category: "snapshot", key: "snapshot-cache" },
-        hit ? "hits" : "misses",
-      );
-    },
+    /** Records a read-snapshot cache outcome. */
+    snapshotCache,
     requestStarted(method: string) {
       const startedAt = performance.now();
       const requestId = ++sequence;

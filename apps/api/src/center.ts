@@ -6,6 +6,7 @@ import { openDatabase, type CenterDatabase } from "@enoki/db";
 import { getRequestListener, RequestError } from "@hono/node-server";
 
 import { tokenHash, tokenPattern } from "./auth.ts";
+import { createCatchupQueue } from "./catchup.ts";
 import { createCheckService } from "./check-service.ts";
 import { seedDefaultLenses } from "./default-lenses.ts";
 import { createNotificationSink } from "./notification-sink.ts";
@@ -82,7 +83,11 @@ export async function startCenter(options: CenterOptions) {
   const checks =
     database === undefined
       ? undefined
-      : createCheckService(database, telemetry.checkEvaluationFinished);
+      : createCheckService(
+          database,
+          telemetry.checkEvaluationFinished,
+          telemetry.snapshots,
+        );
   const notifications =
     database === undefined
       ? undefined
@@ -92,6 +97,15 @@ export async function startCenter(options: CenterOptions) {
             performance.now(),
           ),
         );
+  const catchup =
+    database === undefined || checks === undefined
+      ? undefined
+      : createCatchupQueue({
+          database,
+          checks,
+          telemetry,
+          notifications,
+        });
   const app = createApp(
     database,
     tokenHash(options.adminToken),
@@ -99,6 +113,7 @@ export async function startCenter(options: CenterOptions) {
     options.webRoot,
     checks,
     notifications,
+    catchup,
   );
   const listener = getRequestListener(app.fetch, {
     overrideGlobalObjects: false,
@@ -130,6 +145,7 @@ export async function startCenter(options: CenterOptions) {
       await closeServer(tcp);
     } finally {
       try {
+        await catchup?.dispose();
         await notifications?.close();
       } finally {
         database?.close();
@@ -157,6 +173,10 @@ export async function startCenter(options: CenterOptions) {
     telemetry.listening(url);
     return {
       url,
+      /** Resolves once all currently queued catchup slices have settled. */
+      waitForCatchupIdle(): Promise<void> {
+        return catchup?.waitForIdle() ?? Promise.resolve();
+      },
       close(): Promise<void> {
         closing ??= dispose();
         return closing;

@@ -17,6 +17,7 @@ export type NetworkScenarioContext = ScenarioContext & {
   readonly clock: ScenarioContext["clock"] & {
     advance(milliseconds: number): number;
   };
+  readonly waitForCatchupIdle?: () => Promise<void>;
 };
 
 /** Replay the first phase before returning. Each advance uploads one further phase
@@ -55,6 +56,7 @@ export async function loadNetworkScenario(
       );
       await reply.body?.cancel();
     }
+    await context.waitForCatchupIdle?.();
     next++;
     return context.clock.now();
   }

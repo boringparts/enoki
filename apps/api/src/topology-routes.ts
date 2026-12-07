@@ -285,7 +285,13 @@ export function topologyRouter(
       const requestedId = context.req.param("nodeId");
       return database.withReadSnapshot(() => {
         let cachedFrame: ObservationFrame | undefined;
-        const getFrame = () => (cachedFrame ??= observationFrame(database, at));
+        const getFrame = () =>
+          (cachedFrame ??= observationFrame(
+            database,
+            at,
+            undefined,
+            telemetry.snapshots,
+          ));
         const found = resolveNodeIdentityOrRetired(
           database,
           getFrame,
@@ -334,7 +340,12 @@ export function topologyRouter(
         return database.withReadSnapshot(() => {
           let cachedFrame: ObservationFrame | undefined;
           const getFrame = () =>
-            (cachedFrame ??= observationFrame(database, at));
+            (cachedFrame ??= observationFrame(
+              database,
+              at,
+              undefined,
+              telemetry.snapshots,
+            ));
           const found = resolveNodeIdentityOrRetired(
             database,
             getFrame,
@@ -374,7 +385,12 @@ export function topologyRouter(
       if (at === undefined)
         return failure(context, 400, "invalid_observation_time");
       const scopes = database.withReadSnapshot(() => {
-        const frame = observationFrame(database, at);
+        const frame = observationFrame(
+          database,
+          at,
+          undefined,
+          telemetry.snapshots,
+        );
         return [...collectScopes(frame).values()]
           .sort((left, right) => left.scopeKey.localeCompare(right.scopeKey))
           .map(({ scopeKey, scope, cidrs, nodes }) => ({
@@ -396,7 +412,12 @@ export function topologyRouter(
         return failure(context, 400, "invalid_observation_time");
       const scopeKey = context.req.param("scopeKey");
       const detail = database.withReadSnapshot(() => {
-        const frame = observationFrame(database, at);
+        const frame = observationFrame(
+          database,
+          at,
+          undefined,
+          telemetry.snapshots,
+        );
         const entry = collectScopes(frame).get(scopeKey);
         if (entry === undefined) return undefined;
         return {
@@ -442,7 +463,12 @@ export function topologyRouter(
         | undefined;
 
       const links = database.withReadSnapshot(() => {
-        const frame = observationFrame(database, at);
+        const frame = observationFrame(
+          database,
+          at,
+          undefined,
+          telemetry.snapshots,
+        );
         let filterNodeId: string | undefined;
         if (nodeQuery !== undefined) {
           const resolved = resolveNodeIdentityOrRetired(
@@ -472,7 +498,13 @@ export function topologyRouter(
           }
         }
         if (kind === undefined || kind === "check") {
-          const query = createQueryContext(database, at, now, frame);
+          const query = createQueryContext(
+            database,
+            at,
+            now,
+            frame,
+            telemetry.snapshots,
+          );
           items.push(...checks.readCheckLinks(at, now, filterNodeId, query));
         }
         return items.sort((left, right) =>
@@ -495,7 +527,12 @@ export function topologyRouter(
           if (linkId.startsWith("check:")) {
             return checks.readCheckLink(linkId.slice("check:".length), at, now);
           }
-          const frame = observationFrame(database, at);
+          const frame = observationFrame(
+            database,
+            at,
+            undefined,
+            telemetry.snapshots,
+          );
           return frame.topology.links.find(
             (candidate) => candidate.linkId === linkId,
           );
@@ -532,7 +569,12 @@ export function topologyRouter(
           return failure(context, 400, "invalid_address");
         const address = parsedAddress.data;
         const result = database.withReadSnapshot(() => {
-          const frame = observationFrame(database, at);
+          const frame = observationFrame(
+            database,
+            at,
+            undefined,
+            telemetry.snapshots,
+          );
           const scopeKey = normalizeScopeKeyAt(
             database,
             frame,

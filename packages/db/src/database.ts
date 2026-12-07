@@ -150,11 +150,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
     let writing = false;
+    let writeGenerationCount = 0;
     let snapshotDepth = 0;
     const health = sqlite.prepare(
       "SELECT observer_id FROM edge_tokens LIMIT 1",
     );
     function transact<T>(write: () => T): T {
+      if (writing) return write();
       if (snapshotDepth > 0)
         throw new Error("Cannot open write transaction inside read snapshot");
       sqlite.exec("BEGIN IMMEDIATE");
@@ -162,6 +164,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       try {
         const result = write();
         sqlite.exec("COMMIT");
+        writeGenerationCount++;
         return result;
       } catch (error) {
         sqlite.exec("ROLLBACK");
@@ -410,6 +413,59 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...lenses,
       ...checks,
       ...knowledge,
+      activateRule: (...args: Parameters<typeof rules.activateRule>) =>
+        transact(() => rules.activateRule(...args)),
+      activateLens: (...args: Parameters<typeof lenses.activateLens>) =>
+        transact(() => lenses.activateLens(...args)),
+      markLensSeed: (...args: Parameters<typeof lenses.markLensSeed>) =>
+        transact(() => lenses.markLensSeed(...args)),
+      invalidateAttributeChecks: (
+        ...args: Parameters<typeof checks.invalidateAttributeChecks>
+      ) => transact(() => checks.invalidateAttributeChecks(...args)),
+      writeCheckRuntime: (
+        ...args: Parameters<typeof checks.writeCheckRuntime>
+      ) => transact(() => checks.writeCheckRuntime(...args)),
+      removeCheckRuntime: (
+        ...args: Parameters<typeof checks.removeCheckRuntime>
+      ) => transact(() => checks.removeCheckRuntime(...args)),
+      recordCheckEvaluation: (
+        ...args: Parameters<typeof checks.recordCheckEvaluation>
+      ) => transact(() => checks.recordCheckEvaluation(...args)),
+      maintainEvaluations: (
+        ...args: Parameters<typeof checks.maintainEvaluations>
+      ) => transact(() => checks.maintainEvaluations(...args)),
+      recordTransition: (...args: Parameters<typeof checks.recordTransition>) =>
+        transact(() => checks.recordTransition(...args)),
+      setNotificationSink: (
+        ...args: Parameters<typeof checks.setNotificationSink>
+      ) => transact(() => checks.setNotificationSink(...args)),
+      completeNotification: (
+        ...args: Parameters<typeof checks.completeNotification>
+      ) => transact(() => checks.completeNotification(...args)),
+      freezeRetirementSnapshot: (
+        ...args: Parameters<typeof knowledge.freezeRetirementSnapshot>
+      ) => transact(() => knowledge.freezeRetirementSnapshot(...args)),
+      writeRetirement: (
+        ...args: Parameters<typeof knowledge.writeRetirement>
+      ) => transact(() => knowledge.writeRetirement(...args)),
+      moveNodeKnowledge: (
+        ...args: Parameters<typeof knowledge.moveNodeKnowledge>
+      ) => transact(() => knowledge.moveNodeKnowledge(...args)),
+      createCase: (...args: Parameters<typeof knowledge.createCase>) =>
+        transact(() => knowledge.createCase(...args)),
+      writeCaseVerdict: (
+        ...args: Parameters<typeof knowledge.writeCaseVerdict>
+      ) => transact(() => knowledge.writeCaseVerdict(...args)),
+      appendCaseEntry: (
+        ...args: Parameters<typeof knowledge.appendCaseEntry>
+      ) => transact(() => knowledge.appendCaseEntry(...args)),
+      archiveCase: (...args: Parameters<typeof knowledge.archiveCase>) =>
+        transact(() => knowledge.archiveCase(...args)),
+      writeGuardrail: (...args: Parameters<typeof knowledge.writeGuardrail>) =>
+        transact(() => knowledge.writeGuardrail(...args)),
+      mergeNodeKnowledge: (
+        ...args: Parameters<typeof knowledge.mergeNodeKnowledge>
+      ) => transact(() => knowledge.mergeNodeKnowledge(...args)),
       hasObservedNode: observationsStore.hasObservedNode,
       hasObservedNodeAt: observationsStore.hasObservedNodeAt,
       hasSelfObservationAt: observationsStore.hasSelfObservationAt,
@@ -425,16 +481,19 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         observationsStore.lastAttributeConfirmationAt,
       transact,
       withReadSnapshot,
+      /** Returns the count of committed top-level write transactions on this instance. */
+      writeGeneration: (): number => writeGenerationCount,
       /** Throws if the SQLite store cannot serve a query. */
       checkReady: () => void health.get(),
       close: () => sqlite.close(),
       issueEdgeToken(token: EdgeTokenHash): boolean {
-        return (
-          db
-            .insert(edgeTokens)
-            .values(token)
-            .onConflictDoNothing({ target: edgeTokens.observerId })
-            .run().changes === 1
+        return transact(
+          () =>
+            db
+              .insert(edgeTokens)
+              .values(token)
+              .onConflictDoNothing({ target: edgeTokens.observerId })
+              .run().changes === 1,
         );
       },
       listEdgeTokens(): EdgeTokenSummary[] {
@@ -458,11 +517,12 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           .get();
       },
       revokeEdgeToken(observerId: string): boolean {
-        return (
-          db
-            .delete(edgeTokens)
-            .where(eq(edgeTokens.observerId, observerId))
-            .run().changes === 1
+        return transact(
+          () =>
+            db
+              .delete(edgeTokens)
+              .where(eq(edgeTokens.observerId, observerId))
+              .run().changes === 1,
         );
       },
       edgeObserver(hash: string): string | undefined {
@@ -479,6 +539,35 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       /** Derives check effects from the complete accepted upload before committing it. */
       appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
+      /** Returns the active collector leases at `at`, at most one per `(observerId, collectorId)`. */
+      readActiveCollectorLeases: (at: number) =>
+        observationsStore.readActiveCollectorLeases(at),
+      /** Returns the collector lease covering `[effectiveAt, at]` for `(observerId, collectorId)`, if any. */
+      readCollectorLeaseCovering: (
+        observerId: string,
+        collectorId: string,
+        effectiveAt: number,
+        at: number,
+      ) =>
+        observationsStore.readCollectorLeaseCovering(
+          observerId,
+          collectorId,
+          effectiveAt,
+          at,
+        ),
+      /** Reports whether `(observerId, collectorId)` holds an active collector lease covering `[effectiveAt, at]`. */
+      hasCollectorLeaseCovering: (
+        observerId: string,
+        collectorId: string,
+        effectiveAt: number,
+        at: number,
+      ) =>
+        observationsStore.hasCollectorLeaseCovering(
+          observerId,
+          collectorId,
+          effectiveAt,
+          at,
+        ),
       queryTimeline,
       readTimelineEvent,
       readTopologyClaims: observationsStore.readTopologyClaims,

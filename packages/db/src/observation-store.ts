@@ -71,6 +71,14 @@ export type ReadTopologyClaimsQuery = {
   envelopeId?: string;
 };
 
+/** Half-open freshness lease window `[validFrom, validTo)` for one collector stream. */
+export type CollectorLease = {
+  readonly observerId: string;
+  readonly collectorId: string;
+  readonly validFrom: number;
+  readonly validTo: number;
+};
+
 type IdentityRow = { nodeId: string };
 type AttributeTimelineEntry = AttributeTimelineEvent & { eventRef: string };
 type DisconnectionRow = Omit<DisconnectionReport, "frozenSnapshot"> & {
@@ -144,6 +152,12 @@ export function createObservationStore(
   mergeNodeKnowledge: (nodeId: string, aliasId: string) => void,
   invalidateAttributeChecks: (nodeId: string, key: string) => void,
 ) {
+  const hasCollectorLeasesTable =
+    sqlite
+      .prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collector_leases'",
+      )
+      .get() !== undefined;
   sqlite.exec(`
     BEGIN;
     CREATE TABLE IF NOT EXISTS topology_nodes (
@@ -176,6 +190,24 @@ export function createObservationStore(
     CREATE INDEX IF NOT EXISTS topology_by_start ON topology_intervals(valid_from);
     CREATE INDEX IF NOT EXISTS topology_by_interval ON topology_intervals(valid_to, valid_from);
     CREATE INDEX IF NOT EXISTS topology_by_envelope ON topology_intervals(envelope_id, observer_id);
+    CREATE TABLE IF NOT EXISTS collector_leases (
+      observer_id TEXT NOT NULL,
+      collector_id TEXT NOT NULL,
+      valid_from INTEGER NOT NULL,
+      envelope_id TEXT NOT NULL,
+      valid_to INTEGER NOT NULL,
+      PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS collector_leases_by_interval ON collector_leases(observer_id, collector_id, valid_to);
+    ${
+      hasCollectorLeasesTable
+        ? ""
+        : `INSERT OR IGNORE INTO collector_leases (
+            observer_id, collector_id, valid_from, envelope_id, valid_to
+          )
+          SELECT observer_id, collector_id, valid_from, envelope_id, valid_to
+          FROM topology_intervals;`
+    }
     CREATE TABLE IF NOT EXISTS self_observations (
       observer_id TEXT NOT NULL,
       observed_at INTEGER NOT NULL,
@@ -447,6 +479,83 @@ export function createObservationStore(
   const addInterval = sqlite.prepare(
     "INSERT INTO topology_intervals VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
+  const nextCollectorLease = sqlite.prepare(`
+    SELECT valid_from FROM collector_leases
+    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) > (?, ?)
+    ORDER BY valid_from, envelope_id LIMIT 1
+  `);
+  const previousCollectorLease = sqlite.prepare(`
+    SELECT valid_from, valid_to, envelope_id FROM collector_leases
+    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) < (?, ?)
+    ORDER BY valid_from DESC, envelope_id DESC LIMIT 1
+  `);
+  const closeCollectorLease = sqlite.prepare(`
+    UPDATE collector_leases SET valid_to = ?
+    WHERE observer_id = ? AND collector_id = ? AND valid_from = ? AND envelope_id = ?
+  `);
+  const addCollectorLease = sqlite.prepare(
+    "INSERT INTO collector_leases (observer_id, collector_id, valid_from, envelope_id, valid_to) VALUES (?, ?, ?, ?, ?)",
+  );
+  const activeCollectorLeasesAt = sqlite.prepare(`
+    SELECT observer_id AS observerId, collector_id AS collectorId,
+      valid_from AS validFrom, valid_to AS validTo
+    FROM collector_leases
+    WHERE valid_from <= ? AND valid_to > ?
+    ORDER BY observer_id, collector_id, valid_from DESC, envelope_id DESC
+  `);
+  const coveringCollectorLease = sqlite.prepare(`
+    SELECT observer_id AS observerId, collector_id AS collectorId,
+      valid_from AS validFrom, valid_to AS validTo
+    FROM collector_leases
+    WHERE observer_id = ? AND collector_id = ? AND valid_from <= ? AND valid_to > ?
+    ORDER BY valid_from DESC, envelope_id DESC
+    LIMIT 1
+  `);
+
+  function recordCollectorLease(
+    observerId: string,
+    collectorId: string,
+    observedAt: number,
+    envelopeId: string,
+    leaseMs: number,
+  ): void {
+    const next = nextCollectorLease.get(
+      observerId,
+      collectorId,
+      observedAt,
+      envelopeId,
+    ) as { valid_from: number } | undefined;
+    const previous = previousCollectorLease.get(
+      observerId,
+      collectorId,
+      observedAt,
+      envelopeId,
+    ) as
+      | { valid_from: number; valid_to: number; envelope_id: string }
+      | undefined;
+    const lease = planTopologyLease(
+      observedAt,
+      leaseMs,
+      previous?.valid_to,
+      next?.valid_from,
+    );
+    if (lease.closePreviousAt !== undefined && previous !== undefined) {
+      closeCollectorLease.run(
+        lease.closePreviousAt,
+        observerId,
+        collectorId,
+        previous.valid_from,
+        previous.envelope_id,
+      );
+    }
+    addCollectorLease.run(
+      observerId,
+      collectorId,
+      observedAt,
+      envelopeId,
+      lease.validTo,
+    );
+  }
 
   const affectedPeerSamples = sqlite.prepare(`
     SELECT observer_id AS observerId, collector_id AS collectorId, envelope_id AS envelopeId,
@@ -1148,6 +1257,15 @@ export function createObservationStore(
       const { topology, attributes } = output;
       const nodeId = bind(topology?.anchors ?? [], observerId);
       addSelfObservation.run(observerId, observedAt);
+      if (leaseMs !== undefined) {
+        recordCollectorLease(
+          observerId,
+          collectorId,
+          observedAt,
+          envelopeId,
+          leaseMs,
+        );
+      }
       if (topology !== undefined && leaseMs !== undefined) {
         const next = nextInterval.get(
           observerId,
@@ -1827,6 +1945,59 @@ export function createObservationStore(
         revision: attributeRevision(row),
       }));
       return { identities, observations, intervals, attributeRevisions };
+    },
+    readActiveCollectorLeases(at: number): CollectorLease[] {
+      const seen = new Set<string>();
+      const active: CollectorLease[] = [];
+      for (const row of activeCollectorLeasesAt.all(
+        at,
+        at,
+      ) as CollectorLease[]) {
+        const key = `${row.observerId}\0${row.collectorId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        active.push({
+          observerId: row.observerId,
+          collectorId: row.collectorId,
+          validFrom: row.validFrom,
+          validTo: row.validTo,
+        });
+      }
+      return active;
+    },
+    readCollectorLeaseCovering(
+      observerId: string,
+      collectorId: string,
+      effectiveAt: number,
+      at: number,
+    ): CollectorLease | undefined {
+      if (effectiveAt > at) return undefined;
+      const row = coveringCollectorLease.get(
+        observerId,
+        collectorId,
+        effectiveAt,
+        at,
+      ) as CollectorLease | undefined;
+      return row === undefined
+        ? undefined
+        : {
+            observerId: row.observerId,
+            collectorId: row.collectorId,
+            validFrom: row.validFrom,
+            validTo: row.validTo,
+          };
+    },
+    hasCollectorLeaseCovering(
+      observerId: string,
+      collectorId: string,
+      effectiveAt: number,
+      at: number,
+    ): boolean {
+      if (effectiveAt > at) return false;
+      return (
+        coveringCollectorLease.get(observerId, collectorId, effectiveAt, at) !==
+        undefined
+      );
     },
   };
 }

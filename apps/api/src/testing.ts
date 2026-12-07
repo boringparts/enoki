@@ -88,6 +88,10 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
       adminToken,
       clock,
       dumpLogs,
+      /** Waits until any async backfill catchup slices scheduled on the active center finish. */
+      waitForCatchupIdle(): Promise<void> {
+        return center.waitForCatchupIdle();
+      },
       /** Registers a freshly spawned test child for cleanup on scope exit. */
       track<T extends ChildProcess>(this: void, child: T): T {
         if (closing !== undefined)

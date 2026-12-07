@@ -16,19 +16,23 @@ import {
 } from "./http.ts";
 import type { Observability } from "./observability.ts";
 import {
+  isReadingFresh,
   observationFrame,
   readMetricCatalog,
   resolveNodeAt,
   type ObservationFrame,
 } from "./rule-data.ts";
+import type { SnapshotCache } from "./snapshot-cache.ts";
 
 function resolveMetricNode(
   database: CenterDatabase,
   requestedId: string,
   at: number,
+  snapshots?: SnapshotCache,
 ) {
   let cachedFrame: ObservationFrame | undefined;
-  const getFrame = () => (cachedFrame ??= observationFrame(database, at));
+  const getFrame = () =>
+    (cachedFrame ??= observationFrame(database, at, undefined, snapshots));
   const found = resolveNodeAt(database, requestedId, at, getFrame);
   if (found === undefined) return undefined;
   if (found.kind === "retired") {
@@ -87,6 +91,7 @@ export function metricRouter(
           database,
           context.req.param("nodeId"),
           at,
+          telemetry.snapshots,
         );
         if (found === undefined) return failure(context, 404, "node_not_found");
         const { nodeId, effectiveAt, retirement } = found;
@@ -133,6 +138,7 @@ export function metricRouter(
           database,
           context.req.param("nodeId"),
           at,
+          telemetry.snapshots,
         );
         if (found === undefined) return failure(context, 404, "node_not_found");
         const { nodeId, effectiveAt, retirement } = found;
@@ -180,6 +186,7 @@ export function metricRouter(
             database,
             context.req.param("nodeId"),
             now,
+            telemetry.snapshots,
           );
           if (found === undefined)
             return failure(context, 404, "node_not_found");
@@ -240,6 +247,7 @@ export function metricRouter(
             database,
             context.req.param("nodeId"),
             at,
+            telemetry.snapshots,
           );
           if (found === undefined)
             return failure(context, 404, "node_not_found");
@@ -265,20 +273,23 @@ export function metricRouter(
             !observedAtSchema.safeParse(from).success
           )
             return failure(context, 400, "invalid_metric_window");
-          const result = database.readMetricWindow(
-            nodeId,
-            context.req.param("key"),
-            {
-              from,
-              at: effectiveAt,
-              now,
-            },
-          );
+          const key = context.req.param("key");
+          const result = database.readMetricWindow(nodeId, key, {
+            from,
+            at: effectiveAt,
+            now,
+          });
           if (result === undefined)
             return failure(context, 404, "metric_not_found");
           if (view !== "chart") return context.json(result, 200);
+          const point = database.readMetricPoint(nodeId, key, effectiveAt, now);
+          const provenance =
+            point?.status === "available" ? point.sample.provenance : undefined;
+          const stale =
+            result.latestAt !== undefined &&
+            !isReadingFresh(provenance, result.latestAt, effectiveAt, database);
           return context.json(
-            projectMetricWindowSurface(nodeId, result, effectiveAt),
+            projectMetricWindowSurface(nodeId, result, effectiveAt, stale),
             200,
           );
         });

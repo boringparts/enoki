@@ -31,6 +31,8 @@ export type MetricSeriesData = {
   readonly key: string;
   readonly kind: "gauge" | "counter";
   readonly unit: MetricUnit;
+  readonly observerId?: string;
+  readonly collectorId?: string;
   readonly from: number;
   readonly to: number;
   readonly status: "available" | "insufficient";
@@ -320,7 +322,8 @@ export function createSeriesBucketAggregator(options: {
 export function projectMetricWindowSurface(
   nodeId: string,
   result: MetricWindow,
-  at: number,
+  _at: number,
+  stale: boolean,
 ) {
   const unit = metricUnitFormat(result.unit);
   return {
@@ -330,7 +333,7 @@ export function projectMetricWindowSurface(
       blockId: JSON.stringify([nodeId, result.key, "window"]),
       title: result.key,
       ...(unit === undefined ? {} : { unit }),
-      stale: result.latestAt !== undefined && at - result.latestAt > 300_000,
+      stale,
       lines: [
         {
           label: result.key,

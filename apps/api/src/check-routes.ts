@@ -40,7 +40,13 @@ export function checkRouter(
       if (at === undefined)
         return failure(context, 400, "invalid_observation_time");
       const checks = database.withReadSnapshot(() =>
-        createQueryContext(database, at, now).readCheckCatalog(node),
+        createQueryContext(
+          database,
+          at,
+          now,
+          undefined,
+          telemetry.snapshots,
+        ).readCheckCatalog(node),
       );
       return context.json({ at, checks }, 200);
     })

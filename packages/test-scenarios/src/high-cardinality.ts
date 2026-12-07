@@ -301,13 +301,16 @@ export async function loadHighCardinalityNetwork(
         await upload(step.observerId, step.body);
         break;
       case "rules":
+        await context.waitForCatchupIdle?.();
         await pushScenarioRules(context, step.files);
         break;
       case "advance":
+        await context.waitForCatchupIdle?.();
         if (step.at > context.clock.now())
           context.clock.advance(step.at - context.clock.now());
         break;
     }
   }
+  await context.waitForCatchupIdle?.();
   return plan.at;
 }

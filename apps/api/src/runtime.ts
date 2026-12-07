@@ -7,14 +7,16 @@ import {
   observerIdSchema,
   workspacePushSchema,
   notificationSinkSchema,
+  type ObservationEnvelope,
 } from "@enoki/core";
-import type { CenterDatabase } from "@enoki/db";
+import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { routePath } from "hono/route";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
+import type { CatchupQueue } from "./catchup.ts";
 import type { CheckService } from "./check-service.ts";
 import { failure, readJson, type Env } from "./http.ts";
 import { readIngestJson } from "./ingest-body.ts";
@@ -28,6 +30,28 @@ function isObserverId(input: unknown): input is string {
   return observerIdSchema.safeParse(input).success;
 }
 
+function hasDistinctCollectorStreams(
+  envelopes: readonly ObservationEnvelope[],
+): boolean {
+  const seen = new Set<string>();
+  for (const { observerId, collectorId } of envelopes) {
+    const key = `${observerId}\0${collectorId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+function allLeasesCover(
+  envelopes: readonly ObservationEnvelope[],
+  at: number,
+): boolean {
+  return envelopes.every(
+    ({ observedAt, leaseMs }) =>
+      leaseMs !== undefined && observedAt <= at && at < observedAt + leaseMs,
+  );
+}
+
 function isApiPath(path: string): boolean {
   return path === "/api" || path.startsWith("/api/");
 }
@@ -39,6 +63,7 @@ export function createApp(
   webRoot?: string,
   checks?: CheckService,
   notifications?: NotificationSink,
+  catchup?: CatchupQueue,
 ) {
   const middleware = new Hono<Env>()
     .onError((_error, context) => {
@@ -205,23 +230,59 @@ export function createApp(
       if (batch.envelopes.some((entry) => entry.observerId !== observerId))
         return failure(context, 403, "observer_mismatch");
       const now = telemetry.clock.now();
+      let deferred:
+        | {
+            readonly observations: readonly ObservationEnvelope[];
+            readonly corrections: readonly NeighborCorrection[];
+            readonly reachesLiveFrontier: boolean;
+          }
+        | undefined;
+      let flushedSync = false;
       const accepted = database.appendObservations(
         batch.envelopes,
         now,
         batch.disconnectionRecord === undefined
           ? undefined
           : { observerId, report: batch.disconnectionRecord },
-        (observations, corrections) =>
+        (observations, corrections) => {
+          const reachesLiveFrontier =
+            batch.disconnectionRecord !== undefined ||
+            observations.some(
+              ({ observedAt, leaseMs }) =>
+                leaseMs !== undefined &&
+                observedAt <= now &&
+                now < observedAt + leaseMs,
+            );
+          const isLiveRealTimeBatch =
+            batch.disconnectionRecord === undefined &&
+            corrections.length === 0 &&
+            hasDistinctCollectorStreams(observations) &&
+            allLeasesCover(observations, now);
+          if (!isLiveRealTimeBatch && catchup !== undefined) {
+            deferred = { observations, corrections, reachesLiveFrontier };
+            return;
+          }
           checks?.accept(
             observations,
             now,
-            batch.disconnectionRecord !== undefined ||
-              batch.envelopes.length > 1 ||
-              corrections.length > 0,
+            !isLiveRealTimeBatch,
             corrections,
-          ),
+            reachesLiveFrontier,
+          );
+          flushedSync = true;
+        },
       );
-      if (accepted.length > 0) notifications?.flush();
+      if (deferred !== undefined) {
+        catchup?.enqueue({
+          envelopes: deferred.observations,
+          corrections: deferred.corrections,
+          acceptedAt: now,
+          bytes: body.bytes,
+          reachesLiveFrontier: deferred.reachesLiveFrontier,
+        });
+      } else if (flushedSync && accepted.length > 0) {
+        notifications?.flush();
+      }
       telemetry.ingestFinished({
         startedAt: ingestStartedAt,
         envelopes: batch.envelopes.length,
