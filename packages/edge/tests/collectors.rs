@@ -378,6 +378,61 @@ fn times_out_unresolved_promises_and_terminates_allowlisted_subprocess_groups() 
     }
 }
 
+#[test]
+fn times_out_cumulative_async_waits_across_segments_and_phases() {
+    let (dir, config) = fixture(
+        "[[collectors]]\nid = \"sequential\"\npath = \"sequential.js\"\ntimeout_ms = 100\nallow_exec = [\"/bin/sleep\"]\n\n[[collectors]]\nid = \"idle\"\npath = \"idle.js\"\ntimeout_ms = 200\nallow_exec = [\"/bin/sleep\"]",
+    );
+    fs::write(
+        dir.path().join("sequential.js"),
+        r#"export async function collect(ctx) {
+            for (let i = 0; i < 20; i += 1) {
+                await ctx.exec("/bin/sleep", ["0.04"], { timeoutMs: 1000 });
+            }
+            return { attributes: { "wait.completed": true } };
+        }"#,
+    )
+    .expect("write sequential async wait probe");
+    fs::write(
+        dir.path().join("idle.js"),
+        r#"export async function collect(ctx) {
+            await ctx.exec("/bin/sleep", ["0.13"], { timeoutMs: 1000 });
+            ctx.exec("/bin/sleep", ["0.13"], { timeoutMs: 1000 });
+            return { attributes: { "wait.completed": true } };
+        }"#,
+    )
+    .expect("write cross-phase async wait probe");
+
+    let mut sequential = Command::new(BIN);
+    sequential
+        .args(["collector", "dry-run", "sequential", "--config"])
+        .arg(&config);
+    let sequential = run_limited(sequential, Duration::from_secs(10));
+    assert!(
+        !sequential.status.success(),
+        "sequential short waits exceeded timeout_ms without failing"
+    );
+    assert!(
+        String::from_utf8_lossy(&sequential.stderr).contains("Collector timed out"),
+        "{}",
+        String::from_utf8_lossy(&sequential.stderr)
+    );
+
+    let mut idle = Command::new(BIN);
+    idle.args(["collector", "dry-run", "idle", "--config"])
+        .arg(&config);
+    let idle = run_limited(idle, Duration::from_secs(10));
+    assert!(
+        !idle.status.success(),
+        "collect + idle waits exceeded timeout_ms without failing"
+    );
+    assert!(
+        String::from_utf8_lossy(&idle.stderr).contains("Collector timed out"),
+        "{}",
+        String::from_utf8_lossy(&idle.stderr)
+    );
+}
+
 mod protocols {
     use super::{BIN, Value, fixture, fs};
     use std::path::Path;

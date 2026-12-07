@@ -166,7 +166,7 @@ impl Script {
     }
 
     pub async fn check(&mut self) -> Result<(), String> {
-        self.budget.begin();
+        self.budget.begin(self.timeout());
         let result = self.reload().await;
         self.last_steps = self.budget.steps();
         result
@@ -200,14 +200,14 @@ impl Script {
             return Err("Collector script exceeds 256 KiB".to_owned());
         }
         self.version = format!("{:x}", Digest(digest(&SHA256, &source)));
-        let sandbox = Sandbox::compile(source, Rc::clone(&self.budget), self.timeout()).await?;
+        let sandbox = Sandbox::compile(source, Rc::clone(&self.budget)).await?;
         self.cached = Some((stamp, sandbox));
         Ok(())
     }
 
     async fn run(&mut self, observed_at: i64) -> Result<Value, String> {
         self.last_steps = 0;
-        self.budget.begin();
+        self.budget.begin(self.timeout());
         let result = self.run_current(observed_at).await;
         // Steps survive compile, collect, and idle failures alike.
         self.last_steps = self.budget.steps();
@@ -215,7 +215,6 @@ impl Script {
     }
 
     async fn run_current(&mut self, observed_at: i64) -> Result<Value, String> {
-        let timeout = self.timeout();
         let host = self.host.clone();
         self.reload().await?;
         let Some((_, sandbox)) = &mut self.cached else {
@@ -231,7 +230,7 @@ impl Script {
             },
             "config": self.registration.config,
         });
-        let output = sandbox.collect(data, host, timeout).await;
+        let output = sandbox.collect(data, host).await;
         if output.is_err() {
             // A timed-out or rejected promise can still own pending jobs in its runtime.
             self.cached = None;
@@ -306,11 +305,7 @@ struct Sandbox {
 }
 
 impl Sandbox {
-    async fn compile(
-        source: Vec<u8>,
-        budget: Rc<ExecutionBudget>,
-        timeout: Duration,
-    ) -> Result<Self, String> {
+    async fn compile(source: Vec<u8>, budget: Rc<ExecutionBudget>) -> Result<Self, String> {
         let runtime = AsyncRuntime::new().map_err(|error| error.to_string())?;
         runtime.set_memory_limit(HEAP_BYTES).await;
         runtime.set_max_stack_size(256 * 1024).await;
@@ -354,7 +349,7 @@ impl Sandbox {
             js_result(&ctx, result)
         });
         let (collect, object_prototype, make_context) = budget
-            .run_async(timeout, compile)
+            .run_async(compile)
             .await?
             .map_err(|error| error.to_string())??;
         Ok(Self {
@@ -367,7 +362,7 @@ impl Sandbox {
         })
     }
 
-    async fn collect(&self, data: Value, host: Host, timeout: Duration) -> Result<Value, String> {
+    async fn collect(&self, data: Value, host: Host) -> Result<Value, String> {
         let collect = self.context.async_with(async |ctx| {
             let result = async {
                 let collect = self.collect.clone().restore(&ctx)?;
@@ -397,12 +392,12 @@ impl Sandbox {
         });
         let output = self
             .budget
-            .run_async(timeout, collect)
+            .run_async(collect)
             .await?
             .map_err(|error| error.to_string())??;
         // Drain host jobs within the same cumulative step budget and async timeout.
         self.budget
-            .run_async(timeout, self.runtime.idle())
+            .run_async(self.runtime.idle())
             .await?
             .map_err(|error| error.to_string())?;
         Ok(output)
@@ -417,9 +412,8 @@ struct ExecutionBudget {
     /// Remaining interrupt callbacks; `QuickJS` invokes the handler after its counter expires.
     remaining: Cell<u64>,
     exhausted: Cell<bool>,
-    /// Interrupt callbacks seen so far. A poll that advances this counter executed JavaScript,
-    /// which distinguishes scheduler yields from genuine asynchronous waits.
-    progress: Cell<u64>,
+    /// Cumulative asynchronous wait budget shared across reload/compile, collect, and idle.
+    remaining_wait: Cell<Duration>,
 }
 
 impl ExecutionBudget {
@@ -427,7 +421,7 @@ impl ExecutionBudget {
         Rc::new(Self {
             remaining: Cell::new(STEP_BUDGET_CALLS),
             exhausted: Cell::new(false),
-            progress: Cell::new(0),
+            remaining_wait: Cell::new(Duration::ZERO),
         })
     }
 
@@ -436,7 +430,6 @@ impl ExecutionBudget {
             return true;
         }
         let remaining = self.remaining.get();
-        self.progress.set(self.progress.get() + 1);
         if remaining == 0 {
             self.exhausted.set(true);
             return true;
@@ -445,45 +438,44 @@ impl ExecutionBudget {
         false
     }
 
-    fn begin(&self) {
+    fn begin(&self, timeout: Duration) {
         self.remaining.set(STEP_BUDGET_CALLS);
         self.exhausted.set(false);
-        self.progress.set(0);
+        self.remaining_wait.set(timeout);
     }
 
     const fn steps(&self) -> u64 {
         (STEP_BUDGET_CALLS - self.remaining.get()) * STEP_INTERRUPT_INTERVAL
     }
 
-    /// Runs one phase of a collector invocation. A timer is armed only when the future yields,
-    /// so pure synchronous execution never consumes wall-clock `timeout_ms`; pending host I/O
-    /// and unresolved promises are still bounded.
-    async fn run_async<T>(
-        &self,
-        timeout: Duration,
-        future: impl Future<Output = T>,
-    ) -> Result<T, String> {
+    /// Runs one phase of a collector invocation against the shared `remaining_wait` budget.
+    /// Elapsed wall time is deducted only across `Poll::Pending` yields so pure synchronous
+    /// work within the step budget is never killed by `timeout_ms`.
+    async fn run_async<T>(&self, future: impl Future<Output = T>) -> Result<T, String> {
         let mut future = pin!(future);
-        let mut timer = pin!(sleep(timeout));
-        let mut armed = false;
+        let mut timer = pin!(sleep(Duration::ZERO));
+        let mut pending_since: Option<Instant> = None;
         let result = poll_fn(|context| {
-            let progress = self.progress.get();
-            let expired = armed && timer.as_mut().poll(context).is_ready();
+            if let Some(since) = pending_since.take() {
+                self.remaining_wait
+                    .set(self.remaining_wait.get().saturating_sub(since.elapsed()));
+            }
             match future.as_mut().poll(context) {
-                // A Ready poll may represent long synchronous work; it must never be rechecked
-                // against the wall clock after the fact.
+                // A Ready poll may represent long synchronous work; never fail it for wall time.
                 Poll::Ready(value) => Poll::Ready(Ok(value)),
                 Poll::Pending => {
-                    // An expired timer with no JavaScript progress means a real async wait.
-                    if expired && self.progress.get() == progress {
+                    let remaining = self.remaining_wait.get();
+                    if remaining.is_zero() {
                         return Poll::Ready(Err("Collector timed out".to_owned()));
                     }
-                    // Runnable JavaScript, host completion, or a quick scheduler yield restarts
-                    // the wait budget so only pending I/O time is counted.
-                    timer.as_mut().reset(Instant::now() + timeout);
-                    armed = true;
+                    let now = Instant::now();
+                    pending_since = Some(now);
+                    timer.as_mut().reset(now + remaining);
                     match timer.as_mut().poll(context) {
-                        Poll::Ready(()) => Poll::Ready(Err("Collector timed out".to_owned())),
+                        Poll::Ready(()) => {
+                            self.remaining_wait.set(Duration::ZERO);
+                            Poll::Ready(Err("Collector timed out".to_owned()))
+                        }
                         Poll::Pending => Poll::Pending,
                     }
                 }
@@ -568,4 +560,80 @@ fn consume_output(ctx: &Ctx<'_>, budget: &mut usize, bytes: usize) -> rquickjs::
         .checked_sub(bytes)
         .ok_or_else(|| Exception::throw_type(ctx, "Collector output is too large"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::poll_fn;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use tokio::time::sleep;
+
+    use super::ExecutionBudget;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn execution_budget_shares_async_wait_across_phases_and_ignores_sync_work() {
+        let budget = ExecutionBudget::new();
+        budget.begin(Duration::from_millis(80));
+
+        let first = budget
+            .run_async(async {
+                sleep(Duration::from_millis(55)).await;
+                1_u8
+            })
+            .await;
+        assert_eq!(first, Ok(1));
+
+        let sync_only = budget
+            .run_async(poll_fn(|_| {
+                std::thread::sleep(Duration::from_millis(120));
+                Poll::Ready(2_u8)
+            }))
+            .await;
+        assert_eq!(sync_only, Ok(2));
+
+        let third = budget
+            .run_async(sleep(Duration::from_millis(55)))
+            .await
+            .expect_err("remaining wait budget should be exhausted across phases");
+        assert_eq!(third, "Collector timed out");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn execution_budget_times_out_across_multiple_short_async_waits() {
+        let budget = ExecutionBudget::new();
+        budget.begin(Duration::from_millis(60));
+
+        let error = budget
+            .run_async(async {
+                for _ in 0..6 {
+                    sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect_err("cumulative short async waits should time out");
+        assert_eq!(error, "Collector timed out");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn execution_budget_times_out_when_pending_resume_crosses_budget() {
+        let budget = ExecutionBudget::new();
+        budget.begin(Duration::from_millis(25));
+
+        let mut step = 0_u8;
+        let error = budget
+            .run_async(poll_fn(|_| -> Poll<()> {
+                if step == 0 {
+                    step = 1;
+                    return Poll::Pending;
+                }
+                // Advancing the step counter inside a callback must not clear an expired wait.
+                let _ = budget.poll();
+                Poll::Pending
+            }))
+            .await
+            .expect_err("pending return after budget exhaustion must time out");
+        assert_eq!(error, "Collector timed out");
+    }
 }
