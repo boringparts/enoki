@@ -8,6 +8,9 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde_json::Value;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
 use crate::buffer::now;
 use crate::builtin;
 use crate::collector::{CollectionContext, Collector, normalize};
@@ -148,6 +151,136 @@ pub fn trigger(options: &[OsString]) -> Result<(), String> {
     runtime()?
         .block_on(trigger::send(&path, id))
         .map_err(|error| format!("Cannot trigger local collection: {error}"))
+}
+
+/// Queries the running daemon over its private socket, including while the center is unreachable.
+pub fn status(options: &[OsString]) -> Result<(), String> {
+    let mut config = None;
+    let mut socket = None;
+    let mut json = false;
+    let mut remaining = options;
+    while let Some((flag, tail)) = remaining.split_first() {
+        if flag == "--json" {
+            if json {
+                return Err("Repeated status option".to_owned());
+            }
+            json = true;
+            remaining = tail;
+            continue;
+        }
+        let [value, tail @ ..] = tail else {
+            return Err("Missing status option value".to_owned());
+        };
+        let target = match flag.to_str() {
+            Some("--config") => &mut config,
+            Some("--socket-path") => &mut socket,
+            _ => return Err("Unknown status option".to_owned()),
+        };
+        if target.replace(PathBuf::from(value)).is_some() {
+            return Err("Repeated status option".to_owned());
+        }
+        remaining = tail;
+    }
+    let path = match (socket, config) {
+        (Some(_), Some(_)) => {
+            return Err("Expected --config or --socket-path, not both".to_owned());
+        }
+        (Some(path), None) => path,
+        (None, Some(config)) => Config::read(&config)?.socket_path(),
+        (None, None) => PathBuf::from(DEFAULT_TRIGGER_SOCKET),
+    };
+    let document = runtime()?
+        .block_on(trigger::status(&path))
+        .map_err(|error| format!("Cannot read edge status: {error}"))?;
+    let mut output = io::stdout().lock();
+    if json {
+        writeln!(output, "{document}").map_err(|error| error.to_string())?;
+    } else {
+        write_status(&mut output, &document).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn write_status(output: &mut impl io::Write, status: &Value) -> io::Result<()> {
+    let observer = status["observerId"].as_str().unwrap_or("unknown");
+    let buffer = &status["buffer"];
+    let count = buffer["count"].as_u64().unwrap_or(0);
+    let bytes = buffer["bytes"].as_u64().unwrap_or(0);
+    let capacity = buffer["capacity"].as_u64().unwrap_or(0);
+    writeln!(output, "Observer: {observer}")?;
+    writeln!(
+        output,
+        "Buffered: {count} observations, {bytes} bytes (capacity {capacity})"
+    )?;
+    let upload = &status["upload"];
+    match upload["lastSuccessAt"].as_i64() {
+        Some(at) => {
+            let rtt = upload["lastRttMs"]
+                .as_f64()
+                .map_or_else(|| "-".to_owned(), |value| format!("{value:.1} ms"));
+            writeln!(output, "Last upload: {} (RTT {rtt})", timestamp(at))?;
+        }
+        None => writeln!(output, "Last upload: never")?,
+    }
+    if let Some(error) = upload["lastError"].as_str() {
+        writeln!(
+            output,
+            "Upload error: {} (consecutive failures {})",
+            summary(error),
+            upload["consecutiveFailures"].as_u64().unwrap_or(0)
+        )?;
+    }
+    writeln!(
+        output,
+        "{:<24} {:>10} {:>10} {:>10} {:>10}  LAST RUN              STATUS",
+        "COLLECTOR", "LAST", "P95", "MAX", "STEPS"
+    )?;
+    let collectors = status["collectors"].as_array();
+    if collectors.is_none_or(Vec::is_empty) {
+        writeln!(output, "(no collector runs recorded)")?;
+    }
+    for collector in collectors.into_iter().flatten() {
+        let error = collector["lastError"].as_str();
+        let state = error.map_or_else(
+            || "ok".to_owned(),
+            |error| format!("error: {}", summary(error)),
+        );
+        writeln!(
+            output,
+            "{:<24} {:>10} {:>10} {:>10} {:>10}  {:<20} {}",
+            collector["id"].as_str().unwrap_or("unknown"),
+            duration(collector["lastDurationMs"].as_f64()),
+            duration(collector["p95DurationMs"].as_f64()),
+            duration(collector["maxDurationMs"].as_f64()),
+            collector["lastSteps"]
+                .as_u64()
+                .map_or_else(|| "-".to_owned(), |steps| steps.to_string()),
+            collector["lastRunAt"]
+                .as_i64()
+                .map_or_else(|| "-".to_owned(), timestamp),
+            state
+        )?;
+    }
+    Ok(())
+}
+
+fn duration(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".to_owned(), |value| format!("{value:.1} ms"))
+}
+
+fn timestamp(milliseconds: i64) -> String {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(milliseconds) * 1_000_000)
+        .ok()
+        .and_then(|at| at.format(&Rfc3339).ok())
+        .unwrap_or_else(|| milliseconds.to_string())
+}
+
+/// Keep one status line per collector even when a script error contains line breaks.
+fn summary(error: &str) -> String {
+    error
+        .chars()
+        .map(|item| if item.is_control() { ' ' } else { item })
+        .collect()
 }
 
 pub struct RunPaths {

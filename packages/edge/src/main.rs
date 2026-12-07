@@ -7,6 +7,7 @@ mod local;
 mod observability;
 mod script;
 mod service;
+mod telemetry;
 mod trigger;
 mod uplink;
 
@@ -34,6 +35,9 @@ fn main() -> ExitCode {
         [command, options @ ..] if command == "trigger" => {
             return local_command("trigger", started, local::trigger(options));
         }
+        [command, options @ ..] if command == "status" => {
+            return local_command("status", started, local::status(options));
+        }
         [command, options @ ..] if command == "service" => {
             return local_command("service", started, local::service(options));
         }
@@ -49,7 +53,7 @@ fn main() -> ExitCode {
 }
 
 const fn help() -> &'static str {
-    "Usage: enoki-edge run [--config <edge.toml>] [--socket-path <path>] [--buffer-path <path>]\n       enoki-edge collector list | check | dry-run <id> [--config <edge.toml>]\n       enoki-edge types\n       enoki-edge trigger [id] [--config <edge.toml> | --socket-path <path>]\n       enoki-edge service install [--config-dir <path>] | upgrade --from <path> | uninstall [--purge]\n       enoki-edge [--help | --version]"
+    "Usage: enoki-edge run [--config <edge.toml>] [--socket-path <path>] [--buffer-path <path>]\n       enoki-edge collector list | check | dry-run <id> [--config <edge.toml>]\n       enoki-edge types\n       enoki-edge trigger [id] [--config <edge.toml> | --socket-path <path>]\n       enoki-edge status [--config <edge.toml> | --socket-path <path>] [--json]\n       enoki-edge service install [--config-dir <path>] | upgrade --from <path> | uninstall [--purge]\n       enoki-edge [--help | --version]"
 }
 
 fn invalid_command(started: Instant) -> ExitCode {

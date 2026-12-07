@@ -36,6 +36,13 @@ pub use self::host::Limits;
 pub const TYPES: &str = include_str!("types.d.ts");
 const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 const HEAP_BYTES: usize = 8 * 1024 * 1024;
+/// `QuickJS` polls the interrupt handler every 10,000 interpreter counters. Counting poll
+/// callbacks rather than wall-clock time keeps a synchronous collector's failure deterministic
+/// on slow hosts; asynchronous I/O remains bounded by the collector timeout.
+const STEP_INTERRUPT_INTERVAL: u64 = 10_000;
+/// Room for bulk computation while still stopping a non-terminating loop within a short slice.
+const STEP_BUDGET: u64 = 1_000 * STEP_INTERRUPT_INTERVAL;
+const STEP_BUDGET_CALLS: u64 = STEP_BUDGET / STEP_INTERRUPT_INTERVAL;
 
 /// Registers one local JavaScript module and the filesystem and process capabilities it receives.
 /// Paths for scripts and read roots are relative to the edge config directory by default.
@@ -46,6 +53,9 @@ pub struct Registration {
     path: PathBuf,
     #[serde(default = "default_timeout")]
     timeout_ms: u64,
+    /// Optional cadence override so a slow collector cannot delay the others.
+    #[serde(default)]
+    pub interval_ms: Option<u64>,
     #[serde(default)]
     config: serde_json::Map<String, Value>,
     #[serde(default)]
@@ -77,6 +87,12 @@ impl Registration {
         if !(1..=60_000).contains(&self.timeout_ms) {
             return Err("Expected a collector timeout between 1 and 60000 ms");
         }
+        if self
+            .interval_ms
+            .is_some_and(|interval| !(1..=86_400_000).contains(&interval))
+        {
+            return Err("Expected a collector interval between 1 ms and 24 hours");
+        }
         directory.clone_into(&mut self.directory);
         self.path = directory.join(&self.path);
         for root in &mut self.read_roots {
@@ -95,6 +111,11 @@ impl Registration {
             return Err("Expected absolute allow_exec paths without parent directory components");
         }
         Ok(())
+    }
+
+    /// Collector cadence: its optional override or the edge-wide default.
+    pub fn interval(&self, default: Duration) -> Duration {
+        self.interval_ms.map_or(default, Duration::from_millis)
     }
 }
 
@@ -118,6 +139,7 @@ pub struct Script {
     host: Host,
     /// Timestamp of the last validated observation from this collector.
     pub last_run_at: Option<i64>,
+    last_steps: u64,
 }
 
 impl Script {
@@ -130,7 +152,13 @@ impl Script {
             cached: None,
             version: "unavailable".to_owned(),
             last_run_at: None,
+            last_steps: 0,
         }
+    }
+
+    /// Interpreter steps consumed by the last synchronous execution slice.
+    pub const fn last_steps(&self) -> u64 {
+        self.last_steps
     }
 
     pub async fn check(&mut self) -> Result<(), String> {
@@ -173,6 +201,7 @@ impl Script {
 
     async fn run(&mut self, observed_at: i64) -> Result<Value, String> {
         let deadline = self.deadline();
+        self.last_steps = 0;
         self.reload(deadline).await?;
         let Some((_, sandbox)) = &mut self.cached else {
             return Err("Collector script is unavailable".to_owned());
@@ -188,6 +217,7 @@ impl Script {
             "config": self.registration.config,
         });
         let output = sandbox.collect(data, self.host.clone(), deadline).await;
+        self.last_steps = sandbox.executed_steps();
         if output.is_err() {
             // A timed-out or rejected promise can still own pending jobs in its runtime.
             self.cached = None;
@@ -257,7 +287,8 @@ struct Sandbox {
     object_prototype: Persistent<Object<'static>>,
     make_context: Persistent<Function<'static>>,
     context: AsyncContext,
-    deadline: Rc<ExecutionDeadline>,
+    budget: Rc<ExecutionBudget>,
+    executed_steps: Cell<u64>,
     runtime: AsyncRuntime,
 }
 
@@ -266,13 +297,13 @@ impl Sandbox {
         let runtime = AsyncRuntime::new().map_err(|error| error.to_string())?;
         runtime.set_memory_limit(HEAP_BYTES).await;
         runtime.set_max_stack_size(256 * 1024).await;
-        let clock = Rc::new(ExecutionDeadline {
-            expires: Cell::new(deadline),
-            interrupted: Cell::new(false),
+        let clock = Rc::new(ExecutionBudget {
+            remaining: Cell::new(STEP_BUDGET_CALLS),
+            exhausted: Cell::new(false),
         });
         let interrupt = Rc::clone(&clock);
         runtime
-            .set_interrupt_handler(Some(Box::new(move || interrupt.expired())))
+            .set_interrupt_handler(Some(Box::new(move || interrupt.poll())))
             .await;
         let context = AsyncContext::full(&runtime)
             .await
@@ -318,7 +349,8 @@ impl Sandbox {
             object_prototype,
             make_context,
             context,
-            deadline: clock,
+            budget: clock,
+            executed_steps: Cell::new(0),
             runtime,
         })
     }
@@ -351,17 +383,19 @@ impl Sandbox {
             .await;
             js_result(&ctx, result)
         });
-        let output = self
-            .deadline
-            .run(deadline, collect)
-            .await?
-            .map_err(|error| error.to_string())??;
+        let outcome = self.budget.run(deadline, collect).await;
+        self.executed_steps.set(self.budget.steps());
+        let output = outcome?.map_err(|error| error.to_string())??;
         // Drain host jobs while the invocation's deadline is still in effect.
-        self.deadline
+        self.budget
             .run(deadline, self.runtime.idle())
             .await?
             .map_err(|error| error.to_string())?;
         Ok(output)
+    }
+
+    const fn executed_steps(&self) -> u64 {
+        self.executed_steps.get()
     }
 }
 
@@ -369,18 +403,33 @@ fn js_result<T>(ctx: &Ctx<'_>, result: rquickjs::Result<T>) -> Result<T, String>
     result.catch(ctx).map_err(|error| error.to_string())
 }
 
-struct ExecutionDeadline {
-    expires: Cell<Instant>,
-    interrupted: Cell<bool>,
+struct ExecutionBudget {
+    /// Remaining interrupt callbacks; `QuickJS` invokes the handler after its counter expires.
+    remaining: Cell<u64>,
+    exhausted: Cell<bool>,
 }
 
-impl ExecutionDeadline {
-    fn expired(&self) -> bool {
-        let expired = Instant::now() >= self.expires.get();
-        if expired {
-            self.interrupted.set(true);
+impl ExecutionBudget {
+    fn poll(&self) -> bool {
+        if self.exhausted.get() {
+            return true;
         }
-        expired
+        let remaining = self.remaining.get();
+        if remaining == 0 {
+            self.exhausted.set(true);
+            return true;
+        }
+        self.remaining.set(remaining - 1);
+        false
+    }
+
+    fn reset(&self) {
+        self.remaining.set(STEP_BUDGET_CALLS);
+        self.exhausted.set(false);
+    }
+
+    const fn steps(&self) -> u64 {
+        (STEP_BUDGET_CALLS - self.remaining.get()) * STEP_INTERRUPT_INTERVAL
     }
 
     async fn run<T>(
@@ -388,20 +437,13 @@ impl ExecutionDeadline {
         deadline: Instant,
         future: impl Future<Output = T>,
     ) -> Result<T, String> {
-        self.interrupted.set(false);
+        self.reset();
         let mut future = pin!(future);
-        let result = timeout_at(
-            deadline,
-            poll_fn(|task| {
-                // A synchronous script shares this thread with the socket and uplink. Give the
-                // interpreter a short uninterrupted slice even if asynchronous probes can run longer.
-                self.expires
-                    .set(deadline.min(Instant::now() + Duration::from_millis(500)));
-                future.as_mut().poll(task)
-            }),
-        )
-        .await;
-        if self.interrupted.get() || Instant::now() >= deadline {
+        let result = timeout_at(deadline, poll_fn(|task| future.as_mut().poll(task))).await;
+        if self.exhausted.get() {
+            return Err("Collector exceeded its execution step budget".to_owned());
+        }
+        if Instant::now() >= deadline {
             return Err("Collector timed out".to_owned());
         }
         result.map_err(|_| "Collector timed out".to_owned())

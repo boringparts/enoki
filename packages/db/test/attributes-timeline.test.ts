@@ -35,7 +35,7 @@ function makeEnvelope(
     collectorVersion: options.collectorVersion ?? "1.0.0",
     envelopeId,
     observedAt,
-    ...(options.leaseMs === undefined ? {} : { leaseMs: options.leaseMs }),
+    leaseMs: options.leaseMs ?? 60_000,
     output: {
       ...(options.anchors === undefined && options.neighbors === undefined
         ? {}

@@ -1,12 +1,18 @@
 use std::io;
+use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
 use url::{Host, Url};
 
 use crate::config::{Config, http_client};
+
+/// Compress only when a request grows past the small-batch range.
+const COMPRESSION_THRESHOLD: usize = 512;
 
 pub struct Uplink {
     client: reqwest::Client,
@@ -52,20 +58,39 @@ impl Uplink {
     }
 
     pub async fn upload(&self, payload: &Value) -> Result<(), &'static str> {
-        let response = self
+        let body = serde_json::to_vec(payload).map_err(|_| "upload_serialization_failed")?;
+        let (body, compressed) = if body.len() >= COMPRESSION_THRESHOLD {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+            encoder
+                .write_all(&body)
+                .map_err(|_| "upload_serialization_failed")?;
+            let gzip = encoder
+                .finish()
+                .map_err(|_| "upload_serialization_failed")?;
+            if gzip.len() < body.len() {
+                (gzip, true)
+            } else {
+                (body, false)
+            }
+        } else {
+            (body, false)
+        };
+        let mut request = self
             .client
             .post(self.url.clone())
             .header(reqwest::header::AUTHORIZATION, self.authorization.clone())
-            .json(payload)
-            .send()
-            .await
-            .map_err(|error| {
-                if error.is_timeout() {
-                    "upload_timeout"
-                } else {
-                    "upload_unreachable"
-                }
-            })?;
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body);
+        if compressed {
+            request = request.header(reqwest::header::CONTENT_ENCODING, "gzip");
+        }
+        let response = request.send().await.map_err(|error| {
+            if error.is_timeout() {
+                "upload_timeout"
+            } else {
+                "upload_unreachable"
+            }
+        })?;
         // Requiring the center's acknowledgement also catches a disconnect mid-response.
         if response.status() != reqwest::StatusCode::ACCEPTED {
             return Err("upload_rejected");

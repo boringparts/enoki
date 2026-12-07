@@ -15,6 +15,7 @@ function batchWithExpiry(expiresAt: string | number): ScenarioBatch {
       collectorVersion: "0.1.0",
       envelopeId: "envelope-1",
       observedAt,
+      leaseMs: 30_000,
       observerId: "proxy-2",
       output: {
         attributes: {

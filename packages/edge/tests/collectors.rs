@@ -1,11 +1,36 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
 
 const BIN: &str = env!("CARGO_BIN_EXE_enoki-edge");
+
+/// Runs a collector command and fails the test instead of hanging forever on a breaker regression.
+fn run_limited(mut command: Command, limit: Duration) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the edge command");
+    let started = Instant::now();
+    loop {
+        if child.try_wait().expect("poll the edge command").is_some() {
+            return child
+                .wait_with_output()
+                .expect("read the finished edge command");
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("The collector command did not terminate within {limit:?}");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 
 fn fixture(fields: &str) -> (TempDir, PathBuf) {
     let directory = tempfile::tempdir().expect("create a fresh config directory");
@@ -225,6 +250,54 @@ fn collectors_use_loopback_tcp_and_http_without_external_tools() {
     assert_eq!(output["attributes"]["sample.connected"], true);
     assert_eq!(output["attributes"]["sample.status"].as_f64(), Some(201.0));
     assert_eq!(output["attributes"]["sample.body"], "12345");
+}
+
+#[test]
+fn breaks_synchronous_loops_by_deterministic_steps_not_wall_clock_time() {
+    let (dir, config) = fixture(
+        "[[collectors]]\nid = \"finite\"\npath = \"finite.js\"\ntimeout_ms = 100\n\n[[collectors]]\nid = \"loop\"\npath = \"loop.js\"\ntimeout_ms = 100",
+    );
+    fs::write(
+        dir.path().join("finite.js"),
+        r#"export async function collect() {
+            let sum = 0;
+            for (let index = 0; index < 200_000; index += 1) sum += index;
+            return { attributes: { "loop.sum": sum } };
+        }"#,
+    )
+    .expect("write a finite bulk computation");
+    fs::write(
+        dir.path().join("loop.js"),
+        "export async function collect() { for (;;) {} }",
+    )
+    .expect("write a non-terminating loop");
+
+    let mut finite = Command::new(BIN);
+    finite
+        .args(["collector", "dry-run", "finite", "--config"])
+        .arg(&config);
+    let finite = run_limited(finite, Duration::from_secs(10));
+    assert!(
+        finite.status.success(),
+        "{}",
+        String::from_utf8_lossy(&finite.stderr)
+    );
+    let output: Value = serde_json::from_slice(&finite.stdout).expect("normalized output");
+    assert_eq!(output["attributes"]["loop.sum"], 19_999_900_000.0);
+
+    let mut looping = Command::new(BIN);
+    looping
+        .args(["collector", "dry-run", "loop", "--config"])
+        .arg(&config);
+    let started = Instant::now();
+    let looping = run_limited(looping, Duration::from_secs(10));
+    assert!(!looping.status.success());
+    assert!(
+        String::from_utf8_lossy(&looping.stderr).contains("execution step budget"),
+        "{}",
+        String::from_utf8_lossy(&looping.stderr)
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

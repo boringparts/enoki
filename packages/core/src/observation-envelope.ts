@@ -397,19 +397,16 @@ export const observationEnvelopeSchema = z
     collectorId: opaqueId,
     collectorVersion: opaqueId,
     observedAt: observedAtSchema,
-    leaseMs: z.number().int().positive().optional(),
+    /** Collector freshness window. Every envelope carries it, including pure attributes and metrics. */
+    leaseMs: z.number().int().positive(),
     output: collectorOutputSchema,
   })
   .superRefine((value, context) => {
-    if (
-      value.output.topology !== undefined &&
-      (value.leaseMs === undefined ||
-        !observedAtSchema.safeParse(value.observedAt + value.leaseMs).success)
-    ) {
+    if (!observedAtSchema.safeParse(value.observedAt + value.leaseMs).success) {
       context.addIssue({
         code: "custom",
         path: ["leaseMs"],
-        message: "Topology needs a finite lease",
+        message: "Envelope needs a finite lease",
       });
     }
   });
