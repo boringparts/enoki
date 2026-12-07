@@ -202,6 +202,27 @@ it("opens matching AlertInspector, ProbeInspector, or bare GuardRuleInspector fo
         ],
       },
     ],
+    [
+      "resolver-route",
+      {
+        at,
+        alertKey: "alerts/resolver-route.ts",
+        alertId: "resolver-route",
+        kind: "custom",
+        status: "active",
+        revisionId: 1,
+        activatedAt: at - 3_600_000,
+        header: { scope: "global", title: "无扩展名告警规则" },
+        source: "export default alert({ id: 'resolver-route' });",
+        revisions: [
+          {
+            revisionId: 1,
+            activatedAt: at - 3_600_000,
+            source: "export default alert({ id: 'resolver-route' });",
+          },
+        ],
+      },
+    ],
   ]);
   const probeDefs = new Map<string, ProbeDefinitionResponse>([
     [
@@ -283,6 +304,7 @@ it("opens matching AlertInspector, ProbeInspector, or bare GuardRuleInspector fo
                   ruleIds: [
                     "builtin:node-offline",
                     "alerts/disk-usage.ts",
+                    "alerts/resolver-route",
                     "probes/lan-dns-vip.ts",
                     "bare-alert",
                     "bare-probe",
@@ -349,6 +371,19 @@ it("opens matching AlertInspector, ProbeInspector, or bare GuardRuleInspector fo
     .toBeVisible();
   await dialog.getByRole("button", { name: "关闭" }).click();
 
+  await page.getByRole("button", { name: "alerts/resolver-route" }).click();
+  dialog = page.getByRole("dialog", { name: "无扩展名告警规则" });
+  await expect
+    .element(
+      dialog.getByText("export default alert({ id: 'resolver-route' });"),
+    )
+    .toBeVisible();
+  await expect
+    .element(dialog.getByText("alerts/resolver-route.ts"))
+    .toBeVisible();
+  expect(dialog.getByRole("button", { name: "重试" }).query()).toBeNull();
+  await dialog.getByRole("button", { name: "关闭" }).click();
+
   await page.getByRole("button", { name: "probes/lan-dns-vip.ts" }).click();
   dialog = page.getByRole("dialog", { name: "LAN DNS VIP" });
   await expect
@@ -376,6 +411,7 @@ it("opens matching AlertInspector, ProbeInspector, or bare GuardRuleInspector fo
   expect(requests).toEqual([
     "/api/alerts/builtin%3Anode-offline/definition",
     "/api/alerts/disk-usage/definition",
+    "/api/alerts/resolver-route/definition",
     "/api/probes/lan-dns-vip/definition",
     "/api/probes/bare-alert/definition",
     "/api/alerts/bare-alert/definition",

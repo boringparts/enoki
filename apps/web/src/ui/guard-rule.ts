@@ -1,5 +1,4 @@
 import {
-  alertIdFromKey,
   BUILTIN_ALERTS_BY_ID,
   type AlertDefinitionResponse,
   type ProbeDefinitionResponse,
@@ -32,6 +31,11 @@ export type LoadedGuardRule =
   | { kind: "probe"; definition: ProbeDefinitionResponse }
   | { kind: "alert"; definition: AlertDefinitionResponse };
 
+function extractRuleId(rawId: string, prefix: "alerts/" | "probes/"): string {
+  const trimmed = rawId.slice(prefix.length);
+  return trimmed.endsWith(".ts") ? trimmed.slice(0, -".ts".length) : trimmed;
+}
+
 /** Classifies a case resolution rule identifier into an explicit alert, probe, or ambiguous bare ID. */
 export function resolveGuardRuleTarget(rawId: string): GuardRuleTarget {
   if (rawId.startsWith("builtin:")) {
@@ -44,20 +48,18 @@ export function resolveGuardRuleTarget(rawId: string): GuardRuleTarget {
     };
   }
   if (rawId.startsWith("alerts/")) {
+    const alertId = extractRuleId(rawId, "alerts/");
     return {
       kind: "alert",
-      alertId: alertIdFromKey(rawId),
-      alertKey: rawId,
+      alertId,
+      alertKey: `alerts/${alertId}.ts`,
       alertKind: "custom",
     };
   }
   if (rawId.startsWith("probes/")) {
-    const trimmed = rawId.slice("probes/".length);
     return {
       kind: "probe",
-      probeId: trimmed.endsWith(".ts")
-        ? trimmed.slice(0, -".ts".length)
-        : trimmed,
+      probeId: extractRuleId(rawId, "probes/"),
     };
   }
   return { kind: "unknown", ruleId: rawId };

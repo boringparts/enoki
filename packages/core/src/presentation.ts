@@ -1,3 +1,4 @@
+import type { ActiveAlert } from "./alerts.ts";
 import type { CaseIndex, CaseNodeSummary } from "./knowledge.ts";
 import type { LensBlockOutcome } from "./lenses.ts";
 import type { MetricCatalogEntry } from "./metrics.ts";
@@ -112,7 +113,7 @@ function toNodeDirectoryStatusEntry(
   };
 }
 
-/** Projects a lightweight node directory without embedded checks, lenses, or attribute payloads. */
+/** Projects a lightweight node directory without embedded alerts, lenses, or attribute payloads. */
 export function projectNodeDirectory(
   topology: TopologySurface,
 ): NodeDirectoryList {
@@ -122,7 +123,7 @@ export function projectNodeDirectory(
   };
 }
 
-/** Projects a node directory annotated with online, check, conflict, and indicator status. */
+/** Projects a node directory annotated with online, alert, conflict, and indicator status. */
 export function projectNodeDirectoryWithStatus(
   topology: TopologySurface,
 ): NodeDirectoryWithStatus {
@@ -186,6 +187,9 @@ export function createBrief(
   topology: TopologySurface,
   caseIndex: readonly CaseIndex[],
   includeHost: boolean,
+  activeAlerts: readonly ActiveAlert[] = topology.nodes.flatMap(
+    (node) => node.activeAlerts,
+  ),
 ): BriefSurface {
   const { at, lanScopes, probeLinks } = topology;
   const witnessed = new Set(topology.links.map((link) => link.targetId));
@@ -204,6 +208,7 @@ export function createBrief(
     ...(probeLinks === undefined ? {} : { probeLinks }),
     guardrailScope: "current",
     verdictScope: "current",
+    activeAlerts: [...activeAlerts],
     nodes: topology.nodes.map((node) => {
       const {
         nodeId,

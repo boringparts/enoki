@@ -76,11 +76,19 @@ const timeFields = {
   },
 } as const;
 
-function formatAlertLine(alert: ActiveAlert, at: number): string {
+function formatAlertLine(
+  alert: ActiveAlert,
+  at: number,
+  indent = "  ",
+): string {
   const reading =
     alert.reading === undefined ? "" : ` (${formatReading(alert.reading, at)})`;
   const activeFor = formatDuration(Math.max(0, at - alert.activeSince));
-  return `  Alert [${alert.severity}] ${alert.alertId}: ${alert.title}${reading} (active ${activeFor})`;
+  return `${indent}Alert [${alert.severity}] ${alert.alertId}: ${alert.title}${reading} (active ${activeFor})`;
+}
+
+function alertInstanceKey(alert: ActiveAlert): string {
+  return `${alert.alertKey}\0${alert.subjectNodeId ?? ""}`;
 }
 
 function formatProbeOutcome(
@@ -250,6 +258,7 @@ function diagnosticLines(
 function briefLines({
   at,
   lanScopes,
+  activeAlerts,
   nodes,
   cases,
   probeLinks = [],
@@ -260,6 +269,7 @@ function briefLines({
   const lines: string[] = [];
   const described = new Set<string>();
   const displayedProbes = new Set<string>();
+  const displayedAlerts = new Set<string>();
   function describe(node: BriefSurface["nodes"][number]): string[] {
     if (described.has(node.nodeId)) return [`  ${node.title}	${node.nodeId}`];
     described.add(node.nodeId);
@@ -271,6 +281,9 @@ function briefLines({
     );
     for (const probe of ownedProbes) {
       displayedProbes.add(probe.probeId);
+    }
+    for (const alert of node.activeAlerts ?? []) {
+      displayedAlerts.add(alertInstanceKey(alert));
     }
     return [
       nodeLine(node),
@@ -300,6 +313,11 @@ function briefLines({
   const others = nodes.filter(({ nodeId }) => !described.has(nodeId));
   if (others.length > 0)
     lines.push("Outside LAN scopes", ...others.flatMap(describe));
+  for (const alert of activeAlerts) {
+    if (displayedAlerts.has(alertInstanceKey(alert))) continue;
+    displayedAlerts.add(alertInstanceKey(alert));
+    lines.push(formatAlertLine(alert, at, ""));
+  }
   for (const link of probeLinks) {
     if (
       (link.status !== "evaluated" || link.verdict.state !== "up") &&

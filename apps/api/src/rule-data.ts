@@ -397,7 +397,7 @@ function buildObservationFrame(
       return ids.size === 1 ? [[ref, [...ids][0]!]] : [];
     }),
   );
-  // Retired identifiers remain valid rule references so editing a bound check
+  // Retired identifiers remain valid rule references so editing a bound rule
   // can be classified as a warning instead of an unknown-node hard error.
   const retiredRefs: Record<string, string> = {};
   const retiredTitleOwners = new Map<string, Set<string>>();

@@ -293,8 +293,8 @@ export default {
   title: "Gateway path alert",
   evaluate(ctx) {
     if (ctx.self.id !== "${id}") return ctx.notApplicable();
-    const p = ctx.probe("probes/gateway-path.ts");
-    return p?.state === "down" ? ctx.warning({ value: ${JSON.stringify(probeDetail)} }) : ctx.ok();
+    const p = ctx.probe("gateway-path");
+    return p.state === "down" ? ctx.warning({ value: ${JSON.stringify(probeDetail)} }) : ctx.ok();
   }
 } satisfies AlertDefinition;`;
     const publish = await fetch(new URL("/api/workspace/push", world.url), {
@@ -350,6 +350,7 @@ export default {
       "Intermittent upstream route",
       "Past incident",
       "Guarded route",
+      "Alert [warning] gateway-path: Gateway path alert",
       probeDetail,
     ]) {
       assert.ok(brief.stdout.includes(item), item);

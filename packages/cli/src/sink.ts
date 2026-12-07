@@ -82,7 +82,7 @@ function parseHeaders(entries: readonly string[]):
     if (eqIndex <= 0) {
       return {
         ok: false,
-        message: `Invalid header '${entry}'; expected key=value.`,
+        message: "Invalid webhook header; expected key=value.",
       };
     }
     const key = entry.slice(0, eqIndex);

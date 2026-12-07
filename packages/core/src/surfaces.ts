@@ -408,7 +408,7 @@ export function withAlertIndicators(
   };
 }
 
-/** Retirement preserves observation evidence and clears all active alerts and check responsibility. */
+/** Retirement preserves observation evidence and clears all active alerts and rule responsibility. */
 export function projectRetiredNode(
   node: NodeSurface,
   retirement: {
@@ -489,6 +489,7 @@ export const briefSurfaceSchema = topologySurfaceSchema
   .extend({
     guardrailScope: z.literal("current"),
     verdictScope: z.literal("current"),
+    activeAlerts: z.array(activeAlertSchema),
     nodes: z.array(briefNodeSchema),
     cases: z.array(
       briefCaseSchema.extend({

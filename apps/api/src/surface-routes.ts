@@ -234,6 +234,10 @@ export function surfaceRouter(
             alerts === undefined
               ? withProbes
               : alerts.projectTopology(withProbes, at, now, query);
+          const activeAlerts =
+            alerts === undefined
+              ? []
+              : alerts.readActiveAlertsAt(at, now, undefined, query);
           return createBrief(
             projected,
             database.readCasesAt(at, {
@@ -241,6 +245,7 @@ export function surfaceRouter(
               includeResolution: false,
             }),
             includeHost,
+            activeAlerts,
           );
         }),
         200,

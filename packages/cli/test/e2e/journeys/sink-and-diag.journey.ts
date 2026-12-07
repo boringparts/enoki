@@ -209,6 +209,108 @@ export default {
       assert.equal(snapshot.edgeAgents.length, 1);
       assert.equal(snapshot.edgeAgents[0]?.observerId, "edge-a");
       assert.equal(snapshot.edgeAgents[0]?.collectors[0]?.steps, 14);
+
+      await writeFile(
+        join(rulesDir, "alerts", "global-outage.ts"),
+        `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Global WAN Outage",
+  evaluate(ctx) {
+    return ctx.critical({ value: "wan-down" });
+  }
+} satisfies AlertDefinition;
+`,
+      );
+      await writeFile(
+        join(rulesDir, "alerts", "load-spike.ts"),
+        `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Load Spike",
+  evaluate(ctx) {
+    return ctx.self.metric("sys.load") >= 50
+      ? ctx.critical({ value: ctx.self.metric("sys.load") })
+      : ctx.ok();
+  }
+} satisfies AlertDefinition;
+`,
+      );
+      await writeFile(
+        join(rulesDir, "notifications.ts"),
+        `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "load-spike" && ctx.event.toState === "critical") {
+      throw new Error("brief global policy boom");
+    }
+    return { sinks: [] };
+  }
+} satisfies NotificationPolicyDefinition;
+`,
+      );
+      const pushGlobal = await command(["push", rulesDir]);
+      assert.equal(pushGlobal.exitCode, 0, pushGlobal.stderr);
+
+      const tCrash = world.clock.advance(5_000);
+      await client.ingest(edgeToken, {
+        observerId: "edge-a",
+        collectorId: "builtin:system",
+        collectorVersion: "1",
+        envelopeId: "e-packed-crash",
+        observedAt: tCrash,
+        leaseMs: 120_000,
+        output: {
+          topology: { anchors: ["wg:edge-a"] },
+          attributes: { "sys.hostname": "edge-a" },
+          metrics: [
+            { key: "sys.load", kind: "gauge", unit: "count", value: 95 },
+          ],
+        },
+      });
+
+      const briefText = await command(["brief"]);
+      assert.equal(briefText.exitCode, 0, briefText.stderr);
+      assert.match(
+        briefText.stdout,
+        /^Alert \[critical\] global-outage: Global WAN Outage \(wan-down\) \(active /mu,
+      );
+      assert.match(
+        briefText.stdout,
+        /^Alert \[warning\] builtin:rule-failed: .*notifications\.ts/mu,
+      );
+
+      const briefStructured = await command(["brief", "--output=structured"]);
+      assert.equal(briefStructured.exitCode, 0, briefStructured.stderr);
+      const briefData = JSON.parse(briefStructured.stdout).data as {
+        activeAlerts: Array<{
+          alertId: string;
+          severity: string;
+          scope: string;
+          subjectNodeId?: string;
+          reading?: { value: unknown };
+        }>;
+      };
+      assert.ok(
+        briefData.activeAlerts.some(
+          (alert) =>
+            alert.alertId === "global-outage" &&
+            alert.severity === "critical" &&
+            alert.scope === "global" &&
+            alert.subjectNodeId === undefined &&
+            alert.reading?.value === "wan-down",
+        ),
+      );
+      assert.ok(
+        briefData.activeAlerts.some(
+          (alert) =>
+            alert.alertId === "builtin:rule-failed" &&
+            alert.severity === "warning" &&
+            alert.scope === "global" &&
+            alert.subjectNodeId === undefined &&
+            String(alert.reading?.value).includes("notifications.ts"),
+        ),
+      );
     } finally {
       await new Promise<void>((resolve) => hookServer.close(() => resolve()));
     }
