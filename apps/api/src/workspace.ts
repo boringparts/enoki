@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 
 import {
+  noRuleDependencies,
+  notificationPolicyPath,
   observedAtSchema,
   type AlertPreview,
   type AlertVerdict,
   type CheckVerdict,
   type LensPreview,
+  type NotificationPolicyPreview,
   type ProbeVerdict,
   type TopologySurface,
   type WorkspacePush,
@@ -18,6 +21,7 @@ import type {
   CheckBinding,
   CheckRevision,
   LensActivation,
+  NotificationPolicyActivation,
   ProbeBinding,
   ProbeRevision,
   RuleActivation,
@@ -41,6 +45,7 @@ import {
   createHostLensLayerLoader,
   createLensProjection,
 } from "./lens-data.ts";
+import { buildNotificationPolicySnapshot } from "./notification-service.ts";
 import type { Observability } from "./observability.ts";
 import { createProbeService } from "./probe-service.ts";
 import {
@@ -59,6 +64,7 @@ import {
   alertRunnerFor,
   checkRunnerFor,
   lensRunnerFor,
+  notificationPolicyRunnerFor,
   probeRunnerFor,
 } from "./rule-runners.ts";
 
@@ -79,6 +85,7 @@ const tsconfig =
         "alerts/*.ts",
         "probes/*.ts",
         "lenses/*.ts",
+        "notifications.ts",
         ".enoki/sdk.d.ts",
       ],
     },
@@ -91,9 +98,12 @@ function hash(source: string): string {
 }
 
 export function pullWorkspace(database: CenterDatabase, at: number) {
-  const rules = [...database.readRules(), ...database.readLenses()].sort(
-    (a, b) => a.path.localeCompare(b.path),
-  );
+  const policy = database.readNotificationPolicy();
+  const rules = [
+    ...database.readRules(),
+    ...database.readLenses(),
+    ...(policy === undefined ? [] : [policy]),
+  ].sort((a, b) => a.path.localeCompare(b.path));
   const sdk = createRuleSdk(
     observedCatalog(database, observationFrame(database, at), rules),
   );
@@ -135,6 +145,7 @@ type NodeLensRead = {
 };
 
 function workspaceOrder(path: string): number {
+  if (path === notificationPolicyPath) return -1;
   if (path.startsWith("checks/")) return 0;
   if (path.startsWith("probes/")) return 1;
   if (path.startsWith("alerts/")) return 2;
@@ -162,7 +173,12 @@ export function pushWorkspace(
     return { status: 400, code: "invalid_observation_time", diagnostics: [] };
 
   const runPush = (): WorkspaceResult => {
-    const rules = [...database.readRules(), ...database.readLenses()];
+    const policy = database.readNotificationPolicy();
+    const rules = [
+      ...database.readRules(),
+      ...database.readLenses(),
+      ...(policy === undefined ? [] : [policy]),
+    ];
     const current = new Map(rules.map((entry) => [entry.path, entry]));
     const sources = new Map(rules.map(({ path, source }) => [path, source]));
     const changed = new Set<string>();
@@ -217,6 +233,10 @@ export function pushWorkspace(
 
     const candidates = new Map<string, RuleActivation>();
     const lenses = new Map<string, LensActivation>();
+    const policies = new Map<
+      string,
+      Omit<NotificationPolicyActivation, "path" | "updatedAt">
+    >();
     const previews = new Map<string, WorkspacePushResult["changes"][number]>();
     const failures: RuleDiagnostic[] = [];
     const warnings: RuleDiagnostic[] = [];
@@ -562,10 +582,133 @@ export function pushWorkspace(
       stepBudget: 0,
     };
 
+    function previewPolicyDecision(
+      candidate: Pick<
+        NotificationPolicyActivation,
+        "hash" | "javascript" | "dependencies"
+      >,
+      runner = notificationPolicyRunnerFor(candidate),
+    ): {
+      readonly preview: NotificationPolicyPreview;
+      readonly measurement: RuleMeasurement;
+    } {
+      const validation = runner.validate(now);
+      if (!validation.ok) throw validation.error;
+      const topology = topologyAt?.(at) ?? observed.topology;
+      const snapshotFrame = {
+        ...observed,
+        topology,
+        nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
+      };
+      const policyAlertService = createAlertService({
+        database,
+        probes: createProbeService(
+          database,
+          telemetry.probeEvaluationFinished,
+          telemetry.snapshots,
+        ),
+        reportEvaluation: telemetry.alertEvaluationFinished,
+        snapshots: telemetry.snapshots,
+      });
+      const snapshot = buildNotificationPolicySnapshot({
+        database,
+        frame: snapshotFrame,
+        alerts: policyAlertService,
+        at,
+        now,
+        includeProbes: candidate.dependencies.probes,
+        includeAlertsAndIndicators:
+          candidate.dependencies.alerts ||
+          candidate.dependencies.nodeIndicator ||
+          candidate.dependencies.probes,
+      });
+      const firstNode = snapshot.allNodes[0];
+      const execution = runner.evaluate({
+        at,
+        event: {
+          eventId: "alert-transition-0",
+          observedAt: at,
+          action: "open",
+          alertKey: "alerts/__preview__.ts",
+          alertId: "__preview__",
+          alertKind: "custom",
+          scope: firstNode === undefined ? "global" : "node",
+          title: "Preview",
+          severity: "warning",
+          fromState: "ok",
+          toState: "warning",
+          cause: "realityChange",
+          ...(firstNode === undefined
+            ? {}
+            : {
+                subjectNodeId: firstNode.id,
+                subjectTitle: firstNode.title,
+              }),
+          activeSince: at,
+        },
+        ...(firstNode === undefined ? {} : { self: firstNode }),
+        nodes: snapshot.nodes,
+        allNodes: snapshot.allNodes,
+        alerts: snapshot.alerts,
+        probes: snapshot.probes,
+        registeredSinks: database.listNotificationSinkNames(),
+      });
+      if (!execution.ok) throw execution.error;
+      return {
+        preview: { decision: execution.value },
+        measurement: execution.measurement,
+      };
+    }
+
     for (const path of [...sources.keys()].sort(compareWorkspacePaths)) {
       const source = sources.get(path)!;
       const previous = current.get(path);
       const changedPath = changed.has(path);
+      if (path === notificationPolicyPath) {
+        let before: NotificationPolicyPreview | null = null;
+        try {
+          const javascript = compilation.javascript.get(path)!;
+          const dependencies =
+            compilation.dependencies.get(path) ?? noRuleDependencies;
+          const sourceHash = hash(source);
+          const runner = notificationPolicyRunnerFor({
+            hash: sourceHash,
+            javascript,
+          });
+          policies.set(path, {
+            source,
+            hash: sourceHash,
+            javascript,
+            dependencies,
+          });
+          if (
+            changedPath &&
+            previous !== undefined &&
+            !("binding" in previous)
+          ) {
+            try {
+              before = previewPolicyDecision(previous).preview;
+            } catch {
+              // A broken active notification policy remains replaceable and removable.
+            }
+          }
+          const after = previewPolicyDecision(
+            { hash: sourceHash, javascript, dependencies },
+            runner,
+          );
+          if (changedPath) {
+            previews.set(path, {
+              path: notificationPolicyPath,
+              before,
+              after: after.preview,
+              measurement: after.measurement,
+            });
+          }
+        } catch (error) {
+          reject(path, error);
+        }
+        continue;
+      }
       if (path.startsWith("lenses/")) {
         let before: LensPreview | null = null;
         try {
@@ -591,14 +734,21 @@ export function pushWorkspace(
               ...(dependencies === undefined ? {} : { dependencies }),
               refs: {
                 ...live.refs,
-                ...(previous?.binding.kind === "lens"
+                ...(previous !== undefined &&
+                "binding" in previous &&
+                previous.binding.kind === "lens"
                   ? previous.binding.refs
                   : undefined),
               },
             },
           };
           lenses.set(path, candidate);
-          if (changedPath && previous?.binding.kind === "lens") {
+          if (
+            changedPath &&
+            previous !== undefined &&
+            "binding" in previous &&
+            previous.binding.kind === "lens"
+          ) {
             try {
               const preview = lensProjection().preview(
                 previous as LensActivation,
@@ -642,7 +792,12 @@ export function pushWorkspace(
           candidates.set(path, candidate);
           retiredWarnings(path, candidate.binding);
           let before: AlertPreview | null = null;
-          if (changedPath && previous?.binding.kind === "alert") {
+          if (
+            changedPath &&
+            previous !== undefined &&
+            "binding" in previous &&
+            previous.binding.kind === "alert"
+          ) {
             try {
               before = previewAlertRule(
                 path,
@@ -687,6 +842,7 @@ export function pushWorkspace(
           const header = runner.header(now);
           const previousRevision =
             previous !== undefined &&
+            "binding" in previous &&
             "activatedAt" in previous &&
             previous.binding.kind === "probe"
               ? (previous as ProbeRevision)
@@ -706,7 +862,12 @@ export function pushWorkspace(
           candidates.set(path, candidate);
           retiredWarnings(path, candidate.binding);
           let before: ProbeVerdict | null = null;
-          if (changedPath && previous?.binding.kind === "probe") {
+          if (
+            changedPath &&
+            previous !== undefined &&
+            "binding" in previous &&
+            previous.binding.kind === "probe"
+          ) {
             try {
               before = evaluateProbe(
                 database,
@@ -751,6 +912,7 @@ export function pushWorkspace(
         const header = runner.header(now);
         const previousRevision =
           previous !== undefined &&
+          "binding" in previous &&
           "activatedAt" in previous &&
           previous.binding.kind === "check"
             ? (previous as CheckRevision)
@@ -770,7 +932,12 @@ export function pushWorkspace(
         candidates.set(path, candidate);
         retiredWarnings(path, candidate.binding);
         let before: CheckVerdict | null = null;
-        if (changedPath && previous?.binding.kind === "check") {
+        if (
+          changedPath &&
+          previous !== undefined &&
+          "binding" in previous &&
+          previous.binding.kind === "check"
+        ) {
           try {
             before = evaluateCheck(
               database,
@@ -819,10 +986,15 @@ export function pushWorkspace(
         | ProbeVerdict
         | AlertPreview
         | LensPreview
+        | NotificationPolicyPreview
         | null = null;
       let measurement: RuleMeasurement = zeroMeasurement;
       try {
-        if (previous?.binding.kind === "check") {
+        if (previous !== undefined && !("binding" in previous)) {
+          const preview = previewPolicyDecision(previous);
+          before = preview.preview;
+          measurement = preview.measurement;
+        } else if (previous?.binding.kind === "check") {
           const evaluated = evaluateCheck(
             database,
             observed,
@@ -857,7 +1029,14 @@ export function pushWorkspace(
       } catch {
         // A broken or unresolvable previous revision still disappears.
       }
-      if (path.startsWith("lenses/"))
+      if (path === notificationPolicyPath)
+        previews.set(path, {
+          path: notificationPolicyPath,
+          before: before as NotificationPolicyPreview | null,
+          after: null,
+          measurement,
+        });
+      else if (path.startsWith("lenses/"))
         previews.set(path, {
           path,
           before: before as LensPreview | null,
@@ -928,9 +1107,13 @@ export function pushWorkspace(
     });
 
     if (request.dryRun !== true) {
-      // Activate checks and probes before alerts so same-push alert
-      // activations evaluate against updated probe definitions and results.
+      // Activate policy, checks, and probes before alerts so same-push alert
+      // activations evaluate and route against updated rules and policy.
       for (const path of [...changed].sort(compareWorkspacePaths)) {
+        if (path === notificationPolicyPath) {
+          database.setNotificationPolicy(policies.get(path), now);
+          continue;
+        }
         if (path.startsWith("lenses/")) {
           database.activateLens(path, lenses.get(path));
           continue;

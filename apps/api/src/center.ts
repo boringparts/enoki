@@ -10,6 +10,7 @@ import { tokenHash, tokenPattern } from "./auth.ts";
 import { createCatchupQueue } from "./catchup.ts";
 import { createCheckService } from "./check-service.ts";
 import { seedDefaultLenses } from "./default-lenses.ts";
+import { createNotificationService } from "./notification-service.ts";
 import { createNotificationSink } from "./notification-sink.ts";
 import {
   createObservability,
@@ -116,6 +117,21 @@ export async function startCenter(options: CenterOptions) {
             performance.now(),
           ),
         );
+  const alertNotifications =
+    database === undefined
+      ? undefined
+      : createNotificationService({
+          database,
+          telemetry,
+          alerts,
+          probes,
+          clock: telemetry.clock,
+        });
+  if (alerts !== undefined && alertNotifications !== undefined) {
+    alerts.setConfirmedLiveTransitionListener((events) =>
+      alertNotifications.handleTransitions(events),
+    );
+  }
   const catchup =
     database === undefined || checks === undefined
       ? undefined
@@ -126,6 +142,7 @@ export async function startCenter(options: CenterOptions) {
           alerts,
           telemetry,
           notifications,
+          alertNotifications,
         });
   const app = createApp(
     database,
@@ -137,6 +154,7 @@ export async function startCenter(options: CenterOptions) {
     catchup,
     probes,
     alerts,
+    alertNotifications,
   );
   const listener = getRequestListener(app.fetch, {
     overrideGlobalObjects: false,
@@ -159,6 +177,7 @@ export async function startCenter(options: CenterOptions) {
       probes?.sweep(now);
       alerts?.sweep(now);
       notifications?.flush();
+      alertNotifications?.sweep(now);
     } catch {
       telemetry.internalError("metric_maintenance_failed", started);
     }
@@ -172,6 +191,7 @@ export async function startCenter(options: CenterOptions) {
       try {
         await catchup?.dispose();
         await notifications?.close();
+        await alertNotifications?.close();
       } finally {
         database?.close();
         telemetry.diagnostics();

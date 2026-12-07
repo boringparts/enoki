@@ -21,6 +21,13 @@ export {
   type AlertReading,
 } from "./alert-runner.ts";
 export {
+  createNotificationPolicyRunner,
+  type NotificationPolicyEventInput,
+  type NotificationPolicyInvocation,
+  type NotificationPolicyNode,
+  type NotificationPolicyOptions,
+} from "./notification-policy-runner.ts";
+export {
   createProbeRunner,
   type ProbeEvaluationOptions,
   type ProbeInvocation,

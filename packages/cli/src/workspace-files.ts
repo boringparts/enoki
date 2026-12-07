@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 
 import {
+  notificationPolicyPath,
   rulePathSchema,
   workspaceStateSchema,
   type WorkspaceState,
@@ -81,6 +82,12 @@ export async function workspaceFiles(directory: string) {
       const contents = await readRegular(join(directory, path));
       if (contents !== undefined) files[path] = contents;
     }
+  }
+  const policyContents = await readRegular(
+    join(directory, notificationPolicyPath),
+  );
+  if (policyContents !== undefined) {
+    files[notificationPolicyPath] = policyContents;
   }
 
   return {

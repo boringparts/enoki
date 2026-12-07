@@ -34,6 +34,12 @@ export {
   type Notification,
 } from "./check-store.ts";
 export type { LensActivation, LensBinding } from "./lens-store.ts";
+export type {
+  NotificationOutboxEntry,
+  NotificationPolicyActivation,
+  NotificationRepeatRecord,
+  StoredNotificationSink,
+} from "./notification-store.ts";
 
 export type {
   CollectorLease,

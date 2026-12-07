@@ -14,6 +14,11 @@ export {
   type HostProbeSnapshot,
   type ProbeService,
 } from "./probe-service.ts";
+export {
+  createNotificationService,
+  type NotificationService,
+  type NotificationServiceOptions,
+} from "./notification-service.ts";
 export type AppType = ReturnType<typeof createApp>;
 /** The mounted Web reads also share the center's Bearer and error middleware. */
 export type WebAppType = ApplyGlobalResponse<

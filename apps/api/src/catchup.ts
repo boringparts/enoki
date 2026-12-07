@@ -3,6 +3,7 @@ import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
 
 import type { AlertCatchupSession, AlertService } from "./alert-service.ts";
 import type { CheckService, CatchupSession } from "./check-service.ts";
+import type { NotificationService } from "./notification-service.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
 import type { ProbeCatchupSession, ProbeService } from "./probe-service.ts";
@@ -25,6 +26,7 @@ export type CatchupOptions = {
   readonly alerts?: AlertService | undefined;
   readonly telemetry: Observability;
   readonly notifications?: NotificationSink | undefined;
+  readonly alertNotifications?: NotificationService | undefined;
   readonly sliceSize?: number | undefined;
 };
 
@@ -39,6 +41,7 @@ export function createCatchupQueue({
   alerts,
   telemetry,
   notifications,
+  alertNotifications,
   sliceSize = defaultSliceSize,
 }: CatchupOptions) {
   const queue: QueuedCatchup[] = [];
@@ -141,6 +144,7 @@ export function createCatchupQueue({
     if (converged && !disposed) {
       // Only flush after the batch's live frontier transaction commits.
       notifications?.flush();
+      alertNotifications?.flush();
     }
     if (!disposed && queue.length > 0) {
       scheduleDrain();

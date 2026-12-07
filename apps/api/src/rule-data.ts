@@ -592,9 +592,10 @@ export function observedCatalog(
   frame: ObservationFrame,
   active: readonly {
     path?: string;
-    binding: RuleBinding | { refs?: Record<string, string> };
+    binding?: RuleBinding | { refs?: Record<string, string> };
   }[],
   extraProbeIds?: Iterable<string>,
+  sinkNames: Iterable<string> = database.listNotificationSinkNames(),
 ): RuleCatalog {
   const attributes = new Map<string, Set<string>>();
   const metricKeys = new Set<string>();
@@ -606,7 +607,9 @@ export function observedCatalog(
       probeIds.add(entry.path.slice("probes/".length, -".ts".length));
     }
     const refs =
-      "refs" in entry.binding && entry.binding.refs !== undefined
+      entry.binding !== undefined &&
+      "refs" in entry.binding &&
+      entry.binding.refs !== undefined
         ? entry.binding.refs
         : {};
     for (const ref of Object.keys(refs)) nodeRefs.add(ref);
@@ -621,7 +624,13 @@ export function observedCatalog(
       attributes.set(key, types);
     }
   }
-  return { nodeRefs, attributes, metricKeys, probeIds: [...probeIds].sort() };
+  return {
+    nodeRefs,
+    attributes,
+    metricKeys,
+    probeIds: [...probeIds].sort(),
+    sinkNames: [...new Set(sinkNames)].sort(),
+  };
 }
 
 /** Descriptors plus their latest samples for one node, shared by node detail and the metric catalog endpoint. */
