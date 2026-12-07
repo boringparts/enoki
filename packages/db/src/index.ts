@@ -2,6 +2,8 @@ export { hourRetentionMs, rawRetentionMs } from "./metric-hours.ts";
 export type { MetricWindowSummary } from "./metric-store.ts";
 export { openDatabase, type CenterDatabase } from "./database.ts";
 export type {
+  AlertBinding,
+  AlertRevision,
   CheckBinding,
   CheckRevision,
   ProbeBinding,
@@ -10,6 +12,12 @@ export type {
   RuleBinding,
   RuleRevision,
 } from "./rule-store.ts";
+export type {
+  AlertSignal,
+  RecordAlertTransitionInput,
+  StoredAlertRuntimeRecord,
+  WriteAlertRuntimeInput,
+} from "./alert-store.ts";
 export {
   probeHourRetentionMs,
   probeRawRetainedFrom,

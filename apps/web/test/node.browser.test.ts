@@ -60,7 +60,8 @@ it.each(["alwaysOn", "retired"] as const)(
       lifecycle,
       ...(lifecycle === "retired" ? { retiredAt, snapshotAt } : {}),
       onlineState: "unmanaged" as const,
-      nodeCheckState: "up" as const,
+      nodeIndicator: "healthy" as const,
+      activeAlerts: [],
       guardrail: { pointer: ["Check serial console"], taboo: [] },
       attributes: { [errorKey]: "Probe timed out" },
       attributeRevisions: {

@@ -4,7 +4,6 @@ import type { LensBlockOutcome } from "./lenses.ts";
 import type { MetricCatalogEntry } from "./metrics.ts";
 import {
   projectNodeSurface,
-  withCheckIndicators,
   withGuardrail,
   type NodeDirectoryEntry,
   type NodeDirectoryList,
@@ -113,9 +112,11 @@ function toNodeDirectoryStatusEntry(
   return {
     ...toNodeDirectoryEntry(node),
     onlineState: node.onlineState,
-    nodeCheckState: node.nodeCheckState,
     topologyConflicts: node.topologyConflicts,
     nodeIndicator: node.nodeIndicator,
+    ...(node.highestAlertSeverity === undefined
+      ? {}
+      : { highestAlertSeverity: node.highestAlertSeverity }),
   };
 }
 
@@ -245,9 +246,10 @@ export function projectCheckTopology(
   }
   return {
     ...topology,
-    nodes: [...nodes.values()].map((node) =>
-      withCheckIndicators(node, checks.get(node.nodeId) ?? []),
-    ),
+    nodes: [...nodes.values()].map((node) => ({
+      ...node,
+      checks: checks.get(node.nodeId) ?? [],
+    })),
     checkLinks,
   };
 }
@@ -284,9 +286,10 @@ export function createBrief(
         title,
         role,
         onlineState,
-        nodeCheckState,
         claimAuthority,
         nodeIndicator,
+        activeAlerts,
+        highestAlertSeverity,
         lanScopes,
         addresses,
         lastSeenAt,
@@ -306,9 +309,10 @@ export function createBrief(
         title,
         role,
         onlineState,
-        nodeCheckState,
         claimAuthority,
         nodeIndicator,
+        activeAlerts,
+        ...(highestAlertSeverity === undefined ? {} : { highestAlertSeverity }),
         lanScopes,
         lastSeenAt,
         guardrail,

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { alertPreviewSchema } from "./alerts.ts";
 import { decodeUtf8Base64Url, encodeUtf8Base64Url } from "./base64url.ts";
 import { lensPreviewSchema } from "./lenses.ts";
 import { observedAtSchema } from "./observation-envelope.ts";
@@ -212,7 +213,7 @@ export type TransitionEvent = z.infer<typeof transitionEventSchema>;
 
 export const rulePathSchema = z
   .string()
-  .regex(/^(checks|probes|lenses)\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.ts$/u);
+  .regex(/^(checks|alerts|probes|lenses)\/[a-zA-Z0-9][a-zA-Z0-9._-]*\.ts$/u);
 export const ruleSourcesSchema = z.record(rulePathSchema, z.string());
 export const ruleDiagnosticSchema = z.object({
   path: rulePathSchema.optional(),
@@ -255,6 +256,12 @@ export const workspacePushResultSchema = z.object({
         path: rulePathSchema.regex(/^checks\//u),
         before: checkVerdictSchema.nullable(),
         after: checkVerdictSchema.nullable(),
+        measurement: previewMeasurementSchema,
+      }),
+      z.object({
+        path: rulePathSchema.regex(/^alerts\//u),
+        before: alertPreviewSchema.nullable(),
+        after: alertPreviewSchema.nullable(),
         measurement: previewMeasurementSchema,
       }),
       z.object({

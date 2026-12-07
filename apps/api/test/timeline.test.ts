@@ -443,7 +443,9 @@ export default {
       byNode.events.every((e) =>
         e.kind === "caseArchived"
           ? e.nodeIds.includes(splitNode.nodeId)
-          : e.nodeId === splitNode.nodeId,
+          : e.kind === "transitionEvent" && "alertKey" in e
+            ? e.subjectNodeId === splitNode.nodeId
+            : e.nodeId === splitNode.nodeId,
       ),
     );
 

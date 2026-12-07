@@ -3,11 +3,12 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   collectorErrors,
   decodeCaseEntryId,
+  deriveNodeIndicator,
   encodeCaseEntryCursor,
   encodeCaseEntryId,
   encodeDisconnectionRecordRef,
   encodeTimelineEventRef,
-  withCheckIndicators,
+  withAlertIndicators,
   type CaseEntriesResponse,
   type CaseEntry,
   type CaseEntryDetail,
@@ -31,6 +32,27 @@ type RetirementRecord = Retirement & { title: string; snapshotAt: number };
 type RetirementRow = Omit<RetirementRecord, "rebindTo"> & {
   rebindTo: string | null;
 };
+
+function normalizeRetiredSnapshot(raw: Record<string, unknown>): NodeSurface {
+  const {
+    nodeCheckState: _legacyCheckState,
+    highestAlertSeverity: _prevSeverity,
+    ...rest
+  } = raw;
+  const onlineState =
+    rest["onlineState"] === "up" ||
+    rest["onlineState"] === "asleep" ||
+    rest["onlineState"] === "offline" ||
+    rest["onlineState"] === "unmanaged"
+      ? rest["onlineState"]
+      : "unmanaged";
+  return {
+    ...(rest as Omit<NodeSurface, "activeAlerts" | "nodeIndicator">),
+    onlineState,
+    activeAlerts: [],
+    nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
+  };
+}
 
 function retirement({ rebindTo, ...row }: RetirementRow): RetirementRecord {
   return rebindTo === null ? row : { ...row, rebindTo };
@@ -152,8 +174,10 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
       ...node
     } = JSON.parse(String(row.snapshot)) as Omit<
       NodeSurface,
-      "onlineState" | "nodeCheckState" | "topologyConflicts"
+      "onlineState" | "topologyConflicts" | "activeAlerts" | "nodeIndicator"
     > & {
+      nodeCheckState?: string;
+      nodeIndicator?: string;
       healthState: "up" | "asleep" | "unknown";
       coverageState: string;
       addressConflicts: Omit<
@@ -161,25 +185,45 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
         "kind"
       >[];
     };
-    const snapshot = withCheckIndicators(
+    const onlineState =
+      node.claimAuthority === "neighbor"
+        ? "unmanaged"
+        : healthState === "unknown"
+          ? "offline"
+          : healthState;
+    const { nodeCheckState: _dropCheckState, ...restNode } = node;
+    const snapshot = withAlertIndicators(
       {
-        ...node,
-        onlineState:
-          node.claimAuthority === "neighbor"
-            ? "unmanaged"
-            : healthState === "unknown"
-              ? "offline"
-              : healthState,
-        nodeCheckState: "unchecked",
+        ...restNode,
+        onlineState,
+        activeAlerts: [],
+        nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
         topologyConflicts: addressConflicts.map((entry) => ({
           kind: "address",
           ...entry,
         })),
         ...collectorErrors(node.attributes),
       },
-      node.checks,
+      [],
     );
     replaceSnapshot.run(JSON.stringify(snapshot), row.node_id!, row.snapshot!);
+  }
+  const legacySixStateSnapshots = sqlite.prepare(`
+    SELECT node_id, snapshot FROM retirements
+    WHERE snapshot IS NOT NULL AND (
+      json_type(snapshot, '$.nodeCheckState') IS NOT NULL
+      OR json_type(snapshot, '$.activeAlerts') IS NULL
+      OR json_extract(snapshot, '$.nodeIndicator') IN ('unknown', 'unchecked')
+    )
+  `);
+  for (const row of legacySixStateSnapshots.all()) {
+    const parsed = JSON.parse(String(row.snapshot)) as Record<string, unknown>;
+    const normalized = normalizeRetiredSnapshot(parsed);
+    replaceSnapshot.run(
+      JSON.stringify(normalized),
+      row.node_id!,
+      row.snapshot!,
+    );
   }
   // Collections no longer inline frozen snapshots. Fold older retirement evidence
   // into the same lightweight references so retired node detail stays readable.
@@ -459,7 +503,9 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
         | undefined;
       return row?.snapshot == null
         ? undefined
-        : (JSON.parse(row.snapshot) as NodeSurface);
+        : normalizeRetiredSnapshot(
+            JSON.parse(row.snapshot) as Record<string, unknown>,
+          );
     },
     freezeRetirementSnapshot(nodeId: string, node: NodeSurface): void {
       setSnapshot.run(JSON.stringify(node), nodeId);

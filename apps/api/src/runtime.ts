@@ -15,6 +15,7 @@ import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { routePath } from "hono/route";
 
+import type { AlertService } from "./alert-service.ts";
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CatchupQueue } from "./catchup.ts";
 import type { CheckService } from "./check-service.ts";
@@ -66,6 +67,7 @@ export function createApp(
   notifications?: NotificationSink,
   catchup?: CatchupQueue,
   probes?: ProbeService,
+  alerts?: AlertService,
 ) {
   const middleware = new Hono<Env>()
     .onError((_error, context) => {
@@ -113,7 +115,14 @@ export function createApp(
       return await next();
     })
     .get("*", compress());
-  const app = mountWebRoutes(middleware, database, checks, telemetry, probes)
+  const app = mountWebRoutes(
+    middleware,
+    database,
+    checks,
+    telemetry,
+    probes,
+    alerts,
+  )
     .get("/api/diagnostics", (context) =>
       context.json(telemetry.diagnosticsSnapshot()),
     )
@@ -195,6 +204,17 @@ export function createApp(
             probes?.activate(
               path,
               revision as Parameters<ProbeService["activate"]>[1],
+              now,
+            );
+            return;
+          }
+          if (
+            revision?.binding.kind === "alert" ||
+            path.startsWith("alerts/")
+          ) {
+            alerts?.activate(
+              path,
+              revision as Parameters<AlertService["activate"]>[1],
               now,
             );
             return;
@@ -289,6 +309,13 @@ export function createApp(
             reachesLiveFrontier,
           );
           probes?.accept(
+            observations,
+            now,
+            !isLiveRealTimeBatch,
+            corrections,
+            reachesLiveFrontier,
+          );
+          alerts?.accept(
             observations,
             now,
             !isLiveRealTimeBatch,

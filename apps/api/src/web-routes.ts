@@ -1,6 +1,9 @@
 import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
+import { alertRouter } from "./alert-routes.ts";
+import type { AlertService } from "./alert-service.ts";
+import { createAlertService } from "./alert-service.ts";
 import { attributeRouter } from "./attribute-routes.ts";
 import { caseRouter } from "./case-routes.ts";
 import { checkRouter } from "./check-routes.ts";
@@ -29,15 +32,24 @@ export function mountWebRoutes(
         telemetry.probeEvaluationFinished,
         telemetry.snapshots,
       ),
+  alerts: AlertService | undefined = database === undefined
+    ? undefined
+    : createAlertService({
+        database,
+        probes,
+        reportEvaluation: telemetry.alertEvaluationFinished,
+        snapshots: telemetry.snapshots,
+      }),
 ) {
   const routes = new Hono<Env>()
-    .route("/", surfaceRouter(database, checks, telemetry, probes))
-    .route("/", lensRouter(database, checks, telemetry))
+    .route("/", surfaceRouter(database, checks, telemetry, probes, alerts))
+    .route("/", lensRouter(database, checks, telemetry, probes, alerts))
     .route("/", metricRouter(database, telemetry))
     .route("/", checkRouter(database, checks, telemetry))
     .route("/", probeRouter(database, probes, telemetry))
+    .route("/", alertRouter(database, alerts, telemetry))
     .route("/", caseRouter(database, telemetry))
-    .route("/", topologyRouter(database, checks, telemetry, probes))
+    .route("/", topologyRouter(database, checks, telemetry, probes, alerts))
     .route("/", attributeRouter(database, telemetry))
     .route("/", timelineRouter(database, telemetry))
     .route("/", edgeTokenRouter(database))

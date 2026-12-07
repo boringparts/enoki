@@ -5,6 +5,11 @@ import type { mountWebRoutes } from "./web-routes.ts";
 
 export { startCenter, type CenterOptions } from "./center.ts";
 export {
+  createAlertService,
+  type AlertService,
+  type AlertTransitionListener,
+} from "./alert-service.ts";
+export {
   createProbeService,
   type HostProbeSnapshot,
   type ProbeService,

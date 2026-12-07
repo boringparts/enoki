@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { alertTransitionEventSchema } from "./alerts.ts";
 import {
   attributeRevisionSchema,
   claimAuthoritySchema,
@@ -42,30 +43,33 @@ export const timelineEventKindSchema = z.enum([
 ]);
 export type TimelineEventKind = z.infer<typeof timelineEventKindSchema>;
 
-export const timelineEventSchema = z.discriminatedUnion("kind", [
+export const timelineEventSchema = z.union([
   disconnectionRecordSchema,
   attributeEventSchema,
   transitionEventSchema,
+  alertTransitionEventSchema,
   retirementEventSchema,
   caseArchivedEventSchema,
 ]);
 export type TimelineEvent = z.infer<typeof timelineEventSchema>;
 
 /** Full timeline event with its stable reference, returned by the single-event detail endpoint. */
-export const timelineEventEntrySchema = z.discriminatedUnion("kind", [
+export const timelineEventEntrySchema = z.union([
   disconnectionRecordSchema.safeExtend({ eventRef: z.string() }),
   attributeEventSchema.extend({ eventRef: z.string() }),
   transitionEventSchema.extend({ eventRef: z.string() }),
+  alertTransitionEventSchema.extend({ eventRef: z.string() }),
   retirementEventSchema.extend({ eventRef: z.string() }),
   caseArchivedEventSchema.extend({ eventRef: z.string() }),
 ]);
 export type TimelineEventEntry = z.infer<typeof timelineEventEntrySchema>;
 
 /** Timeline collection item; disconnection records carry only summary metadata. */
-export const timelineEventListItemSchema = z.discriminatedUnion("kind", [
+export const timelineEventListItemSchema = z.union([
   disconnectionRecordSummarySchema,
   attributeEventSchema.extend({ eventRef: z.string() }),
   transitionEventSchema.extend({ eventRef: z.string() }),
+  alertTransitionEventSchema.extend({ eventRef: z.string() }),
   retirementEventSchema.extend({ eventRef: z.string() }),
   caseArchivedEventSchema.extend({ eventRef: z.string() }),
 ]);
@@ -103,7 +107,12 @@ export type TimelineEventDetailResponse = z.infer<
 >;
 
 export type DecodedTimelineEventRef =
-  | { kind: "transitionEvent"; id: number; eventRef: string }
+  | {
+      kind: "transitionEvent";
+      source: "alert" | "check";
+      id: number;
+      eventRef: string;
+    }
   | {
       kind: "attributeRevision";
       nodeId: string;
@@ -121,6 +130,7 @@ export type DecodedTimelineEventRef =
   | { kind: "caseArchived"; caseId: string; archivedAt: number };
 
 const transitionEventRefPattern = /^transition-([1-9]\d*)$/u;
+const alertTransitionEventRefPattern = /^alert-transition-([1-9]\d*)$/u;
 
 /**
  * Encodes the stable reference for a disconnection record from the lightweight
@@ -209,7 +219,14 @@ export function decodeTimelineEventRef(
   if (transitionMatch !== null) {
     const id = Number(transitionMatch[1]);
     return Number.isSafeInteger(id) && id > 0
-      ? { kind: "transitionEvent", id, eventRef: ref }
+      ? { kind: "transitionEvent", source: "check", id, eventRef: ref }
+      : undefined;
+  }
+  const alertTransitionMatch = alertTransitionEventRefPattern.exec(ref);
+  if (alertTransitionMatch !== null) {
+    const id = Number(alertTransitionMatch[1]);
+    return Number.isSafeInteger(id) && id > 0
+      ? { kind: "transitionEvent", source: "alert", id, eventRef: ref }
       : undefined;
   }
   const parsed = decodeTaggedRef("te_", ref);

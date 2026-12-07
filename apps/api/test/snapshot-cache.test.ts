@@ -213,9 +213,8 @@ export default {
         .entries.find((e) => e.category === "snapshot")?.counters.misses ?? 0;
     assert.ok(missesAfterGuardrail > missesBeforeGuardrail);
 
-    // Optional #1: Even when a node-scoped lens inspects peer `node.nodeCheckState`
-    // (`evaluateAllChecks === true` in `readForNode`), `GET /api/nodes/:nodeId` must
-    // reuse the cached `"status"` directory without re-evaluating checks.
+    // Optional #1: Even when a node-scoped lens inspects peer `node.nodeIndicator`,
+    // `GET /api/nodes/:nodeId` must reuse the cached `"status"` directory without re-evaluating checks or alerts.
     const pulled2 = await (await request("/api/workspace/pull")).json();
     const push2 = await request("/api/workspace/push", "POST", {
       state: pulled2.state,
@@ -229,7 +228,7 @@ export default {
   title: "Memo peer node",
   project(ctx) {
     return ctx.stat({
-      value: ctx.nodes().filter((n) => n.nodeCheckState === "up").length,
+      value: ctx.nodes().filter((n) => n.nodeIndicator === "healthy").length,
     });
   }
 } satisfies LensDefinition;`,
@@ -240,14 +239,18 @@ export default {
     const warmBrief = await request(`/api/brief?at=${tGuard}`);
     assert.equal(warmBrief.status, 200);
     const evalsBeforeNodeRead = logs.filter(
-      (event) => event.event === "check_evaluation",
+      (event) =>
+        event.event === "check_evaluation" ||
+        event.event === "alert_evaluation",
     ).length;
     const nodeWithAllChecks = await request(
       `/api/nodes/${peerNode.nodeId}?at=${tGuard}`,
     );
     assert.equal(nodeWithAllChecks.status, 200);
     const evalsAfterNodeRead = logs.filter(
-      (event) => event.event === "check_evaluation",
+      (event) =>
+        event.event === "check_evaluation" ||
+        event.event === "alert_evaluation",
     ).length;
     assert.equal(evalsAfterNodeRead, evalsBeforeNodeRead);
   });

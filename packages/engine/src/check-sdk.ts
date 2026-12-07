@@ -127,6 +127,93 @@ ${attributes}
     ttlSeconds?: number;
     evaluate(ctx: ProbeEvalContext<N, A, M>): ProbeVerdict;
   }
+  export type NodeIndicator = "critical" | "warning" | "asleep" | "healthy" | "unmanaged";
+  export interface ProbeSnapshot<P extends string = ProbeRef, N extends string = NodeRef> {
+    readonly id: P | (string & {});
+    readonly name: string;
+    readonly sourceId: N | (string & {});
+    readonly targetId?: N | (string & {});
+    readonly ownerNodeId: N | (string & {});
+    readonly status: "evaluated" | "failed" | "insufficient";
+    readonly state: "up" | "down" | "unknown";
+    readonly reading?: ProgrammaticReading;
+    readonly consecutiveFailures: number;
+    readonly availability: number | null;
+  }
+  export type AlertProbeSnapshot<P extends string = ProbeRef, N extends string = NodeRef> = ProbeSnapshot<P, N>;
+  export type AlertVerdict =
+    | { state: "not_applicable" }
+    | { state: "ok" }
+    | { state: "warning"; reading?: ProgrammaticReading }
+    | { state: "critical"; reading?: ProgrammaticReading }
+    | { state: "unknown" };
+  export interface AlertNodeReader<A = Attributes, M extends string = MetricKey, N extends string = NodeRef> {
+    readonly id: N | (string & {});
+    readonly title: string;
+    readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
+    attr<K extends keyof A & string>(key: K): A[K];
+    attr<T = unknown>(key: string & {}): T;
+    metric(key: M | (string & {})): number;
+    counterDelta(key: M | (string & {}), window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
+    counterDelta(keys: readonly (M | (string & {}))[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
+    /** Reads finite epoch milliseconds or a complete ISO date, treating absent time and offset as UTC. */
+    timestamp(key: keyof A & string | (string & {})): number | undefined;
+    untilDays(key: keyof A & string | (string & {})): number;
+    sinceSeconds(key: keyof A & string | (string & {})): number;
+    isFresh(key: keyof A & string | M | (string & {}), customTtlSeconds?: number): boolean;
+  }
+  export interface AlertEvalContext<
+    N extends string = NodeRef,
+    P extends string = ProbeRef,
+    A = Attributes,
+    M extends string = MetricKey,
+  > {
+    readonly at: string;
+    readonly self: AlertNodeReader<A, M, N>;
+    readonly units: LensUnits;
+    node(ref: N): AlertNodeReader<A, M, N>;
+    nodes(): Array<AlertNodeReader<A, M, N>>;
+    probe(id: P | (string & {})): AlertProbeSnapshot<P, N>;
+    probes(): Array<AlertProbeSnapshot<P, N>>;
+    notApplicable(): AlertVerdict;
+    ok(): AlertVerdict;
+    warning<Discrete extends string | boolean = string | boolean>(
+      reading?:
+        | { value: number; unit?: UnitFormat }
+        | { value: Discrete & (Discrete extends "" ? never : unknown); unit?: never },
+    ): AlertVerdict;
+    critical<Discrete extends string | boolean = string | boolean>(
+      reading?:
+        | { value: number; unit?: UnitFormat }
+        | { value: Discrete & (Discrete extends "" ? never : unknown); unit?: never },
+    ): AlertVerdict;
+    unknown(): AlertVerdict;
+  }
+  export interface AlertDefinition<
+    N extends string = NodeRef,
+    P extends string = ProbeRef,
+    A = Attributes,
+    M extends string = MetricKey,
+  > {
+    scope: "node" | "global";
+    title: string;
+    description?: string;
+    debounce?: number;
+    ttlSeconds?: number;
+    subject?: N;
+    evaluate(ctx: AlertEvalContext<N, P, A, M>): AlertVerdict;
+  }
+  export interface LensActiveAlert<N extends string = NodeRef> {
+    readonly alertKey: string;
+    readonly alertId: string;
+    readonly kind: "custom" | "builtin";
+    readonly scope: "node" | "global";
+    readonly title: string;
+    readonly severity: "warning" | "critical";
+    readonly subjectNodeId?: N | (string & {});
+    readonly reading?: ProgrammaticReading;
+    readonly activeSince: number;
+  }
   type TableCell = string | number | boolean | null;
   type NumericCellKey<Row> = {
     [Key in keyof Row]-?: Exclude<Row[Key], null> extends number ? Key : never;
@@ -150,7 +237,8 @@ ${attributes}
     readonly id: N;
     readonly title: string;
     readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
-    readonly nodeCheckState: "up" | "degraded" | "down" | "unknown" | "unchecked";
+    readonly nodeIndicator: NodeIndicator;
+    alerts(): Array<LensActiveAlert<N>>;
     attr<K extends keyof A & string>(key: K): A[K] | undefined;
     attr<T = unknown>(key: string & {}): T | undefined;
     metric(key: M | (string & {})): number | undefined;
@@ -185,11 +273,14 @@ ${attributes}
         capacity?: number;
         lines: Array<SeriesLineSpec<N, M> & { direction: "in" | "out" }>;
       };
-  export interface LensProjectContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
+  export interface LensProjectContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey, P extends string = ProbeRef> {
     readonly at: string;
     readonly self: LensNodeReader<A, M, N>;
     readonly units: LensUnits;
     nodes(): Array<LensNodeReader<A, M, N>>;
+    alerts(): Array<LensActiveAlert<N>>;
+    probe(id: P | (string & {})): ProbeSnapshot<P, N> | undefined;
+    probes(): Array<ProbeSnapshot<P, N>>;
     notApplicable(): LensOutcome;
     insufficient<Discrete extends string | boolean, Row extends Record<string, TableCell> = never>(partial?: {
       current?: number;
@@ -226,13 +317,13 @@ ${attributes}
       >;
     }): ViewBlock;
   }
-  export interface LensDefinition<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
+  export interface LensDefinition<N extends string = NodeRef, A = Attributes, M extends string = MetricKey, P extends string = ProbeRef> {
     scope: "node" | "global";
     id?: string;
     kind: "stat" | "meter" | "table" | "series" | "comparison";
     title: string;
     description?: string;
-    project(ctx: LensProjectContext<N, A, M>): LensOutcome;
+    project(ctx: LensProjectContext<N, A, M, P>): LensOutcome;
   }
 }
 `;

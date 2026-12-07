@@ -56,18 +56,30 @@ const online = computed(
   () =>
     onlineStates[node.lifecycle === "retired" ? "retired" : node.onlineState],
 );
-const checkStates = {
-  up: {
+const indicatorBadges: Record<
+  NodeSurface["nodeIndicator"],
+  { label: string; tone: string }
+> = {
+  healthy: {
     label: "全部通过",
     tone: "border-emerald-200 bg-emerald-50 text-emerald-800",
   },
-  degraded: {
-    label: "检查降级",
+  warning: {
+    label: "降级",
     tone: "border-amber-200 bg-amber-50 text-amber-800",
   },
-  down: { label: "检查故障", tone: "border-rose-200 bg-rose-50 text-rose-800" },
-  unknown: { label: "检查未知", tone: "border-line bg-paper text-muted" },
-  unchecked: { label: "未设检查", tone: "border-line bg-paper text-muted" },
+  critical: {
+    label: "故障",
+    tone: "border-rose-200 bg-rose-50 text-rose-800",
+  },
+  asleep: {
+    label: "预期休眠",
+    tone: "border-sky-200 bg-sky-50 text-sky-800",
+  },
+  unmanaged: {
+    label: "未纳管",
+    tone: "border-line bg-paper text-muted",
+  },
 };
 const parentReasons = {
   multipleMacOwners: "来宾 MAC 有多个持有者",
@@ -123,10 +135,10 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         <template v-else>
           <span
             role="group"
-            aria-label="节点检查态"
+            aria-label="节点健康态"
             class="rounded-full border px-2 py-0.5 text-xs font-semibold"
-            :class="checkStates[node.nodeCheckState].tone"
-            >{{ checkStates[node.nodeCheckState].label }}</span
+            :class="indicatorBadges[node.nodeIndicator].tone"
+            >{{ indicatorBadges[node.nodeIndicator].label }}</span
           >
           <span
             v-if="node.topologyConflicts.length"

@@ -20,7 +20,6 @@ export interface BriefNode {
 }
 export interface NodeView extends BriefNode {
   onlineState: string;
-  nodeCheckState: string;
   nodeIndicator: string;
   checks: CheckSurface[];
   parentId?: string;

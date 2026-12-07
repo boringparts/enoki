@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  aggregateNodeCheckState,
   createBrief,
+  deriveNodeIndicator,
+  highestAlertSeverity,
   nodeDirectoryListSchema,
   nodeDirectoryWithStatusSchema,
-  nodeIndicator,
   nodeSurfaceSchema,
   projectNodeDetail,
   projectNodeDirectory,
@@ -20,108 +20,107 @@ import {
   topologySurfaceSchema,
   topologyWithStatusAndCheckLinksSchema,
   unobservedAddressNode,
-  withCheckIndicators,
-  type CheckState,
+  withAlertIndicators,
+  type ActiveAlert,
   type NodeSurface,
 } from "@enoki/core";
 
-void test("node indicators and coverage follow independent precedence across connectivity and checks", () => {
+function makeActiveAlert(
+  severity: "warning" | "critical",
+  subjectNodeId = "node",
+): ActiveAlert {
+  return {
+    alertKey:
+      severity === "critical" ? "builtin:node-offline" : "alerts/warn.ts",
+    alertId: severity === "critical" ? "builtin:node-offline" : "warn",
+    kind: severity === "critical" ? "builtin" : "custom",
+    scope: "node",
+    title: severity === "critical" ? "节点失联" : "Warn",
+    revisionId: severity === "critical" ? 0 : 1,
+    severity,
+    subjectNodeId,
+    activeSince: 100,
+    lastEvaluatedAt: 200,
+  };
+}
+
+void test("five-state deriveNodeIndicator obeys critical > warning > asleep > healthy > unmanaged", () => {
   const endpoint = projectNodeSurface(
     unobservedAddressNode("node", {
       address: "192.0.2.1",
       scopeKey: "global",
     }),
   );
-  const cases: [
-    CheckState[],
-    NodeSurface["nodeCheckState"],
-    NodeSurface["nodeIndicator"][],
-  ][] = [
-    [[], "unchecked", ["unchecked", "asleep", "unknown", "unchecked"]],
-    [["up"], "up", ["healthy", "asleep", "unknown", "healthy"]],
-    [["unknown"], "unknown", ["unknown", "asleep", "unknown", "unknown"]],
-    [["up", "unknown"], "unknown", ["unknown", "asleep", "unknown", "unknown"]],
-    ...(
-      [
-        ["degraded"],
-        ["degraded", "unknown"],
-        ["up", "degraded"],
-        ["up", "degraded", "unknown"],
-      ] satisfies CheckState[][]
-    ).map((states): (typeof cases)[number] => [
-      states,
-      "degraded",
-      ["warning", "warning", "warning", "warning"],
-    ]),
-    ...(
-      [
-        ["down"],
-        ["down", "up"],
-        ["down", "unknown"],
-        ["down", "degraded"],
-        ["down", "up", "unknown"],
-        ["down", "up", "degraded"],
-        ["down", "degraded", "unknown"],
-        ["down", "up", "degraded", "unknown"],
-      ] satisfies CheckState[][]
-    ).map((states): (typeof cases)[number] => [
-      states,
-      "down",
-      ["critical", "critical", "critical", "critical"],
-    ]),
+  const warning = makeActiveAlert("warning");
+  const critical = makeActiveAlert("critical");
+
+  const alertSets: [ActiveAlert[], "critical" | "warning" | undefined][] = [
+    [[], undefined],
+    [[warning], "warning"],
+    [[critical], "critical"],
+    [[warning, critical], "critical"],
   ];
-  for (const [states, coverage, indicators] of cases) {
-    for (const [index, onlineState] of (
-      ["up", "asleep", "offline", "unmanaged"] as const
-    ).entries()) {
-      const checks = states.map((state, i) => ({
-        status: "evaluated" as const,
-        checkId: String(i),
-        revisionId: 1,
-        sourceId: "node",
-        name: "probe",
-        verdict: { state, detail: state },
-      }));
-      for (const conflicted of [false, true]) {
-        const topologyConflicts = conflicted
-          ? [
-              {
-                kind: "address" as const,
-                address: "192.0.2.1",
-                scopeKey: "global",
-                nodeIds: ["node", "peer"],
-              },
-            ]
-          : [];
-        const node = withCheckIndicators(
-          { ...endpoint, onlineState, topologyConflicts },
-          checks,
+
+  for (const [alerts, highest] of alertSets) {
+    for (const hasUpProbe of [false, true]) {
+      for (const onlineState of [
+        "up",
+        "asleep",
+        "offline",
+        "unmanaged",
+      ] as const) {
+        const node: NodeSurface = withAlertIndicators(
+          { ...endpoint, onlineState },
+          alerts,
+          hasUpProbe,
         );
-        assert.equal(node.nodeCheckState, coverage);
+        assert.equal(node.highestAlertSeverity, highest);
+        assert.equal(highestAlertSeverity(alerts), highest);
+        const expected: NodeSurface["nodeIndicator"] =
+          highest === "critical"
+            ? "critical"
+            : highest === "warning"
+              ? "warning"
+              : onlineState === "asleep"
+                ? "asleep"
+                : onlineState === "up" || hasUpProbe
+                  ? "healthy"
+                  : "unmanaged";
         assert.equal(
-          node.nodeIndicator,
-          conflicted ? "critical" : indicators[index],
+          deriveNodeIndicator({
+            onlineState,
+            activeAlerts: alerts,
+            hasUpProbe,
+          }),
+          expected,
         );
+        assert.equal(node.nodeIndicator, expected);
       }
     }
   }
 });
 
-void test("retirement preserves the observed snapshot and clears all current check responsibility", () => {
+void test("retirement preserves the observed snapshot and clears all active alerts and check responsibility", () => {
   const endpoint = projectNodeSurface(
     unobservedAddressNode("peer", { address: "192.0.2.3", scopeKey: "global" }),
   );
-  const observed = withCheckIndicators(endpoint, [
+  const observed = withAlertIndicators(
     {
-      status: "evaluated",
-      checkId: "port",
-      name: "Port",
-      revisionId: 1,
-      sourceId: "router",
-      targetId: "peer",
-      verdict: { state: "down", detail: "unreachable" },
+      ...endpoint,
+      checks: [
+        {
+          status: "evaluated",
+          checkId: "port",
+          name: "Port",
+          revisionId: 1,
+          sourceId: "router",
+          targetId: "peer",
+          verdict: { state: "down", detail: "unreachable" },
+        },
+      ],
     },
-  ]);
+    [makeActiveAlert("critical", "peer")],
+  );
   const archived = projectRetiredNode(observed, {
     nodeId: "peer",
     title: "Old peer",
@@ -129,41 +128,12 @@ void test("retirement preserves the observed snapshot and clears all current che
   });
   assert.equal(archived.lifecycle, "retired");
   assert.equal(archived.onlineState, "unmanaged");
-  assert.equal(archived.nodeIndicator, "unchecked");
-  assert.equal(archived.nodeCheckState, "unchecked");
+  assert.equal(archived.nodeIndicator, "unmanaged");
+  assert.equal(archived.highestAlertSeverity, undefined);
+  assert.deepEqual(archived.activeAlerts, []);
   assert.deepEqual(archived.checks, []);
   assert.deepEqual(archived.addresses, observed.addresses);
   assert.equal(observed.nodeIndicator, "critical");
-});
-
-void test("aggregates failed and insufficient check outcomes as unknown", () => {
-  assert.equal(aggregateNodeCheckState([]), "unchecked");
-  assert.equal(aggregateNodeCheckState([{ status: "failed" }]), "unknown");
-  assert.equal(
-    aggregateNodeCheckState([
-      { status: "evaluated", verdict: { state: "up", detail: "ok" } },
-      { status: "failed" },
-    ]),
-    "unknown",
-  );
-  assert.equal(
-    aggregateNodeCheckState([
-      { status: "failed" },
-      { status: "evaluated", verdict: { state: "degraded", detail: "slow" } },
-    ]),
-    "degraded",
-  );
-  assert.equal(
-    aggregateNodeCheckState([
-      { status: "failed" },
-      { status: "evaluated", verdict: { state: "down", detail: "dead" } },
-    ]),
-    "down",
-  );
-  assert.equal(
-    aggregateNodeCheckState([{ status: "insufficient" }]),
-    "unknown",
-  );
 });
 
 void test("strict wire schemas accept explicit empty arrays and reject missing fields", () => {
@@ -191,7 +161,7 @@ void test("strict wire schemas accept explicit empty arrays and reject missing f
 });
 
 void test("directory, topology graph, retired detail, and brief projections enforce narrowed contracts", () => {
-  const endpoint = withCheckIndicators(
+  const endpoint = withAlertIndicators(
     {
       ...projectNodeSurface(
         unobservedAddressNode("peer", {
@@ -200,23 +170,22 @@ void test("directory, topology graph, retired detail, and brief projections enfo
         }),
       ),
       onlineState: "up",
+      checks: [
+        {
+          checkId: "probe",
+          revisionId: 1,
+          sourceId: "peer",
+          name: "Probe",
+          status: "failed",
+          errorCode: "check_evaluation_failed",
+          error: "boom",
+        },
+      ],
     },
-    [
-      {
-        checkId: "probe",
-        revisionId: 1,
-        sourceId: "peer",
-        name: "Probe",
-        status: "failed",
-        errorCode: "check_evaluation_failed",
-        error: "boom",
-      },
-    ],
+    [makeActiveAlert("warning", "peer")],
   );
-  assert.equal(
-    nodeIndicator(endpoint.onlineState, [], endpoint.nodeCheckState),
-    "unknown",
-  );
+  assert.equal(endpoint.nodeIndicator, "warning");
+  assert.equal(endpoint.highestAlertSeverity, "warning");
 
   const surface = {
     ...projectTopologySurface({
@@ -234,7 +203,8 @@ void test("directory, topology graph, retired detail, and brief projections enfo
   const directoryWithStatus = nodeDirectoryWithStatusSchema.parse(
     projectNodeDirectoryWithStatus(surface),
   );
-  assert.equal(directoryWithStatus.nodes[0]!.nodeIndicator, "unknown");
+  assert.equal(directoryWithStatus.nodes[0]!.nodeIndicator, "warning");
+  assert.equal(directoryWithStatus.nodes[0]!.highestAlertSeverity, "warning");
 
   const graph = topologyGraphSchema.parse(projectTopologyGraph(surface));
   assert.equal("checkLinks" in graph, false);

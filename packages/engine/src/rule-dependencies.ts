@@ -152,6 +152,7 @@ export function detectRuleDependencies(
     if (role === "ctx_self") {
       nodeCheckState = true;
       nodeIndicator = true;
+      alerts = true;
     } else if (role === "ctx") {
       markDynamicAccess("ctx");
     }

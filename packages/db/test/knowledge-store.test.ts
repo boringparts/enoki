@@ -306,6 +306,9 @@ void it("replaces frozen snapshots inside stored retirement evidence with lightw
   t.after(() => reopened.close());
   const snapshot = reopened.readRetirementSnapshot(nodeId);
   assert.ok(snapshot?.disconnectionRecords);
+  assert.equal("nodeCheckState" in snapshot, false);
+  assert.equal(snapshot.nodeIndicator, "unmanaged");
+  assert.deepEqual(snapshot.activeAlerts, []);
   const [record] = snapshot.disconnectionRecords;
   assert.ok(record);
   assert.equal("frozenSnapshot" in record, false);

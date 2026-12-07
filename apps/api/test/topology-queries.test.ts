@@ -1323,8 +1323,8 @@ void it("exposes the synthetic address-* VIP target across all node and topology
     const status = nodeStatusFullSchema.parse(await statusRes.json());
     assert.equal(status.nodeId, addressId);
     assert.equal(status.onlineState, "unmanaged");
-    assert.equal(status.nodeCheckState, "unknown");
-    assert.equal(status.nodeIndicator, "unknown");
+    assert.equal("nodeCheckState" in status, false);
+    assert.equal(status.nodeIndicator, "unmanaged");
     assert.deepEqual(status.topologyConflicts, []);
 
     const guardrailRes = await request(

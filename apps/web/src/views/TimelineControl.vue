@@ -27,7 +27,7 @@ import AsyncRegion from "../ui/AsyncRegion.vue";
 import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import TimelineSkeleton from "../ui/skeletons/TimelineSkeleton.vue";
-import { checkLabels } from "./node-indicator.ts";
+import { alertStateLabels, checkLabels } from "./node-indicator.ts";
 
 const causeLabels = {
   realityChange: "现实变化",
@@ -265,15 +265,33 @@ function apply(): void {
                     >
                   </template>
                   <template v-else-if="event.kind === 'transitionEvent'">
-                    <span
-                      class="mt-1 block text-sm font-medium wrap-anywhere"
-                      >{{ event.name }}</span
-                    >
-                    <span class="block text-sm"
-                      >{{ checkLabels[event.before.state] }} →
-                      {{ checkLabels[event.after.state] }} ·
-                      {{ causeLabels[event.transitionCause] }}</span
-                    >
+                    <template v-if="'alertKey' in event">
+                      <span
+                        class="mt-1 block text-sm font-medium wrap-anywhere"
+                        >{{ event.title }}</span
+                      >
+                      <span class="block text-sm"
+                        >{{ alertStateLabels[event.fromState] }} →
+                        {{ alertStateLabels[event.toState] }} ·
+                        {{ causeLabels[event.cause]
+                        }}{{
+                          event.suppressedReason
+                            ? ` · ${event.suppressedReason}`
+                            : ""
+                        }}</span
+                      >
+                    </template>
+                    <template v-else>
+                      <span
+                        class="mt-1 block text-sm font-medium wrap-anywhere"
+                        >{{ event.name }}</span
+                      >
+                      <span class="block text-sm"
+                        >{{ checkLabels[event.before.state] }} →
+                        {{ checkLabels[event.after.state] }} ·
+                        {{ causeLabels[event.transitionCause] }}</span
+                      >
+                    </template>
                   </template>
                   <template v-else-if="event.kind === 'caseArchived'">
                     <span class="mt-1 block text-sm font-medium wrap-anywhere"

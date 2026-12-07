@@ -2,17 +2,23 @@ import {
   lensBlockOutcomeSchema,
   lensHeaderSchema,
   semanticUnitKinds,
+  type AlertKind,
+  type AlertScope,
+  type AlertSeverity,
   type LensBlockKind,
   type LensBlockOutcome,
   type LensHeader,
   type LensInputEvidence,
   type LensInputWindow,
   type MetricReading,
+  type NodeIndicator,
+  type ProgrammaticReading,
   type Provenance,
   type SemanticUnitKind,
   type ViewBlock,
 } from "@enoki/core";
 
+import type { AlertProbeSnapshot } from "./alert-runner.ts";
 import type { CheckRead, CheckReading } from "./check-runner.ts";
 import {
   createRuleScript,
@@ -20,15 +26,28 @@ import {
   type RuleExecution,
 } from "./rule-vm.ts";
 
+export type LensAlertSnapshot = {
+  readonly alertKey: string;
+  readonly alertId: string;
+  readonly kind: AlertKind;
+  readonly scope: AlertScope;
+  readonly title: string;
+  readonly severity: AlertSeverity;
+  readonly subjectNodeId?: string;
+  readonly reading?: ProgrammaticReading;
+  readonly activeSince: number;
+};
+
 export type LensNode = {
   id: string;
   title: string;
   onlineState: "up" | "asleep" | "offline" | "unmanaged";
-  nodeCheckState?: "up" | "degraded" | "down" | "unknown" | "unchecked";
+  nodeIndicator?: NodeIndicator;
+  alerts?: readonly LensAlertSnapshot[];
 };
 export type LensRead = (
   | (CheckRead & { kind: "attr" | "metric" | "counter" })
-  | { nodeId: string; kind: "list" | "checkState"; key: string }
+  | { nodeId: string; kind: "list"; key: string }
 ) & { relative: boolean };
 
 export type LensContext = {
@@ -39,6 +58,8 @@ export type LensContext = {
   nodes: readonly LensNode[];
   /** A null binding is a known node outside this surface after retirement. */
   refs: Record<string, string | null>;
+  probes?: readonly AlertProbeSnapshot[];
+  alerts?: readonly LensAlertSnapshot[];
 };
 type Invocation = {
   at: number;
@@ -51,11 +72,7 @@ export type LensReading = CheckReading & {
   window?: LensInputWindow;
 };
 type LensMetric = MetricReading & { stale: boolean; provenance?: Provenance };
-type LensWireResult =
-  | LensReading
-  | LensMetric[]
-  | LensNode["nodeCheckState"]
-  | undefined;
+type LensWireResult = LensReading | LensMetric[] | undefined;
 
 function validateTableShape(
   columns: ReadonlyArray<{ key: string }>,
@@ -733,26 +750,109 @@ function runLens(
     }
     return result;
   }
+  function freezeReading(
+    reading: ProgrammaticReading | undefined,
+  ): ProgrammaticReading | undefined {
+    if (reading === undefined) return undefined;
+    if ("unit" in reading && reading.unit !== undefined) {
+      const unit = reading.unit;
+      if (unit.kind === "custom") {
+        if ("base" in unit) {
+          return Object.freeze({
+            value: reading.value,
+            unit: Object.freeze({
+              kind: "custom",
+              base: unit.base,
+              units: Object.freeze([...unit.units]),
+            }),
+          }) as ProgrammaticReading;
+        }
+        if ("steps" in unit) {
+          return Object.freeze({
+            value: reading.value,
+            unit: Object.freeze({
+              kind: "custom",
+              steps: Object.freeze(
+                unit.steps.map((step) => Object.freeze([...step])),
+              ),
+            }),
+          }) as ProgrammaticReading;
+        }
+        return Object.freeze({
+          value: reading.value,
+          unit: Object.freeze({ ...unit }),
+        }) as ProgrammaticReading;
+      }
+      return Object.freeze({
+        value: reading.value,
+        unit: Object.freeze({ kind: unit.kind }),
+      }) as ProgrammaticReading;
+    }
+    return Object.freeze({ value: reading.value }) as ProgrammaticReading;
+  }
+  function freezeAlertSnapshot(alert: LensAlertSnapshot) {
+    const reading = freezeReading(alert.reading);
+    return Object.freeze({
+      alertKey: alert.alertKey,
+      alertId: alert.alertId,
+      kind: alert.kind,
+      scope: alert.scope,
+      title: alert.title,
+      severity: alert.severity,
+      ...(alert.subjectNodeId === undefined
+        ? {}
+        : { subjectNodeId: alert.subjectNodeId }),
+      ...(reading === undefined ? {} : { reading }),
+      activeSince: alert.activeSince,
+    });
+  }
+  function freezeProbeSnapshot(snapshot: AlertProbeSnapshot) {
+    const reading = freezeReading(snapshot.reading);
+    return Object.freeze({
+      id: snapshot.id,
+      name: snapshot.name,
+      sourceId: snapshot.sourceId,
+      ...(snapshot.targetId === undefined
+        ? {}
+        : { targetId: snapshot.targetId }),
+      ownerNodeId: snapshot.ownerNodeId,
+      status: snapshot.status,
+      state: snapshot.state,
+      ...(reading === undefined ? {} : { reading }),
+      consecutiveFailures: snapshot.consecutiveFailures,
+      availability: snapshot.availability,
+    });
+  }
+  const preInjectedProbes = Object.freeze(
+    (context.probes ?? []).map((snapshot) => freezeProbeSnapshot(snapshot)),
+  );
+  const probesById = new Map(
+    preInjectedProbes.map((snapshot) => [snapshot.id, snapshot]),
+  );
+  const preInjectedAlerts = Object.freeze(
+    (context.alerts ?? []).map((alert) => freezeAlertSnapshot(alert)),
+  );
   function reader(node: LensNode, relative: boolean) {
-    const { id: nodeId, title, onlineState } = node;
-    let checkState = node.nodeCheckState;
+    const {
+      id: nodeId,
+      title,
+      onlineState,
+      nodeIndicator = "unmanaged",
+    } = node;
+    const nodeAlerts =
+      node.alerts !== undefined
+        ? Object.freeze(node.alerts.map((alert) => freezeAlertSnapshot(alert)))
+        : Object.freeze(
+            preInjectedAlerts.filter((alert) => alert.subjectNodeId === nodeId),
+          );
     const attr = (key: string) =>
       scalar({ nodeId, kind: "attr", key, relative })?.value;
     return Object.freeze({
       id: nodeId,
       title,
       onlineState,
-      // Resolve nodeCheckState on first property read so lenses not inspecting check state avoid running check sandboxes.
-      get nodeCheckState() {
-        checkState ??=
-          (request({
-            nodeId,
-            kind: "checkState",
-            key: "nodeCheckState",
-            relative,
-          }) as LensNode["nodeCheckState"] | undefined) ?? "unchecked";
-        return checkState;
-      },
+      nodeIndicator,
+      alerts: () => nodeAlerts,
       attr,
       metric: (key: string) =>
         scalar({ nodeId, kind: "metric", key, relative })?.value,
@@ -851,7 +951,8 @@ function runLens(
     id: "",
     title: "",
     onlineState: "unmanaged",
-    nodeCheckState: "unchecked",
+    nodeIndicator: "unmanaged",
+    alerts: [],
   };
   const units = Object.freeze({
     ...Object.fromEntries(
@@ -879,6 +980,14 @@ function runLens(
     self: reader(self ?? emptySelf, true),
     units,
     nodes: () => nodes.map((node) => reader(node, false)),
+    alerts: () => preInjectedAlerts,
+    probe(id: string) {
+      if (typeof id !== "string") {
+        throw new Error("A probe id must be a string.");
+      }
+      return probesById.get(id);
+    },
+    probes: () => preInjectedProbes,
     notApplicable() {
       const token = Object.freeze(Object.create(null) as object);
       created.set(token, { status: "not_applicable" });

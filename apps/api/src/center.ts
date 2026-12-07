@@ -5,6 +5,7 @@ import type { ListenOptions } from "node:net";
 import { openDatabase, type CenterDatabase } from "@enoki/db";
 import { getRequestListener, RequestError } from "@hono/node-server";
 
+import { createAlertService } from "./alert-service.ts";
 import { tokenHash, tokenPattern } from "./auth.ts";
 import { createCatchupQueue } from "./catchup.ts";
 import { createCheckService } from "./check-service.ts";
@@ -97,6 +98,15 @@ export async function startCenter(options: CenterOptions) {
           telemetry.probeEvaluationFinished,
           telemetry.snapshots,
         );
+  const alerts =
+    database === undefined
+      ? undefined
+      : createAlertService({
+          database,
+          probes,
+          reportEvaluation: telemetry.alertEvaluationFinished,
+          snapshots: telemetry.snapshots,
+        });
   const notifications =
     database === undefined
       ? undefined
@@ -113,6 +123,7 @@ export async function startCenter(options: CenterOptions) {
           database,
           checks,
           probes,
+          alerts,
           telemetry,
           notifications,
         });
@@ -125,6 +136,7 @@ export async function startCenter(options: CenterOptions) {
     notifications,
     catchup,
     probes,
+    alerts,
   );
   const listener = getRequestListener(app.fetch, {
     overrideGlobalObjects: false,
@@ -145,6 +157,7 @@ export async function startCenter(options: CenterOptions) {
       database?.maintainMetrics(now);
       checks?.sweep(now);
       probes?.sweep(now);
+      alerts?.sweep(now);
       notifications?.flush();
     } catch {
       telemetry.internalError("metric_maintenance_failed", started);

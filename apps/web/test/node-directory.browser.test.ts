@@ -371,9 +371,8 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
     "故障",
     "降级",
     "预期休眠",
-    "状态未知",
     "全部通过",
-    "未设检查",
+    "未纳管",
   ].entries()) {
     const card = page.getByRole("link", {
       name: new RegExp(`\\bnorth-${index}\\b`, "u"),
@@ -382,7 +381,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
     await expect.element(dot).toBeVisible();
     expect(card.element().textContent).not.toContain(label);
     const style = getComputedStyle(dot.element());
-    if (label === "未设检查") {
+    if (label === "未纳管") {
       expect(style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
       expect(style.borderTopStyle).toBe("solid");
     } else {
@@ -390,7 +389,7 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
       colors.add(style.backgroundColor);
     }
   }
-  expect(colors.size).toBe(5);
+  expect(colors.size).toBe(4);
   const firstCard = page.getByRole("article", { name: /\bnorth-0\b/u });
   await expect.element(firstCard.getByText("0.42")).toBeVisible();
   const expiry = firstCard.getByText("剩余 3 小时 20 分钟", { exact: true });

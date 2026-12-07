@@ -292,7 +292,10 @@ export async function exerciseHybridHome(
     timelineSurfaceSchema
       .parse(await readApi(lab, "timeline?limit=1000"))
       .events.filter(
-        (e) => e.kind === "transitionEvent" && e.checkId === "proxy-1-region",
+        (e) =>
+          e.kind === "transitionEvent" &&
+          "checkId" in e &&
+          e.checkId === "proxy-1-region",
       );
   await until("cross-cloud link reflects the CN egress", lab.topology, (s) =>
     s.checkLinks.some(
@@ -306,6 +309,7 @@ export async function exerciseHybridHome(
     events.some(
       (e) =>
         e.kind === "transitionEvent" &&
+        "checkId" in e &&
         e.transitionCause === "realityChange" &&
         e.after.state === "degraded" &&
         e.after.detail.includes("IPv4 CN") &&
@@ -325,6 +329,7 @@ export async function exerciseHybridHome(
       events.some(
         (e) =>
           e.kind === "transitionEvent" &&
+          "checkId" in e &&
           e.transitionCause === "standardChange" &&
           e.revisionId !== e.previousRevisionId &&
           e.after.state === "up",

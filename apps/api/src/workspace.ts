@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 
 import {
   observedAtSchema,
+  type AlertPreview,
+  type AlertVerdict,
   type CheckVerdict,
   type LensPreview,
   type ProbeVerdict,
@@ -11,6 +13,7 @@ import {
   type WorkspaceState,
 } from "@enoki/core";
 import type {
+  AlertBinding,
   CenterDatabase,
   CheckBinding,
   CheckRevision,
@@ -25,23 +28,35 @@ import {
   createRuleSdk,
   unobservedKeyDiagnostic,
   unobservedLensKeyDiagnostic,
+  type AlertProbeSnapshot,
+  type AlertRead,
   type CheckRead,
   type LensRead,
   type RuleDiagnostic,
   type RuleMeasurement,
 } from "@enoki/engine";
 
-import { createLensProjection } from "./lens-data.ts";
-import type { Observability } from "./observability.ts";
+import { createAlertService } from "./alert-service.ts";
 import {
+  createHostLensLayerLoader,
+  createLensProjection,
+} from "./lens-data.ts";
+import type { Observability } from "./observability.ts";
+import { createProbeService } from "./probe-service.ts";
+import {
+  checkTarget,
+  createQueryContext,
+  evaluateAlert,
   evaluateCheck,
   evaluateProbe,
   observationFrame,
   observedCatalog,
+  resolveAlertBinding,
   resolveCheckBinding,
   resolveProbeBinding,
 } from "./rule-data.ts";
 import {
+  alertRunnerFor,
   checkRunnerFor,
   lensRunnerFor,
   probeRunnerFor,
@@ -59,7 +74,13 @@ const tsconfig =
         strict: true,
         noEmit: true,
       },
-      include: ["checks/*.ts", "probes/*.ts", "lenses/*.ts", ".enoki/sdk.d.ts"],
+      include: [
+        "checks/*.ts",
+        "alerts/*.ts",
+        "probes/*.ts",
+        "lenses/*.ts",
+        ".enoki/sdk.d.ts",
+      ],
     },
     null,
     2,
@@ -177,6 +198,8 @@ export function pushWorkspace(
         code: "typecheck_failed",
         diagnostics: [...compilation.diagnostics],
       };
+    const compiledJs = compilation.javascript;
+    const compiledDeps = compilation.dependencies;
 
     const candidates = new Map<string, RuleActivation>();
     const lenses = new Map<string, LensActivation>();
@@ -212,12 +235,36 @@ export function pushWorkspace(
           topology,
           nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
         };
+        const lensQuery = createQueryContext(
+          database,
+          at,
+          now,
+          projectionFrame,
+          telemetry.snapshots,
+        );
+        const lensProbeService = createProbeService(
+          database,
+          telemetry.probeEvaluationFinished,
+          telemetry.snapshots,
+        );
+        const lensAlertService = createAlertService({
+          database,
+          probes: lensProbeService,
+          reportEvaluation: telemetry.alertEvaluationFinished,
+          snapshots: telemetry.snapshots,
+        });
         projection = createLensProjection(
           database,
           projectionFrame,
           now,
-          undefined,
-          undefined,
+          lensQuery,
+          createHostLensLayerLoader({
+            at,
+            now,
+            query: lensQuery,
+            probes: lensProbeService,
+            alerts: lensAlertService,
+          }),
           telemetry.lensEvaluationFinished,
         );
       }
@@ -294,6 +341,18 @@ export function pushWorkspace(
     ): void {
       // The push applies live configuration, so retirement is checked against
       // the live frame even when previews observe an earlier --at time.
+      if (binding.kind === "alert") {
+        if (binding.subjectNodeId === undefined) return;
+        const nodeId = database.resolveNodeId(binding.subjectNodeId);
+        const retirement = database.readRetirement(nodeId, now);
+        if (retirement !== undefined) {
+          addWarning({
+            path,
+            message: `Alert references retired node ${JSON.stringify(retirement.title)} (${nodeId}).`,
+          });
+        }
+        return;
+      }
       const label = binding.kind === "probe" ? "Probe" : "Check";
       const nodeIds = new Set<string>();
       for (const id of [binding.sourceId, binding.targetId])
@@ -306,6 +365,181 @@ export function pushWorkspace(
             message: `${label} references retired node ${JSON.stringify(retirement.title)} (${nodeId}).`,
           });
       }
+    }
+
+    let candidateProbes: readonly AlertProbeSnapshot[] | undefined;
+    function previewProbes(): readonly AlertProbeSnapshot[] {
+      if (candidateProbes !== undefined) return candidateProbes;
+      const snaps: AlertProbeSnapshot[] = [];
+      for (const [probePath, probeSource] of sources) {
+        if (!probePath.startsWith("probes/")) continue;
+        const prev = current.get(probePath);
+        const prevRev =
+          prev !== undefined &&
+          "activatedAt" in prev &&
+          prev.binding.kind === "probe"
+            ? (prev as ProbeRevision)
+            : undefined;
+        try {
+          const js = compiledJs.get(probePath)!;
+          const deps = compiledDeps.get(probePath);
+          const runner = probeRunnerFor({
+            hash: hash(probeSource),
+            javascript: js,
+          });
+          const header = runner.header(now);
+          const activation: RuleActivation<ProbeBinding> = {
+            path: probePath,
+            source: probeSource,
+            hash: hash(probeSource),
+            javascript: js,
+            binding: resolveProbeBinding(header, live, prevRev, deps),
+          };
+          const { verdict } = evaluateProbe(
+            database,
+            observed,
+            activation,
+            now,
+            () => {},
+            { getRunner: () => runner },
+          );
+          const sourceId = database.resolveNodeId(activation.binding.sourceId);
+          const { nodeId: targetId } = checkTarget(
+            activation,
+            observed,
+            database,
+          );
+          const ownerNodeId = targetId ?? sourceId;
+          const avail = database.readProbeAvailability(probePath, at, now);
+          const dbConsec =
+            verdict.state === "down"
+              ? database.readConsecutiveProbeFailures(probePath, at)
+              : 0;
+          snaps.push({
+            id: probePath.slice("probes/".length, -".ts".length),
+            name: header.name,
+            sourceId,
+            ...(targetId === undefined ? {} : { targetId }),
+            ownerNodeId,
+            status: "evaluated",
+            state: verdict.state,
+            ...("reading" in verdict && verdict.reading !== undefined
+              ? { reading: verdict.reading }
+              : {}),
+            consecutiveFailures:
+              verdict.state === "down" ? Math.max(1, dbConsec) : 0,
+            availability: avail.availability,
+          });
+        } catch {
+          // Ignore invalid candidate probe snapshot here; the probe loop handles diagnostics.
+        }
+      }
+      candidateProbes = snaps;
+      return candidateProbes;
+    }
+
+    function previewAlertRule(
+      rulePath: string,
+      activation: RuleActivation<AlertBinding>,
+      onRead?: (scope: "node" | "global", read: CheckRead) => void,
+      getRunner?: () => ReturnType<typeof alertRunnerFor>,
+    ): { preview: AlertPreview; measurement: RuleMeasurement } {
+      const { header } = activation.binding;
+      const reportFn = changed.has(rulePath)
+        ? telemetry.alertEvaluationFinished
+        : () => {};
+      const injectedProbes = previewProbes();
+      if (header.scope === "global") {
+        const subjectNodeId =
+          activation.binding.subjectNodeId === undefined
+            ? undefined
+            : database.resolveNodeId(activation.binding.subjectNodeId);
+        const { result, measurement } = evaluateAlert(
+          database,
+          observed,
+          activation,
+          subjectNodeId,
+          injectedProbes,
+          now,
+          reportFn,
+          {
+            ...(onRead === undefined
+              ? {}
+              : { onRead: (r: AlertRead) => onRead("global", r) }),
+            ...(getRunner === undefined ? {} : { getRunner }),
+          },
+        );
+        if (result.status === "failed") {
+          throw new Error(result.error);
+        }
+        return {
+          preview: {
+            scope: "global",
+            ...(header.description === undefined
+              ? {}
+              : { description: header.description }),
+            ...(subjectNodeId === undefined ? {} : { subjectNodeId }),
+            verdict: result.verdict,
+          },
+          measurement,
+        };
+      }
+      let totalSteps = 0;
+      let totalMs = 0;
+      let maxBudget = 0;
+      const nodeResults: {
+        nodeId: string;
+        title: string;
+        verdict: AlertVerdict;
+      }[] = [];
+      for (const node of observed.topology.nodes) {
+        const { result, measurement } = evaluateAlert(
+          database,
+          observed,
+          activation,
+          node.nodeId,
+          injectedProbes,
+          now,
+          reportFn,
+          {
+            ...(onRead === undefined
+              ? {}
+              : {
+                  onRead: (r: AlertRead) =>
+                    onRead("node", {
+                      ...r,
+                      nodeId: r.nodeId === node.nodeId ? node.nodeId : r.nodeId,
+                    }),
+                }),
+            ...(getRunner === undefined ? {} : { getRunner }),
+          },
+        );
+        totalSteps += measurement.steps;
+        totalMs += measurement.durationMs;
+        maxBudget = Math.max(maxBudget, measurement.stepBudget);
+        if (result.status === "failed") {
+          throw new Error(result.error);
+        }
+        nodeResults.push({
+          nodeId: node.nodeId,
+          title: node.title,
+          verdict: result.verdict,
+        });
+      }
+      return {
+        preview: {
+          scope: "node",
+          ...(header.description === undefined
+            ? {}
+            : { description: header.description }),
+          nodes: nodeResults,
+        },
+        measurement: {
+          steps: totalSteps,
+          durationMs: totalMs,
+          stepBudget: maxBudget,
+        },
+      };
     }
 
     const zeroMeasurement: RuleMeasurement = {
@@ -373,6 +607,59 @@ export function pushWorkspace(
               after: after.preview,
               measurement: after.measurement,
             });
+        } catch (error) {
+          reject(path, error);
+        }
+        continue;
+      }
+      if (path.startsWith("alerts/")) {
+        try {
+          const javascript = compilation.javascript.get(path)!;
+          const dependencies = compilation.dependencies.get(path);
+          const runner = alertRunnerFor({ hash: hash(source), javascript });
+          const header = runner.header(now);
+          const candidate: RuleActivation<AlertBinding> = {
+            path,
+            source,
+            hash: hash(source),
+            javascript,
+            binding: resolveAlertBinding(header, live, dependencies),
+          };
+          candidates.set(path, candidate);
+          retiredWarnings(path, candidate.binding);
+          let before: AlertPreview | null = null;
+          if (changedPath && previous?.binding.kind === "alert") {
+            try {
+              before = previewAlertRule(
+                path,
+                previous as RuleActivation<AlertBinding>,
+              ).preview;
+            } catch {
+              before = null;
+            }
+          }
+          const after = previewAlertRule(
+            path,
+            candidate,
+            (scope, read) =>
+              collectLensRead(scope, path, {
+                nodeId: read.nodeId,
+                kind: read.kind as LensRead["kind"],
+                key: read.key,
+                relative:
+                  scope === "node" &&
+                  observed.topology.nodes.some((n) => n.nodeId === read.nodeId),
+              } as LensRead),
+            () => runner,
+          );
+          if (changedPath) {
+            previews.set(path, {
+              path,
+              before,
+              after: after.preview,
+              measurement: after.measurement,
+            });
+          }
         } catch (error) {
           reject(path, error);
         }
@@ -513,7 +800,12 @@ export function pushWorkspace(
     for (const path of [...changed].sort()) {
       if (sources.has(path)) continue;
       const previous = current.get(path);
-      let before: CheckVerdict | ProbeVerdict | LensPreview | null = null;
+      let before:
+        | CheckVerdict
+        | ProbeVerdict
+        | AlertPreview
+        | LensPreview
+        | null = null;
       let measurement: RuleMeasurement = zeroMeasurement;
       try {
         if (previous?.binding.kind === "check") {
@@ -536,6 +828,13 @@ export function pushWorkspace(
           );
           before = evaluated.verdict;
           measurement = evaluated.measurement;
+        } else if (previous?.binding.kind === "alert") {
+          const preview = previewAlertRule(
+            path,
+            previous as RuleActivation<AlertBinding>,
+          );
+          before = preview.preview;
+          measurement = preview.measurement;
         } else if (previous?.binding.kind === "lens") {
           const preview = lensProjection().preview(previous as LensActivation);
           before = preview.preview;
@@ -548,6 +847,13 @@ export function pushWorkspace(
         previews.set(path, {
           path,
           before: before as LensPreview | null,
+          after: null,
+          measurement,
+        });
+      else if (path.startsWith("alerts/"))
+        previews.set(path, {
+          path,
+          before: before as AlertPreview | null,
           after: null,
           measurement,
         });

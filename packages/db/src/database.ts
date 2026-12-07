@@ -27,6 +27,7 @@ import {
   text,
 } from "drizzle-orm/sqlite-core";
 
+import { createAlertStore } from "./alert-store.ts";
 import { createCheckStore } from "./check-store.ts";
 import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
@@ -151,6 +152,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
     const probes = createProbeStore(sqlite);
+    const alerts = createAlertStore(sqlite);
     let writing = false;
     let writeGenerationCount = 0;
     let snapshotDepth = 0;
@@ -291,6 +293,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       nodeId,
       observerId,
       checkId,
+      alertId,
     }: {
       from: number;
       at: number;
@@ -300,19 +303,19 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       nodeId?: string | undefined;
       observerId?: string | undefined;
       checkId?: string | undefined;
+      alertId?: string | undefined;
     }): { events: TimelineEventListItem[]; nextCursor?: string } {
       if (from > at || limit < 1) return { events: [] };
       if (
-        checkId !== undefined &&
+        (checkId !== undefined || alertId !== undefined) &&
         kind !== undefined &&
         kind !== "transitionEvent"
       )
         return { events: [] };
+      if (checkId !== undefined && alertId !== undefined) return { events: [] };
+      const ruleFilter = checkId !== undefined || alertId !== undefined;
       const merged: TimelineEventListItem[] = [];
-      if (
-        (kind === undefined || kind === "attributeRevision") &&
-        checkId === undefined
-      ) {
+      if ((kind === undefined || kind === "attributeRevision") && !ruleFilter) {
         merged.push(
           ...observationsStore.readAttributeTimelineEntries(from, at, limit, {
             cursor,
@@ -322,7 +325,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       }
       if (
         (kind === undefined || kind === "disconnectionRecord") &&
-        checkId === undefined
+        !ruleFilter
       ) {
         merged.push(
           ...observationsStore.readDisconnectionTimelineEntries(
@@ -338,19 +341,28 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         );
       }
       if (kind === undefined || kind === "transitionEvent") {
-        merged.push(
-          ...checks.readTransitionTimelineEntries(from, at, limit, {
-            cursor,
-            nodeId,
-            checkId,
-            resolveNodeId: (id) => observationsStore.resolveNodeId(id),
-          }),
-        );
+        if (alertId === undefined) {
+          merged.push(
+            ...checks.readTransitionTimelineEntries(from, at, limit, {
+              cursor,
+              nodeId,
+              checkId,
+              resolveNodeId: (id) => observationsStore.resolveNodeId(id),
+            }),
+          );
+        }
+        if (checkId === undefined) {
+          merged.push(
+            ...alerts.readTransitionTimelineEntries(from, at, limit, {
+              cursor,
+              nodeId,
+              alertId,
+              resolveNodeId: (id) => observationsStore.resolveNodeId(id),
+            }),
+          );
+        }
       }
-      if (
-        (kind === undefined || kind === "caseArchived") &&
-        checkId === undefined
-      ) {
+      if ((kind === undefined || kind === "caseArchived") && !ruleFilter) {
         merged.push(
           ...knowledge.readCaseTimelineEntries(from, at, limit, {
             cursor,
@@ -358,10 +370,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           }),
         );
       }
-      if (
-        (kind === undefined || kind === "nodeRetired") &&
-        checkId === undefined
-      ) {
+      if ((kind === undefined || kind === "nodeRetired") && !ruleFilter) {
         merged.push(
           ...knowledge.readRetirementTimelineEntries(from, at, limit, {
             cursor,
@@ -389,7 +398,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     ): TimelineEventEntry | undefined {
       switch (ref.kind) {
         case "transitionEvent":
-          return checks.readTransitionTimelineEvent(ref.id, at);
+          return ref.source === "alert"
+            ? alerts.readTransitionTimelineEvent(ref.id, at)
+            : checks.readTransitionTimelineEvent(ref.id, at);
         case "attributeRevision":
           return observationsStore.readAttributeTimelineEvent(ref, at);
         case "disconnectionRecord":
@@ -415,7 +426,33 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...lenses,
       ...checks,
       ...probes,
+      ...alerts,
       ...knowledge,
+      setAlertDependencies: (
+        ...args: Parameters<typeof alerts.setAlertDependencies>
+      ) => transact(() => alerts.setAlertDependencies(...args)),
+      removeAlertDependencies: (
+        ...args: Parameters<typeof alerts.removeAlertDependencies>
+      ) => transact(() => alerts.removeAlertDependencies(...args)),
+      writeAlertRuntime: (
+        ...args: Parameters<typeof alerts.writeAlertRuntime>
+      ) => transact(() => alerts.writeAlertRuntime(...args)),
+      removeAlertRuntime: (
+        ...args: Parameters<typeof alerts.removeAlertRuntime>
+      ) => transact(() => alerts.removeAlertRuntime(...args)),
+      removeAlertRuntimesForKey: (
+        ...args: Parameters<typeof alerts.removeAlertRuntimesForKey>
+      ) => transact(() => alerts.removeAlertRuntimesForKey(...args)),
+      removeAlertRuntimesForSubject: (
+        ...args: Parameters<typeof alerts.removeAlertRuntimesForSubject>
+      ) => transact(() => alerts.removeAlertRuntimesForSubject(...args)),
+      recordAlertTransition: (
+        ...args: Parameters<typeof alerts.recordAlertTransition>
+      ) => transact(() => alerts.recordAlertTransition(...args)),
+      updateAlertTransitionSuppressedReason: (
+        ...args: Parameters<typeof alerts.updateAlertTransitionSuppressedReason>
+      ) =>
+        transact(() => alerts.updateAlertTransitionSuppressedReason(...args)),
       setProbeDependencies: (
         ...args: Parameters<typeof probes.setProbeDependencies>
       ) => transact(() => probes.setProbeDependencies(...args)),

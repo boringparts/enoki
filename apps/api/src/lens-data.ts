@@ -9,6 +9,7 @@ import {
   type LensInputEvidence,
   type LensPreview,
   type LensScope,
+  type NodeIndicator,
   type NodeSurface,
   type Provenance,
   type TopologySurface,
@@ -16,6 +17,8 @@ import {
 } from "@enoki/core";
 import type { CenterDatabase, LensActivation } from "@enoki/db";
 import {
+  type AlertProbeSnapshot,
+  type LensAlertSnapshot,
   type LensNode,
   type LensRead,
   type LensReading,
@@ -23,10 +26,62 @@ import {
   type RuleMeasurement,
 } from "@enoki/engine";
 
-import type { CheckService } from "./check-service.ts";
+import type { AlertService } from "./alert-service.ts";
 import type { LensEvaluationReport, Observability } from "./observability.ts";
+import type { ProbeService } from "./probe-service.ts";
 import { createQueryContext, type ObservationFrame } from "./rule-data.ts";
 import { lensDependencies, lensRunnerFor } from "./rule-runners.ts";
+
+export type LensPreloadedLayers = {
+  readonly probes?: readonly AlertProbeSnapshot[];
+  readonly alerts?: readonly LensAlertSnapshot[];
+  readonly alertsByNode?: ReadonlyMap<string, readonly LensAlertSnapshot[]>;
+  readonly indicatorsByNode?: ReadonlyMap<string, NodeIndicator>;
+};
+
+export function createHostLensLayerLoader({
+  at,
+  now,
+  query,
+  probes,
+  alerts,
+}: {
+  at: number;
+  now: number;
+  query: ReturnType<typeof createQueryContext>;
+  probes?: ProbeService | undefined;
+  alerts?: AlertService | undefined;
+}): () => LensPreloadedLayers {
+  let loaded: LensPreloadedLayers | undefined;
+  return () => {
+    if (loaded !== undefined) return loaded;
+    if (alerts !== undefined) {
+      loaded = alerts.readLensInputs(at, now, query);
+      return loaded;
+    }
+    if (probes !== undefined) {
+      const hostProbes = probes.readProbesAt(at, now, query);
+      loaded = {
+        probes: hostProbes.map((probe) => ({
+          id: probe.probeId,
+          name: probe.name,
+          sourceId: probe.sourceId,
+          ...(probe.targetId === undefined ? {} : { targetId: probe.targetId }),
+          ownerNodeId: probe.ownerNodeId,
+          status: probe.status,
+          state:
+            probe.status === "evaluated" ? probe.verdict!.state : "unknown",
+          ...(probe.reading === undefined ? {} : { reading: probe.reading }),
+          consecutiveFailures: probe.consecutiveFailures,
+          availability: probe.availability.availability,
+        })),
+      };
+      return loaded;
+    }
+    loaded = {};
+    return loaded;
+  };
+}
 
 type SeriesSpec = Extract<ViewBlock, { kind: "series" }>;
 
@@ -71,12 +126,28 @@ export function lensMetadata(rule: LensActivation): LensCatalogEntry {
   };
 }
 
-function lensNode(node: NodeSurface, deferCheckState = false): LensNode {
+function lensNode(node: NodeSurface, layers?: LensPreloadedLayers): LensNode {
   return {
     id: node.nodeId,
     title: node.title,
     onlineState: node.onlineState,
-    ...(deferCheckState ? {} : { nodeCheckState: node.nodeCheckState }),
+    nodeIndicator:
+      layers?.indicatorsByNode?.get(node.nodeId) ?? node.nodeIndicator,
+    alerts:
+      layers?.alertsByNode?.get(node.nodeId) ??
+      node.activeAlerts.map((alert) => ({
+        alertKey: alert.alertKey,
+        alertId: alert.alertId,
+        kind: alert.kind,
+        scope: alert.scope,
+        title: alert.title,
+        severity: alert.severity,
+        ...(alert.subjectNodeId === undefined
+          ? {}
+          : { subjectNodeId: alert.subjectNodeId }),
+        ...(alert.reading === undefined ? {} : { reading: alert.reading }),
+        activeSince: alert.activeSince,
+      })),
   };
 }
 
@@ -86,17 +157,35 @@ export function createLensProjection(
   frame: ObservationFrame,
   now: number,
   query = createQueryContext(database, frame.topology.at, now, frame),
-  resolveCheckState?: (
-    nodeId: string,
-  ) => LensNode["nodeCheckState"] | undefined,
+  loadLayers?: LensPreloadedLayers | (() => LensPreloadedLayers),
   reportEvaluation?: LensEvaluationReport,
 ) {
   const at = frame.topology.at;
-  const deferCheckState = resolveCheckState !== undefined;
-  const nodes = frame.topology.nodes.map((node) =>
-    lensNode(node, deferCheckState),
-  );
-  const readers = new Map(nodes.map((node) => [node.id, node]));
+  let resolvedLayers =
+    typeof loadLayers === "function" ? undefined : loadLayers;
+  function ensureLayers(
+    dependencies: ReturnType<typeof lensDependencies>,
+  ): LensPreloadedLayers | undefined {
+    if (
+      resolvedLayers === undefined &&
+      typeof loadLayers === "function" &&
+      (dependencies.probes ||
+        dependencies.alerts ||
+        dependencies.nodeIndicator ||
+        dependencies.nodeCheckState)
+    ) {
+      resolvedLayers = loadLayers();
+    }
+    return resolvedLayers;
+  }
+  const nodesFor = (layers?: LensPreloadedLayers) => {
+    const nodes = frame.topology.nodes.map((node) => lensNode(node, layers));
+    return {
+      nodes,
+      readers: new Map(nodes.map((node) => [node.id, node])),
+    };
+  };
+  const baseNodes = nodesFor(resolvedLayers);
   const resolvedIdCache = new Map<string, string>();
   const resolveCachedNodeId = (id: string): string => {
     let resolved = resolvedIdCache.get(id);
@@ -111,7 +200,8 @@ export function createLensProjection(
       Object.entries(rawRefs).map(([ref, id]) => {
         const resolved = resolveCachedNodeId(id);
         // A retired node remains in scope on its own archived detail surface.
-        const hidden = frame.retired.has(resolved) && !readers.has(resolved);
+        const hidden =
+          frame.retired.has(resolved) && !baseNodes.readers.has(resolved);
         return [ref, hidden ? null : resolved];
       }),
     );
@@ -129,8 +219,8 @@ export function createLensProjection(
   }
 
   function read(request: LensRead) {
-    // Attribute and check-state reads come from the prepared frame/map. Metric,
-    // counter, and list reads are the database-backed lookups for this card.
+    // Attribute reads come from the prepared frame. Metric, counter, and list
+    // reads are the database-backed lookups for this card.
     if (
       request.kind === "metric" ||
       request.kind === "counter" ||
@@ -138,13 +228,6 @@ export function createLensProjection(
     )
       readCount++;
     const { kind, nodeId, key } = request;
-    if (kind === "checkState") {
-      return (
-        resolveCheckState?.(nodeId) ??
-        frame.nodes.get(nodeId)?.nodeCheckState ??
-        "unchecked"
-      );
-    }
     if (kind === "list") {
       return query.readLatestMetrics(nodeId).map((metric) => ({
         ...metric,
@@ -407,14 +490,19 @@ export function createLensProjection(
           : { ...baseRefs, ...resolveRefs(ruleRefs) };
       ruleRefsCache.set(rule.path, refs);
     }
+    const deps = lensDependencies(rule);
+    const layers = ensureLayers(deps);
+    const prepared = layers === undefined ? baseNodes : nodesFor(layers);
     return runner.project(
       at,
       {
         path: rule.path,
         header: lensMetadata(rule),
-        self: nodeId === undefined ? undefined : readers.get(nodeId),
-        nodes,
+        self: nodeId === undefined ? undefined : prepared.readers.get(nodeId),
+        nodes: prepared.nodes,
         refs,
+        ...(layers?.probes === undefined ? {} : { probes: layers.probes }),
+        ...(layers?.alerts === undefined ? {} : { alerts: layers.alerts }),
       },
       (request) => {
         onRead?.(request);
@@ -571,7 +659,7 @@ export function createLensProjection(
         preview: {
           scope: "node",
           ...metadata,
-          nodes: nodes.map(({ id, title }) => ({
+          nodes: baseNodes.nodes.map(({ id, title }) => ({
             nodeId: id,
             title,
             outcome: outcomeFor(id),
@@ -597,36 +685,12 @@ export function projectNodeLenses(
     cachedFrame,
     telemetry.snapshots,
   ),
-  checks?: CheckService,
+  probes?: ProbeService,
+  alerts?: AlertService,
 ) {
   const rules = database.readLenses();
   const frame = cachedFrame ?? query.frame();
-  let resolveCheckState:
-    | ((nodeId: string) => LensNode["nodeCheckState"] | undefined)
-    | undefined;
-  if (checks !== undefined) {
-    const needsAllCheckStates = rules.some((rule) => {
-      const scope = lensMetadata(rule).scope;
-      if (scope === "global" && !includeGlobal) return false;
-      const dependencies = lensDependencies(rule);
-      return (
-        dependencies.nodeCheckState &&
-        (scope === "global" || !dependencies.selfNodeCheckState)
-      );
-    });
-    if (needsAllCheckStates) {
-      const evaluated = checks.readDirectory(
-        topology.at,
-        telemetry.clock.now(),
-        { status: true, checkLinks: false },
-        query,
-      );
-      const states = new Map(
-        evaluated.nodes.map((node) => [node.nodeId, node.nodeCheckState]),
-      );
-      resolveCheckState = (nodeId) => states.get(nodeId);
-    }
-  }
+  const now = telemetry.clock.now();
   const projection = createLensProjection(
     database,
     {
@@ -634,9 +698,15 @@ export function projectNodeLenses(
       topology,
       nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     },
-    telemetry.clock.now(),
+    now,
     query,
-    resolveCheckState,
+    createHostLensLayerLoader({
+      at: topology.at,
+      now,
+      query,
+      probes,
+      alerts,
+    }),
     telemetry.lensEvaluationFinished,
   );
   const results: Array<{

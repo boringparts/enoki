@@ -460,7 +460,8 @@ export default {
     const timeline = await (await request("/api/timeline")).json();
     assert.equal(
       timeline.events.some(
-        ({ kind }: { kind: string }) => kind === "transitionEvent",
+        ({ kind, checkId }: { kind: string; checkId?: string }) =>
+          kind === "transitionEvent" && typeof checkId === "string",
       ),
       false,
     );
@@ -1571,27 +1572,46 @@ export default {
   });
 });
 
-void it("defers check evaluation on lens-results unless a lens reads nodeCheckState", async () => {
+void it("defers probe/check evaluation on lens-results unless a lens reads probes, alerts, or nodeIndicator", async () => {
   let checkEvals = 0;
+  let probeEvals = 0;
+  const [routerSys] = readScenarioSamples("hybrid-home", {
+    observerId: "router",
+    collectorId: "builtin:system",
+  });
+  const [routerNet] = readScenarioSamples("hybrid-home", {
+    observerId: "router",
+    collectorId: "builtin:network",
+  });
+  const [nasSys] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  const [nasNet] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  assert.ok(routerSys && routerNet && nasSys && nasNet);
+  const startAt = Math.min(
+    routerSys.observedAt,
+    routerNet.observedAt,
+    nasSys.observedAt,
+    nasNet.observedAt,
+  );
   await (
     await createTestWorld({
+      now: startAt,
       log(event) {
         if (event.event === "check_evaluation") checkEvals++;
+        if (event.event === "probe_evaluation") probeEvals++;
       },
     })
   ).run(async (world) => {
     const send = archivedObserver(world);
-    const [routerSys] = readScenarioSamples("hybrid-home", {
-      observerId: "router",
-      collectorId: "builtin:system",
-    });
-    const [nasSys] = readScenarioSamples("hybrid-home", {
-      observerId: "nas",
-      collectorId: "builtin:system",
-    });
-    assert.ok(routerSys && nasSys);
     await send(routerSys);
+    await send(routerNet);
     await send(nasSys);
+    await send(nasNet);
 
     const request = centerRequest(world);
     const { nodes } = await (await request("/api/nodes")).json();
@@ -1604,19 +1624,19 @@ void it("defers check evaluation on lens-results unless a lens reads nodeCheckSt
     const pulled = await (await request("/api/workspace/pull")).json();
     const baseFiles = {
       ...pulled.files,
-      "checks/router-up.ts": `import type { CheckDefinition } from "@enoki/sdk";
+      "probes/router-up.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Router up", source: ${JSON.stringify(routerNode.title)}, ttlSeconds: 300,
   evaluate(ctx) {
     const uptime = ctx.self.metric("sys.uptime_seconds");
-    return uptime !== undefined && uptime >= 0 ? ctx.up() : ctx.down("missing");
+    return uptime !== undefined && uptime >= 0 ? ctx.up() : ctx.down({ value: "missing" });
   }
-} satisfies CheckDefinition;`,
-      "checks/nas-load.ts": `import type { CheckDefinition } from "@enoki/sdk";
+} satisfies ProbeDefinition;`,
+      "alerts/nas-down.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default {
-  name: "NAS down", source: ${JSON.stringify(nasNode.title)}, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.down("fault"); }
-} satisfies CheckDefinition;`,
+  scope: "node", title: "NAS down",
+  evaluate(ctx) { return ctx.self.id === ${JSON.stringify(nasNode.nodeId)} ? ctx.critical({ value: "fault" }) : ctx.ok(); }
+} satisfies AlertDefinition;`,
       "lenses/node-metric.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node", kind: "stat", id: "node-metric", title: "Node metric",
@@ -1641,6 +1661,7 @@ export default {
 
     const at = world.clock.now();
     checkEvals = 0;
+    probeEvals = 0;
     for (const path of [
       `/api/lens-results?at=${at}&scope=global`,
       `/api/lenses/global-count/result?at=${at}`,
@@ -1651,13 +1672,14 @@ export default {
       const res = await request(path);
       assert.equal(res.status, 200, path);
     }
+    assert.equal(checkEvals, 0);
     assert.equal(
-      checkEvals,
+      probeEvals,
       0,
-      "Expected 0 check evaluations when active lenses do not access nodeCheckState",
+      "Expected 0 probe evaluations when active lenses do not access probes, alerts, or nodeIndicator",
     );
 
-    // Install both node and global lenses that DO read nodeCheckState.
+    // Install both node and global lenses that DO read nodeIndicator / alerts / probe.
     const nextPull = await (await request("/api/workspace/pull")).json();
     assert.equal(
       (
@@ -1665,20 +1687,21 @@ export default {
           state: nextPull.state,
           files: {
             ...nextPull.files,
-            "lenses/node-check-badge.ts": `import type { LensDefinition } from "@enoki/sdk";
+            "lenses/node-indicator-badge.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
-  scope: "node", kind: "stat", id: "node-check-badge", title: "Node check badge",
+  scope: "node", kind: "stat", id: "node-indicator-badge", title: "Node indicator badge",
   project(ctx) {
-    return ctx.stat({ value: ctx.self.nodeCheckState });
+    return ctx.stat({ value: ctx.self.nodeIndicator });
   }
 } satisfies LensDefinition;`,
-            "lenses/global-check-summary.ts": `import type { LensDefinition } from "@enoki/sdk";
+            "lenses/global-alert-summary.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
-  scope: "global", kind: "stat", id: "global-check-summary", title: "Global check summary",
+  scope: "global", kind: "stat", id: "global-alert-summary", title: "Global alert summary",
   project(ctx) {
-    const downs = ctx.nodes().filter((n) => n.nodeCheckState === "down").length;
-    const ups = ctx.nodes().filter((n) => n.nodeCheckState === "up").length;
-    return ctx.stat({ value: ups + "/" + downs });
+    const criticals = ctx.nodes().filter((n) => n.nodeIndicator === "critical" && n.alerts().some((a) => a.severity === "critical")).length;
+    const healthy = ctx.nodes().filter((n) => n.nodeIndicator === "healthy").length;
+    const probeState = ctx.probe("router-up")?.state ?? "none";
+    return ctx.stat({ value: healthy + "/" + criticals + ":" + probeState });
   }
 } satisfies LensDefinition;`,
           },
@@ -1687,50 +1710,50 @@ export default {
       200,
     );
 
-    // Filtered out stat lenses must still skip check evaluation.
+    // Filtered out stat lenses must still skip probe evaluation.
     checkEvals = 0;
+    probeEvals = 0;
     assert.equal(
       (await request(`/api/lens-results?at=${at}&scope=node&kinds=series`))
         .status,
       200,
     );
     assert.equal(checkEvals, 0);
+    assert.equal(probeEvals, 0);
 
-    // Single node lens reading nodeCheckState evaluates only that node's check (1 eval, not all node checks).
+    // Single node lens reading nodeIndicator reflects critical alert without running legacy checks.
     checkEvals = 0;
     const nasBadge = lensResultResponseSchema.parse(
       await (
         await request(
-          `/api/lenses/node-check-badge/result?at=${at}&node=${encodeURIComponent(nasNode.nodeId)}`,
+          `/api/lenses/node-indicator-badge/result?at=${at}&node=${encodeURIComponent(nasNode.nodeId)}`,
         )
       ).json(),
     );
-    assert.equal(checkEvals, 1);
+    assert.equal(checkEvals, 0);
     assert.equal(nasBadge.item.status, "available");
     if (
       nasBadge.item.status === "available" &&
       nasBadge.item.block.kind === "stat"
     ) {
-      assert.equal(nasBadge.item.block.value, "down");
+      assert.equal(nasBadge.item.block.value, "critical");
     }
 
-    // Global lens reading nodeCheckState computes accurate node check summary once per request.
-    checkEvals = 0;
+    // Global lens reading nodeIndicator, alerts(), and probe() computes accurate summary.
     const globalSummary = lensResultResponseSchema.parse(
       await (
-        await request(`/api/lenses/global-check-summary/result?at=${at}`)
+        await request(`/api/lenses/global-alert-summary/result?at=${at}`)
       ).json(),
     );
-    assert.equal(checkEvals, 2);
     assert.equal(globalSummary.item.status, "available");
     if (
       globalSummary.item.status === "available" &&
       globalSummary.item.block.kind === "stat"
     ) {
-      assert.equal(globalSummary.item.block.value, "1/1");
+      assert.equal(globalSummary.item.block.value, "1/1:up");
     }
 
-    // Mutate nas-load check to ctx.up() and confirm re-querying fixed `at` reflects updated nodeCheckState immediately.
+    // Mutate nas-down alert to ctx.ok() and confirm re-querying fixed `at` reflects updated nodeIndicator immediately.
     const thirdPull = await (await request("/api/workspace/pull")).json();
     assert.equal(
       (
@@ -1738,11 +1761,11 @@ export default {
           state: thirdPull.state,
           files: {
             ...thirdPull.files,
-            "checks/nas-load.ts": `import type { CheckDefinition } from "@enoki/sdk";
+            "alerts/nas-down.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default {
-  name: "NAS recovered", source: ${JSON.stringify(nasNode.title)}, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up(); }
-} satisfies CheckDefinition;`,
+  scope: "node", title: "NAS recovered",
+  evaluate(ctx) { return ctx.ok(); }
+} satisfies AlertDefinition;`,
           },
         })
       ).status,
@@ -1750,7 +1773,7 @@ export default {
     );
     const updatedGlobal = lensResultResponseSchema.parse(
       await (
-        await request(`/api/lenses/global-check-summary/result?at=${at}`)
+        await request(`/api/lenses/global-alert-summary/result?at=${at}`)
       ).json(),
     );
     assert.equal(updatedGlobal.item.status, "available");
@@ -1758,10 +1781,10 @@ export default {
       updatedGlobal.item.status === "available" &&
       updatedGlobal.item.block.kind === "stat"
     ) {
-      assert.equal(updatedGlobal.item.block.value, "2/0");
+      assert.equal(updatedGlobal.item.block.value, "2/0:up");
     }
 
-    // Backfilling a newer reading at fixed `at` reflects immediately in both metric and check-reading lenses.
+    // Backfilling a newer reading at fixed `at` reflects immediately in metric-reading lenses.
     const metricAfterFix = lensResultResponseSchema.parse(
       await (
         await request(
@@ -1810,22 +1833,34 @@ export default {
   });
 });
 
-void it("pre-evaluates peer check states on single-node detail when a node lens reads peer nodeCheckState", async () => {
+void it("pre-evaluates peer alert indicators on single-node detail when a node lens reads peer nodeIndicator", async () => {
+  const [routerSys] = readScenarioSamples("hybrid-home", {
+    observerId: "router",
+    collectorId: "builtin:system",
+  });
+  const [routerNet] = readScenarioSamples("hybrid-home", {
+    observerId: "router",
+    collectorId: "builtin:network",
+  });
+  const [nasSys] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:system",
+  });
+  const [nasNet] = readScenarioSamples("hybrid-home", {
+    observerId: "nas",
+    collectorId: "builtin:network",
+  });
+  assert.ok(routerSys && routerNet && nasSys && nasNet);
   await (
-    await createTestWorld()
+    await createTestWorld({
+      now: Math.min(routerSys.observedAt, routerNet.observedAt),
+    })
   ).run(async (world) => {
     const send = archivedObserver(world);
-    const [routerSys] = readScenarioSamples("hybrid-home", {
-      observerId: "router",
-      collectorId: "builtin:system",
-    });
-    const [nasSys] = readScenarioSamples("hybrid-home", {
-      observerId: "nas",
-      collectorId: "builtin:system",
-    });
-    assert.ok(routerSys && nasSys);
     await send(routerSys);
+    await send(routerNet);
     await send(nasSys);
+    await send(nasNet);
 
     const request = centerRequest(world);
     const { nodes } = await (await request("/api/nodes")).json();
@@ -1840,24 +1875,23 @@ void it("pre-evaluates peer check states on single-node detail when a node lens 
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/router-up.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "alerts/nas-critical.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default {
-  name: "Router up", source: ${JSON.stringify(routerNode.title)}, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up(); }
-} satisfies CheckDefinition;`,
-        "checks/nas-down.ts": `import type { CheckDefinition } from "@enoki/sdk";
-export default {
-  name: "NAS down", source: ${JSON.stringify(nasNode.title)}, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.down("fault"); }
-} satisfies CheckDefinition;`,
+  scope: "node", title: "NAS critical",
+  evaluate(ctx) {
+    return ctx.self.id === ${JSON.stringify(nasNode.nodeId)}
+      ? ctx.critical({ value: "fault" })
+      : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
         "lenses/peer-down-count.ts": `import type { LensDefinition } from "@enoki/sdk";
-function isDown(self: { nodeCheckState: string }) {
-  return self.nodeCheckState === "down";
+function isCritical(self: { nodeIndicator: string }) {
+  return self.nodeIndicator === "critical";
 }
 export default {
   scope: "node", kind: "stat", id: "peer-down-count", title: "Peer down count",
   project(ctx) {
-    return ctx.stat({ value: ctx.nodes().filter(isDown).length });
+    return ctx.stat({ value: ctx.nodes().filter(isCritical).length });
   }
 } satisfies LensDefinition;`,
       },

@@ -57,7 +57,6 @@ const journey: CliJourney = {
         (entry) => entry.nodeId === node.nodeId,
       )!;
       assert.equal(briefNode.onlineState, node.onlineState);
-      assert.equal(briefNode.nodeCheckState, node.nodeCheckState);
       assert.equal(briefNode.nodeIndicator, node.nodeIndicator);
       assert.deepEqual(
         briefNode.topologyConflicts ?? [],
@@ -81,7 +80,7 @@ const journey: CliJourney = {
         ).json(),
       );
       assert.equal(status.nodeIndicator, sampleNode.nodeIndicator);
-      assert.equal(status.nodeCheckState, sampleNode.nodeCheckState);
+      assert.equal(status.onlineState, sampleNode.onlineState);
     }
     assert.deepEqual(result.checkLinks, topology.checkLinks);
     assert.deepEqual(result.lanScopes, topology.lanScopes);

@@ -1,9 +1,8 @@
 import {
   advanceCheckRuntime,
-  aggregateNodeCheckState,
   collectorErrors as extractCollectorErrors,
   confirmedRuntimeVerdict,
-  nodeIndicator,
+  deriveNodeIndicator,
   projectCheckTopology,
   projectNodeSurface,
   projectRetiredNode,
@@ -509,7 +508,7 @@ export function createCheckService(
   ): NodeSurface[] {
     const nodes = new Map(baseNodes.map((node) => [node.nodeId, node]));
     const guardrails = database.readGuardrails();
-    for (const rule of database.readRules(at)) {
+    for (const rule of database.readRules(at, "check")) {
       const sourceId = query.resolveEndpoint(rule.binding.sourceId);
       const { nodeId: targetId, targetAddress } = query.targetOf(rule);
       if (
@@ -886,20 +885,24 @@ export function createCheckService(
         };
       }
       if (part === "checks") {
-        return { ...base, nodeCheckState: "unchecked", checks: [] };
+        return { ...base, checks: [] };
       }
       if (part === "conflicts") {
         return { ...base, topologyConflicts: retired.topologyConflicts };
       }
       if (part === "indicator") {
-        return { ...base, nodeIndicator: retired.nodeIndicator };
+        return {
+          ...base,
+          nodeIndicator: retired.nodeIndicator,
+          activeAlerts: [],
+        };
       }
       return {
         ...base,
         onlineState: retired.onlineState,
-        nodeCheckState: "unchecked",
         topologyConflicts: retired.topologyConflicts,
         nodeIndicator: retired.nodeIndicator,
+        activeAlerts: [],
         ...onlineFields(retired),
       };
     }
@@ -927,30 +930,38 @@ export function createCheckService(
     if (part === "conflicts") {
       return { ...base, topologyConflicts: surface.topologyConflicts };
     }
-    const { items } = readCheckResults(
-      at,
-      now,
-      { node: surface.nodeId },
-      query,
-    );
-    const nodeCheckState = aggregateNodeCheckState(items);
     if (part === "checks") {
-      return { ...base, nodeCheckState, checks: items };
+      const { items } = readCheckResults(
+        at,
+        now,
+        { node: surface.nodeId },
+        query,
+      );
+      return { ...base, checks: items };
     }
-    const indicator = nodeIndicator(
-      surface.onlineState,
-      surface.topologyConflicts,
-      nodeCheckState,
-    );
+    const indicator = deriveNodeIndicator({
+      onlineState: surface.onlineState,
+      activeAlerts: surface.activeAlerts,
+    });
     if (part === "indicator") {
-      return { ...base, nodeIndicator: indicator };
+      return {
+        ...base,
+        nodeIndicator: indicator,
+        activeAlerts: surface.activeAlerts,
+        ...(surface.highestAlertSeverity === undefined
+          ? {}
+          : { highestAlertSeverity: surface.highestAlertSeverity }),
+      };
     }
     return {
       ...base,
       onlineState: surface.onlineState,
-      nodeCheckState,
       topologyConflicts: surface.topologyConflicts,
       nodeIndicator: indicator,
+      activeAlerts: surface.activeAlerts,
+      ...(surface.highestAlertSeverity === undefined
+        ? {}
+        : { highestAlertSeverity: surface.highestAlertSeverity }),
       ...onlineFields(surface),
     };
   }

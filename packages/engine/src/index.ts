@@ -12,6 +12,15 @@ export {
   type CheckReading,
 } from "./check-runner.ts";
 export {
+  createAlertRunner,
+  type AlertEvaluationOptions,
+  type AlertInvocation,
+  type AlertNode,
+  type AlertProbeSnapshot,
+  type AlertRead,
+  type AlertReading,
+} from "./alert-runner.ts";
+export {
   createProbeRunner,
   type ProbeEvaluationOptions,
   type ProbeInvocation,
@@ -31,6 +40,7 @@ export {
 } from "./rule-vm.ts";
 export {
   createLensRunner,
+  type LensAlertSnapshot,
   type LensRead,
   type LensReading,
   type LensNode,
