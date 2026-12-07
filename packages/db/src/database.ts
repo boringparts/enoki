@@ -150,6 +150,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
     let writing = false;
+    let writeGenerationCount = 0;
     let snapshotDepth = 0;
     const health = sqlite.prepare(
       "SELECT observer_id FROM edge_tokens LIMIT 1",
@@ -162,6 +163,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       try {
         const result = write();
         sqlite.exec("COMMIT");
+        writeGenerationCount++;
         return result;
       } catch (error) {
         sqlite.exec("ROLLBACK");
@@ -425,6 +427,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         observationsStore.lastAttributeConfirmationAt,
       transact,
       withReadSnapshot,
+      /** Returns the count of committed top-level write transactions on this instance. */
+      writeGeneration: (): number => writeGenerationCount,
       /** Throws if the SQLite store cannot serve a query. */
       checkReady: () => void health.get(),
       close: () => sqlite.close(),
@@ -479,6 +483,35 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       /** Derives check effects from the complete accepted upload before committing it. */
       appendObservations,
       readObservations: (at: number) => observationsStore.read(at),
+      /** Returns the active collector leases at `at`, at most one per `(observerId, collectorId)`. */
+      readActiveCollectorLeases: (at: number) =>
+        observationsStore.readActiveCollectorLeases(at),
+      /** Returns the collector lease covering `[effectiveAt, at]` for `(observerId, collectorId)`, if any. */
+      readCollectorLeaseCovering: (
+        observerId: string,
+        collectorId: string,
+        effectiveAt: number,
+        at: number,
+      ) =>
+        observationsStore.readCollectorLeaseCovering(
+          observerId,
+          collectorId,
+          effectiveAt,
+          at,
+        ),
+      /** Reports whether `(observerId, collectorId)` holds an active collector lease covering `[effectiveAt, at]`. */
+      hasCollectorLeaseCovering: (
+        observerId: string,
+        collectorId: string,
+        effectiveAt: number,
+        at: number,
+      ) =>
+        observationsStore.hasCollectorLeaseCovering(
+          observerId,
+          collectorId,
+          effectiveAt,
+          at,
+        ),
       queryTimeline,
       readTimelineEvent,
       readTopologyClaims: observationsStore.readTopologyClaims,

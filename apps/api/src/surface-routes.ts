@@ -67,7 +67,13 @@ export function surfaceRouter(
       ] as const);
       if (includes === undefined) return failure(context, 400, "invalid_query");
       return database.withReadSnapshot(() => {
-        const query = createQueryContext(database, at, now);
+        const query = createQueryContext(
+          database,
+          at,
+          now,
+          undefined,
+          telemetry.snapshots,
+        );
         const options = {
           status: includes.has("status"),
           checkLinks: includes.has("checkLinks"),
@@ -106,7 +112,8 @@ export function surfaceRouter(
         if (found instanceof Response) return found;
         const { node, at, requestedAt, topology, frame } = found;
         const query =
-          found.query ?? createQueryContext(database, at, now, frame);
+          found.query ??
+          createQueryContext(database, at, now, frame, telemetry.snapshots);
         const lenses = projectNodeLenses(
           database,
           topology,
@@ -158,7 +165,13 @@ export function surfaceRouter(
       if (includes === undefined) return failure(context, 400, "invalid_query");
       const withStatus = includes.has("status");
       return database.withReadSnapshot(() => {
-        const query = createQueryContext(database, at, now);
+        const query = createQueryContext(
+          database,
+          at,
+          now,
+          undefined,
+          telemetry.snapshots,
+        );
         const topology = checks.readDirectory(
           at,
           now,

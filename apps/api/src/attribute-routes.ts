@@ -23,6 +23,7 @@ import {
   resolveNodeAt,
   type ObservationFrame,
 } from "./rule-data.ts";
+import type { SnapshotCache } from "./snapshot-cache.ts";
 
 function retentionCutoff(now: number): number {
   return now <= Number.MIN_SAFE_INTEGER + rawRetentionMs
@@ -34,9 +35,11 @@ function resolveAttributeNode(
   database: CenterDatabase,
   requestedId: string,
   at: number,
+  snapshots?: SnapshotCache,
 ) {
   let cachedFrame: ObservationFrame | undefined;
-  const getFrame = () => (cachedFrame ??= observationFrame(database, at));
+  const getFrame = () =>
+    (cachedFrame ??= observationFrame(database, at, undefined, snapshots));
   const found = resolveNodeAt(database, requestedId, at, getFrame);
   if (found === undefined) return undefined;
   if (found.kind === "retired") {
@@ -104,8 +107,9 @@ function resolveAttributeKey(
   at: number,
   requestedId: string,
   key: string,
+  snapshots?: SnapshotCache,
 ) {
-  const found = resolveAttributeNode(database, requestedId, at);
+  const found = resolveAttributeNode(database, requestedId, at, snapshots);
   if (found === undefined)
     return { error: failure(context, 404, "node_not_found") } as const;
   const knownBefore =
@@ -171,6 +175,7 @@ export function attributeRouter(
           database,
           context.req.param("nodeId"),
           at,
+          telemetry.snapshots,
         );
         if (found === undefined) return failure(context, 404, "node_not_found");
         const keys = database
@@ -205,6 +210,7 @@ export function attributeRouter(
           at,
           context.req.param("nodeId"),
           context.req.param("key"),
+          telemetry.snapshots,
         );
         if ("error" in resolved) return resolved.error;
         const { found, key, firstObservedAt } = resolved;
@@ -293,6 +299,7 @@ export function attributeRouter(
             at,
             context.req.param("nodeId"),
             context.req.param("key"),
+            telemetry.snapshots,
           );
           if ("error" in resolved) return resolved.error;
           const { found, key, firstObservedAt } = resolved;
@@ -342,6 +349,7 @@ export function attributeRouter(
             database,
             context.req.param("nodeId"),
             now,
+            telemetry.snapshots,
           );
           if (found === undefined)
             return failure(context, 404, "node_not_found");
@@ -390,6 +398,7 @@ export function attributeRouter(
             at,
             context.req.param("nodeId"),
             context.req.param("key"),
+            telemetry.snapshots,
           );
           if ("error" in resolved) return resolved.error;
           const { found, key, firstObservedAt } = resolved;
@@ -443,6 +452,7 @@ export function attributeRouter(
             database,
             context.req.param("nodeId"),
             at,
+            telemetry.snapshots,
           );
           if (found === undefined)
             return failure(context, 404, "node_not_found");

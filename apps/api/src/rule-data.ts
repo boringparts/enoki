@@ -18,6 +18,7 @@ import {
   type MetricSeriesData,
   type NodeSurface,
   type ObservationGraph,
+  type Provenance,
   type ScopedAddress,
   type SeriesTransform,
 } from "@enoki/core";
@@ -26,6 +27,7 @@ import {
   type CenterDatabase,
   type CheckBinding,
   type CheckSignal,
+  type CollectorLease,
   type MetricWindowSummary,
   type RuleActivation,
   type RuleRevision,
@@ -42,6 +44,7 @@ import {
 
 import type { Observability } from "./observability.ts";
 import { checkRunnerFor } from "./rule-runners.ts";
+import type { SnapshotCache } from "./snapshot-cache.ts";
 
 function readSignals(read: CheckRead): CheckSignal[] {
   const { nodeId, key, kind } = read;
@@ -51,6 +54,56 @@ function readSignals(read: CheckRead): CheckSignal[] {
       { nodeId, key, kind: "metric" },
     ];
   return [{ nodeId, key, kind: kind === "counter" ? "metric" : kind }];
+}
+
+export type CollectorLeaseIndex = ReadonlyMap<string, CollectorLease>;
+
+/** Indexes active collector leases by `(observerId, collectorId)` for O(1) snapshot freshness checks. */
+export function buildCollectorLeaseIndex(
+  leases: readonly CollectorLease[],
+): CollectorLeaseIndex {
+  const index = new Map<string, CollectorLease>();
+  for (const lease of leases) {
+    index.set(`${lease.observerId}\0${lease.collectorId}`, lease);
+  }
+  return index;
+}
+
+/** Evaluates whether a reading's provenance `(observerId, collectorId)` holds an active collector lease covering `[effectiveAt, at]`, optionally tightened by `ttlSeconds`. */
+export function isReadingFresh(
+  provenance: Pick<Provenance, "observerId" | "collectorId"> | undefined,
+  effectiveAt: number | undefined,
+  at: number,
+  leases: CollectorLeaseIndex | CenterDatabase,
+  ttlSeconds?: number,
+): boolean {
+  if (
+    provenance === undefined ||
+    effectiveAt === undefined ||
+    effectiveAt > at
+  ) {
+    return false;
+  }
+  if (ttlSeconds !== undefined && at - effectiveAt > ttlSeconds * 1000) {
+    return false;
+  }
+  if ("hasCollectorLeaseCovering" in leases) {
+    return leases.hasCollectorLeaseCovering(
+      provenance.observerId,
+      provenance.collectorId,
+      effectiveAt,
+      at,
+    );
+  }
+  const lease = leases.get(
+    `${provenance.observerId}\0${provenance.collectorId}`,
+  );
+  return (
+    lease !== undefined &&
+    lease.validFrom <= effectiveAt &&
+    effectiveAt <= at &&
+    at < lease.validTo
+  );
 }
 
 function readGraph(
@@ -96,8 +149,25 @@ export function observationFrame(
   database: CenterDatabase,
   at: number,
   includeRetiredNode?: string,
+  snapshots?: SnapshotCache,
+): ObservationFrame {
+  if (snapshots !== undefined) {
+    return snapshots.getOrBuildEntry(database, at, includeRetiredNode, () =>
+      buildObservationFrame(database, at, includeRetiredNode),
+    ).frame;
+  }
+  return buildObservationFrame(database, at, includeRetiredNode);
+}
+
+function buildObservationFrame(
+  database: CenterDatabase,
+  at: number,
+  includeRetiredNode?: string,
 ) {
   const retired = database.readRetiredNodeIds(at, includeRetiredNode);
+  const collectorLeases = buildCollectorLeaseIndex(
+    database.readActiveCollectorLeases(at),
+  );
   const evidence = readGraph(database, at, retired);
   const { graph } = evidence;
   const snapshots = new Map([[at, evidence]]);
@@ -309,10 +379,11 @@ export function observationFrame(
     observedNodes: new Map(observedNodes.map((node) => [node.nodeId, node])),
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
+    collectorLeases,
   };
 }
 
-export type ObservationFrame = ReturnType<typeof observationFrame>;
+export type ObservationFrame = ReturnType<typeof buildObservationFrame>;
 
 export type ResolvedNodeAt =
   | {
@@ -722,8 +793,12 @@ export function createQueryContext(
   at: number,
   now: number,
   initialFrame?: ObservationFrame,
+  snapshots?: SnapshotCache,
 ) {
   let cachedFrame = initialFrame;
+  let cachedLeaseIndex: CollectorLeaseIndex | undefined =
+    initialFrame?.collectorLeases;
+  let validUntilNow = Number.POSITIVE_INFINITY;
   const resolvedIds = new Map<string, string>();
   const retirementCache = new Map<string, number | undefined>();
   const attributeCache = new Map<string, AttributeRevision | undefined>();
@@ -753,9 +828,33 @@ export function createQueryContext(
   function frame(): ObservationFrame {
     if (cachedFrame === undefined) {
       diagnostics.graphBuilds++;
-      cachedFrame = observationFrame(database, at);
+      cachedFrame = observationFrame(database, at, undefined, snapshots);
+      cachedLeaseIndex = cachedFrame.collectorLeases;
     }
     return cachedFrame;
+  }
+
+  function collectorLeases(): CollectorLeaseIndex {
+    if (cachedLeaseIndex === undefined) {
+      cachedLeaseIndex = buildCollectorLeaseIndex(
+        database.readActiveCollectorLeases(at),
+      );
+    }
+    return cachedLeaseIndex;
+  }
+
+  function isProvenanceFresh(
+    provenance: Pick<Provenance, "observerId" | "collectorId"> | undefined,
+    effectiveAt: number | undefined,
+    ttlSeconds?: number,
+  ): boolean {
+    return isReadingFresh(
+      provenance,
+      effectiveAt,
+      at,
+      collectorLeases(),
+      ttlSeconds,
+    );
   }
 
   function resolveKnownNodeId(id: string): string {
@@ -848,6 +947,19 @@ export function createQueryContext(
     return onlineState;
   }
 
+  function trackMetricPointRetention(
+    point: MetricPointDetail | undefined,
+  ): void {
+    if (point?.status === "available") {
+      validUntilNow = Math.min(
+        validUntilNow,
+        point.sample.observedAt + rawRetentionMs,
+      );
+    } else if (point !== undefined) {
+      validUntilNow = Math.min(validUntilNow, now + 1);
+    }
+  }
+
   function readMetricPointCached(
     nodeId: string,
     key: string,
@@ -857,6 +969,7 @@ export function createQueryContext(
     if (metricPointCache.has(cacheKey)) return metricPointCache.get(cacheKey);
     diagnostics.metricPointReads++;
     const point = database.readMetricPoint(canonical, key, at, now);
+    trackMetricPointRetention(point);
     metricPointCache.set(cacheKey, point);
     return point;
   }
@@ -900,6 +1013,10 @@ export function createQueryContext(
     if (metricWindowSummaryCache.has(cacheKey))
       return metricWindowSummaryCache.get(cacheKey);
     diagnostics.metricWindowReads++;
+    validUntilNow = Math.min(
+      validUntilNow,
+      from < now - rawRetentionMs ? now + 1 : from + rawRetentionMs,
+    );
     const windowResult = database.readMetricWindowSummary(canonical, key, {
       from,
       at,
@@ -1001,6 +1118,7 @@ export function createQueryContext(
       time === at
         ? readMetricPointCached(canonical, key)
         : database.readMetricPoint(canonical, key, time, now);
+    if (time !== at) trackMetricPointRetention(point);
     if (
       point?.status !== "insufficient" ||
       point.reason === "before_first_sample"
@@ -1116,6 +1234,146 @@ export function createQueryContext(
       : { value: result.delta, observedAt: result.latestAt };
   }
 
+  function readProvenanceReading(
+    request: CheckRead,
+    options: {
+      trustedEndpoints?: ReadonlySet<string>;
+      ttlSeconds?: number;
+      onIncompleteHistory?: (retainedFrom: number) => void;
+    } = {},
+  ):
+    | (CheckReading & {
+        stale: boolean;
+        provenance?: Provenance;
+      })
+    | undefined {
+    const canonical = resolveKnownNodeId(request.nodeId);
+    const trusted = options.trustedEndpoints?.has(canonical) ?? false;
+    if (request.kind === "health") {
+      return {
+        value: readOnlineState(canonical, trusted),
+        observedAt: at,
+        stale: false,
+      };
+    }
+    if (request.kind === "attr" || request.kind === "fresh") {
+      const attr = readAttribute(canonical, request.key, trusted);
+      if (attr !== undefined) {
+        const effectiveAt = attr.lastConfirmedMs ?? attr.provenance.observedAt;
+        return {
+          value: attr.value,
+          observedAt: attr.lastConfirmedMs,
+          provenance: attr.provenance,
+          stale: !isProvenanceFresh(
+            attr.provenance,
+            effectiveAt,
+            options.ttlSeconds,
+          ),
+        };
+      }
+      if (request.kind === "attr") return undefined;
+    }
+    if (request.kind === "metric" || request.kind === "fresh") {
+      const point = readMetricPointCached(canonical, request.key);
+      if (point?.status === "available") {
+        return {
+          value: point.sample.value,
+          observedAt: point.sample.observedAt,
+          provenance: point.sample.provenance,
+          stale: !isProvenanceFresh(
+            point.sample.provenance,
+            point.sample.observedAt,
+            options.ttlSeconds,
+          ),
+        };
+      }
+      if (options.onIncompleteHistory !== undefined) {
+        const ttlMs =
+          options.ttlSeconds === undefined
+            ? undefined
+            : options.ttlSeconds * 1000;
+        const minValidAt = ttlMs === undefined ? at : at - ttlMs;
+        const retainedFrom = incompleteMetricRetainedFrom(
+          canonical,
+          request.key,
+          at,
+          minValidAt,
+        );
+        if (retainedFrom !== undefined) {
+          options.onIncompleteHistory(retainedFrom);
+          return undefined;
+        }
+      }
+      return undefined;
+    }
+    if (request.kind !== "counter" || request.window === undefined)
+      return undefined;
+    const resetDay =
+      "monthlyResetDayAttr" in request.window
+        ? readAttribute(canonical, request.window.monthlyResetDayAttr, trusted)
+            ?.value
+        : undefined;
+    const from = counterWindowStart(at, request.window, resetDay);
+    if (from === undefined) return undefined;
+    const result = readMetricWindowSummaryCached(canonical, request.key, from);
+    const rawRetainedFrom = now - rawRetentionMs;
+    const hasGapBeforeRetention =
+      from < rawRetainedFrom &&
+      (result === undefined ||
+        result.gaps.some(
+          (gap) => gap.from < rawRetainedFrom && gap.from < gap.to,
+        ));
+    if (
+      options.onIncompleteHistory !== undefined &&
+      (at < rawRetainedFrom ||
+        result?.status !== "available" ||
+        hasGapBeforeRetention)
+    ) {
+      const boundaryRetainedFrom = hasGapBeforeRetention
+        ? incompleteMetricRetainedFrom(
+            canonical,
+            request.key,
+            Math.min(at, rawRetainedFrom - 1),
+          )
+        : undefined;
+      const retainedFrom =
+        incompleteMetricRetainedFrom(canonical, request.key, at) ??
+        boundaryRetainedFrom ??
+        (from < at
+          ? incompleteMetricRetainedFrom(canonical, request.key, from)
+          : undefined) ??
+        result?.gaps
+          .map((gap) =>
+            incompleteMetricRetainedFrom(canonical, request.key, gap.from),
+          )
+          .find((value) => value !== undefined);
+      if (retainedFrom !== undefined) {
+        options.onIncompleteHistory(retainedFrom);
+        return undefined;
+      }
+    }
+    if (
+      result?.kind !== "counter" ||
+      result.status !== "available" ||
+      result.delta === undefined ||
+      result.latestAt === undefined
+    ) {
+      return undefined;
+    }
+    return {
+      value: result.delta,
+      observedAt: result.latestAt,
+      ...(result.lastRawProvenance === undefined
+        ? {}
+        : { provenance: result.lastRawProvenance }),
+      stale: !isProvenanceFresh(
+        result.lastRawProvenance,
+        result.latestAt,
+        options.ttlSeconds,
+      ),
+    };
+  }
+
   function evaluateCheckRule(
     rule: RuleActivation & { activatedAt?: number },
     report: Observability["checkEvaluationFinished"],
@@ -1216,7 +1474,11 @@ export function createQueryContext(
     now,
     diagnostics,
     rawRetainedFrom: now - rawRetentionMs,
+    validUntilNow: (): number => validUntilNow,
     frame,
+    collectorLeases,
+    isProvenanceFresh,
+    readProvenanceReading,
     resolveEndpoint,
     resolveNodeFilter: resolveEndpoint,
     retiredAt,
@@ -1387,15 +1649,15 @@ export function readObservedValue(
     return { value: attr.value, observedAt: attr.lastConfirmedMs };
   }
   if (kind === "metric" || kind === "fresh") {
-    const metric = database.readLatestMetric(nodeId, key, at, now);
+    const point = database.readMetricPoint(nodeId, key, at, now);
     // An hour summary cannot reconstruct a point read at an arbitrary time in that hour.
-    if (onIncompleteHistory !== undefined && metric?.granularity !== "raw") {
+    if (onIncompleteHistory !== undefined && point?.status !== "available") {
       onIncompleteHistory();
       return undefined;
     }
-    return metric === undefined
-      ? undefined
-      : { value: metric.value, observedAt: metric.observedAt };
+    return point?.status === "available"
+      ? { value: point.sample.value, observedAt: point.sample.observedAt }
+      : undefined;
   }
   if (kind !== "counter" || window === undefined) return undefined;
   const resetDay =

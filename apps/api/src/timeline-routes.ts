@@ -16,6 +16,7 @@ import {
 } from "./http.ts";
 import type { Observability } from "./observability.ts";
 import { createQueryContext } from "./rule-data.ts";
+import type { SnapshotCache } from "./snapshot-cache.ts";
 
 function retentionCutoff(now: number): number {
   return now <= Number.MIN_SAFE_INTEGER + rawRetentionMs
@@ -28,13 +29,20 @@ function resolveTimelineNodeFilter(
   node: string,
   at: number,
   now: number,
+  snapshots?: SnapshotCache,
 ): { nodeId: string; observerId?: string } {
   if (/^(?:n[0-9]{8,}|gateway:.+|address-.+)$/u.test(node)) {
     return { nodeId: database.resolveNodeId(node) };
   }
   const byObserver = database.nodeIdForObserver(node);
   if (byObserver !== undefined) return { nodeId: byObserver };
-  const fromFrame = createQueryContext(database, at, now).frame().refs[node];
+  const fromFrame = createQueryContext(
+    database,
+    at,
+    now,
+    undefined,
+    snapshots,
+  ).frame().refs[node];
   if (fromFrame !== undefined) return { nodeId: fromFrame };
   return { nodeId: node, observerId: node };
 }
@@ -88,7 +96,13 @@ export function timelineRouter(
           const resolvedNode =
             nodeQuery === undefined
               ? undefined
-              : resolveTimelineNodeFilter(database, nodeQuery, at, now);
+              : resolveTimelineNodeFilter(
+                  database,
+                  nodeQuery,
+                  at,
+                  now,
+                  telemetry.snapshots,
+                );
           const page = database.queryTimeline({
             from: window.from,
             at,

@@ -17,6 +17,7 @@ export {
 export type { LensActivation, LensBinding } from "./lens-store.ts";
 
 export type {
+  CollectorLease,
   NeighborCorrection,
   ReadTopologyClaimsQuery,
   StoredTopologyClaim,

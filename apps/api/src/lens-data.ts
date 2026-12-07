@@ -10,6 +10,7 @@ import {
   type LensPreview,
   type LensScope,
   type NodeSurface,
+  type Provenance,
   type TopologySurface,
   type ViewBlock,
 } from "@enoki/core";
@@ -28,8 +29,6 @@ import { createQueryContext, type ObservationFrame } from "./rule-data.ts";
 import { lensDependencies, lensRunnerFor } from "./rule-runners.ts";
 
 type SeriesSpec = Extract<ViewBlock, { kind: "series" }>;
-
-const freshnessMs = 300_000;
 
 type LensRunner = ReturnType<typeof lensRunnerFor>;
 
@@ -122,11 +121,11 @@ export function createLensProjection(
   // They feed the diagnostics `dbReads` counter without piercing the database layer.
   let readCount = 0;
 
-  function expired(nodeId: string, observedAt: number): boolean {
-    return (
-      at - observedAt > freshnessMs ||
-      frame.nodes.get(nodeId)?.onlineState !== "up"
-    );
+  function isProvenanceStale(
+    provenance: Pick<Provenance, "observerId" | "collectorId"> | undefined,
+    effectiveAt: number | undefined,
+  ): boolean {
+    return !query.isProvenanceFresh(provenance, effectiveAt);
   }
 
   function read(request: LensRead) {
@@ -149,7 +148,7 @@ export function createLensProjection(
     if (kind === "list") {
       return query.readLatestMetrics(nodeId).map((metric) => ({
         ...metric,
-        stale: expired(nodeId, metric.observedAt),
+        stale: isProvenanceStale(metric.provenance, metric.observedAt),
       }));
     }
     const node = frame.nodes.get(nodeId);
@@ -160,7 +159,10 @@ export function createLensProjection(
       return {
         value: attr.value,
         observedAt: attr.lastConfirmedMs,
-        stale: expired(nodeId, attr.lastConfirmedMs),
+        stale: isProvenanceStale(
+          attr.provenance,
+          attr.lastConfirmedMs ?? attr.provenance.observedAt,
+        ),
         provenance: attr.provenance,
       } satisfies LensReading;
     }
@@ -170,7 +172,10 @@ export function createLensProjection(
       return {
         value: point.sample.value,
         observedAt: point.sample.observedAt,
-        stale: expired(nodeId, point.sample.observedAt),
+        stale: isProvenanceStale(
+          point.sample.provenance,
+          point.sample.observedAt,
+        ),
         provenance: point.sample.provenance,
       } satisfies LensReading;
     }
@@ -193,7 +198,7 @@ export function createLensProjection(
     return {
       value: result.delta,
       observedAt: result.latestAt,
-      stale: expired(nodeId, result.latestAt),
+      stale: isProvenanceStale(result.lastRawProvenance, result.latestAt),
       window: { from: result.from, to: result.to },
       ...(result.lastRawProvenance === undefined
         ? {}
@@ -240,6 +245,9 @@ export function createLensProjection(
       const transform = line.transform ?? "raw";
       const scale = line.scale ?? 1;
       let latestAt: number | undefined;
+      let seriesProvenance:
+        | Pick<Provenance, "observerId" | "collectorId">
+        | undefined;
       let hasValues = false;
       let lineAvailable = false;
 
@@ -256,6 +264,12 @@ export function createLensProjection(
             ? buildEmptySeriesBuckets(from, at, spec.bucketSeconds)
             : bucketed.buckets;
         latestAt = bucketed?.latestAt;
+        if (bucketed !== undefined) {
+          seriesProvenance = {
+            observerId: bucketed.observerId,
+            collectorId: bucketed.collectorId,
+          };
+        }
         hasValues = bucketed?.hasValues ?? false;
         lineAvailable =
           bucketed !== undefined &&
@@ -279,6 +293,15 @@ export function createLensProjection(
             ? []
             : hydrateSeriesPoints(seriesData, transform, scale);
         latestAt = seriesData?.latestAt;
+        if (
+          seriesData?.observerId !== undefined &&
+          seriesData?.collectorId !== undefined
+        ) {
+          seriesProvenance = {
+            observerId: seriesData.observerId,
+            collectorId: seriesData.collectorId,
+          };
+        }
         hasValues = points.some(([, value]) => value !== null);
         lineAvailable =
           seriesData !== undefined &&
@@ -308,7 +331,7 @@ export function createLensProjection(
         inputMap.delete(plainKey);
         inputMap.set(windowKey, { ...existing, window: { from, to: at } });
       } else if (!inputMap.has(windowKey) && latestAt !== undefined) {
-        const lineStale = expired(line.nodeId, latestAt);
+        const lineStale = isProvenanceStale(seriesProvenance, latestAt);
         if (lineStale) stale = true;
         inputMap.set(windowKey, {
           nodeId: line.nodeId,
@@ -572,6 +595,7 @@ export function projectNodeLenses(
     topology.at,
     telemetry.clock.now(),
     cachedFrame,
+    telemetry.snapshots,
   ),
   checks?: CheckService,
 ) {

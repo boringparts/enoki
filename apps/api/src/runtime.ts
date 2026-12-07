@@ -7,14 +7,16 @@ import {
   observerIdSchema,
   workspacePushSchema,
   notificationSinkSchema,
+  type ObservationEnvelope,
 } from "@enoki/core";
-import type { CenterDatabase } from "@enoki/db";
+import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { routePath } from "hono/route";
 
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
+import type { CatchupQueue } from "./catchup.ts";
 import type { CheckService } from "./check-service.ts";
 import { failure, readJson, type Env } from "./http.ts";
 import { readIngestJson } from "./ingest-body.ts";
@@ -39,6 +41,7 @@ export function createApp(
   webRoot?: string,
   checks?: CheckService,
   notifications?: NotificationSink,
+  catchup?: CatchupQueue,
 ) {
   const middleware = new Hono<Env>()
     .onError((_error, context) => {
@@ -205,23 +208,47 @@ export function createApp(
       if (batch.envelopes.some((entry) => entry.observerId !== observerId))
         return failure(context, 403, "observer_mismatch");
       const now = telemetry.clock.now();
+      const asyncCandidate =
+        batch.envelopes.length > 1 || batch.disconnectionRecord !== undefined;
+      let deferred:
+        | {
+            readonly observations: readonly ObservationEnvelope[];
+            readonly corrections: readonly NeighborCorrection[];
+          }
+        | undefined;
+      let flushedSync = false;
       const accepted = database.appendObservations(
         batch.envelopes,
         now,
         batch.disconnectionRecord === undefined
           ? undefined
           : { observerId, report: batch.disconnectionRecord },
-        (observations, corrections) =>
+        (observations, corrections) => {
+          const useCatchup =
+            catchup !== undefined && (asyncCandidate || corrections.length > 0);
+          if (useCatchup) {
+            deferred = { observations, corrections };
+            return;
+          }
           checks?.accept(
             observations,
             now,
-            batch.disconnectionRecord !== undefined ||
-              batch.envelopes.length > 1 ||
-              corrections.length > 0,
+            asyncCandidate || corrections.length > 0,
             corrections,
-          ),
+          );
+          flushedSync = true;
+        },
       );
-      if (accepted.length > 0) notifications?.flush();
+      if (deferred !== undefined) {
+        catchup?.enqueue({
+          envelopes: deferred.observations,
+          corrections: deferred.corrections,
+          acceptedAt: now,
+          bytes: body.bytes,
+        });
+      } else if (flushedSync && accepted.length > 0) {
+        notifications?.flush();
+      }
       telemetry.ingestFinished({
         startedAt: ingestStartedAt,
         envelopes: batch.envelopes.length,

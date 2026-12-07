@@ -215,3 +215,54 @@ void it("reads rule revisions at a time, tracks lifecycle bounds, and resolves s
     undefined,
   );
 });
+
+void it("increments writeGeneration monotonically on committed transactions only", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-writegen-"));
+  const dbPath = join(dir, "center.db");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const db = openDatabase(dbPath);
+  t.after(() => db.close());
+
+  const initial = db.writeGeneration();
+  assert.equal(Number.isInteger(initial), true);
+
+  db.withReadSnapshot(() => {
+    db.readObservations(Date.UTC(2025, 0, 1));
+  });
+  assert.equal(db.writeGeneration(), initial);
+
+  assert.throws(() => {
+    db.transact(() => {
+      throw new Error("abort transaction");
+    });
+  }, /abort transaction/);
+  assert.equal(db.writeGeneration(), initial);
+
+  db.transact(() => {});
+  assert.equal(db.writeGeneration(), initial + 1);
+
+  const t0 = Date.UTC(2025, 0, 1);
+  assert.equal(
+    db.appendObservation(
+      envelope("router", t0, {
+        leaseMs: 60_000,
+        anchors: ["wg:router"],
+      }),
+      t0,
+    ),
+    true,
+  );
+  assert.equal(db.writeGeneration(), initial + 2);
+
+  db.appendObservations(
+    [
+      envelope("router", t0 + 10_000, {
+        leaseMs: 60_000,
+        anchors: ["wg:router"],
+      }),
+    ],
+    t0 + 10_000,
+  );
+  assert.equal(db.writeGeneration(), initial + 3);
+});

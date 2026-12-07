@@ -47,6 +47,7 @@ import {
   type QueryContext,
 } from "./rule-data.ts";
 import { checkRunnerFor } from "./rule-runners.ts";
+import type { SnapshotCache } from "./snapshot-cache.ts";
 
 const sweepInterval = 30_000;
 
@@ -72,6 +73,7 @@ function checkId(path: string): string {
 export function createCheckService(
   database: CenterDatabase,
   reportEvaluation: Observability["checkEvaluationFinished"],
+  snapshots?: SnapshotCache,
 ) {
   let lastSweep: number | undefined;
 
@@ -251,121 +253,191 @@ export function createCheckService(
     return signals;
   }
 
-  function accept(
+  function createAcceptBatch(
     envelopes: readonly ObservationEnvelope[],
     now: number,
     replay: boolean,
     corrections: readonly NeighborCorrection[],
-  ): void {
-    const frames = new Map<number, ObservationFrame>();
-    const frame = (time: number) => {
-      let existing = frames.get(time);
-      if (existing === undefined) {
-        existing = observationFrame(database, time);
-        frames.set(time, existing);
-      }
-      return existing;
-    };
-
-    function skipHistorical(rule: RuleRevision, time: number): boolean {
-      return checkIsRetired(
-        rule,
-        frame(time),
-        database,
-        frame(Math.max(now, time)).retired,
-      );
-    }
-
+  ) {
     type LiveTrigger = {
       rule: RuleRevision;
       at: number;
       trigger: string;
       recordedHistory: boolean;
     };
-    function updateLive(
-      { rule, at, trigger, recordedHistory }: LiveTrigger,
-      replaying: boolean,
-    ): void {
-      const previous = database.readCheckRuntime(rule.path);
-      const current = frame(now);
-      const result = run(rule, current, now);
-      const resultState =
-        result.status === "failed" ? "failed" : result.verdict.state;
-      if (
-        at === now ||
-        (!recordedHistory && previous?.latest.state !== resultState)
-      )
-        record(rule, trigger, now, result, previous);
-      advance(rule, current, now, result, at, replaying);
-    }
-
-    const liveRules = database
-      .readRules()
-      .filter((rule) => !checkIsRetired(rule, frame(now), database));
-    const pendingReplay = new Map<string, LiveTrigger>();
     const changes: readonly (ObservationEnvelope | NeighborCorrection)[] =
       corrections.length === 0
         ? envelopes
         : [...envelopes, ...corrections].sort(
             (a, b) => a.observedAt - b.observedAt,
           );
-    for (const envelope of changes) {
-      const at = envelope.observedAt;
-      if (liveRules.length === 0 && at === now) continue;
-      const signals =
-        "signals" in envelope
-          ? envelope.signals
-          : envelopeSignals(envelope, frame(at));
-      const touched = new Set(signals.map(signalKey));
-      const matches = (entries: readonly CheckSignal[]) =>
-        entries.some((entry) =>
-          touched.has(
-            signalKey({
-              ...entry,
-              nodeId: database.resolveNodeId(entry.nodeId),
-            }),
+    const pendingReplay = new Map<string, LiveTrigger>();
+    const pendingLive: LiveTrigger[] = [];
+    let nextIndex = 0;
+
+    function createSliceReaders() {
+      const frames = new Map<number, ObservationFrame>();
+      const frame = (time: number) => {
+        let existing = frames.get(time);
+        if (existing === undefined) {
+          existing = observationFrame(database, time);
+          frames.set(time, existing);
+        }
+        return existing;
+      };
+      return {
+        frame,
+        skipHistorical: (rule: RuleRevision, time: number): boolean =>
+          checkIsRetired(
+            rule,
+            frame(time),
+            database,
+            frame(Math.max(now, time)).retired,
           ),
-        );
-
-      const trigger = JSON.stringify([
-        "envelope",
-        envelope.observerId,
-        envelope.envelopeId,
-      ]);
-      const historical = new Set<string>();
-      if (at < now && at >= now - checkRawRetentionMs) {
-        for (const rule of database.readRules(at)) {
-          if (skipHistorical(rule, at)) continue;
-          const result = run(rule, frame(at), now);
-          if (!matches(result.signals)) continue;
-          record(rule, trigger, at, result);
-          historical.add(rule.path);
-        }
-      }
-      if (at > now) continue;
-
-      const livePaths = database.checksForSignals(signals);
-      for (const rule of liveRules) {
-        const movedTarget =
-          rule.binding.targetAddress !== undefined &&
-          "output" in envelope &&
-          envelope.output.topology !== undefined &&
-          database.readCheckRuntime(rule.path)?.targetId !==
-            checkTarget(rule, frame(now), database).nodeId;
-        const recordedHistory = historical.has(rule.path);
-        if (!livePaths.has(rule.path) && !recordedHistory && !movedTarget)
-          continue;
-        const live = { rule, at, trigger, recordedHistory };
-        if (replay && at < now) {
-          pendingReplay.set(rule.path, live);
-        } else {
-          pendingReplay.delete(rule.path);
-          updateLive(live, false);
-        }
-      }
+        updateLive: (
+          { rule, at, trigger, recordedHistory }: LiveTrigger,
+          replaying: boolean,
+        ): void => {
+          const previous = database.readCheckRuntime(rule.path);
+          if (
+            previous?.lastObservationAt !== undefined &&
+            at < previous.lastObservationAt
+          ) {
+            return;
+          }
+          const current = frame(now);
+          const result = run(rule, current, now);
+          const resultState =
+            result.status === "failed" ? "failed" : result.verdict.state;
+          if (
+            at === now ||
+            (!recordedHistory && previous?.latest.state !== resultState)
+          ) {
+            record(rule, trigger, now, result, previous);
+          }
+          advance(rule, current, now, result, at, replaying);
+        },
+      };
     }
-    // Buffered observations each update history. Only the upload's final state can advance live debounce.
-    for (const live of pendingReplay.values()) updateLive(live, true);
+
+    function runSliceRange(limit: number, immediateFrontier: boolean): number {
+      if (nextIndex >= changes.length) return 0;
+      const { frame, skipHistorical, updateLive } = createSliceReaders();
+      const liveRules = database
+        .readRules()
+        .filter((rule) => !checkIsRetired(rule, frame(now), database));
+      const endIndex = Math.min(changes.length, nextIndex + Math.max(1, limit));
+      const sliceStart = nextIndex;
+      while (nextIndex < endIndex) {
+        const envelope = changes[nextIndex]!;
+        nextIndex++;
+        const at = envelope.observedAt;
+        if (liveRules.length === 0 && at === now) continue;
+        const signals =
+          "signals" in envelope
+            ? envelope.signals
+            : envelopeSignals(envelope, frame(at));
+        const touched = new Set(signals.map(signalKey));
+        const matches = (entries: readonly CheckSignal[]) =>
+          entries.some((entry) =>
+            touched.has(
+              signalKey({
+                ...entry,
+                nodeId: database.resolveNodeId(entry.nodeId),
+              }),
+            ),
+          );
+
+        const trigger = JSON.stringify([
+          "envelope",
+          envelope.observerId,
+          envelope.envelopeId,
+        ]);
+        const historical = new Set<string>();
+        if (at < now && at >= now - checkRawRetentionMs) {
+          for (const rule of database.readRules(at)) {
+            if (skipHistorical(rule, at)) continue;
+            const result = run(rule, frame(at), now);
+            if (!matches(result.signals)) continue;
+            record(rule, trigger, at, result);
+            historical.add(rule.path);
+          }
+        }
+        if (at > now) continue;
+
+        const livePaths = database.checksForSignals(signals);
+        for (const rule of liveRules) {
+          const movedTarget =
+            rule.binding.targetAddress !== undefined &&
+            "output" in envelope &&
+            envelope.output.topology !== undefined &&
+            database.readCheckRuntime(rule.path)?.targetId !==
+              checkTarget(rule, frame(now), database).nodeId;
+          const recordedHistory = historical.has(rule.path);
+          if (!livePaths.has(rule.path) && !recordedHistory && !movedTarget)
+            continue;
+          const live = { rule, at, trigger, recordedHistory };
+          if (replay && at < now) {
+            pendingReplay.set(rule.path, live);
+          } else if (immediateFrontier) {
+            pendingReplay.delete(rule.path);
+            updateLive(live, false);
+          } else {
+            pendingReplay.delete(rule.path);
+            pendingLive.push(live);
+          }
+        }
+      }
+      if (nextIndex === changes.length) {
+        for (const live of pendingReplay.values()) updateLive(live, true);
+        for (const live of pendingLive) updateLive(live, false);
+      }
+      return endIndex - sliceStart;
+    }
+
+    return {
+      totalItems: changes.length,
+      remainingItems: (): number => changes.length - nextIndex,
+      oldestRemainingAt: (): number | undefined =>
+        changes[nextIndex]?.observedAt,
+      isDone: (): boolean => nextIndex >= changes.length,
+      runAllSync: (): void => {
+        if (changes.length === 0) return;
+        runSliceRange(changes.length, true);
+      },
+      runNextSlice: (limit: number): number => runSliceRange(limit, false),
+    };
+  }
+
+  function accept(
+    envelopes: readonly ObservationEnvelope[],
+    now: number,
+    replay: boolean,
+    corrections: readonly NeighborCorrection[],
+  ): void {
+    createAcceptBatch(envelopes, now, replay, corrections).runAllSync();
+  }
+
+  /** Prepares a chronologically ordered catchup session for multi-slice async evaluation. */
+  function prepareCatchup(
+    envelopes: readonly ObservationEnvelope[],
+    acceptedAt: number,
+    corrections: readonly NeighborCorrection[],
+  ) {
+    const {
+      totalItems,
+      remainingItems,
+      oldestRemainingAt,
+      isDone,
+      runNextSlice,
+    } = createAcceptBatch(envelopes, acceptedAt, true, corrections);
+    return {
+      totalItems,
+      remainingItems,
+      oldestRemainingAt,
+      isDone,
+      runNextSlice,
+    };
   }
 
   function outcomeFields(
@@ -452,7 +524,7 @@ export function createCheckService(
     requestedId: string,
     at: number,
     now: number,
-    query = createQueryContext(database, at, now),
+    query = createQueryContext(database, at, now, undefined, snapshots),
   ):
     | {
         kind: "retired";
@@ -483,9 +555,11 @@ export function createCheckService(
   function read(
     at: number,
     now: number,
-    query = createQueryContext(database, at, now),
+    query = createQueryContext(database, at, now, undefined, snapshots),
   ): TopologySurface {
     const frame = query.frame();
+    const cached = snapshots?.getDirectory(database, at, "status", now);
+    if (cached !== undefined) return cached;
     const summaries: {
       check: CheckSurface;
       targetAddress?: { address: string; scopeKey: string };
@@ -495,11 +569,20 @@ export function createCheckService(
       if (summary === undefined) continue;
       summaries.push(summary);
     }
-    return projectCheckTopology(
+    const topology = projectCheckTopology(
       frame.topology,
       summaries,
       database.readGuardrails(),
     );
+    return snapshots === undefined
+      ? topology
+      : snapshots.setDirectory(
+          database,
+          at,
+          "status",
+          topology,
+          query.validUntilNow(),
+        );
   }
 
   /** Projects node directory and topology without evaluating omitted status or cross-node checks. */
@@ -507,15 +590,27 @@ export function createCheckService(
     at: number,
     now: number,
     includes: { status: boolean; checkLinks: boolean },
-    query = createQueryContext(database, at, now),
+    query = createQueryContext(database, at, now, undefined, snapshots),
   ): TopologySurface {
     if (includes.status) return read(at, now, query);
     const frame = query.frame();
+    const dirKey = includes.checkLinks ? "links" : "base";
+    const cached = snapshots?.getDirectory(database, at, dirKey, now);
+    if (cached !== undefined) return cached;
     if (!includes.checkLinks) {
-      return {
+      const topology = {
         ...frame.topology,
         nodes: collectTargetAddressNodes(at, query, frame.topology.nodes),
       };
+      return snapshots === undefined
+        ? topology
+        : snapshots.setDirectory(
+            database,
+            at,
+            "base",
+            topology,
+            query.validUntilNow(),
+          );
     }
     const summaries: {
       check: CheckSurface;
@@ -533,10 +628,19 @@ export function createCheckService(
       summaries,
       database.readGuardrails(),
     );
-    return {
+    const result = {
       ...topology,
       nodes: collectTargetAddressNodes(at, query, topology.nodes),
     };
+    return snapshots === undefined
+      ? result
+      : snapshots.setDirectory(
+          database,
+          at,
+          "links",
+          result,
+          query.validUntilNow(),
+        );
   }
 
   /** Evaluates only the checks owned by `requestedId`, or all topology checks when `evaluateAllChecks` is set. */
@@ -572,6 +676,22 @@ export function createCheckService(
     }
     const { nodeId, query } = found;
     const frame = query.frame();
+    if (evaluateChecks && !evaluateAllChecks) {
+      const cachedStatus = snapshots?.getDirectory(database, at, "status", now);
+      const cachedNode = cachedStatus?.nodes.find(
+        (entry) => entry.nodeId === nodeId,
+      );
+      if (cachedStatus !== undefined && cachedNode !== undefined) {
+        return {
+          node: cachedNode,
+          at: cachedStatus.at,
+          requestedAt: at,
+          topology: cachedStatus,
+          frame,
+          query,
+        };
+      }
+    }
     const baseTopology = frame.nodes.has(nodeId)
       ? frame.topology
       : {
@@ -698,7 +818,13 @@ export function createCheckService(
     let cachedQuery: QueryContext | undefined;
     if (part === "online") {
       const resolved = resolveNodeAt(database, requestedId, at, () =>
-        (cachedQuery ??= createQueryContext(database, at, now)).frame(),
+        (cachedQuery ??= createQueryContext(
+          database,
+          at,
+          now,
+          undefined,
+          snapshots,
+        )).frame(),
       );
       if (resolved === undefined) return undefined;
       if (resolved.kind === "retired") {
@@ -834,7 +960,7 @@ export function createCheckService(
     id: string,
     at: number,
     now: number,
-    query = createQueryContext(database, at, now),
+    query = createQueryContext(database, at, now, undefined, snapshots),
   ): CheckResultResponse | undefined {
     const path = `checks/${id}.ts`;
     const rule = database.readRuleAt(path, at);
@@ -877,7 +1003,7 @@ export function createCheckService(
       includeRecent?: boolean;
       includeAvailability?: boolean;
     } = {},
-    query = createQueryContext(database, at, now),
+    query = createQueryContext(database, at, now, undefined, snapshots),
   ): { at: number; items: CheckResultCollectionItem[] } {
     const filterNodeId =
       options.node === undefined
@@ -967,7 +1093,13 @@ export function createCheckService(
     at: number,
     now: number,
     filterNodeId?: string,
-    query: QueryContext = createQueryContext(database, at, now),
+    query: QueryContext = createQueryContext(
+      database,
+      at,
+      now,
+      undefined,
+      snapshots,
+    ),
   ): CheckTopologyLinkItem[] {
     const links: CheckTopologyLinkItem[] = [];
     for (const rule of database.readRules(at)) {
@@ -995,12 +1127,16 @@ export function createCheckService(
     if (!rulePathSchema.safeParse(path).success) return undefined;
     const rule = database.readRuleAt(path, at);
     if (rule === undefined) return undefined;
-    return evaluateCrossCheckRule(createQueryContext(database, at, now), rule);
+    return evaluateCrossCheckRule(
+      createQueryContext(database, at, now, undefined, snapshots),
+      rule,
+    );
   }
 
   return {
     /** Called inside the transaction that accepts a first-seen observation. */
     accept,
+    prepareCatchup,
     /** Called inside the same transaction that creates or ends this revision. */
     activate(
       path: string,
@@ -1051,3 +1187,4 @@ export function createCheckService(
 }
 
 export type CheckService = ReturnType<typeof createCheckService>;
+export type CatchupSession = ReturnType<CheckService["prepareCatchup"]>;

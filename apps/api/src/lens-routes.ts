@@ -112,6 +112,7 @@ function resolveLensScopeContext(
   context: Context<Env>,
   database: CenterDatabase,
   checks: CheckService,
+  telemetry: Observability,
   now: number,
   at: number,
   scope: LensScope,
@@ -119,7 +120,13 @@ function resolveLensScopeContext(
   requirement: CheckStateRequirement,
 ) {
   if (scope === "global" || requestedNode === undefined) {
-    const query = createQueryContext(database, at, now);
+    const query = createQueryContext(
+      database,
+      at,
+      now,
+      undefined,
+      telemetry.snapshots,
+    );
     const topology = checks.readDirectory(
       at,
       now,
@@ -156,13 +163,20 @@ function resolveLensScopeContext(
   );
   if (found instanceof Response) return found;
   const { node, at: effectiveAt, topology, frame: cachedFrame } = found;
-  const query = createQueryContext(database, effectiveAt, now, cachedFrame);
+  const query = createQueryContext(
+    database,
+    effectiveAt,
+    now,
+    cachedFrame,
+    telemetry.snapshots,
+  );
   const frame =
     cachedFrame ??
     observationFrame(
       database,
       effectiveAt,
       node.lifecycle === "retired" ? node.nodeId : undefined,
+      telemetry.snapshots,
     );
   return {
     effectiveAt,
@@ -311,6 +325,7 @@ export function lensRouter(
           context,
           database,
           checks,
+          telemetry,
           now,
           at,
           meta.scope,
@@ -386,6 +401,7 @@ export function lensRouter(
             context,
             database,
             checks,
+            telemetry,
             now,
             at,
             scope,
