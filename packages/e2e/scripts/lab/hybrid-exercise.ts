@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 
-import { metricWindowSchema, timelineSurfaceSchema } from "@enoki/core";
+import {
+  activeAlertsResponseSchema,
+  lensResultResponseSchema,
+  metricWindowSchema,
+  notificationWebhookPayloadSchema,
+  timelineSurfaceSchema,
+} from "@enoki/core";
 import { reviseHybridStandard } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
@@ -155,7 +162,19 @@ UNIT`,
     () => docker("exec", name, "systemctl", "is-active", "lab-proxy"),
     (s) => s === "active",
   );
-  await probe(true, false, "degraded");
+  await probe(true, false, "down");
+  await until(
+    "proxy-2-region warning alert during IPv6-only gap",
+    async () =>
+      activeAlertsResponseSchema.parse(await readApi(lab, "alerts")).alerts,
+    (alerts) =>
+      alerts.some(
+        (a) =>
+          a.alertId === "proxy-2-region" &&
+          a.severity === "warning" &&
+          a.reading?.value === "SG/不可达",
+      ),
+  );
   await run.ns("switch", "ip6tables", "-D", ...backupIPv6Path);
   await probe(true, true, "up");
   await burst();
@@ -204,22 +223,20 @@ UNIT`,
     assert.equal(window.delta, expected);
     total += expected;
   }
-  const historical = (await readApi(
-    lab,
-    `probe-results?at=${at}&node=${encodeURIComponent(backupId)}`,
-  )) as {
-    items: Array<{
-      probeId: string;
-      status: string;
-      verdict?: { reading?: { value: unknown } };
-    }>;
-  };
-  const trafficProbe = historical.items.find(
-    (c) => c.probeId === "monthly-traffic",
+  const historical = lensResultResponseSchema.parse(
+    await readApi(
+      lab,
+      `lenses/billing-traffic/result?at=${at}&node=${encodeURIComponent(backupId)}`,
+    ),
   );
-  assert.equal(trafficProbe?.status, "evaluated");
-  if (trafficProbe?.status === "evaluated") {
-    assert.equal(trafficProbe.verdict?.reading?.value, total);
+  assert.equal(historical.item.status, "available");
+  if (
+    historical.item.status === "available" &&
+    historical.item.block.kind === "meter"
+  ) {
+    assert.equal(historical.item.block.current, total);
+  } else {
+    throw new Error("Expected billing-traffic meter lens for proxy-2");
   }
 }
 
@@ -256,6 +273,20 @@ export async function exerciseHybridHome(
         l.status === "evaluated" &&
         l.verdict.state === "down",
     ),
+  );
+  await until(
+    "dns-vip critical notification delivered to SMTP and webhook",
+    async () => ({
+      smtp: await lab.smtpMessages(),
+      webhooks: await lab.webhookRequests(),
+    }),
+    ({ smtp, webhooks }) =>
+      smtp.some((m) => /dns-vip|家庭 DNS/iu.test(m.body)) &&
+      webhooks.some(
+        (r) =>
+          notificationWebhookPayloadSchema.parse(JSON.parse(r.body)).alertId ===
+          "dns-vip",
+      ),
   );
   await lab.checkpoint("vip-failover");
 
@@ -318,6 +349,23 @@ export async function exerciseHybridHome(
         e.reading?.value === "CN/CN",
     ),
   );
+  await until(
+    "proxy-1-region open notification delivered to SMTP and webhook",
+    async () => ({
+      smtp: await lab.smtpMessages(),
+      webhooks: await lab.webhookRequests(),
+    }),
+    ({ smtp, webhooks }) =>
+      smtp.some(
+        (m) => /proxy-1-region/.test(m.body) && /Action: open/.test(m.body),
+      ) &&
+      webhooks.some((r) => {
+        const parsed = notificationWebhookPayloadSchema.parse(
+          JSON.parse(r.body),
+        );
+        return parsed.action === "open" && parsed.alertId === "proxy-1-region";
+      }),
+  );
   await lab.checkpoint("region-drift");
 
   await reviseHybridStandard({
@@ -337,6 +385,51 @@ export async function exerciseHybridHome(
           e.toState === "ok",
       ),
   );
+  const { smtp: threadMails, webhooks: allHooks } = await until(
+    "proxy-1-region recovery email threads with open message",
+    async () => ({
+      smtp: await lab.smtpMessages(),
+      webhooks: await lab.webhookRequests(),
+    }),
+    ({ smtp, webhooks }) =>
+      smtp.some(
+        (m) => /proxy-1-region/.test(m.body) && /Action: recover/.test(m.body),
+      ) &&
+      webhooks.some((r) => {
+        const parsed = notificationWebhookPayloadSchema.parse(
+          JSON.parse(r.body),
+        );
+        return (
+          parsed.action === "recover" && parsed.alertId === "proxy-1-region"
+        );
+      }),
+  );
+  const proxyOpen = threadMails.find(
+    (m) => /proxy-1-region/.test(m.body) && /Action: open/.test(m.body),
+  );
+  const proxyRecover = threadMails.find(
+    (m) => /proxy-1-region/.test(m.body) && /Action: recover/.test(m.body),
+  );
+  assert.ok(proxyOpen && proxyRecover);
+  assert.ok(proxyOpen.headers["message-id"]);
+  assert.equal(
+    proxyRecover.headers["in-reply-to"],
+    proxyOpen.headers["message-id"],
+  );
+  assert.equal(
+    proxyRecover.headers.references,
+    proxyOpen.headers["message-id"],
+  );
+  for (const hook of allHooks) {
+    assert.equal(hook.headers.authorization, "Bearer lab-webhook-token");
+    assert.ok(hook.headers["idempotency-key"]);
+    const expectedSig =
+      "sha256=" +
+      createHmac("sha256", "lab-webhook-secret")
+        .update(hook.body, "utf8")
+        .digest("hex");
+    assert.equal(hook.headers["x-enoki-signature-256"], expectedSig);
+  }
   const revised = Date.now();
   await trigger(run, "router", "home-probes");
   await until("unchanged region after revision", lab.accepted, (entries) =>

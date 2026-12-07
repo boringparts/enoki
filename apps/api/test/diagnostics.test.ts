@@ -38,6 +38,17 @@ void it("returns the admin diagnostics snapshot and records measured rule, inges
     const sendObs = archivedObserver(world);
     await sendObs({
       ...sample,
+      // Exclude recorded edge.* self-observation metrics so baseline setup does not pollute the explicit diagnostics fixture below.
+      output: {
+        ...sample.output,
+        ...(sample.output.metrics === undefined
+          ? {}
+          : {
+              metrics: sample.output.metrics.filter(
+                (metric) => !metric.key.startsWith("edge."),
+              ),
+            }),
+      },
       leaseMs: 120_000,
     });
     world.clock.advance(sampleObservedAt + 10_000 - world.clock.now());

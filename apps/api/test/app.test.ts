@@ -795,7 +795,7 @@ void it("ingests single envelopes, batches, and offline backfills with per-obser
       ).json()) as { nodes: { nodeId: string; title: string }[] }
     ).nodes.find((n) => n.title === "Bypass client");
     assert.ok(splitNode);
-    const splitSys = batchBody.envelopes.find(
+    const splitSys = batchBody.envelopes.findLast(
       (e) => e.collectorId === "builtin:system",
     );
     assert.ok(splitSys);

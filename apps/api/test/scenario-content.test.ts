@@ -3,6 +3,7 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  activeAlertsResponseSchema,
   caseIndexListSchema,
   caseSurfaceSchema,
   lensCatalogResponseSchema,
@@ -11,6 +12,7 @@ import {
   lensResultsCollectionSchema,
   lensUnits,
   nodeSurfaceSchema,
+  notificationWebhookPayloadSchema,
   probeResultsCollectionSchema,
   topologyWithStatusAndProbeLinksSchema,
   timelineSurfaceSchema,
@@ -20,9 +22,14 @@ import {
   loadScenarioContent,
   loadScenarioHistory,
   readScenarioSamples,
+  reviseHybridStandard,
 } from "@enoki/test-scenarios";
 
 import { centerRequest, metric } from "./center.ts";
+import {
+  createLoopbackSmtpServer,
+  createLoopbackWebhookServer,
+} from "./loopback-servers.ts";
 
 void it("follows the gateway VIP and retains its investigation through failover and split brain", async () => {
   await (
@@ -224,12 +231,18 @@ void it("replays the proxy's region drift under both standards across a center r
   await (
     await createTestWorld()
   ).run(async (world) => {
-    const [, baseline, , drift, revised] = await loadScenarioHistory(
-      world,
-      "hybrid-home",
-    );
+    const [discovery, baseline, vipFailover, drift, revised] =
+      await loadScenarioHistory(world, "hybrid-home");
     assert.ok(
-      baseline && drift && revised && baseline < drift && drift < revised,
+      discovery &&
+        baseline &&
+        vipFailover &&
+        drift &&
+        revised &&
+        discovery < baseline &&
+        baseline < vipFailover &&
+        vipFailover < drift &&
+        drift < revised,
     );
     await world.restart();
     const request = centerRequest(world);
@@ -277,7 +290,51 @@ void it("replays the proxy's region drift under both standards across a center r
         "relay-certificate",
         "router-flash-composition",
         "router-flash",
+        "tailnet-overview",
       ],
+    );
+    const discoveryTailnet = lensResultResponseSchema.parse(
+      await (
+        await request(`/api/lenses/tailnet-overview/result?at=${discovery}`)
+      ).json(),
+    );
+    assert.equal(discoveryTailnet.item.status, "available");
+    if (
+      discoveryTailnet.item.status === "available" &&
+      discoveryTailnet.item.block.kind === "table"
+    ) {
+      assert.equal(discoveryTailnet.item.block.stale, false);
+      const laptopRow = discoveryTailnet.item.block.rows.find(
+        (r) => r.dnsName === "laptop.home.enoki.test" || r.node === "laptop",
+      );
+      assert.partialDeepStrictEqual(laptopRow, {
+        node: "laptop",
+        dnsName: "laptop.home.enoki.test",
+        state: "unmanaged",
+      });
+      assert.ok(
+        laptopRow?.transport === "direct" || laptopRow?.transport === "unknown",
+      );
+    }
+    const baselineAlerts = activeAlertsResponseSchema.parse(
+      await (await request(`/api/alerts?at=${baseline}`)).json(),
+    );
+    assert.deepEqual(baselineAlerts.alerts, []);
+    const vipAlerts = activeAlertsResponseSchema.parse(
+      await (await request(`/api/alerts?at=${vipFailover}`)).json(),
+    );
+    assert.ok(
+      vipAlerts.alerts.some(
+        (a) => a.alertId === "dns-vip" && a.severity === "critical",
+      ),
+    );
+    const driftAlerts = activeAlertsResponseSchema.parse(
+      await (await request(`/api/alerts?at=${drift}`)).json(),
+    );
+    assert.ok(
+      driftAlerts.alerts.some(
+        (a) => a.alertId === "proxy-1-region" && a.severity === "warning",
+      ),
     );
     const globalLenses = lensResultsCollectionSchema.parse(
       await (
@@ -366,5 +423,139 @@ void it("replays the proxy's region drift under both standards across a center r
             e.toState === toState,
         ),
       );
+  });
+});
+
+void it("routes hybrid-home notifications to named sinks with email threading and upstream outage suppression", async (t) => {
+  const smtp = await createLoopbackSmtpServer({ mode: "none" });
+  t.after(() => smtp.close());
+  const webhook = await createLoopbackWebhookServer();
+  t.after(() => webhook.close());
+
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    assert.equal(
+      (
+        await request("/api/notification-sinks/smtp", "PUT", {
+          kind: "smtp",
+          host: smtp.host,
+          port: smtp.port,
+          security: "none",
+          from: "alerts@enoki.test",
+          to: ["ops@enoki.test"],
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await request("/api/notification-sinks/webhook", "PUT", {
+          kind: "webhook",
+          url: webhook.url,
+          bearerToken: "scenario-token",
+          secret: "scenario-hmac",
+        })
+      ).status,
+      200,
+    );
+
+    const scenario = await loadNetworkScenario(world, "hybrid-home");
+    // Advance from discovery -> baseline, then load scenario rules including notifications.ts.
+    await scenario.advance();
+    assert.equal(scenario.phase, "baseline");
+    await loadScenarioContent(world, "hybrid-home");
+
+    // Advance to vip-failover: dns-vip opens critical and delivers SMTP + webhook notifications.
+    await scenario.advance();
+    assert.equal(scenario.phase, "vip-failover");
+    await t.waitFor(() => {
+      assert.ok(
+        smtp.messages.some((m) => /dns-vip|家庭 DNS/iu.test(m.body)),
+        "expected dns-vip SMTP notification",
+      );
+      assert.ok(
+        webhook.requests.some(
+          (r) =>
+            notificationWebhookPayloadSchema.parse(JSON.parse(r.body))
+              .alertId === "dns-vip",
+        ),
+        "expected dns-vip webhook notification",
+      );
+    });
+
+    // Advance to region-drift, then revise standard: proxy-1-region open -> recover threads in SMTP.
+    await scenario.advance();
+    assert.equal(scenario.phase, "region-drift");
+    await t.waitFor(() => {
+      const payloads = webhook.requests.map((r) =>
+        notificationWebhookPayloadSchema.parse(JSON.parse(r.body)),
+      );
+      assert.ok(
+        payloads.some(
+          (p) => p.action === "open" && p.alertId === "proxy-1-region",
+        ),
+      );
+    });
+    const sentBeforeRecover = smtp.messages.length;
+    world.clock.advance(1000);
+    await reviseHybridStandard(world);
+    await t.waitFor(() => {
+      assert.ok(smtp.messages.length > sentBeforeRecover);
+    });
+    const proxyOpen = smtp.messages.find((m) => /proxy-1-region/.test(m.body));
+    const proxyRecover = smtp.messages.find(
+      (m) => /proxy-1-region/.test(m.body) && /Action: recover/.test(m.body),
+    );
+    assert.ok(proxyOpen && proxyRecover);
+    assert.equal(
+      proxyRecover.headers["in-reply-to"],
+      proxyOpen.headers["message-id"],
+    );
+    assert.equal(
+      proxyRecover.headers.references,
+      proxyOpen.headers["message-id"],
+    );
+
+    // While dns-vip is still down, switch-http failure must be suppressed by notifications.ts.
+    const samples = readScenarioSamples(
+      "hybrid-home",
+      { observerId: "router", collectorId: "home-probes" },
+      scenario.startAt,
+    );
+    const baseProbe = samples.find(
+      (e) =>
+        e.observedAt <= world.clock.now() && e.collectorId === "home-probes",
+    );
+    assert.ok(baseProbe);
+    const downAt = world.clock.advance(1000);
+    await scenario.ingest({
+      ...baseProbe,
+      envelopeId: "synthetic-switch-down",
+      observedAt: downAt,
+      output: {
+        ...baseProbe.output,
+        attributes: {
+          ...baseProbe.output.attributes,
+          "probe.switch_http_status": 503,
+        },
+      },
+    });
+    const timeline = timelineSurfaceSchema.parse(
+      await (await request(`/api/timeline?at=${downAt}&limit=100`)).json(),
+    );
+    const suppressed = timeline.events.find(
+      (e) =>
+        e.kind === "transitionEvent" &&
+        "alertId" in e &&
+        e.alertId === "switch-http" &&
+        e.suppressedReason === "upstream-dns-vip-down",
+    );
+    assert.ok(suppressed, "expected switch-http transition suppressed");
+    assert.equal(
+      smtp.messages.some((m) => /switch-http|交换机管理页/iu.test(m.body)),
+      false,
+    );
   });
 });

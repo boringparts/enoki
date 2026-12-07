@@ -179,9 +179,9 @@ systemctl enable --now lab-proxy`,
 }
 
 const collectors = {
-  router: "home-probes",
-  "proxy-2": "cloud-egress",
-  "relay-cn": "relay-tls",
+  router: { id: "home-probes", intervalMs: 8000 },
+  "proxy-2": { id: "cloud-egress", intervalMs: 12000 },
+  "relay-cn": { id: "relay-tls", intervalMs: 15000 },
 } as const;
 
 /** Enroll one hybrid host only after its business endpoints are reachable. */
@@ -215,9 +215,7 @@ export async function enrollHybridNode(
     title: role,
     config: config.join("\n"),
     collectors:
-      role in collectors
-        ? [{ id: collectors[role as keyof typeof collectors] }]
-        : [],
+      role in collectors ? [collectors[role as keyof typeof collectors]] : [],
     attributes,
   });
 }

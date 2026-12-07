@@ -50,12 +50,23 @@ test("draws nested guests and charts their separate memory readings below the ho
         ).toHaveCount(0);
         const upstream = canvas.getByRole("img", { name: /宿主机上游通路/u });
         await expect(upstream).toHaveCount(0);
-        await page.getByRole("button", { name: "显示检查连线" }).click();
+        await page.getByRole("button", { name: "显示探针连线" }).click();
         await expect(upstream).toHaveCount(1);
         for (const name of ["软路由来宾在线", "存储来宾在线"])
           await expect(
             canvas.getByRole("img", { name: new RegExp(name) }),
           ).toHaveCount(1);
+        await upstream.dispatchEvent("click");
+        const probeDialog = page.getByRole("dialog", {
+          name: "宿主机上游通路",
+        });
+        await expect(
+          probeDialog.getByText("probes/host-upstream.ts", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          probeDialog.getByRole("button", { name: "源码", exact: true }),
+        ).toBeVisible();
+        await probeDialog.getByRole("button", { name: "关闭" }).click();
         const bounds = await host.evaluate((rect) => {
           const { x, y, width, height } = (rect as SVGRectElement).getBBox();
           return { x, y, width, height };
@@ -97,8 +108,28 @@ test("draws nested guests and charts their separate memory readings below the ho
           node.getByRole("group", { name: "节点在线态" }),
         ).toHaveText("在线");
         await expect(
-          node.getByRole("group", { name: "节点检查态" }),
-        ).toHaveText("全部通过");
+          node.getByRole("region", { name: "活跃告警" }),
+        ).toHaveCount(0);
+        const nodeProbes = node.getByRole("region", { name: "探针" });
+        await expect(
+          nodeProbes.getByRole("button", {
+            name: "宿主机可用内存",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(
+          nodeProbes.getByRole("button", { name: /^90 天可用率 /u }).first(),
+        ).toBeVisible();
+        await nodeProbes
+          .getByRole("button", { name: "宿主机可用内存", exact: true })
+          .click();
+        const memProbeDialog = page.getByRole("dialog", {
+          name: "宿主机可用内存",
+        });
+        await expect(
+          memProbeDialog.getByText("probes/host-memory.ts", { exact: true }),
+        ).toBeVisible();
+        await memProbeDialog.getByRole("button", { name: "关闭" }).click();
         const cpuCard = node.getByRole("listitem").filter({
           has: page.getByRole("button", {
             name: "宿主机逻辑 CPU",
@@ -150,6 +181,14 @@ test("draws nested guests and charts their separate memory readings below the ho
           );
         });
         await page.goto(lab.center.url + "/?at=" + at);
+        await expect(
+          page.getByRole("region", { name: "活跃告警" }),
+        ).toHaveCount(0);
+        await expect(
+          page
+            .getByRole("region", { name: "探针" })
+            .getByRole("button", { name: "宿主机上游通路", exact: true }),
+        ).toBeVisible();
         const memory = page.getByRole("figure", { name: "宿主与来宾已用内存" });
         await memory.scrollIntoViewIfNeeded();
         await expect(memory.locator("canvas")).toBeVisible();
@@ -248,6 +287,21 @@ test("draws nested guests and charts their separate memory readings below the ho
         await expect(
           nasRow.getByRole("cell", { name: "—", exact: true }),
         ).toBeVisible();
+        const edgeStatus = await lab.edgeStatus("hypervisor");
+        const upstreamCollector = edgeStatus.collectors.find(
+          (c) => c.id === "upstream",
+        );
+        expect(upstreamCollector?.runs ?? 0).toBeGreaterThan(0);
+        expect(upstreamCollector?.lastSteps).not.toBeNull();
+        expect(upstreamCollector?.maxSteps).not.toBeNull();
+        const encodings = await lab.ingestEncodings();
+        expect(
+          encodings.some(
+            (e) =>
+              e.contentEncoding === "gzip" &&
+              e.compressedBytes < e.uncompressedBytes,
+          ),
+        ).toBe(true);
         await verifyArchive("all-in-one", archive);
       },
     );

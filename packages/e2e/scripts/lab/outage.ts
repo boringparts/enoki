@@ -106,7 +106,47 @@ export async function verifyOutage(
     !online.some((e) => e.observerId === "split" && e.observedAt > unplugged),
   );
   // The center expires inputs on its maintenance cadence. Keep the cable
-  // unplugged until both public verdicts have actually changed.
+  // unplugged until both public verdicts have actually changed and the
+  // offline buffer exceeds one 64-envelope drain chunk.
+  const offlineStatus = await until(
+    "split offline status shows multi-chunk backlog and upload error",
+    () => lab.edgeStatus("split"),
+    (status) =>
+      status.observerId === "split" &&
+      status.buffer.count >= 65 &&
+      status.buffer.bytes > 0 &&
+      status.upload.lastError !== null &&
+      ["carrier", "default-route", "upstream"].every((id) =>
+        status.collectors.some(
+          (c) =>
+            c.id === id &&
+            c.runs > 0 &&
+            c.lastDurationMs >= 0 &&
+            c.lastSteps !== null &&
+            c.maxSteps !== null,
+        ),
+      ),
+  );
+  assert.ok(offlineStatus.buffer.count >= 65);
+  const offlineTopology = await until(
+    "split becomes offline with critical nodeIndicator",
+    lab.topology,
+    (graph) => {
+      const splitNode = graph.nodes.find((n) => n.nodeId === nodeId);
+      return (
+        splitNode?.onlineState === "offline" &&
+        splitNode.nodeIndicator === "critical"
+      );
+    },
+  );
+  assert.ok(
+    offlineTopology.nodes.some(
+      (n) =>
+        n.nodeId === nodeId &&
+        n.onlineState === "offline" &&
+        n.nodeIndicator === "critical",
+    ),
+  );
   await connectivity("unknown");
   await lab.checkpoint("unplugged");
   const restored = Date.now();
@@ -139,13 +179,62 @@ export async function verifyOutage(
     ),
   );
   const batches = await lab.acceptedBatches();
+  const recoveryIndex = batches.findIndex(
+    (batch) =>
+      "envelopes" in batch &&
+      batch.disconnectionRecord?.startedAt === record.startedAt &&
+      batch.disconnectionRecord.recoveredAt === record.recoveredAt,
+  );
+  assert.ok(recoveryIndex >= 0, "Expected recovery batch in acceptedBatches");
+  const splitOutageChunks = batches.slice(0, recoveryIndex + 1).filter(
+    (
+      batch,
+    ): batch is {
+      envelopes: Awaited<
+        ReturnType<typeof lab.acceptedBatches>
+      >[number] extends infer B
+        ? B extends { envelopes: infer E }
+          ? E
+          : never
+        : never;
+      disconnectionRecord?: Recovery;
+    } =>
+      "envelopes" in batch &&
+      (batch.disconnectionRecord?.startedAt === record.startedAt ||
+        batch.envelopes.some(
+          (e) =>
+            e.observerId === "split" &&
+            e.observedAt > unplugged &&
+            e.observedAt < restored,
+        )),
+  );
   assert.ok(
-    batches.some(
-      (batch) =>
-        "envelopes" in batch &&
-        batch.disconnectionRecord?.startedAt === record.startedAt &&
-        batch.disconnectionRecord.recoveredAt === record.recoveredAt,
+    splitOutageChunks.length >= 2,
+    `Expected chunked backfill (>=2 batches), got ${splitOutageChunks.length}`,
+  );
+  for (const [idx, chunk] of splitOutageChunks.entries()) {
+    assert.ok(chunk.envelopes.length <= 64);
+    if (idx < splitOutageChunks.length - 1) {
+      assert.equal(chunk.disconnectionRecord, undefined);
+    } else {
+      assert.equal(chunk.disconnectionRecord?.startedAt, record.startedAt);
+      assert.equal(chunk.disconnectionRecord?.recoveredAt, record.recoveredAt);
+    }
+  }
+  const encodings = await lab.ingestEncodings();
+  assert.ok(
+    encodings.some(
+      (entry) =>
+        entry.observerId === "split" &&
+        entry.contentEncoding === "gzip" &&
+        entry.compressedBytes < entry.uncompressedBytes,
     ),
+    "Expected gzip-compressed ingest from split edge",
+  );
+  await until(
+    "split edge buffer drains after reconnect",
+    () => lab.edgeStatus("split"),
+    (status) => status.buffer.count === 0 && status.upload.successes > 0,
   );
   const buffered = batches
     .flatMap((b) => ("envelopes" in b ? b.envelopes : [b]))

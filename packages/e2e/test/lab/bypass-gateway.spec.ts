@@ -1,8 +1,13 @@
-import { lensResultsCollectionSchema } from "@enoki/core";
+import {
+  diagnosticsSnapshotSchema,
+  lensResultsCollectionSchema,
+  timelineSurfaceSchema,
+} from "@enoki/core";
 import { expect, test } from "@playwright/test";
 
 import { bypassGateway } from "../../scripts/lab/bypass.ts";
 import { withLab } from "../../scripts/lab/lifecycle.ts";
+import { packedCli } from "../../scripts/lab/production.ts";
 import { verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
 
@@ -203,6 +208,128 @@ test("split gateways recover VIP conflicts and replay real offline observations 
             ]),
           },
         });
+
+        const timelineRes = await fetch(
+          lab.center.url + "/api/timeline?kind=transitionEvent&limit=1000",
+          { headers: { authorization: "Bearer " + lab.adminToken } },
+        );
+        expect(timelineRes.status).toBe(200);
+        const transitions = timelineSurfaceSchema.parse(
+          await timelineRes.json(),
+        );
+        const handoffEvent = transitions.events.find(
+          (e) =>
+            e.kind === "transitionEvent" &&
+            "alertId" in e &&
+            e.alertId === "gateway-vip" &&
+            e.toState === "critical",
+        );
+        if (!handoffEvent) {
+          throw new Error("Expected gateway-vip critical transitionEvent");
+        }
+        const handoffAt = handoffEvent.observedAt;
+        await page.goto(lab.center.url + "/?at=" + handoffAt);
+        const handoffAlerts = page.getByRole("region", { name: "活跃告警" });
+        await expect(
+          handoffAlerts
+            .getByRole("listitem")
+            .filter({ hasText: "虚拟网关归属" }),
+        ).toContainText("严重");
+        await handoffAlerts
+          .getByRole("button", { name: "虚拟网关归属", exact: true })
+          .click();
+        const vipDialog = page.getByRole("dialog", { name: "虚拟网关归属" });
+        await expect(
+          vipDialog.getByText("alerts/gateway-vip.ts", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          vipDialog.getByRole("button", { name: "源码", exact: true }),
+        ).toBeVisible();
+        await vipDialog.getByRole("button", { name: "关闭" }).click();
+
+        const conflictEvents = transitions.events.filter(
+          (e) =>
+            e.kind === "transitionEvent" &&
+            "alertId" in e &&
+            e.alertId === "builtin:topology-conflict" &&
+            e.toState === "critical",
+        );
+        expect(conflictEvents.length).toBeGreaterThanOrEqual(2);
+        const conflictAt = Math.max(...conflictEvents.map((e) => e.observedAt));
+        await page.goto(lab.center.url + "/?at=" + conflictAt);
+        const conflictAlerts = page.getByRole("region", { name: "活跃告警" });
+        await expect(
+          conflictAlerts.getByRole("listitem").filter({ hasText: "拓扑冲突" }),
+        ).toHaveCount(2);
+        const conflictBrief = await lab.briefSurface(conflictAt);
+        expect(
+          conflictBrief.nodes.find((n) => n.nodeId === lab.primaryId)
+            ?.nodeIndicator,
+        ).toBe("critical");
+        expect(
+          conflictBrief.nodes.find((n) => n.nodeId === lab.secondaryId)
+            ?.nodeIndicator,
+        ).toBe("critical");
+
+        const offlineEvent = transitions.events.find(
+          (e) =>
+            e.kind === "transitionEvent" &&
+            "alertId" in e &&
+            e.alertId === "builtin:node-offline" &&
+            e.subjectNodeId === lab.splitId &&
+            e.toState === "critical",
+        );
+        if (!offlineEvent) {
+          throw new Error(
+            "Expected builtin:node-offline critical transitionEvent for split",
+          );
+        }
+        const outageBrief = await lab.briefSurface(offlineEvent.observedAt);
+        expect(
+          outageBrief.nodes.find((n) => n.nodeId === lab.splitId)?.onlineState,
+        ).toBe("offline");
+        expect(
+          outageBrief.nodes.find((n) => n.nodeId === lab.splitId)
+            ?.nodeIndicator,
+        ).toBe("critical");
+
+        const diag = diagnosticsSnapshotSchema.parse(
+          JSON.parse(
+            await packedCli(lab.center.url, lab.adminToken, [
+              "diag",
+              "--output=json",
+            ]),
+          ).data,
+        );
+        expect(
+          diag.entries.some(
+            (e) => e.category === "catchup" && e.stats.calls > 0,
+          ),
+        ).toBe(true);
+        expect(
+          diag.entries.some((e) => e.category === "rule" && e.stats.calls > 0),
+        ).toBe(true);
+
+        const splitStatus = await lab.edgeStatus("split");
+        expect(splitStatus.buffer.count).toBe(0);
+        expect(
+          splitStatus.collectors.some(
+            (c) =>
+              c.id === "carrier" &&
+              c.runs > 0 &&
+              c.lastSteps !== null &&
+              c.maxSteps !== null,
+          ),
+        ).toBe(true);
+        const encodings = await lab.ingestEncodings();
+        expect(
+          encodings.some(
+            (e) =>
+              e.contentEncoding === "gzip" &&
+              e.compressedBytes < e.uncompressedBytes,
+          ),
+        ).toBe(true);
+
         await verifyArchive("bypass-gateway", archive);
       },
     );

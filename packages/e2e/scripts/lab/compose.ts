@@ -5,11 +5,15 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 
 import {
+  activeAlertsResponseSchema,
   caseRecordSchema,
+  diagnosticsSnapshotSchema,
   edgeTokenListResponseSchema,
   issuedEdgeTokenSchema,
+  probeResultsCollectionSchema,
   topologyGraphSchema,
 } from "@enoki/core";
 import { readScenarioSamples } from "@enoki/test-scenarios";
@@ -187,12 +191,20 @@ async function verifyHttpSurface(center: ComposeCenter) {
   });
   assert.equal(unauthorized.status, 401);
   assert.deepEqual(await unauthorized.json(), { code: "unauthorized" });
+  const unauthorizedDiag = await fetch(
+    new URL("/api/diagnostics", center.url),
+    { signal: AbortSignal.timeout(10_000) },
+  );
+  assert.equal(unauthorizedDiag.status, 401);
   const authorized = await fetch(
-    new URL("/api/topology?include=status", center.url),
+    new URL("/api/topology?include=status,probeLinks", center.url),
     { headers: adminHeaders(center), signal: AbortSignal.timeout(10_000) },
   );
   assert.equal(authorized.status, 200);
   topologyGraphSchema.parse(await authorized.json());
+  activeAlertsResponseSchema.parse(await json(center, "/api/alerts"));
+  probeResultsCollectionSchema.parse(await json(center, "/api/probe-results"));
+  diagnosticsSnapshotSchema.parse(await json(center, "/api/diagnostics"));
 }
 
 async function writeData(center: ComposeCenter) {
@@ -216,8 +228,9 @@ async function writeData(center: ComposeCenter) {
     headers: {
       Authorization: `Bearer ${edgeToken}`,
       "Content-Type": "application/json",
+      "Content-Encoding": "gzip",
     },
-    body: JSON.stringify(sample),
+    body: gzipSync(JSON.stringify(sample)),
     signal: AbortSignal.timeout(10_000),
   });
   assert.equal(ingestion.status, 202);

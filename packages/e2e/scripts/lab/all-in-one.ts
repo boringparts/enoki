@@ -109,7 +109,9 @@ export async function allInOne(run: LabRun) {
           id: "container-memory",
           readRoots: ["/sys/fs/cgroup/memory.current"],
         },
-        ...(role === "hypervisor" ? [{ id: "upstream" }] : []),
+        ...(role === "hypervisor"
+          ? [{ id: "upstream", intervalMs: 6000 }]
+          : []),
       ],
     });
   await until(
@@ -185,6 +187,8 @@ export async function allInOne(run: LabRun) {
     center: lab.center,
     adminToken: lab.adminToken,
     acceptedBatches: lab.acceptedBatches,
+    edgeStatus: lab.edgeStatus,
+    ingestEncodings: lab.ingestEncodings,
     roles,
   };
 }
