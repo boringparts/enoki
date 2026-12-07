@@ -461,6 +461,24 @@ export function createAlertStore(sqlite: DatabaseSync) {
     ORDER BY observed_at DESC, id DESC
     LIMIT ?
   `);
+  const readTransitionsForInstanceStmt = sqlite.prepare(`
+    SELECT ${transitionColumns}
+    FROM alert_transitions
+    WHERE alert_key = ?
+      AND subject_node_id = ?
+      AND observed_at >= ?
+      AND observed_at <= ?
+    ORDER BY observed_at ASC, id ASC
+  `);
+  const readLatestTransitionBeforeStmt = sqlite.prepare(`
+    SELECT ${transitionColumns}
+    FROM alert_transitions
+    WHERE alert_key = ?
+      AND subject_node_id = ?
+      AND observed_at < ?
+    ORDER BY observed_at DESC, id DESC
+    LIMIT 1
+  `);
   const transitionTimelineStmt = sqlite.prepare(`
     SELECT ${transitionColumns}
     FROM alert_transitions
@@ -650,6 +668,33 @@ export function createAlertStore(sqlite: DatabaseSync) {
       return (
         readTransitionsStmt.all(alertKey, at, limit) as AlertTransitionRow[]
       ).map(rowToTransitionEvent);
+    },
+    readAlertTransitionsForInstance(
+      alertKey: string,
+      subjectNodeId: string,
+      fromAt: number,
+      toAt: number,
+    ): AlertTransitionEvent[] {
+      return (
+        readTransitionsForInstanceStmt.all(
+          alertKey,
+          subjectNodeId,
+          fromAt,
+          toAt,
+        ) as AlertTransitionRow[]
+      ).map(rowToTransitionEvent);
+    },
+    readLatestAlertTransitionBefore(
+      alertKey: string,
+      subjectNodeId: string,
+      beforeAt: number,
+    ): AlertTransitionEvent | undefined {
+      const row = readLatestTransitionBeforeStmt.get(
+        alertKey,
+        subjectNodeId,
+        beforeAt,
+      ) as AlertTransitionRow | undefined;
+      return row === undefined ? undefined : rowToTransitionEvent(row);
     },
     readTransitionTimelineEntries(
       from: number,

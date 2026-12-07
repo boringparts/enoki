@@ -89,7 +89,7 @@ it("hides ProbeList when empty and renders 3-state dots, formatted readings, and
     ownerNodeId: "forest",
     status: "evaluated",
     verdict: { state: "up", reading: { value: 184, unit: lensUnits.duration } },
-    recent: { hasLegacyGap: false, evaluations },
+    recent: { evaluations },
     availability: {
       from,
       to: at,
@@ -184,13 +184,13 @@ it("caps probe dots to at most 180 and shows insufficient underlay overlay", asy
       probeId: "dense",
       name: "密集探针",
       status: "evaluated",
-      recent: { hasLegacyGap: false, evaluations: denseEvals },
+      recent: { evaluations: denseEvals },
     },
     {
       probeId: "empty-insuff",
       name: "未入库探针",
       status: "insufficient",
-      recent: { hasLegacyGap: false, evaluations: [] },
+      recent: { evaluations: [] },
     },
   ];
   const router = makeRouter();
@@ -218,7 +218,6 @@ it("formats historical dot countdown reading relative to the evaluation observed
       name: "TLS 证书有效期",
       status: "evaluated",
       recent: {
-        hasLegacyGap: false,
         evaluations: [
           {
             evaluationId: encodeProbeEvaluationId(historicalAt, "hist-1"),

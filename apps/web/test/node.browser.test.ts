@@ -149,7 +149,7 @@ it.each(["alwaysOn", "retired"] as const)(
       await expect
         .element(page.getByRole("group", { name: "节点生命周期" }))
         .toBeVisible();
-      for (const hidden of ["无代理", "严重", "预警", "节点健康态", "拓扑冲突"])
+      for (const hidden of ["无代理", "严重", "预警", "拓扑冲突"])
         expect(header.textContent).not.toContain(hidden);
     } else {
       await expect
@@ -157,8 +157,7 @@ it.each(["alwaysOn", "retired"] as const)(
         .toBeVisible();
       expect(header.textContent).toContain("无代理");
       expect(header.textContent).toContain("严重");
-      for (const legacy of ["节点健康态", "全部通过", "拓扑冲突"])
-        expect(header.textContent).not.toContain(legacy);
+      expect(header.textContent).not.toContain("拓扑冲突");
       expect(
         page.getByRole("heading", { name: "拓扑冲突明细" }).query(),
       ).toBeNull();

@@ -50,6 +50,8 @@ export interface IngestEncodingEntry {
 }
 export interface CapturedSmtpMessage {
   receivedAt: number;
+  encrypted: boolean;
+  starttlsUpgraded: boolean;
   mailFrom: string;
   rcptTo: string[];
   headers: Record<string, string>;

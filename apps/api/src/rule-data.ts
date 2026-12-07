@@ -66,7 +66,7 @@ export function readSignals(read: ProbeRead): ProbeSignal[] {
   return [{ nodeId, key, kind: kind === "counter" ? "metric" : kind }];
 }
 
-export function signalKey({ nodeId, kind, key }: ProbeSignal): string {
+export function signalKey({ nodeId, kind, key }: AlertSignal): string {
   return JSON.stringify([nodeId, kind, key]);
 }
 
@@ -1756,6 +1756,9 @@ export function evaluateAlert(
   result: AlertEvaluationResult;
   measurement: RuleMeasurement;
   signals: AlertSignal[];
+  concreteSignals: AlertSignal[];
+  readProbeIds: readonly string[];
+  readAllProbes: boolean;
   nextExpiryAt: number;
 } {
   const { binding } = rule;
@@ -1788,13 +1791,14 @@ export function evaluateAlert(
     subjectNodeId === undefined ? [] : [subjectNodeId],
   );
   const dependencies = new Map<string, AlertSignal>();
-  if (binding.dependencies?.probes) {
-    dependencies.set(JSON.stringify(["*", "probe", "*"]), {
-      nodeId: "*",
-      kind: "probe",
-      key: "*",
-    });
-  }
+  const concreteDependencies = new Map<string, AlertSignal>();
+  let probeReads: {
+    readonly probeIds: readonly string[];
+    readonly allProbes: boolean;
+  } = {
+    probeIds: [],
+    allProbes: binding.dependencies?.probes === true,
+  };
   const startedAt = performance.now();
   let dbReads = 0;
   let errorCode: "alert_evaluation_failed" | null = null;
@@ -1827,6 +1831,10 @@ export function evaluateAlert(
           dbReads++;
         }
         for (const signal of readSignals(request)) {
+          concreteDependencies.set(
+            JSON.stringify([signal.nodeId, signal.kind, signal.key]),
+            signal,
+          );
           const wildcardSelf =
             binding.header.scope === "node" &&
             subjectNodeId !== undefined &&
@@ -1879,8 +1887,28 @@ export function evaluateAlert(
           stale: reading.stale,
         };
       },
-      { stepBudget: ruleStepBudget(allNodes.length) },
+      {
+        stepBudget: ruleStepBudget(allNodes.length),
+        onProbeReads(reads) {
+          probeReads = reads;
+        },
+      },
     );
+    for (const id of probeReads.probeIds) {
+      const probeSig: AlertSignal = { nodeId: "*", kind: "probe", key: id };
+      const k = JSON.stringify([probeSig.nodeId, probeSig.kind, probeSig.key]);
+      dependencies.set(k, probeSig);
+      concreteDependencies.set(k, probeSig);
+    }
+    if (
+      probeReads.allProbes ||
+      (!execution.ok && binding.dependencies?.probes === true)
+    ) {
+      const probeSig: AlertSignal = { nodeId: "*", kind: "probe", key: "*" };
+      const k = JSON.stringify([probeSig.nodeId, probeSig.kind, probeSig.key]);
+      dependencies.set(k, probeSig);
+      concreteDependencies.set(k, probeSig);
+    }
     measurement = execution.measurement;
     if (!execution.ok) {
       errorCode = "alert_evaluation_failed";
@@ -1892,6 +1920,10 @@ export function evaluateAlert(
         },
         measurement,
         signals: [...dependencies.values()],
+        concreteSignals: [...concreteDependencies.values()],
+        readProbeIds: probeReads.probeIds,
+        readAllProbes:
+          probeReads.allProbes || binding.dependencies?.probes === true,
         nextExpiryAt,
       };
     }
@@ -1899,6 +1931,9 @@ export function evaluateAlert(
       result: { status: "evaluated", verdict: execution.value },
       measurement,
       signals: [...dependencies.values()],
+      concreteSignals: [...concreteDependencies.values()],
+      readProbeIds: probeReads.probeIds,
+      readAllProbes: probeReads.allProbes,
       nextExpiryAt,
     };
   } catch (error) {
@@ -1912,6 +1947,9 @@ export function evaluateAlert(
       },
       measurement,
       signals: [...dependencies.values()],
+      concreteSignals: [...concreteDependencies.values()],
+      readProbeIds: probeReads.probeIds,
+      readAllProbes: probeReads.allProbes,
       nextExpiryAt,
     };
   } finally {

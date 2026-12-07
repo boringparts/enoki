@@ -33,6 +33,7 @@ import type {
 
 import type { AlertService } from "./alert-service.ts";
 import { toEngineProbeSnapshots } from "./alert-service.ts";
+import type { LensPreloadedLayers } from "./lens-data.ts";
 import type { Clock, Observability } from "./observability.ts";
 import type { ProbeService } from "./probe-service.ts";
 import { observationFrame, type ObservationFrame } from "./rule-data.ts";
@@ -304,6 +305,7 @@ export function buildNotificationPolicySnapshot({
   now,
   includeProbes,
   includeAlertsAndIndicators,
+  preloaded,
 }: {
   readonly database: CenterDatabase;
   readonly frame: ObservationFrame;
@@ -313,6 +315,10 @@ export function buildNotificationPolicySnapshot({
   readonly now: number;
   readonly includeProbes: boolean;
   readonly includeAlertsAndIndicators: boolean;
+  readonly preloaded?:
+    | LensPreloadedLayers
+    | (() => LensPreloadedLayers)
+    | undefined;
 }): {
   readonly allNodes: readonly NotificationPolicyNode[];
   readonly nodes: Readonly<Record<string, NotificationPolicyNode>>;
@@ -324,7 +330,19 @@ export function buildNotificationPolicySnapshot({
   let alertsByNode = new Map<string, readonly LensAlertSnapshot[]>();
   let indicatorsByNode = new Map<string, NodeIndicator>();
 
-  if (alerts !== undefined && (includeProbes || includeAlertsAndIndicators)) {
+  if (
+    preloaded !== undefined &&
+    (includeProbes || includeAlertsAndIndicators)
+  ) {
+    const inputs = typeof preloaded === "function" ? preloaded() : preloaded;
+    probeSnapshots = inputs.probes ?? [];
+    activeAlerts = inputs.alerts ?? [];
+    alertsByNode = new Map(inputs.alertsByNode);
+    indicatorsByNode = new Map(inputs.indicatorsByNode);
+  } else if (
+    alerts !== undefined &&
+    (includeProbes || includeAlertsAndIndicators)
+  ) {
     const inputs = alerts.readLensInputs(at, now);
     probeSnapshots = inputs.probes;
     activeAlerts = inputs.alerts;

@@ -277,7 +277,7 @@ export default {
       );
       assert.match(
         briefText.stdout,
-        /^Alert \[warning\] builtin:rule-failed: .*notifications\.ts/mu,
+        /^Alert \[warning\] builtin:rule-failed: 规则求值崩溃 \(notifications\.ts\) \(active /mu,
       );
 
       const briefStructured = await command(["brief", "--output=structured"]);
@@ -308,7 +308,7 @@ export default {
             alert.severity === "warning" &&
             alert.scope === "global" &&
             alert.subjectNodeId === undefined &&
-            String(alert.reading?.value).includes("notifications.ts"),
+            alert.reading?.value === "notifications.ts",
         ),
       );
     } finally {

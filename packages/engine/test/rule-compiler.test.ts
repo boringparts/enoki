@@ -462,6 +462,31 @@ export default {
     );
     assert.equal(rejected.ok, false, `Expected compile rejection for ${label}`);
   }
+
+  const badProbeUnit = compileRuleWorkspace(
+    sdk,
+    new Map([
+      [
+        "probes/bad-unit.ts",
+        `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Bad unit",
+  source: "router",
+  evaluate(ctx) {
+    const spec = { suffix: "ms", extra: 1 };
+    return ctx.up({ value: 1, unit: ctx.units.custom(spec) });
+  }
+} satisfies ProbeDefinition;`,
+      ],
+    ]),
+  );
+  assert.equal(badProbeUnit.ok, false);
+  if (!badProbeUnit.ok) {
+    assert.match(
+      badProbeUnit.diagnostics[0]?.message ?? "",
+      /^Unexpected unit format property/u,
+    );
+  }
 });
 
 void it("rejects reserved __enoki identifiers and keeps marker strings and braceless arrow loops instrumented", () => {

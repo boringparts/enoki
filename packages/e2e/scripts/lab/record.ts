@@ -1,7 +1,13 @@
-import { createHash } from "node:crypto";
+import {
+  createHash,
+  createSign,
+  generateKeyPairSync,
+  X509Certificate,
+} from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { createServer as createNetServer } from "node:net";
+import { createServer as createNetServer, type Socket } from "node:net";
+import { TLSSocket } from "node:tls";
 import { gunzipSync } from "node:zlib";
 
 // Pre-create capture logs so test queries work even before traffic arrives.
@@ -110,13 +116,111 @@ function parseRfc5322Headers(rawHeaderBlock: string): Record<string, string> {
   return headers;
 }
 
-// Plaintext SMTP sink inside the isolated 10.77.0.0/24 services bridge.
-createNetServer((socket) => {
+function derLen(length: number): Buffer {
+  if (length < 0x80) return Buffer.from([length]);
+  const bytes: number[] = [];
+  let n = length;
+  while (n > 0) {
+    bytes.unshift(n & 0xff);
+    n >>= 8;
+  }
+  return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function derTlv(tag: number, content: Buffer): Buffer {
+  return Buffer.concat([Buffer.from([tag]), derLen(content.length), content]);
+}
+
+// Generate an in-memory self-signed ECDSA P-256 cert using node:crypto because
+// the slim runtime image does not bundle the `openssl` CLI binary.
+function createSelfSignedSmtpCert(): { key: string; cert: string } {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", {
+    namedCurve: "prime256v1",
+  });
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const version = derTlv(0xa0, Buffer.from([0x02, 0x01, 0x02]));
+  const serial = derTlv(0x02, Buffer.from([0x01]));
+  const sigAlg = derTlv(
+    0x30,
+    Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
+  );
+  const cnAttr = derTlv(
+    0x30,
+    Buffer.concat([
+      Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]),
+      derTlv(0x0c, Buffer.from("enoki.lab", "utf8")),
+    ]),
+  );
+  const name = derTlv(0x30, derTlv(0x31, cnAttr));
+  const validity = derTlv(
+    0x30,
+    Buffer.concat([
+      derTlv(0x17, Buffer.from("240101000000Z", "ascii")),
+      derTlv(0x17, Buffer.from("490101000000Z", "ascii")),
+    ]),
+  );
+  const sanSeq = derTlv(
+    0x30,
+    Buffer.concat([
+      derTlv(0x82, Buffer.from("enoki.lab", "ascii")),
+      derTlv(0x87, Buffer.from([10, 77, 0, 3])),
+    ]),
+  );
+  const sanExt = derTlv(
+    0x30,
+    Buffer.concat([
+      Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]),
+      derTlv(0x04, sanSeq),
+    ]),
+  );
+  const extensions = derTlv(0xa3, derTlv(0x30, sanExt));
+  const tbs = derTlv(
+    0x30,
+    Buffer.concat([
+      version,
+      serial,
+      sigAlg,
+      name,
+      validity,
+      name,
+      spki,
+      extensions,
+    ]),
+  );
+  const signature = createSign("SHA256").update(tbs).sign(privateKey);
+  const certDer = derTlv(
+    0x30,
+    Buffer.concat([
+      tbs,
+      sigAlg,
+      derTlv(0x03, Buffer.concat([Buffer.from([0x00]), signature])),
+    ]),
+  );
+  const b64 = certDer.toString("base64").replace(/(.{64})/gu, "$1\n");
+  const cert = `-----BEGIN CERTIFICATE-----\n${b64.trimEnd()}\n-----END CERTIFICATE-----\n`;
+  new X509Certificate(cert);
+  return {
+    key: privateKey.export({ format: "pem", type: "pkcs8" }),
+    cert,
+  };
+}
+
+const smtpCert = createSelfSignedSmtpCert();
+
+// STARTTLS-capable SMTP sink inside the isolated 10.77.0.0/24 services bridge.
+createNetServer((rawSocket) => {
+  let socket: Socket | TLSSocket = rawSocket;
   let buffer = "";
   let inData = false;
+  let encrypted = false;
+  let starttlsUpgraded = false;
   let mailFrom = "";
   let rcptTo: string[] = [];
   let dataLines: string[] = [];
+
+  const write = (text: string) => {
+    if (!socket.destroyed) socket.write(text);
+  };
 
   const handleLine = (line: string) => {
     if (inData) {
@@ -130,6 +234,8 @@ createNetServer((socket) => {
           "/tmp/smtp-messages.ndjson",
           JSON.stringify({
             receivedAt: Date.now(),
+            encrypted,
+            starttlsUpgraded,
             mailFrom,
             rcptTo: [...rcptTo],
             headers: parseRfc5322Headers(headerBlock),
@@ -140,7 +246,7 @@ createNetServer((socket) => {
         mailFrom = "";
         rcptTo = [];
         dataLines = [];
-        socket.write("250 2.0.0 Ok: queued\r\n");
+        write("250 2.0.0 Ok: queued\r\n");
         return;
       }
       dataLines.push(line.startsWith("..") ? line.slice(1) : line);
@@ -149,35 +255,56 @@ createNetServer((socket) => {
 
     const upper = line.toUpperCase();
     if (upper.startsWith("EHLO ") || upper === "EHLO") {
-      socket.write("250-enoki.lab\r\n250 8BITMIME\r\n");
-    } else if (upper.startsWith("HELO")) {
-      socket.write("250 enoki.lab\r\n");
+      const caps = ["250-enoki.lab"];
+      if (!encrypted) caps.push("250-STARTTLS");
+      caps.push("250 8BITMIME");
+      write(`${caps.join("\r\n")}\r\n`);
+    } else if (upper === "HELO" || upper.startsWith("HELO ")) {
+      write("250 enoki.lab\r\n");
+    } else if (upper === "STARTTLS") {
+      if (encrypted) {
+        write("454 4.3.0 TLS not available\r\n");
+        return;
+      }
+      socket.off("data", onData);
+      write("220 2.0.0 Ready to start TLS\r\n");
+      const upgraded = new TLSSocket(socket, {
+        isServer: true,
+        key: smtpCert.key,
+        cert: smtpCert.cert,
+      });
+      upgraded.once("error", () => upgraded.destroy());
+      socket = upgraded;
+      encrypted = true;
+      starttlsUpgraded = true;
+      buffer = "";
+      socket.on("data", onData);
     } else if (upper.startsWith("MAIL FROM:")) {
       mailFrom = line.slice("MAIL FROM:".length).trim();
-      socket.write("250 2.1.0 Ok\r\n");
+      write("250 2.1.0 Ok\r\n");
     } else if (upper.startsWith("RCPT TO:")) {
       rcptTo.push(line.slice("RCPT TO:".length).trim());
-      socket.write("250 2.1.5 Ok\r\n");
+      write("250 2.1.5 Ok\r\n");
     } else if (upper === "DATA") {
       inData = true;
       dataLines = [];
-      socket.write("354 End data with <CR><LF>.<CR><LF>\r\n");
+      write("354 End data with <CR><LF>.<CR><LF>\r\n");
     } else if (upper === "RSET") {
       mailFrom = "";
       rcptTo = [];
       dataLines = [];
-      socket.write("250 2.0.0 Ok\r\n");
+      write("250 2.0.0 Ok\r\n");
     } else if (upper === "NOOP") {
-      socket.write("250 2.0.0 Ok\r\n");
+      write("250 2.0.0 Ok\r\n");
     } else if (upper === "QUIT") {
-      socket.write("221 2.0.0 Bye\r\n");
+      write("221 2.0.0 Bye\r\n");
       socket.end();
     } else {
-      socket.write("502 5.5.1 Command not implemented\r\n");
+      write("502 5.5.1 Command not implemented\r\n");
     }
   };
 
-  socket.on("data", (chunk) => {
+  const onData = (chunk: Buffer) => {
     buffer += chunk.toString("utf8");
     for (;;) {
       const idx = buffer.indexOf("\r\n");
@@ -186,9 +313,11 @@ createNetServer((socket) => {
       buffer = buffer.slice(idx + 2);
       handleLine(line);
     }
-  });
+  };
+
+  socket.on("data", onData);
   socket.on("error", () => socket.destroy());
-  socket.write("220 enoki.lab ESMTP\r\n");
+  write("220 enoki.lab ESMTP\r\n");
 }).listen(2525, "0.0.0.0");
 
 function readNdjson(path: string): unknown[] {

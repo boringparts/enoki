@@ -110,34 +110,6 @@ function toRecordedEvaluation(
   };
 }
 
-function mergeTimeGap<T extends { from: number; to: number }>(
-  gaps: T[],
-  next: T,
-  canMerge: (previous: T, candidate: T) => boolean = () => true,
-): void {
-  const previous = gaps.at(-1);
-  if (
-    previous !== undefined &&
-    canMerge(previous, next) &&
-    previous.to >= next.from
-  ) {
-    previous.to = Math.max(previous.to, next.to);
-    return;
-  }
-  gaps.push(next);
-}
-
-function mergeEvaluationGap(
-  gaps: ProbeEvaluationGap[],
-  next: ProbeEvaluationGap,
-): void {
-  mergeTimeGap(
-    gaps,
-    next,
-    (previous, candidate) => previous.reason === candidate.reason,
-  );
-}
-
 const evaluationColumns = `probe_path AS probePath, trigger, observed_at AS observedAt,
   revision_id AS revisionId, state, reading_json AS readingJson, error`;
 
@@ -280,20 +252,6 @@ export function createProbeStore(sqlite: DatabaseSync) {
     WHERE probe_path = ? AND observed_at BETWEEN ? AND ?
     LIMIT 1
   `);
-  const hoursForPathWindow = sqlite.prepare(`
-    SELECT hour_start AS hourStart FROM probe_hours
-    WHERE probe_path = ? AND hour_start >= ? AND hour_start <= ? AND hour_start + ${hourMs} > ?
-    ORDER BY hour_start ASC
-  `);
-  const minRawInHour = sqlite.prepare(`
-    SELECT min(observed_at) AS minObservedAt FROM probe_evaluations
-    WHERE probe_path = ? AND observed_at >= ? AND observed_at < ?
-  `);
-  const hasRawAtExact = sqlite.prepare(`
-    SELECT 1 FROM probe_evaluations
-    WHERE probe_path = ? AND observed_at = ?
-    LIMIT 1
-  `);
   const dailyHourCounts = sqlite.prepare(`
     SELECT CAST(floor(hour_start / ${dayMs}.0) AS INTEGER) * ${dayMs} AS day,
       sum(up_count) AS up,
@@ -332,52 +290,13 @@ export function createProbeStore(sqlite: DatabaseSync) {
   );
 
   function evaluationGaps(
-    probePath: string,
     from: number,
-    at: number,
-    now: number,
     retainedFrom: number,
   ): ProbeEvaluationGap[] {
-    const gaps: ProbeEvaluationGap[] = [];
     if (from < retainedFrom) {
-      mergeEvaluationGap(gaps, { from, to: retainedFrom, reason: "retention" });
+      return [{ from, to: retainedFrom, reason: "retention" }];
     }
-    const rawFrom = Math.max(from, retainedFrom);
-    const hours = hoursForPathWindow.all(
-      probePath,
-      firstRetainedHour(now),
-      rawFrom < at ? at - 1 : at,
-      rawFrom,
-    ) as { hourStart: number }[];
-    for (const { hourStart } of hours) {
-      if (rawFrom === at) {
-        if (hasRawAtExact.get(probePath, at) === undefined) {
-          mergeEvaluationGap(gaps, {
-            from: at,
-            to: at,
-            reason: "hourly_only",
-          });
-        }
-        continue;
-      }
-      const clippedFrom = Math.max(rawFrom, hourStart);
-      const clippedTo = Math.min(at, hourStart + hourMs);
-      const { minObservedAt } = minRawInHour.get(
-        probePath,
-        clippedFrom,
-        clippedTo,
-      ) as { minObservedAt: number | null };
-      const gapTo =
-        minObservedAt === null ? clippedTo : Math.min(clippedTo, minObservedAt);
-      if (clippedFrom < gapTo) {
-        mergeEvaluationGap(gaps, {
-          from: clippedFrom,
-          to: gapTo,
-          reason: "hourly_only",
-        });
-      }
-    }
-    return gaps;
+    return [];
   }
 
   return {
@@ -576,7 +495,7 @@ export function createProbeStore(sqlite: DatabaseSync) {
         };
       }
       const rawFrom = Math.max(from, retainedFrom);
-      const gaps = evaluationGaps(probePath, from, at, now, retainedFrom);
+      const gaps = evaluationGaps(from, retainedFrom);
       const rows = (
         cursor === undefined
           ? pageEvaluations.all(probePath, rawFrom, at, limit + 1)
@@ -600,13 +519,7 @@ export function createProbeStore(sqlite: DatabaseSync) {
       const hasRaw =
         pageRows.length > 0 ||
         existsRawInWindow.get(probePath, rawFrom, at) !== undefined;
-      const hourlyDuration = gaps.reduce(
-        (sum, gap) =>
-          gap.reason === "hourly_only" ? sum + (gap.to - gap.from) : sum,
-        0,
-      );
-      const hasRawCoverage =
-        hasRaw || (at > rawFrom && hourlyDuration < at - rawFrom);
+      const hasRawCoverage = hasRaw || at > rawFrom;
       const status =
         gaps.length === 0
           ? "available"
@@ -632,7 +545,7 @@ export function createProbeStore(sqlite: DatabaseSync) {
     ): RecentProbeEvaluations {
       const retainedFrom = probeRawRetainedFrom(now);
       if (at < retainedFrom) {
-        return { evaluations: [], hasLegacyGap: false, outOfRetention: true };
+        return { evaluations: [], outOfRetention: true };
       }
       const rows = (
         pageEvaluations.all(
@@ -642,23 +555,9 @@ export function createProbeStore(sqlite: DatabaseSync) {
           limit,
         ) as ProbeEvaluationRow[]
       ).reverse();
-      const hourlyGaps = evaluationGaps(
-        probePath,
-        retainedFrom,
-        at,
-        now,
-        retainedFrom,
-      ).filter((gap) => gap.reason === "hourly_only");
-      const oldestShown = rows[0];
-      const hasLegacyGap =
-        hourlyGaps.length > 0 &&
-        (rows.length < limit ||
-          (oldestShown !== undefined &&
-            hourlyGaps.some((gap) => gap.to > oldestShown.observedAt)));
       const probeId = probeIdFromPath(probePath);
       return {
         evaluations: rows.map((row) => toRecordedEvaluation(probeId, row)),
-        hasLegacyGap,
       };
     },
     /** Computes 90-day `up / (up + down)` availability using `probe_hours` for complete retained hours and `probe_evaluations` for partial edges. */

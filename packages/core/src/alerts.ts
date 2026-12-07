@@ -104,7 +104,7 @@ export const BUILTIN_ALERTS: readonly BuiltinAlertMetadata[] = Object.freeze([
     alertId: "builtin:node-offline",
     scope: "node",
     title: "节点失联",
-    description: "常驻运行（alwaysOn）的受管节点自证租约超期转为 offline。",
+    description: "常驻受管节点自证租约超期未续约，判定为失联。",
   },
   {
     alertKey: "builtin:topology-conflict",
@@ -125,7 +125,7 @@ export const BUILTIN_ALERTS: readonly BuiltinAlertMetadata[] = Object.freeze([
     alertId: "builtin:rule-failed",
     scope: "global",
     title: "规则求值崩溃",
-    description: "归属在线节点或全局的规则脚本在求值时抛出异常或触发步数熔断。",
+    description: "在线节点或全局规则在求值期间发生运行异常或超时中止。",
   },
 ]);
 

@@ -137,6 +137,77 @@ function policyProgram(
       }
     }
   }
+  function validateUnit(unit: unknown, label: string): void {
+    if (!isPlainObject(unit)) {
+      throw new Error(`Invalid UnitFormat in ${label}.`);
+    }
+    const kind = Object.getOwnPropertyDescriptor(unit, "kind")?.value;
+    if (unitKinds.some((preset) => preset === kind)) {
+      assertOwnKeys(unit, ["kind"], `${label} unit`);
+      return;
+    }
+    if (kind !== "custom") {
+      throw new Error(`Invalid UnitFormat kind in ${label}.`);
+    }
+    if ("suffix" in unit) {
+      assertOwnKeys(unit, ["kind", "suffix"], `${label} unit`);
+      if (typeof unit.suffix !== "string" || unit.suffix.trim().length === 0) {
+        throw new Error(
+          `UnitFormat suffix in ${label} must be a non-blank string.`,
+        );
+      }
+      return;
+    }
+    if ("base" in unit || "units" in unit) {
+      assertOwnKeys(unit, ["kind", "base", "units"], `${label} unit`);
+      if (
+        typeof unit.base !== "number" ||
+        !Number.isFinite(unit.base) ||
+        unit.base <= 1
+      ) {
+        throw new Error(
+          `UnitFormat base in ${label} must be a finite number greater than 1.`,
+        );
+      }
+      if (
+        !Array.isArray(unit.units) ||
+        unit.units.length === 0 ||
+        [...unit.units].some((entry) => typeof entry !== "string")
+      ) {
+        throw new Error(
+          `UnitFormat units in ${label} must be a non-empty string array.`,
+        );
+      }
+      return;
+    }
+    if ("steps" in unit) {
+      assertOwnKeys(unit, ["kind", "steps"], `${label} unit`);
+      if (!Array.isArray(unit.steps) || unit.steps.length === 0) {
+        throw new Error(
+          `UnitFormat steps in ${label} must be a non-empty array.`,
+        );
+      }
+      let previous = 0;
+      for (const step of unit.steps) {
+        if (
+          !Array.isArray(step) ||
+          step.length !== 2 ||
+          typeof step[0] !== "number" ||
+          !Number.isFinite(step[0]) ||
+          step[0] <= 0 ||
+          step[0] <= previous ||
+          typeof step[1] !== "string"
+        ) {
+          throw new Error(
+            `UnitFormat steps in ${label} must contain strictly increasing positive thresholds.`,
+          );
+        }
+        previous = step[0];
+      }
+      return;
+    }
+    throw new Error(`Invalid UnitFormat object in ${label}.`);
+  }
   function cloneFrozenReading(
     reading: ProgrammaticReading | undefined,
   ): ProgrammaticReading | undefined {
@@ -282,6 +353,7 @@ function policyProgram(
       }
       assertOwnKeys(spec, ["suffix", "base", "units", "steps"], "custom unit");
       const unit: Record<string, unknown> = { ...spec, kind: "custom" };
+      validateUnit(unit, "custom unit");
       if (typeof unit.suffix === "string") unit.suffix = unit.suffix.trim();
       if (Array.isArray(unit.units)) {
         unit.units = Object.freeze([...unit.units]);

@@ -88,9 +88,7 @@ onUnmounted(() => {
 });
 
 const summary = computed(() => resolveProbeAvailabilitySummary(probe));
-const recent = computed(
-  () => probe.recent ?? { evaluations: [], hasLegacyGap: false },
-);
+const recent = computed(() => probe.recent ?? { evaluations: [] });
 const availabilityText = computed(() =>
   formatProbeAvailability(summary.value.counts),
 );
@@ -117,7 +115,6 @@ const isInsufficientStrip = computed(
   () =>
     visibleEvaluations.value.length === 0 &&
     (Boolean(recent.value.outOfRetention) ||
-      recent.value.hasLegacyGap ||
       summary.value.status === "insufficient" ||
       probe.status === "insufficient"),
 );
@@ -299,7 +296,7 @@ function utcDayLabel(from: number): string {
                   {{ summary.counts.down }} · 未知 {{ summary.counts.unknown }}
                 </p>
                 <div
-                  v-if="summary.gaps.length || recent.hasLegacyGap"
+                  v-if="summary.gaps.length"
                   class="mt-2 space-y-1 rounded-md border border-line bg-paper px-2.5 py-2 text-xs text-muted"
                 >
                   <p v-if="summary.gaps.length">
@@ -316,9 +313,6 @@ function utcDayLabel(from: number): string {
                       }}{{ displayObservationTime(gap.from) }} —
                       {{ displayObservationTime(gap.to) }}</span
                     >
-                  </p>
-                  <p v-if="recent.hasLegacyGap">
-                    早期小时汇总仅保留各状态次数，缺少逐次求值记录。
                   </p>
                 </div>
                 <div

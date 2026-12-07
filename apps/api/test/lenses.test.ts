@@ -1488,7 +1488,7 @@ export default {
   });
 });
 
-void it("does not execute scope=node lenses when reading global check or lens collections", async () => {
+void it("does not execute scope=node lenses when reading global probe or lens collections", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {

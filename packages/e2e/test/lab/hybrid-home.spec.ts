@@ -16,7 +16,7 @@ import { proxyIpv6GapAt, verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
 
 test.use({ trace: "off" });
-test("a hybrid home keeps its LAN, cloud checks and roaming laptop in one replayable history", async ({
+test("a hybrid home keeps its LAN, cloud probes and roaming laptop in one replayable history", async ({
   browser,
 }) => {
   test.setTimeout(480_000);

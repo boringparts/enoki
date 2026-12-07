@@ -158,14 +158,14 @@ void it("validates compact case indexes separately from expanded case surfaces a
     );
   }
   assert.equal(
-    archiveCaseSchema.safeParse({ verdict: "Legacy", checkIds: ["old"] })
+    archiveCaseSchema.safeParse({ verdict: "Invalid", extraIds: ["old"] })
       .success,
     false,
   );
   assert.equal(
     archiveCaseSchema.safeParse({
-      verdict: "Legacy",
-      ruleIds: ["checks/old.ts"],
+      verdict: "Invalid",
+      ruleIds: ["unknown/old.ts"],
     }).success,
     false,
   );

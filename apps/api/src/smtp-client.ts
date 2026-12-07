@@ -2,7 +2,12 @@ import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { hostname } from "node:os";
 import { connect as connectTls, type TLSSocket } from "node:tls";
 
-import { extractMailboxAddress, type SmtpSinkConfig } from "@enoki/core";
+import {
+  extractMailboxAddress,
+  isLoopbackSmtpHost,
+  normalizeSmtpHost,
+  type SmtpSinkConfig,
+} from "@enoki/core";
 
 export type SmtpMail = {
   readonly config: SmtpSinkConfig;
@@ -316,6 +321,7 @@ class SmtpConnection {
 }
 
 async function openInitialSocket(
+  connectHost: string,
   config: SmtpSinkConfig,
   timeoutMs: number,
 ): Promise<Socket | TLSSocket> {
@@ -337,13 +343,13 @@ async function openInitialSocket(
       socket =
         config.security === "tls"
           ? connectTls({
-              host: config.host,
+              host: connectHost,
               port: config.port,
-              ...(isIP(config.host) === 0 ? { servername: config.host } : {}),
+              ...(isIP(connectHost) === 0 ? { servername: connectHost } : {}),
               rejectUnauthorized,
             })
           : connectTcp({
-              host: config.host,
+              host: connectHost,
               port: config.port,
             });
     } catch (error) {
@@ -371,6 +377,17 @@ async function openInitialSocket(
  */
 export async function sendSmtpMail(mail: SmtpMail): Promise<void> {
   const { config } = mail;
+  const connectHost = normalizeSmtpHost(config.host);
+  if (connectHost === undefined) {
+    throw new Error(
+      "SMTP host must be a valid hostname, IP address, or bracketed IPv6 literal.",
+    );
+  }
+  if (config.security === "none" && !isLoopbackSmtpHost(connectHost)) {
+    throw new Error(
+      'SMTP security "none" is permitted only for loopback hosts (localhost, 127.0.0.0/8, ::1).',
+    );
+  }
   const timeoutMs = mail.timeoutMs ?? defaultSmtpTimeoutMs;
   const fromAddress = extractMailboxAddress(config.from);
   if (fromAddress === undefined) {
@@ -384,7 +401,7 @@ export async function sendSmtpMail(mail: SmtpMail): Promise<void> {
     return addr;
   });
 
-  const socket = await openInitialSocket(config, timeoutMs);
+  const socket = await openInitialSocket(connectHost, config, timeoutMs);
   const conn = new SmtpConnection(socket, timeoutMs);
   const ehloName = safeEhloDomain();
   const rejectUnauthorized = config.rejectUnauthorized ?? true;
@@ -411,7 +428,7 @@ export async function sendSmtpMail(mail: SmtpMail): Promise<void> {
       if (starttlsReply.code !== 220) {
         throw formatSmtpError("STARTTLS", starttlsReply);
       }
-      await conn.upgradeStartTls(config.host, rejectUnauthorized);
+      await conn.upgradeStartTls(connectHost, rejectUnauthorized);
       await conn.writeCommand(`EHLO ${ehloName}`);
       ehlo = await conn.readReply();
       if (ehlo.code !== 250) {

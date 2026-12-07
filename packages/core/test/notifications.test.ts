@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import {
+  isLoopbackSmtpHost,
   notificationPolicyDecisionSchema,
   notificationPolicyPath,
   notificationSinkConfigSchema,
@@ -59,7 +60,65 @@ void it("validates notification sink names, SMTP/webhook configs, and header inj
   });
   assert.equal(webhook.kind, "webhook");
 
+  for (const loopbackHost of [
+    "127.0.0.1",
+    "127.0.0.42",
+    "localhost",
+    "::1",
+    "[::1]",
+  ]) {
+    assert.equal(isLoopbackSmtpHost(loopbackHost), true, loopbackHost);
+    assert.equal(
+      notificationSinkConfigSchema.safeParse({
+        kind: "smtp",
+        host: loopbackHost,
+        port: 2525,
+        security: "none",
+        from: "a@b.test",
+        to: ["c@d.test"],
+      }).success,
+      true,
+      `Expected security: "none" to be accepted on loopback ${loopbackHost}`,
+    );
+  }
+  assert.equal(isLoopbackSmtpHost("10.77.0.3"), false);
+  assert.equal(isLoopbackSmtpHost("smtp.example.test"), false);
+  assert.equal(isLoopbackSmtpHost("[localhost]"), false);
+  assert.equal(isLoopbackSmtpHost("[127.0.0.1]"), false);
+
   for (const badConfig of [
+    {
+      kind: "smtp",
+      host: "[localhost]",
+      port: 2525,
+      security: "none",
+      from: "a@b.test",
+      to: ["c@d.test"],
+    },
+    {
+      kind: "smtp",
+      host: "[127.0.0.1]",
+      port: 2525,
+      security: "tls",
+      from: "a@b.test",
+      to: ["c@d.test"],
+    },
+    {
+      kind: "smtp",
+      host: "[localhost]",
+      port: 465,
+      security: "tls",
+      from: "a@b.test",
+      to: ["c@d.test"],
+    },
+    {
+      kind: "smtp",
+      host: "10.77.0.3",
+      port: 2525,
+      security: "none",
+      from: "a@b.test",
+      to: ["c@d.test"],
+    },
     {
       kind: "smtp",
       host: "smtp.example.test\r\nRCPT TO:bad",
@@ -86,7 +145,7 @@ void it("validates notification sink names, SMTP/webhook configs, and header inj
     },
     {
       kind: "smtp",
-      host: "smtp.example.test",
+      host: "127.0.0.1",
       port: 25,
       security: "none",
       from: "a@b.test",
@@ -94,7 +153,7 @@ void it("validates notification sink names, SMTP/webhook configs, and header inj
     },
     {
       kind: "smtp",
-      host: "smtp.example.test",
+      host: "127.0.0.1",
       port: 25,
       security: "none",
       from: "not-an-email",

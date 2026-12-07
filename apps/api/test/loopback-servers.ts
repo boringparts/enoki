@@ -31,6 +31,7 @@ export type CapturedSmtpMessage = {
 
 export type LoopbackSmtpOptions = {
   readonly mode: "none" | "starttls" | "tls";
+  readonly host?: string;
   readonly authMechanisms?: readonly ("PLAIN" | "LOGIN")[];
   readonly expectedAuth?: {
     readonly username: string;
@@ -316,7 +317,8 @@ export async function createLoopbackSmtpServer(
     server = createNetServer((socket) => attachSession(socket, false));
   }
 
-  server.listen(0, "127.0.0.1");
+  const bindHost = options.host ?? "127.0.0.1";
+  server.listen(0, bindHost);
   await once(server, "listening");
   const addr = server.address();
   if (!addr || typeof addr === "string") {
@@ -324,7 +326,7 @@ export async function createLoopbackSmtpServer(
   }
 
   return {
-    host: "127.0.0.1",
+    host: bindHost,
     port: addr.port,
     messages,
     setFailNextCount(count: number) {

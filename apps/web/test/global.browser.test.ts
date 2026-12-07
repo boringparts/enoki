@@ -61,7 +61,6 @@ function makeProbeItem(
     status: "evaluated",
     verdict,
     recent: {
-      hasLegacyGap: false,
       evaluations: [
         {
           evaluationId,
@@ -210,7 +209,7 @@ it("renders a countdown against each settled replay time and exposes the full mi
   }
 });
 
-it("retries truncated check or lens collections and renders explicitly empty global collections", async ({
+it("retries truncated probe or lens collections and renders explicitly empty global collections", async ({
   onTestFinished,
 }) => {
   const originalFetch = window.fetch.bind(window);

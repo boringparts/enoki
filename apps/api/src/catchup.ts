@@ -113,6 +113,7 @@ export function createCatchupQueue({
       ) {
         head.remainingBytes = 0;
         queue.shift();
+        head.alertSession?.release?.();
         converged = head.reachesLiveFrontier;
       } else {
         const consumedBytes = Math.min(
@@ -126,6 +127,7 @@ export function createCatchupQueue({
     } catch {
       failed = true;
       queue.shift();
+      head.alertSession?.release?.();
       telemetry.internalError("catchup_slice_failed", startedAt);
     } finally {
       draining = false;
@@ -161,6 +163,7 @@ export function createCatchupQueue({
       readonly acceptedAt: number;
       readonly bytes: number;
       readonly reachesLiveFrontier?: boolean | undefined;
+      readonly observerId?: string | undefined;
     }): void {
       if (disposed) return;
       const reachesLiveFrontier = job.reachesLiveFrontier ?? true;
@@ -175,12 +178,19 @@ export function createCatchupQueue({
         job.acceptedAt,
         job.corrections,
         reachesLiveFrontier,
+        job.observerId,
       );
       const totalItems = Math.max(
         probeSession?.totalItems ?? 0,
         alertSession?.totalItems ?? 0,
       );
-      if (totalItems === 0) return;
+      if (
+        totalItems === 0 &&
+        (alertSession === undefined || alertSession.isDone())
+      ) {
+        alertSession?.release?.();
+        return;
+      }
       queue.push({
         probeSession,
         alertSession,
@@ -208,6 +218,9 @@ export function createCatchupQueue({
       if (scheduled !== undefined) {
         clearImmediate(scheduled);
         scheduled = undefined;
+      }
+      for (const item of queue) {
+        item.alertSession?.release?.();
       }
       queue.length = 0;
       resolveIdleWaiters();

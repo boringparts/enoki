@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 
 import {
+  alertIdFromKey,
+  deriveNodeIndicator,
   noRuleDependencies,
   notificationPolicyPath,
   observedAtSchema,
   type AlertPreview,
+  type AlertSeverity,
   type AlertVerdict,
   type LensPreview,
+  type NodeIndicator,
   type NotificationPolicyPreview,
   type ProbeVerdict,
   type TopologySurface,
@@ -31,16 +35,18 @@ import {
   unobservedLensKeyDiagnostic,
   type AlertProbeSnapshot,
   type AlertRead,
+  type LensAlertSnapshot,
   type LensRead,
   type ProbeRead,
   type RuleDiagnostic,
   type RuleMeasurement,
 } from "@enoki/engine";
 
-import { createAlertService } from "./alert-service.ts";
+import { createAlertService, toEngineProbeSnapshots } from "./alert-service.ts";
 import {
   createHostLensLayerLoader,
   createLensProjection,
+  type LensPreloadedLayers,
 } from "./lens-data.ts";
 import { buildNotificationPolicySnapshot } from "./notification-service.ts";
 import type { Observability } from "./observability.ts";
@@ -238,8 +244,14 @@ export function pushWorkspace(
     const failureIds = new Set<string>();
     const nodeLensReads = new Map<string, NodeLensRead>();
     const observedKindKeys = new Map<string, Set<string>>();
-    let projection: ReturnType<typeof createLensProjection> | undefined;
+    let baselineProjection: ReturnType<typeof createLensProjection> | undefined;
+    let candidateProjection:
+      | ReturnType<typeof createLensProjection>
+      | undefined;
     let projectionFrame: ReturnType<typeof observationFrame> | undefined;
+    let lensQueryContext: ReturnType<typeof createQueryContext> | undefined;
+    let lensProbeSvc: ReturnType<typeof createProbeService> | undefined;
+    let lensAlertSvc: ReturnType<typeof createAlertService> | undefined;
 
     function addWarning(diagnostic: RuleDiagnostic | undefined): void {
       if (diagnostic === undefined) return;
@@ -255,48 +267,77 @@ export function pushWorkspace(
       failureIds.add(id);
       failures.push({ path, message });
     }
-    function lensProjection() {
-      if (projection === undefined) {
+    function sharedLensServices() {
+      if (projectionFrame === undefined) {
         const topology = topologyAt?.(at) ?? observed.topology;
         projectionFrame = {
           ...observed,
           topology,
           nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
         };
-        const lensQuery = createQueryContext(
-          database,
-          at,
-          now,
-          projectionFrame,
-          telemetry.snapshots,
-        );
-        const lensProbeService = createProbeService(
-          database,
-          telemetry.probeEvaluationFinished,
-          telemetry.snapshots,
-        );
-        const lensAlertService = createAlertService({
-          database,
-          probes: lensProbeService,
-          reportEvaluation: telemetry.alertEvaluationFinished,
-          snapshots: telemetry.snapshots,
-        });
-        projection = createLensProjection(
-          database,
-          projectionFrame,
-          now,
-          lensQuery,
-          createHostLensLayerLoader({
-            at,
+      }
+      lensQueryContext ??= createQueryContext(
+        database,
+        at,
+        now,
+        projectionFrame,
+        telemetry.snapshots,
+      );
+      lensProbeSvc ??= createProbeService(
+        database,
+        telemetry.probeEvaluationFinished,
+        telemetry.snapshots,
+      );
+      lensAlertSvc ??= createAlertService({
+        database,
+        probes: lensProbeSvc,
+        reportEvaluation: telemetry.alertEvaluationFinished,
+        snapshots: telemetry.snapshots,
+      });
+      return {
+        frame: projectionFrame,
+        query: lensQueryContext,
+        probes: lensProbeSvc,
+        alerts: lensAlertSvc,
+      };
+    }
+    function baselineLayers(): LensPreloadedLayers {
+      const { query, probes, alerts } = sharedLensServices();
+      return createHostLensLayerLoader({
+        at,
+        now,
+        query,
+        probes,
+        alerts,
+      })();
+    }
+    function lensProjection(useCandidates = false) {
+      if (!useCandidates) {
+        if (baselineProjection === undefined) {
+          const { frame, query, probes, alerts } = sharedLensServices();
+          baselineProjection = createLensProjection(
+            database,
+            frame,
             now,
-            query: lensQuery,
-            probes: lensProbeService,
-            alerts: lensAlertService,
-          }),
+            query,
+            createHostLensLayerLoader({ at, now, query, probes, alerts }),
+            telemetry.lensEvaluationFinished,
+          );
+        }
+        return baselineProjection;
+      }
+      if (candidateProjection === undefined) {
+        const { frame, query } = sharedLensServices();
+        candidateProjection = createLensProjection(
+          database,
+          frame,
+          now,
+          query,
+          () => previewLayers(),
           telemetry.lensEvaluationFinished,
         );
       }
-      return projection;
+      return candidateProjection;
     }
     function observedKeys(kind: RuleReadKind): Set<string> {
       const key = kind === "attr" || kind === "fresh" ? "attr" : "metric";
@@ -397,6 +438,7 @@ export function pushWorkspace(
     let candidateProbes: readonly AlertProbeSnapshot[] | undefined;
     function previewProbes(): readonly AlertProbeSnapshot[] {
       if (candidateProbes !== undefined) return candidateProbes;
+      const { frame } = sharedLensServices();
       const snaps: AlertProbeSnapshot[] = [];
       for (const [probePath, probeSource] of sources) {
         if (!probePath.startsWith("probes/")) continue;
@@ -424,7 +466,7 @@ export function pushWorkspace(
           };
           const { verdict } = evaluateProbe(
             database,
-            observed,
+            frame,
             activation,
             now,
             () => {},
@@ -433,7 +475,7 @@ export function pushWorkspace(
           const sourceId = database.resolveNodeId(activation.binding.sourceId);
           const { nodeId: targetId } = resolveRuleTarget(
             activation,
-            observed,
+            frame,
             database,
           );
           const ownerNodeId = targetId ?? sourceId;
@@ -465,17 +507,150 @@ export function pushWorkspace(
       return candidateProbes;
     }
 
+    let candidateLayers: LensPreloadedLayers | undefined;
+    function previewLayers(): LensPreloadedLayers {
+      if (candidateLayers !== undefined) return candidateLayers;
+      const { frame, query } = sharedLensServices();
+      const probeSnapshots = previewProbes();
+      const candidateAlerts: LensAlertSnapshot[] = [];
+      for (const [alertPath, alertSource] of sources) {
+        if (!alertPath.startsWith("alerts/")) continue;
+        try {
+          const javascript = compiledJs.get(alertPath)!;
+          const deps = compiledDeps.get(alertPath);
+          const runner = alertRunnerFor({
+            hash: hash(alertSource),
+            javascript,
+          });
+          const header = runner.header(now);
+          const activation: RuleActivation<AlertBinding> = {
+            path: alertPath,
+            source: alertSource,
+            hash: hash(alertSource),
+            javascript,
+            binding: resolveAlertBinding(header, live, deps),
+          };
+          const targets: Array<string | undefined> =
+            header.scope === "global"
+              ? [
+                  activation.binding.subjectNodeId === undefined
+                    ? undefined
+                    : database.resolveNodeId(activation.binding.subjectNodeId),
+                ]
+              : [...frame.nodes.keys()];
+          for (const subjectNodeId of targets) {
+            if (
+              header.scope === "global" &&
+              subjectNodeId !== undefined &&
+              frame.retired.has(subjectNodeId)
+            ) {
+              continue;
+            }
+            const { result } = evaluateAlert(
+              database,
+              frame,
+              activation,
+              subjectNodeId,
+              probeSnapshots,
+              now,
+              () => {},
+              { query, getRunner: () => runner },
+            );
+            if (
+              result.status === "evaluated" &&
+              (result.verdict.state === "warning" ||
+                result.verdict.state === "critical")
+            ) {
+              const prev = database.readAlertRuntime(
+                alertPath,
+                subjectNodeId ?? "",
+              );
+              candidateAlerts.push({
+                alertKey: alertPath,
+                alertId: alertIdFromKey(alertPath),
+                kind: "custom",
+                scope: header.scope,
+                title: header.title,
+                severity: result.verdict.state,
+                ...(subjectNodeId === undefined ? {} : { subjectNodeId }),
+                ...(result.verdict.reading === undefined
+                  ? {}
+                  : { reading: result.verdict.reading }),
+                activeSince: prev?.activeSince ?? now,
+              });
+            }
+          }
+        } catch {
+          // Ignore invalid candidate alert snapshot here; the alert loop handles diagnostics.
+        }
+      }
+      const builtinAlerts =
+        baselineLayers().alerts?.filter((a) => a.kind === "builtin") ?? [];
+      const rank = (severity: AlertSeverity) =>
+        severity === "critical" ? 0 : 1;
+      const mergedAlerts = [...builtinAlerts, ...candidateAlerts].sort(
+        (left, right) =>
+          rank(left.severity) - rank(right.severity) ||
+          right.activeSince - left.activeSince ||
+          left.alertId.localeCompare(right.alertId) ||
+          (left.subjectNodeId ?? "").localeCompare(right.subjectNodeId ?? ""),
+      );
+      const alertsByNode = new Map<string, LensAlertSnapshot[]>();
+      for (const alert of mergedAlerts) {
+        if (alert.subjectNodeId === undefined) continue;
+        const list = alertsByNode.get(alert.subjectNodeId) ?? [];
+        list.push(alert);
+        alertsByNode.set(alert.subjectNodeId, list);
+      }
+      const upProbeOwners = new Set(
+        probeSnapshots
+          .filter((probe) => probe.state === "up")
+          .map((probe) => probe.ownerNodeId),
+      );
+      const indicatorsByNode = new Map<string, NodeIndicator>();
+      for (const node of frame.topology.nodes) {
+        indicatorsByNode.set(
+          node.nodeId,
+          deriveNodeIndicator({
+            onlineState: node.onlineState,
+            activeAlerts: alertsByNode.get(node.nodeId) ?? [],
+            hasUpProbe: upProbeOwners.has(node.nodeId),
+          }),
+        );
+      }
+      candidateLayers = {
+        probes: probeSnapshots,
+        alerts: mergedAlerts,
+        alertsByNode,
+        indicatorsByNode,
+      };
+      return candidateLayers;
+    }
+
     function previewAlertRule(
       rulePath: string,
       activation: RuleActivation<AlertBinding>,
-      onRead?: (scope: "node" | "global", read: ProbeRead) => void,
+      onRead?: (
+        scope: "node" | "global",
+        read: ProbeRead,
+        relative: boolean,
+      ) => void,
       getRunner?: () => ReturnType<typeof alertRunnerFor>,
+      useCandidateProbes = true,
     ): { preview: AlertPreview; measurement: RuleMeasurement } {
       const { header } = activation.binding;
       const reportFn = changed.has(rulePath)
         ? telemetry.alertEvaluationFinished
         : () => {};
-      const injectedProbes = previewProbes();
+      const injectedProbes = useCandidateProbes
+        ? previewProbes()
+        : toEngineProbeSnapshots(
+            sharedLensServices().probes.readProbesAt(
+              at,
+              now,
+              sharedLensServices().query,
+            ),
+          );
       if (header.scope === "global") {
         const subjectNodeId =
           activation.binding.subjectNodeId === undefined
@@ -492,7 +667,7 @@ export function pushWorkspace(
           {
             ...(onRead === undefined
               ? {}
-              : { onRead: (r: AlertRead) => onRead("global", r) }),
+              : { onRead: (r: AlertRead) => onRead("global", r, false) }),
             ...(getRunner === undefined ? {} : { getRunner }),
           },
         );
@@ -533,10 +708,7 @@ export function pushWorkspace(
               ? {}
               : {
                   onRead: (r: AlertRead) =>
-                    onRead("node", {
-                      ...r,
-                      nodeId: r.nodeId === node.nodeId ? node.nodeId : r.nodeId,
-                    }),
+                    onRead("node", r, r.nodeId === node.nodeId),
                 }),
             ...(getRunner === undefined ? {} : { getRunner }),
           },
@@ -581,32 +753,19 @@ export function pushWorkspace(
         "hash" | "javascript" | "dependencies"
       >,
       runner = notificationPolicyRunnerFor(candidate),
+      useCandidates = true,
     ): {
       readonly preview: NotificationPolicyPreview;
       readonly measurement: RuleMeasurement;
     } {
       const validation = runner.validate(now);
       if (!validation.ok) throw validation.error;
-      const topology = topologyAt?.(at) ?? observed.topology;
-      const snapshotFrame = {
-        ...observed,
-        topology,
-        nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
-      };
-      const policyAlertService = createAlertService({
-        database,
-        probes: createProbeService(
-          database,
-          telemetry.probeEvaluationFinished,
-          telemetry.snapshots,
-        ),
-        reportEvaluation: telemetry.alertEvaluationFinished,
-        snapshots: telemetry.snapshots,
-      });
+      const { frame, probes, alerts } = sharedLensServices();
       const snapshot = buildNotificationPolicySnapshot({
         database,
-        frame: snapshotFrame,
-        alerts: policyAlertService,
+        frame,
+        alerts,
+        probes,
         at,
         now,
         includeProbes: candidate.dependencies.probes,
@@ -614,6 +773,7 @@ export function pushWorkspace(
           candidate.dependencies.alerts ||
           candidate.dependencies.nodeIndicator ||
           candidate.dependencies.probes,
+        ...(useCandidates ? { preloaded: () => previewLayers() } : {}),
       });
       const firstNode = snapshot.allNodes[0];
       const execution = runner.evaluate({
@@ -680,7 +840,11 @@ export function pushWorkspace(
             !("binding" in previous)
           ) {
             try {
-              before = previewPolicyDecision(previous).preview;
+              before = previewPolicyDecision(
+                previous,
+                notificationPolicyRunnerFor(previous),
+                false,
+              ).preview;
             } catch {
               // A broken active notification policy remains replaceable and removable.
             }
@@ -688,6 +852,7 @@ export function pushWorkspace(
           const after = previewPolicyDecision(
             { hash: sourceHash, javascript, dependencies },
             runner,
+            true,
           );
           if (changedPath) {
             previews.set(path, {
@@ -751,7 +916,7 @@ export function pushWorkspace(
               // A broken active lens remains replaceable and removable.
             }
           }
-          const after = lensProjection().preview(
+          const after = lensProjection(true).preview(
             candidate,
             (request) =>
               collectLensRead(candidate.binding.scope, path, request),
@@ -795,6 +960,9 @@ export function pushWorkspace(
               before = previewAlertRule(
                 path,
                 previous as RuleActivation<AlertBinding>,
+                undefined,
+                undefined,
+                false,
               ).preview;
             } catch {
               before = null;
@@ -803,14 +971,12 @@ export function pushWorkspace(
           const after = previewAlertRule(
             path,
             candidate,
-            (scope, read) =>
+            (scope, read, relative) =>
               collectLensRead(scope, path, {
                 nodeId: read.nodeId,
                 kind: read.kind as LensRead["kind"],
                 key: read.key,
-                relative:
-                  scope === "node" &&
-                  observed.topology.nodes.some((n) => n.nodeId === read.nodeId),
+                relative: scope === "node" && relative,
               }),
             () => runner,
           );
@@ -912,7 +1078,11 @@ export function pushWorkspace(
       let measurement: RuleMeasurement = zeroMeasurement;
       try {
         if (previous !== undefined && !("binding" in previous)) {
-          const preview = previewPolicyDecision(previous);
+          const preview = previewPolicyDecision(
+            previous,
+            notificationPolicyRunnerFor(previous),
+            false,
+          );
           before = preview.preview;
           measurement = preview.measurement;
         } else if (previous?.binding.kind === "probe") {
@@ -929,11 +1099,16 @@ export function pushWorkspace(
           const preview = previewAlertRule(
             path,
             previous as RuleActivation<AlertBinding>,
+            undefined,
+            undefined,
+            false,
           );
           before = preview.preview;
           measurement = preview.measurement;
         } else if (previous?.binding.kind === "lens") {
-          const preview = lensProjection().preview(previous as LensActivation);
+          const preview = lensProjection(false).preview(
+            previous as LensActivation,
+          );
           before = preview.preview;
           measurement = preview.measurement;
         }

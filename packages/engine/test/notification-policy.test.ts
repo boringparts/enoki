@@ -261,4 +261,16 @@ export default {
   if (!loopRes.ok) {
     assert.equal(loopRes.errorCode, "step_budget_exceeded");
   }
+
+  // Invalid custom unit passed to ctx.units.custom(...) fails deterministically at runtime.
+  const badUnitRunner = compileOne(`
+import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    ctx.units.custom({ suffix: "   " } as unknown as { suffix: string });
+    return { sinks: ["ops-email"] };
+  }
+} satisfies NotificationPolicyDefinition;`);
+  const badUnitRes = badUnitRunner.evaluate(baseInvocation());
+  assert.equal(badUnitRes.ok, false);
 });

@@ -112,15 +112,12 @@ void it("validates ProbeHeader, probe paths, and rule paths without debounce", (
     true,
   );
   assert.equal(
-    probePathSchema.safeParse("checks/lan-dns-vip.ts").success,
+    probePathSchema.safeParse("other/lan-dns-vip.ts").success,
     false,
   );
   assert.equal(probePathSchema.safeParse("probes/nested/a.ts").success, false);
   assert.equal(rulePathSchema.safeParse("probes/lan-dns-vip.ts").success, true);
-  assert.equal(
-    rulePathSchema.safeParse("checks/lan-dns-vip.ts").success,
-    false,
-  );
+  assert.equal(rulePathSchema.safeParse("other/lan-dns-vip.ts").success, false);
 
   assert.deepEqual(
     probeHeaderSchema.parse({
@@ -344,7 +341,7 @@ void it("validates probe API schemas, probe links, topology projections, and wor
     ownerNodeId: "n00000002",
     status: "evaluated",
     verdict: { state: "up" },
-    recent: { evaluations: [evalRow], hasLegacyGap: false },
+    recent: { evaluations: [evalRow] },
     availability: {
       from: 0,
       to: 1000,
