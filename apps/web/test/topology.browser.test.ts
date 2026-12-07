@@ -241,7 +241,7 @@ it("renders uniform single-line tiles without fetching node lens results", async
   for (const tile of tiles.elements()) expect(tile.children).toHaveLength(2);
 });
 
-it("renders an equal-size fit and check-link icon toolbar with shared tooltips", async () => {
+it("renders an equal-size fit and probe-link icon toolbar with shared tooltips", async () => {
   await page.viewport(1100, 820);
   const topology = topologyWithStatus(networkSurface());
   const router = createRouter({
@@ -439,7 +439,7 @@ it("labels skeleton links as gateway or neighbor tooltips and spotlights them on
   expect(opacity(gateway.element())).toBe(0.8);
 });
 
-it("retries a replay with missing check links or node fields and accepts empty links", async () => {
+it("retries a replay with missing probe links or node fields and accepts empty links", async () => {
   const topology = topologyWithStatus(networkSurface());
   const node = topology.nodes[0]!;
   const minimal = {
@@ -649,7 +649,7 @@ function installControllableWorkers() {
   };
 }
 
-it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while refreshing and retains state on failure", async ({
+it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while refreshing and retains state on failure", async ({
   onTestFinished,
 }) => {
   await page.viewport(1100, 820);
@@ -843,7 +843,7 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await expect.element(tile).toBeVisible();
   expect(page.getByText("正在准备拓扑…").query()).toBeNull();
 
-  // Release second layout Worker: camera, check toggle, selection, tab, details and scrollTop stay preserved.
+  // Release second layout Worker: camera, probe toggle, selection, tab, details and scrollTop stay preserved.
   workers.controls.at(-1)!.release();
   await Promise.resolve();
   await nextTick();

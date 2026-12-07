@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
-import { activeAlertsResponseSchema } from "@enoki/core";
+import { activeAlertsResponseSchema, workspacePullSchema } from "@enoki/core";
 import { loadScenarioContent } from "@enoki/test-scenarios";
 
 import { docker, until } from "./command.ts";
 import { bridge, connect } from "./network.ts";
 import { verifyOutage } from "./outage.ts";
+import { packedCli } from "./production.ts";
 import type { LabRun } from "./run.ts";
 import { createScenario } from "./scenario.ts";
 
@@ -296,12 +297,50 @@ export async function bypassGateway(run: LabRun) {
   const splitId = surface.nodes.find(
     (n) => n.title === "Bypass client",
   )!.nodeId;
+  await packedCli(lab.center.url, lab.adminToken, [
+    "sink",
+    "set",
+    "ops-hook",
+    "--kind",
+    "webhook",
+    "--url",
+    "http://10.77.0.3:8088/hook",
+  ]);
+  const pulled = workspacePullSchema.parse(
+    await (
+      await fetch(`${lab.center.url}/api/workspace/pull`, {
+        headers: { authorization: `Bearer ${lab.adminToken}` },
+      })
+    ).json(),
+  );
+  const pushPolicyRes = await fetch(`${lab.center.url}/api/workspace/push`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${lab.adminToken}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "carrier-link") return { sinks: ["ops-hook"] };
+    return ctx.suppress("ignore-other");
+  }
+} satisfies NotificationPolicyDefinition;`,
+      },
+    }),
+  });
+  assert.equal(pushPolicyRes.status, 200, "push bypass notifications policy");
   await verifyOutage(run, lab, splitId);
   return {
     center: lab.center,
     adminToken: lab.adminToken,
     acceptedBatches: lab.acceptedBatches,
     ingestEncodings: lab.ingestEncodings,
+    webhookRequests: lab.webhookRequests,
     edgeStatus: lab.edgeStatus,
     briefSurface: lab.briefSurface,
     topology: lab.topology,

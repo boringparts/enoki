@@ -184,7 +184,7 @@ void it("archives a case only with a final verdict and a real guarding rule or e
       [{ verdict: "Final" }, 400],
       [{ verdict: "Final", ruleIds: ["absent-rule"] }, 422],
       [{ verdict: "Final", ruleIds: ["builtin:absent"] }, 422],
-      [{ verdict: "Final", ruleIds: ["checks/old.ts"] }, 400],
+      [{ verdict: "Final", ruleIds: ["unknown/rule.ts"] }, 400],
       [
         {
           verdict: "Final",

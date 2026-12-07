@@ -7,8 +7,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createTestWorld } from "@enoki/api/testing";
 import {
   diagnosticsSnapshotSchema,
+  notificationWebhookPayloadSchema,
   probeEvaluationsResponseSchema,
   probeResultsCollectionSchema,
+  timelineSurfaceSchema,
   type ObservationEnvelope,
 } from "@enoki/core";
 import { createScenarioClient } from "@enoki/test-scenarios";
@@ -21,6 +23,10 @@ function probeEnvelope(
   observedAt: number,
   ok: boolean,
   leaseMs = 60_000,
+  extras?: {
+    readonly load?: number;
+    readonly attributes?: Record<string, string | null>;
+  },
 ): ObservationEnvelope {
   return {
     observerId,
@@ -31,9 +37,19 @@ function probeEnvelope(
     leaseMs,
     output: {
       topology: { anchors: [`wg:${observerId}`] },
-      attributes: { "sys.hostname": observerId },
+      attributes: { "sys.hostname": observerId, ...extras?.attributes },
       metrics: [
         { key: "probe.ok", kind: "gauge", unit: "count", value: ok ? 1 : 0 },
+        ...(extras?.load === undefined
+          ? []
+          : [
+              {
+                key: "sys.load",
+                kind: "gauge" as const,
+                unit: "count" as const,
+                value: extras.load,
+              },
+            ]),
       ],
     },
   };
@@ -679,5 +695,291 @@ export default {
     );
     assert.ok((await transitions()).length >= 2);
     assert.equal(webhook.deliveries.length, 0);
+  });
+});
+
+void it("isolates concurrent live heartbeats from offline backfill timestamps, pending frontier convergence, and historical builtin anomalies", async (t) => {
+  const webhook = await startWebhookRecorder(t);
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken: liveToken } = await client.issueEdgeToken("live-node");
+    const { edgeToken: backfillToken } =
+      await client.issueEdgeToken("backfill-node");
+
+    const t0 = world.clock.now();
+    await client.ingest(
+      liveToken,
+      probeEnvelope("live-node", "ln-0", t0, true, 40_000, { load: 10 }),
+    );
+    await client.ingest(
+      backfillToken,
+      probeEnvelope("backfill-node", "bn-0", t0, true, 40_000, { load: 10 }),
+    );
+
+    const nodesRes = await (await request("/api/nodes")).json();
+    const backfillNodeId = (
+      nodesRes.nodes as Array<{ nodeId: string; title: string }>
+    ).find((n) => n.title === "backfill-node")?.nodeId;
+    assert.ok(backfillNodeId);
+
+    const sinkRes = await request("/api/notification-sinks/ops-hook", "PUT", {
+      kind: "webhook",
+      url: webhook.url,
+    });
+    assert.equal(sinkRes.status, 200);
+
+    const pulled = await (await request("/api/workspace/pull")).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/node-b-wan.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Node B WAN",
+  source: "backfill-node",
+  ttlSeconds: 600,
+  evaluate(ctx) {
+    return ctx.self.metric("probe.ok") === 1 ? ctx.up() : ctx.down({ value: "down" });
+  }
+} satisfies ProbeDefinition;`,
+        "alerts/node-b-load.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Node B Load",
+  ttlSeconds: 600,
+  debounce: 1,
+  evaluate(ctx) {
+    const load = ctx.self.metric("sys.load");
+    if (load === undefined) return ctx.notApplicable();
+    return load >= 80 ? ctx.critical({ value: load }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "alerts/global-node-b-wan.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  subject: "backfill-node",
+  title: "Global Node B WAN",
+  ttlSeconds: 600,
+  debounce: 1,
+  evaluate(ctx) {
+    const probe = ctx.probe("node-b-wan");
+    if (probe.status !== "evaluated") return ctx.unknown();
+    return probe.state === "down" ? ctx.critical({ value: "down" }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (
+      ctx.event.alertId === "node-b-load" ||
+      ctx.event.alertId === "global-node-b-wan" ||
+      ctx.event.alertId === "builtin:collector-error"
+    ) {
+      return { sinks: ["ops-hook"] };
+    }
+    return ctx.suppress("ignore-other");
+  }
+} satisfies NotificationPolicyDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const postCatchupBatch = async (
+      token: string,
+      payload: {
+        envelopes: readonly ObservationEnvelope[];
+        disconnectionRecord?: {
+          startedAt: number;
+          recoveredAt: number;
+          frozenSnapshot: Record<string, unknown>;
+        };
+      },
+    ) => {
+      const response = await fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(response.status, 202);
+      await world.waitForCatchupIdle();
+      await delay(20);
+    };
+
+    const readTransitions = async (from = t0) =>
+      timelineSurfaceSchema.parse(
+        await (
+          await request(
+            `/api/timeline?kind=transitionEvent&from=${from}&limit=200`,
+          )
+        ).json(),
+      ).events;
+
+    // 1. Live node sends heartbeats while backfill-node is disconnected (t0+60s).
+    world.clock.advance(60_000);
+    await client.ingest(
+      liveToken,
+      probeEnvelope("live-node", "ln-1", t0 + 60_000, true, 30_000, {
+        load: 10,
+      }),
+    );
+
+    // 2. Backfill chunk 1 (t0+10s..t0+30s, !reachesLiveFrontier): outage + collector error.
+    world.clock.advance(1_000);
+    await postCatchupBatch(backfillToken, {
+      envelopes: [
+        probeEnvelope("backfill-node", "bn-1", t0 + 10_000, false, 10_000, {
+          load: 95,
+          attributes: { "edge.collector.network.last_error": "dial timeout" },
+        }),
+        probeEnvelope("backfill-node", "bn-2", t0 + 20_000, false, 10_000, {
+          load: 95,
+          attributes: { "edge.collector.network.last_error": "dial timeout" },
+        }),
+        probeEnvelope("backfill-node", "bn-3", t0 + 30_000, false, 10_000, {
+          load: 95,
+          attributes: { "edge.collector.network.last_error": "dial timeout" },
+        }),
+      ],
+    });
+    assert.equal(webhook.deliveries.length, 0);
+
+    // 3. Online node sends live heartbeat RIGHT BETWEEN backfill-node's chunk 1 and chunk 2!
+    world.clock.advance(1_000);
+    await client.ingest(
+      liveToken,
+      probeEnvelope("live-node", "ln-2", t0 + 62_000, true, 30_000, {
+        load: 10,
+      }),
+    );
+    await delay(20);
+    assert.equal(
+      webhook.deliveries.length,
+      0,
+      "Live node heartbeat must not flush pending catchup notifications for another node",
+    );
+
+    // 4. Backfill chunk 2 (t0+40s..t0+50s, recovered + disconnectionRecord -> reachesLiveFrontier).
+    world.clock.advance(1_000);
+    await postCatchupBatch(backfillToken, {
+      envelopes: [
+        probeEnvelope("backfill-node", "bn-4", t0 + 40_000, true, 25_000, {
+          load: 10,
+          attributes: { "edge.collector.network.last_error": null },
+        }),
+        probeEnvelope("backfill-node", "bn-5", t0 + 50_000, true, 25_000, {
+          load: 10,
+          attributes: { "edge.collector.network.last_error": null },
+        }),
+      ],
+      disconnectionRecord: {
+        startedAt: t0 + 10_000,
+        recoveredAt: t0 + 63_000,
+        frozenSnapshot: { phase: "recovered" },
+      },
+    });
+
+    assert.equal(
+      webhook.deliveries.length,
+      0,
+      "Recovered historical backfill must emit zero stale open or orphan recover webhooks",
+    );
+    const recoveredTimeline = await readTransitions(t0 + 1);
+    for (const [alertId, openState] of [
+      ["node-b-load", "critical"],
+      ["global-node-b-wan", "critical"],
+      ["builtin:collector-error", "warning"],
+    ] as const) {
+      assert.ok(
+        recoveredTimeline.some(
+          (e) =>
+            e.kind === "transitionEvent" &&
+            e.alertId === alertId &&
+            e.observedAt === t0 + 10_000 &&
+            e.toState === openState &&
+            (alertId === "global-node-b-wan" ||
+              e.subjectNodeId === backfillNodeId),
+        ),
+        `Expected historical open transition for ${alertId} at t0+10s`,
+      );
+      assert.ok(
+        recoveredTimeline.some(
+          (e) =>
+            e.kind === "transitionEvent" &&
+            e.alertId === alertId &&
+            e.observedAt === t0 + 40_000 &&
+            e.fromState === openState &&
+            e.toState === "ok" &&
+            (alertId === "global-node-b-wan" ||
+              e.subjectNodeId === backfillNodeId),
+        ),
+        `Expected historical recovery transition for ${alertId} at t0+40s`,
+      );
+    }
+
+    // 5. Ongoing outage through chunk 2 up to `now`: must emit ONE live open notification each at convergence.
+    const t2 = t0 + 120_000;
+    world.clock.advance(t2 - world.clock.now());
+    await client.ingest(
+      liveToken,
+      probeEnvelope("live-node", "ln-3", t2, true, 60_000, { load: 10 }),
+    );
+    await postCatchupBatch(backfillToken, {
+      envelopes: [
+        probeEnvelope("backfill-node", "bn-6", t0 + 70_000, false, 10_000, {
+          load: 96,
+          attributes: { "edge.collector.network.last_error": "socket lost" },
+        }),
+        probeEnvelope("backfill-node", "bn-7", t0 + 80_000, false, 10_000, {
+          load: 96,
+          attributes: { "edge.collector.network.last_error": "socket lost" },
+        }),
+      ],
+    });
+    assert.equal(webhook.deliveries.length, 0);
+
+    // Intervening live heartbeat between chunk 1 and live-reaching chunk 2:
+    await client.ingest(
+      liveToken,
+      probeEnvelope("live-node", "ln-4", t2 + 1_000, true, 60_000, {
+        load: 10,
+      }),
+    );
+    await delay(20);
+    assert.equal(webhook.deliveries.length, 0);
+
+    const tEnd = world.clock.advance(1_000);
+    await postCatchupBatch(backfillToken, {
+      envelopes: [
+        probeEnvelope("backfill-node", "bn-8", t0 + 95_000, false, 10_000, {
+          load: 96,
+          attributes: { "edge.collector.network.last_error": "socket lost" },
+        }),
+        probeEnvelope("backfill-node", "bn-9", tEnd, false, 30_000, {
+          load: 96,
+          attributes: { "edge.collector.network.last_error": "socket lost" },
+        }),
+      ],
+      disconnectionRecord: {
+        startedAt: t0 + 70_000,
+        recoveredAt: tEnd,
+        frozenSnapshot: { phase: "ongoing" },
+      },
+    });
+
+    const deliveredAlerts = webhook.deliveries.map((d) => {
+      const payload = notificationWebhookPayloadSchema.parse(d.parsed);
+      return `${payload.action}:${payload.alertId}:${payload.toState}`;
+    });
+    assert.deepEqual(deliveredAlerts.sort(), [
+      "open:builtin:collector-error:warning",
+      "open:global-node-b-wan:critical",
+      "open:node-b-load:critical",
+    ]);
   });
 });

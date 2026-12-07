@@ -556,15 +556,16 @@ function lensInputDiagnostic(
     actual: ts.Type,
     expected: ts.Type,
     path: string,
+    propertyLabel = "lens input property",
   ): string | undefined {
     if (actual === expected) return undefined;
     if (actual.flags & ts.TypeFlags.TypeParameter) {
       const constraint = checker.getBaseConstraintOfType(actual);
-      return constraint && inspect(constraint, expected, path);
+      return constraint && inspect(constraint, expected, path, propertyLabel);
     }
     if (actual.isUnion()) {
       for (const member of actual.types) {
-        const problem = inspect(member, expected, path);
+        const problem = inspect(member, expected, path, propertyLabel);
         if (problem) return problem;
       }
       return undefined;
@@ -575,7 +576,7 @@ function lensInputDiagnostic(
       let firstProblem: string | undefined;
       for (const candidate of expected.types) {
         if (!checker.isTypeAssignableTo(actual, candidate)) continue;
-        const problem = inspect(actual, candidate, path);
+        const problem = inspect(actual, candidate, path, propertyLabel);
         if (!problem) return undefined;
         firstProblem ??= problem;
       }
@@ -595,7 +596,7 @@ function lensInputDiagnostic(
       return (
         actualElement &&
         expectedElement &&
-        inspect(actualElement, expectedElement, `${path}[]`)
+        inspect(actualElement, expectedElement, `${path}[]`, propertyLabel)
       );
     }
 
@@ -607,8 +608,7 @@ function lensInputDiagnostic(
       const expectedType = allowed
         ? checker.getTypeOfSymbol(allowed)
         : indexType;
-      if (!expectedType)
-        return `Unexpected lens input property "${fieldPath}".`;
+      if (!expectedType) return `Unexpected ${propertyLabel} "${fieldPath}".`;
       const fieldType = checker.getTypeOfSymbol(field);
       if (
         name === "suffix" &&
@@ -616,7 +616,12 @@ function lensInputDiagnostic(
         includesBlankString(fieldType)
       )
         return blankSuffix;
-      const problem = inspect(fieldType, expectedType, fieldPath);
+      const problem = inspect(
+        fieldType,
+        expectedType,
+        fieldPath,
+        propertyLabel,
+      );
       if (problem) return problem;
     }
     return undefined;
@@ -662,10 +667,19 @@ function lensInputDiagnostic(
             ? checker.getIndexTypeOfType(type, ts.IndexKind.Number)
             : type;
           if (actual) {
+            const propertyLabel =
+              sdk.method === "custom"
+                ? "unit format property"
+                : sdk.method === "up" || sdk.method === "down"
+                  ? "probe reading property"
+                  : sdk.method === "warning" || sdk.method === "critical"
+                    ? "alert reading property"
+                    : "lens input property";
             const problem = inspect(
               actual,
               checker.getTypeOfSymbolAtLocation(parameter, argument),
               "",
+              propertyLabel,
             );
             if (problem) return diagnosticAt(argument, problem);
           }

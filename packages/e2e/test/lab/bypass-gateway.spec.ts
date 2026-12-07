@@ -1,6 +1,7 @@
 import {
   diagnosticsSnapshotSchema,
   lensResultsCollectionSchema,
+  notificationWebhookPayloadSchema,
   timelineSurfaceSchema,
 } from "@enoki/core";
 import { expect, test } from "@playwright/test";
@@ -292,6 +293,34 @@ test("split gateways recover VIP conflicts and replay real offline observations 
           outageBrief.nodes.find((n) => n.nodeId === lab.splitId)
             ?.nodeIndicator,
         ).toBe("critical");
+        expect(
+          transitions.events.some(
+            (e) =>
+              e.kind === "transitionEvent" &&
+              e.alertId === "carrier-link" &&
+              e.subjectNodeId === lab.splitId &&
+              e.toState === "critical",
+          ),
+        ).toBe(true);
+        expect(
+          transitions.events.some(
+            (e) =>
+              e.kind === "transitionEvent" &&
+              e.alertId === "carrier-link" &&
+              e.subjectNodeId === lab.splitId &&
+              e.fromState === "critical" &&
+              e.toState === "ok",
+          ),
+        ).toBe(true);
+        const webhookDeliveries = await lab.webhookRequests();
+        expect(
+          webhookDeliveries.some((req) => {
+            const parsed = notificationWebhookPayloadSchema.safeParse(
+              JSON.parse(req.body),
+            );
+            return parsed.success && parsed.data.alertId === "carrier-link";
+          }),
+        ).toBe(false);
 
         const diag = diagnosticsSnapshotSchema.parse(
           JSON.parse(

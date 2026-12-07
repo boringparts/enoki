@@ -392,7 +392,7 @@ void it("preserves promoted neighbor identity and node knowledge through a share
   });
 });
 
-void it("attributes peer observations and check signals to the unique live anchor owner at observation time", async () => {
+void it("attributes peer observations and probe/alert signals to the unique live anchor owner at observation time", async () => {
   const [nas] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:network",
@@ -546,7 +546,7 @@ export default {
   }
 });
 
-void it("preserves compacted check counts when a late anchor claim changes a recorded peer's owner", async () => {
+void it("preserves compacted probe counts when a late anchor claim changes a recorded peer's owner", async () => {
   const overlay = (observerId: string) =>
     readScenarioSamples("hybrid-home", {
       observerId,

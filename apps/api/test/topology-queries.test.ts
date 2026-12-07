@@ -247,7 +247,7 @@ void it("queries topology claims by observer, collector, envelopeId, and observa
   assert.equal(legacyClaims.claims[0]?.collectorVersion, "0.7.7");
 });
 
-void it("resolves node identity aliases, addresses, lifecycles, and retirement snapshots without running checks or lenses", async () => {
+void it("resolves node identity aliases, addresses, lifecycles, and retirement snapshots without running probes, alerts, or lenses", async () => {
   const logs: CenterLogEvent[] = [];
   const [nasNet] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
@@ -329,7 +329,7 @@ void it("resolves node identity aliases, addresses, lifecycles, and retirement s
     await send(proxy2Net);
     await send(proxy2Egress);
 
-    // Install throwing check and throwing lens to prove identity & address endpoints run 0 sandboxes.
+    // Install throwing probe and throwing lens to prove identity & address endpoints run 0 sandboxes.
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
@@ -879,8 +879,8 @@ void it("validates topology links query parameters and 404 semantics after authe
       ["/api/topology/links/absent?typo=1", 400, "invalid_query"],
       ["/api/topology/links/absent?at=bad", 400, "invalid_observation_time"],
       ["/api/topology/links/absent?at=0", 404, "link_not_found"],
-      ["/api/topology/links/check%3Aabsent?at=0", 404, "link_not_found"],
-      ["/api/topology/links/check%3A..%2Fbad?at=0", 404, "link_not_found"],
+      ["/api/topology/links/probe%3Aabsent?at=0", 404, "link_not_found"],
+      ["/api/topology/links/probe%3A..%2Fbad?at=0", 404, "link_not_found"],
     ] as const) {
       const anonymous = await fetch(new URL(path, world.url));
       assert.equal(anonymous.status, 401, path);
@@ -893,7 +893,7 @@ void it("validates topology links query parameters and 404 semantics after authe
   });
 });
 
-void it("distinguishes gateway, neighbor, and check links including evaluated, failed, and insufficient single-link reads", async () => {
+void it("distinguishes gateway, neighbor, and probe links including evaluated, failed, and insufficient single-link reads", async () => {
   const logs: CenterLogEvent[] = [];
   const [proxy1Net] = readScenarioSamples("hybrid-home", {
     observerId: "proxy-1",

@@ -62,6 +62,11 @@ export type AlertEvaluationOptions = {
   readonly stepBudget?: number;
   /** Optional outer wall-clock safety limit override in milliseconds. */
   readonly wallClockLimitMs?: number;
+  /** Optional callback recording which probe IDs or wildcard `probes()` were accessed during evaluation. */
+  readonly onProbeReads?: (reads: {
+    readonly probeIds: readonly string[];
+    readonly allProbes: boolean;
+  }) => void;
 };
 
 type InternalInvocation = {
@@ -491,6 +496,8 @@ function alertProgram(
   const probeMap = new Map(
     probeList.map((snapshot) => [snapshot.id, snapshot]),
   );
+  const readProbeIds = new Set<string>();
+  let readAllProbes = false;
 
   function makeSeverityVerdict(
     state: "warning" | "critical",
@@ -565,6 +572,7 @@ function alertProgram(
       if (typeof id !== "string") {
         throw new Error("A probe id must be a string.");
       }
+      readProbeIds.add(id);
       const snapshot = probeMap.get(id);
       if (snapshot === undefined) {
         missing = true;
@@ -574,6 +582,7 @@ function alertProgram(
     },
     probes: () => {
       active();
+      readAllProbes = true;
       return probeList;
     },
     ok: (unexpected?: unknown) => makeSimpleVerdict("ok", unexpected),
@@ -584,12 +593,21 @@ function alertProgram(
     critical: (reading?: unknown) => makeSeverityVerdict("critical", reading),
   });
 
+  const finish = (verdict: AlertVerdict) =>
+    Object.freeze({
+      verdict,
+      probeIds: Object.freeze([...readProbeIds]),
+      allProbes: readAllProbes,
+    });
+
   let result: unknown;
   try {
     result = Reflect.apply(evaluate, undefined, [ctx]);
     active();
   } catch (error) {
-    if (error === stop) return Object.freeze({ state: "unknown" as const });
+    if (error === stop) {
+      return finish(Object.freeze({ state: "unknown" as const }));
+    }
     throw error;
   }
   if (!isPlainObject(result)) {
@@ -600,12 +618,12 @@ function alertProgram(
   const state = Object.getOwnPropertyDescriptor(result, "state")?.value;
   if (state === "ok" || state === "not_applicable" || state === "unknown") {
     assertOwnKeys(result, ["state"], "alert verdict");
-    return Object.freeze({ state });
+    return finish(Object.freeze({ state }));
   }
   if (state === "warning" || state === "critical") {
     assertOwnKeys(result, ["state", "reading"], "alert verdict");
     const reading = Object.getOwnPropertyDescriptor(result, "reading")?.value;
-    return makeSeverityVerdict(state, reading);
+    return finish(makeSeverityVerdict(state, reading));
   }
   throw new Error(
     `Invalid alert verdict state: ${String(state)}. Expected "not_applicable", "ok", "warning", "critical", or "unknown".`,
@@ -669,7 +687,16 @@ export function createAlertRunner(javascript: string) {
       if (!execution.ok) {
         return execution;
       }
-      const verdict = alertVerdictSchema.safeParse(execution.value);
+      const outcome = execution.value as {
+        verdict?: unknown;
+        probeIds?: readonly string[];
+        allProbes?: boolean;
+      };
+      options.onProbeReads?.({
+        probeIds: Array.isArray(outcome?.probeIds) ? outcome.probeIds : [],
+        allProbes: outcome?.allProbes === true,
+      });
+      const verdict = alertVerdictSchema.safeParse(outcome?.verdict);
       if (!verdict.success) {
         return {
           ok: false,

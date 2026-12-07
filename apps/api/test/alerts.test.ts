@@ -839,7 +839,7 @@ export default {
           (a) =>
             a.alertId === "builtin:rule-failed" &&
             a.subjectNodeId === undefined &&
-            a.reading?.value === "notifications.ts: smtp unreachable",
+            a.reading?.value === "notifications.ts",
         ),
     );
     alerts.recordExternalRuleFailure("notifications.ts", undefined, null, now);

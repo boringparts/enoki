@@ -192,6 +192,26 @@ void it("delivers SMTP mail over plaintext, STARTTLS, and implicit TLS with AUTH
     }),
     /timeout|timed out/iu,
   );
+
+  // 5. Refuse plaintext security: "none" on non-loopback hosts.
+  for (const remoteHost of ["10.77.0.3", "smtp.example.test"]) {
+    await assert.rejects(
+      sendSmtpMail({
+        config: {
+          kind: "smtp",
+          host: remoteHost,
+          port: 2525,
+          security: "none",
+          from: "alerts@enoki.test",
+          to: ["ops@enoki.test"],
+        },
+        messageId: "<plain-remote@enoki.test>",
+        subject: "Rejected plaintext remote SMTP",
+        body: "Body",
+      }),
+      /loopback/iu,
+    );
+  }
 });
 
 void it("delivers webhooks with Idempotency-Key, Bearer token, HMAC signature, and safe errors", async (t) => {

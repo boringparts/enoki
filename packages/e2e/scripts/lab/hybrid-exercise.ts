@@ -281,7 +281,12 @@ export async function exerciseHybridHome(
       webhooks: await lab.webhookRequests(),
     }),
     ({ smtp, webhooks }) =>
-      smtp.some((m) => /dns-vip|家庭 DNS/iu.test(m.body)) &&
+      smtp.some(
+        (m) =>
+          m.encrypted &&
+          m.starttlsUpgraded &&
+          /dns-vip|家庭 DNS/iu.test(m.body),
+      ) &&
       webhooks.some(
         (r) =>
           notificationWebhookPayloadSchema.parse(JSON.parse(r.body)).alertId ===
@@ -291,36 +296,17 @@ export async function exerciseHybridHome(
   await lab.checkpoint("vip-failover");
 
   await phase(run, "Changing both observed proxy egress regions");
-  for (const [filter, source, dest, egress] of [
-    ["iptables", "10.12.0.10", "10.77.0.4", "192.0.2.99"],
-    ["ip6tables", "2001:db8:12::10", "2001:db8:77::4", "2001:db8:11::99"],
-  ] as const) {
-    await run.ns(
-      "switch",
-      "ip",
-      "address",
-      "add",
-      egress + (filter === "iptables" ? "/32" : "/128"),
-      "dev",
-      "lo",
-    );
-    await run.ns(
-      "switch",
-      filter,
-      "-t",
-      "nat",
-      "-I",
-      "POSTROUTING",
-      "-s",
-      source,
-      "-d",
-      dest,
-      "-j",
-      "SNAT",
-      "--to-source",
-      egress,
-    );
-  }
+  await run.ns(
+    "switch",
+    "sh",
+    "-ec",
+    [
+      "ip address add 192.0.2.99/32 dev lo",
+      "ip address add 2001:db8:11::99/128 dev lo",
+      "iptables -t nat -I POSTROUTING -s 10.12.0.10 -d 10.77.0.4 -j SNAT --to-source 192.0.2.99",
+      "ip6tables -t nat -I POSTROUTING -s 2001:db8:12::10 -d 2001:db8:77::4 -j SNAT --to-source 2001:db8:11::99",
+    ].join(" && "),
+  );
   await trigger(run, "router", "home-probes");
   const transitions = async () =>
     timelineSurfaceSchema
@@ -411,6 +397,10 @@ export async function exerciseHybridHome(
     (m) => /proxy-1-region/.test(m.body) && /Action: recover/.test(m.body),
   );
   assert.ok(proxyOpen && proxyRecover);
+  assert.equal(proxyOpen.encrypted, true);
+  assert.equal(proxyOpen.starttlsUpgraded, true);
+  assert.equal(proxyRecover.encrypted, true);
+  assert.equal(proxyRecover.starttlsUpgraded, true);
   assert.ok(proxyOpen.headers["message-id"]);
   assert.equal(
     proxyRecover.headers["in-reply-to"],

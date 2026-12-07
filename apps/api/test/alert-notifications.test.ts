@@ -698,7 +698,7 @@ export default {
       activeAfterCrash.alerts.some(
         (a) =>
           a.alertId === "builtin:rule-failed" &&
-          String(a.reading?.value).includes("notifications.ts"),
+          a.reading?.value === "notifications.ts",
       ),
     );
 
@@ -721,9 +721,11 @@ export default {
     const activeAfterLoop = activeAlertsResponseSchema.parse(
       await (await request("/api/alerts")).json(),
     );
-    assert.ok(
-      activeAfterLoop.alerts.some((a) => a.alertId === "builtin:rule-failed"),
+    const loopRuleFailed = activeAfterLoop.alerts.find(
+      (a) => a.alertId === "builtin:rule-failed",
     );
+    assert.ok(loopRuleFailed);
+    assert.equal(loopRuleFailed.reading?.value, "notifications.ts");
 
     // Fix by deleting notifications.ts -> builtin:rule-failed clears immediately & alertRevision still unchanged!
     const pull3 = workspacePullSchema.parse(
@@ -764,7 +766,8 @@ export default {
         (e) =>
           e.category === "rule" &&
           e.ruleKind === "policy" &&
-          e.ruleId === "notifications.ts",
+          e.ruleId === "notifications.ts" &&
+          e.stats.errors >= 2,
       ),
     );
   });

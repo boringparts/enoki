@@ -331,7 +331,6 @@ export const recentProbeEvaluationLimit = 180;
 /** Ordered ascending by `(observedAt ASC, trigger ASC)` with at most `recentProbeEvaluationLimit` recent evaluations. */
 export const recentProbeEvaluationsSchema = z.object({
   evaluations: z.array(recordedProbeEvaluationSchema),
-  hasLegacyGap: z.boolean(),
   outOfRetention: z.boolean().optional(),
 });
 export type RecentProbeEvaluations = z.infer<

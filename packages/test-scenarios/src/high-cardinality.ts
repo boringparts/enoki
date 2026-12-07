@@ -239,7 +239,7 @@ function buildPlan(): HighCardinalityPlan {
     .sort((a, b) => a.observerId.localeCompare(b.observerId));
   for (const [i, source] of sources.entries()) {
     const name = source.output.attributes!["sys.name"];
-    // One cross-site check observes the expired relay and stays visible in the brief.
+    // One cross-site probe observes the expired relay and stays visible in the brief.
     const target =
       i === 0
         ? "relay-cn-1"

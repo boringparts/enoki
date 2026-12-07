@@ -411,6 +411,7 @@ export function createApp(
             !isLiveRealTimeBatch,
             corrections,
             reachesLiveFrontier,
+            observerId,
           );
           flushedSync = true;
         },
@@ -422,6 +423,7 @@ export function createApp(
           acceptedAt: now,
           bytes: body.bytes,
           reachesLiveFrontier: deferred.reachesLiveFrontier,
+          observerId,
         });
       } else if (flushedSync && accepted.length > 0) {
         alertNotifications?.flush();

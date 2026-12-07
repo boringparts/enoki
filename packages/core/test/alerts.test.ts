@@ -130,6 +130,11 @@ void it("validates AlertHeader constraints, paths, builtin metadata, and push pr
     assert.ok(meta, id);
     assert.equal(alertKeyFromId(id), id);
     assert.equal(alertIdFromKey(id), id);
+    assert.equal(
+      /alwaysOn|offline|步数熔断/u.test(meta.description),
+      false,
+      `Builtin description must avoid internal identifiers: ${meta.description}`,
+    );
   }
   assert.equal(alertIdFromKey("alerts/cpu-hot.ts"), "cpu-hot");
   assert.equal(alertKeyFromId("cpu-hot"), "alerts/cpu-hot.ts");

@@ -7,7 +7,12 @@ import { it } from "node:test";
 
 import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
-import { probeResultsCollectionSchema } from "@enoki/core";
+import {
+  lensPreviewSchema,
+  probeResultsCollectionSchema,
+  workspacePullSchema,
+  workspacePushResultSchema,
+} from "@enoki/core";
 import { rawRetentionMs } from "@enoki/db";
 import {
   readScenarioSamples,
@@ -1201,4 +1206,193 @@ export default {
   } finally {
     await center.close();
   }
+});
+
+void it("evaluates candidate probes and alerts during combined workspace push previews and handles node vs cross-node alert read relativity", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken: alphaToken } = await client.issueEdgeToken("alpha");
+    const { edgeToken: betaToken } = await client.issueEdgeToken("beta");
+
+    const t0 = world.clock.now();
+    await client.ingest(alphaToken, {
+      observerId: "alpha",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "a-0",
+      observedAt: t0,
+      leaseMs: 60_000,
+      output: {
+        topology: { anchors: ["wg:alpha"] },
+        attributes: { "sys.hostname": "alpha" },
+        metrics: [{ key: "sys.load", kind: "gauge", unit: "count", value: 15 }],
+      },
+    });
+    await client.ingest(betaToken, {
+      observerId: "beta",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "b-0",
+      observedAt: t0,
+      leaseMs: 60_000,
+      output: {
+        topology: { anchors: ["wg:beta"] },
+        attributes: { "sys.hostname": "beta" },
+        metrics: [
+          { key: "sys.load", kind: "gauge", unit: "count", value: 15 },
+          { key: "beta.only_pct", kind: "gauge", unit: "pct", value: 95 },
+        ],
+      },
+    });
+
+    assert.equal(
+      (
+        await request("/api/notification-sinks/ops-hook", "PUT", {
+          kind: "webhook",
+          url: "http://127.0.0.1:18088/hook",
+        })
+      ).status,
+      200,
+    );
+
+    const pull = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const combinedFiles = {
+      ...pull.files,
+      "probes/beta-pct.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Beta Pct",
+  source: "beta",
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    return (ctx.self.metric("beta.only_pct") ?? 0) >= 90
+      ? ctx.down({ value: "high" })
+      : ctx.up();
+  }
+} satisfies ProbeDefinition;`,
+      "alerts/beta-critical.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Beta Critical",
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    if (ctx.self.title !== "beta") return ctx.notApplicable();
+    return ctx.probe("beta-pct")?.state === "down"
+      ? ctx.critical({ value: "beta high" })
+      : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+      "alerts/relativity-self.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Relativity Self",
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    // Self-read of a metric observed on beta is relative and must NOT warn on alpha.
+    return ctx.self.metric("beta.only_pct") === undefined
+      ? ctx.notApplicable()
+      : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+      "alerts/relativity-cross.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Relativity Cross",
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    // Explicit cross-node read of alpha for a metric unobserved on alpha MUST warn.
+    return ctx.node("alpha").metric("beta.only_pct") === undefined
+      ? ctx.notApplicable()
+      : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+      "lenses/critical-summary.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "stat",
+  id: "critical-summary",
+  title: "Critical Candidate Nodes",
+  project(ctx) {
+    const count = ctx.nodes().filter(
+      (n) =>
+        n.nodeIndicator === "critical" &&
+        n.alerts().some((a) => a.alertId === "beta-critical"),
+    ).length;
+    const probeDown = ctx.probe("beta-pct")?.state === "down" ? 1 : 0;
+    return ctx.stat({ value: count + ":" + probeDown });
+  }
+} satisfies LensDefinition;`,
+      "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    const beta = ctx.node("beta");
+    const hasProbe = ctx.probe("beta-pct")?.state === "down";
+    const hasAlert =
+      beta.nodeIndicator === "critical" &&
+      beta.alerts().some(
+        (a) => a.alertId === "beta-critical" && a.severity === "critical",
+      );
+    if (hasProbe && hasAlert) return { sinks: ["ops-hook"] };
+    return ctx.suppress("missing-candidate-layers");
+  }
+} satisfies NotificationPolicyDefinition;`,
+    };
+
+    for (const dryRun of [true, false]) {
+      const res = await request("/api/workspace/push", "POST", {
+        state: pull.state,
+        dryRun,
+        ignoreWarnings: true,
+        files: combinedFiles,
+      });
+      assert.equal(res.status, 200, await res.clone().text());
+      const body = workspacePushResultSchema.parse(await res.json());
+
+      const lensChange = body.changes.find(
+        (c) => c.path === "lenses/critical-summary.ts",
+      );
+      const afterLens = lensPreviewSchema.parse(lensChange?.after);
+      assert.equal(afterLens.scope, "global");
+      if (
+        afterLens.scope === "global" &&
+        afterLens.outcome.status === "available" &&
+        afterLens.outcome.block.kind === "stat"
+      ) {
+        assert.equal(afterLens.outcome.block.value, "1:1");
+      } else {
+        assert.fail(
+          `Expected available global stat outcome, got ${JSON.stringify(afterLens)}`,
+        );
+      }
+
+      const policyChange = body.changes.find(
+        (c) => c.path === "notifications.ts",
+      );
+      assert.ok(
+        policyChange &&
+          policyChange.after !== null &&
+          "decision" in policyChange.after,
+      );
+      assert.deepEqual(policyChange.after.decision, {
+        kind: "route",
+        sinks: ["ops-hook"],
+      });
+
+      assert.equal(
+        body.warnings.some((w) => w.path === "alerts/relativity-self.ts"),
+        false,
+        "Relative self metric read observed on another node must not warn",
+      );
+      const crossWarnings = body.warnings.filter(
+        (w) => w.path === "alerts/relativity-cross.ts",
+      );
+      assert.equal(crossWarnings.length, 1);
+      assert.match(crossWarnings[0]!.message, /on 1 node/u);
+      assert.match(crossWarnings[0]!.message, /beta\.only_pct/u);
+    }
+  });
 });

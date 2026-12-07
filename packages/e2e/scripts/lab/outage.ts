@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 
-import { timelineEventDetailResponseSchema } from "@enoki/core";
+import {
+  notificationWebhookPayloadSchema,
+  timelineEventDetailResponseSchema,
+  timelineSurfaceSchema,
+} from "@enoki/core";
 
 import { docker, until } from "./command.ts";
 import { packedCli } from "./production.ts";
@@ -149,8 +153,77 @@ export async function verifyOutage(
   );
   await connectivity("unknown");
   await lab.checkpoint("unplugged");
+  // Hold uploads briefly as carrier returns so split buffers `lan.stable_carrier = 1`
+  // into the final recovery chunk while router stays online throughout multi-chunk backfill.
+  await run.ns(
+    "split",
+    "iptables",
+    "-I",
+    "OUTPUT",
+    "-d",
+    "10.77.0.3",
+    "-j",
+    "REJECT",
+  );
   const restored = Date.now();
   await carrier(true);
+  await until(
+    "split carrier collector samples recovered link before upload drains",
+    async () => {
+      const log = await docker(
+        "exec",
+        run.container("split"),
+        "journalctl",
+        "-u",
+        "enoki-edge",
+        "-o",
+        "cat",
+        "--no-pager",
+        "--since",
+        "@" + Math.floor(restored / 1000),
+        "--grep",
+        '"operation":"carrier"',
+      );
+      return log
+        .split("\n")
+        .filter((line) => line.startsWith("{"))
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              at: number;
+              durationMs: number;
+              event: string;
+              errorCode: string | null;
+            },
+        );
+    },
+    (events) =>
+      events.some(
+        (e) =>
+          e.event === "collection" &&
+          (e.errorCode === null || e.errorCode === "buffer_eviction") &&
+          e.at - e.durationMs >= restored,
+      ),
+  );
+  await run.ns(
+    "split",
+    "iptables",
+    "-D",
+    "OUTPUT",
+    "-d",
+    "10.77.0.3",
+    "-j",
+    "REJECT",
+  );
+  // Reset any exponential upload backoff incurred during the brief hold so
+  // persisted pre-recovery + `lan.stable_carrier = 1` envelopes drain immediately.
+  await docker(
+    "exec",
+    run.container("split"),
+    "systemctl",
+    "restart",
+    "enoki-edge",
+  );
   const record = (
     await until(
       "downward carrier transition in the recovered node timeline",
@@ -285,6 +358,44 @@ export async function verifyOutage(
       );
   }
   await connectivity("up");
+  await until(
+    "historical carrier-link critical and recovery transitions recorded without stale webhooks",
+    async () => {
+      const res = await fetch(
+        `${lab.center.url}/api/timeline?kind=transitionEvent&from=${start}&limit=500`,
+        { headers: { authorization: `Bearer ${lab.adminToken}` } },
+      );
+      assert.equal(res.status, 200);
+      return timelineSurfaceSchema.parse(await res.json()).events;
+    },
+    (events) => {
+      const carrierEvents = events.filter(
+        (
+          e,
+        ): e is Extract<(typeof events)[number], { kind: "transitionEvent" }> =>
+          e.kind === "transitionEvent" &&
+          e.alertId === "carrier-link" &&
+          e.subjectNodeId === nodeId,
+      );
+      return (
+        carrierEvents.some((e) => e.toState === "critical") &&
+        carrierEvents.some(
+          (e) => e.fromState === "critical" && e.toState === "ok",
+        )
+      );
+    },
+  );
+  const webhookDeliveries = await lab.webhookRequests();
+  assert.equal(
+    webhookDeliveries.some((req) => {
+      const payload = notificationWebhookPayloadSchema.safeParse(
+        JSON.parse(req.body),
+      );
+      return payload.success && payload.data.alertId === "carrier-link";
+    }),
+    false,
+    "Expected zero stale carrier-link webhook notifications during multi-chunk backfill",
+  );
   const lostRoute = Date.now();
   await run.ns("split", "ip", "route", "del", "default", "via", "192.168.2.2");
   assert.equal(await run.ns("split", "ip", "route", "show", "default"), "");

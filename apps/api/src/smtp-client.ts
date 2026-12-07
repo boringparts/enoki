@@ -2,7 +2,11 @@ import { connect as connectTcp, isIP, type Socket } from "node:net";
 import { hostname } from "node:os";
 import { connect as connectTls, type TLSSocket } from "node:tls";
 
-import { extractMailboxAddress, type SmtpSinkConfig } from "@enoki/core";
+import {
+  extractMailboxAddress,
+  isLoopbackSmtpHost,
+  type SmtpSinkConfig,
+} from "@enoki/core";
 
 export type SmtpMail = {
   readonly config: SmtpSinkConfig;
@@ -371,6 +375,11 @@ async function openInitialSocket(
  */
 export async function sendSmtpMail(mail: SmtpMail): Promise<void> {
   const { config } = mail;
+  if (config.security === "none" && !isLoopbackSmtpHost(config.host)) {
+    throw new Error(
+      'SMTP security "none" is permitted only for loopback hosts (localhost, 127.0.0.0/8, ::1).',
+    );
+  }
   const timeoutMs = mail.timeoutMs ?? defaultSmtpTimeoutMs;
   const fromAddress = extractMailboxAddress(config.from);
   if (fromAddress === undefined) {

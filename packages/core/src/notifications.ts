@@ -87,16 +87,53 @@ export const smtpAuthSchema = z.strictObject({
 });
 export type SmtpAuth = z.infer<typeof smtpAuthSchema>;
 
-export const smtpSinkConfigSchema = z.strictObject({
-  kind: z.literal("smtp"),
-  host: singleLineNoWhitespace("SMTP host"),
-  port: z.number().int().min(1).max(65535),
-  security: smtpSecuritySchema,
-  auth: smtpAuthSchema.optional(),
-  from: mailboxSchema,
-  to: z.array(mailboxSchema).min(1),
-  rejectUnauthorized: z.boolean().optional(),
-});
+const ipv4LoopbackPattern =
+  /^127\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/u;
+
+/** Returns whether an SMTP host targets a local loopback endpoint where plaintext delivery is permitted. */
+export function isLoopbackSmtpHost(host: string): boolean {
+  const normalized = host
+    .trim()
+    .replace(/^\[(.*)\]$/u, "$1")
+    .toLowerCase();
+  if (
+    normalized === "localhost" ||
+    normalized.endsWith(".localhost") ||
+    normalized === "::1" ||
+    normalized === "0:0:0:0:0:0:0:1"
+  ) {
+    return true;
+  }
+  if (ipv4LoopbackPattern.test(normalized)) {
+    return true;
+  }
+  if (normalized.startsWith("::ffff:")) {
+    return ipv4LoopbackPattern.test(normalized.slice("::ffff:".length));
+  }
+  return false;
+}
+
+export const smtpSinkConfigSchema = z
+  .strictObject({
+    kind: z.literal("smtp"),
+    host: singleLineNoWhitespace("SMTP host"),
+    port: z.number().int().min(1).max(65535),
+    security: smtpSecuritySchema,
+    auth: smtpAuthSchema.optional(),
+    from: mailboxSchema,
+    to: z.array(mailboxSchema).min(1),
+    rejectUnauthorized: z.boolean().optional(),
+  })
+  .superRefine((config, ctx) => {
+    if (config.security === "none" && !isLoopbackSmtpHost(config.host)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["security"],
+        message:
+          'SMTP security "none" is permitted only for loopback hosts (localhost, 127.0.0.0/8, ::1).',
+      });
+    }
+  });
 export type SmtpSinkConfig = z.infer<typeof smtpSinkConfigSchema>;
 
 const httpHeaderNameSchema = z

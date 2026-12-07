@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
 import type { ObservationEnvelope } from "@enoki/core";
@@ -247,57 +246,6 @@ void it("handles successor closure, gaps, out-of-order backfill, and same-ms tie
       t0 + 330_000,
     ),
     true,
-  );
-});
-
-void it("backfills collector_leases from existing topology_intervals when upgrading legacy tables", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "enoki-collector-leases-legacy-"));
-  const dbPath = join(dir, "legacy.db");
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const t0 = Date.UTC(2025, 4, 1);
-  const raw = new DatabaseSync(dbPath);
-  raw.exec(`
-    CREATE TABLE topology_intervals (
-      observer_id TEXT NOT NULL,
-      collector_id TEXT NOT NULL,
-      envelope_id TEXT NOT NULL,
-      valid_from INTEGER NOT NULL,
-      valid_to INTEGER NOT NULL,
-      output TEXT NOT NULL,
-      collector_version TEXT,
-      PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)
-    ) STRICT;
-    INSERT INTO topology_intervals VALUES (
-      'legacy-edge', 'builtin:system', 'e-1', ${t0}, ${t0 + 30_000},
-      '{"anchors":["wg:legacy-edge"]}', '1'
-    );
-  `);
-  raw.close();
-
-  let closedFirst = false;
-  const db = openDatabase(dbPath);
-  t.after(() => {
-    if (!closedFirst) db.close();
-  });
-
-  assert.equal(
-    db.hasCollectorLeaseCovering(
-      "legacy-edge",
-      "builtin:system",
-      t0,
-      t0 + 15_000,
-    ),
-    true,
-  );
-  assert.equal(
-    db.hasCollectorLeaseCovering(
-      "legacy-edge",
-      "builtin:system",
-      t0,
-      t0 + 30_000,
-    ),
-    false,
   );
 });
 

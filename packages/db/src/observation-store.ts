@@ -156,12 +156,6 @@ export function createObservationStore(
   sqlite: DatabaseSync,
   mergeNodeKnowledge: (nodeId: string, aliasId: string) => void,
 ) {
-  const hasCollectorLeasesTable =
-    sqlite
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collector_leases'",
-      )
-      .get() !== undefined;
   sqlite.exec(`
     BEGIN;
     CREATE TABLE IF NOT EXISTS topology_nodes (
@@ -203,15 +197,6 @@ export function createObservationStore(
       PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS collector_leases_by_interval ON collector_leases(observer_id, collector_id, valid_to);
-    ${
-      hasCollectorLeasesTable
-        ? ""
-        : `INSERT OR IGNORE INTO collector_leases (
-            observer_id, collector_id, valid_from, envelope_id, valid_to
-          )
-          SELECT observer_id, collector_id, valid_from, envelope_id, valid_to
-          FROM topology_intervals;`
-    }
     CREATE TABLE IF NOT EXISTS self_observations (
       observer_id TEXT NOT NULL,
       observed_at INTEGER NOT NULL,
