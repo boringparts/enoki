@@ -8,10 +8,8 @@ import { getRequestListener, RequestError } from "@hono/node-server";
 import { createAlertService } from "./alert-service.ts";
 import { tokenHash, tokenPattern } from "./auth.ts";
 import { createCatchupQueue } from "./catchup.ts";
-import { createCheckService } from "./check-service.ts";
 import { seedDefaultLenses } from "./default-lenses.ts";
 import { createNotificationService } from "./notification-service.ts";
-import { createNotificationSink } from "./notification-sink.ts";
 import {
   createObservability,
   scheduleCenterSweep,
@@ -22,6 +20,7 @@ import {
 import { createProbeService } from "./probe-service.ts";
 import { observationFrame } from "./rule-data.ts";
 import { createApp } from "./runtime.ts";
+import { createSurfaceService } from "./surface-service.ts";
 
 export type CenterOptions = {
   readonly adminToken: string;
@@ -83,14 +82,10 @@ export async function startCenter(options: CenterOptions) {
     database = undefined;
     telemetry.internalError("database_open_failed", startedAt);
   }
-  const checks =
+  const surfaces =
     database === undefined
       ? undefined
-      : createCheckService(
-          database,
-          telemetry.checkEvaluationFinished,
-          telemetry.snapshots,
-        );
+      : createSurfaceService(database, telemetry.snapshots);
   const probes =
     database === undefined
       ? undefined
@@ -108,15 +103,6 @@ export async function startCenter(options: CenterOptions) {
           reportEvaluation: telemetry.alertEvaluationFinished,
           snapshots: telemetry.snapshots,
         });
-  const notifications =
-    database === undefined
-      ? undefined
-      : createNotificationSink(database, () =>
-          telemetry.internalError(
-            "notification_delivery_failed",
-            performance.now(),
-          ),
-        );
   const alertNotifications =
     database === undefined
       ? undefined
@@ -133,15 +119,13 @@ export async function startCenter(options: CenterOptions) {
     );
   }
   const catchup =
-    database === undefined || checks === undefined
+    database === undefined
       ? undefined
       : createCatchupQueue({
           database,
-          checks,
           probes,
           alerts,
           telemetry,
-          notifications,
           alertNotifications,
         });
   const app = createApp(
@@ -149,8 +133,7 @@ export async function startCenter(options: CenterOptions) {
     tokenHash(options.adminToken),
     telemetry,
     options.webRoot,
-    checks,
-    notifications,
+    surfaces,
     catchup,
     probes,
     alerts,
@@ -173,10 +156,8 @@ export async function startCenter(options: CenterOptions) {
     try {
       const now = telemetry.clock.now();
       database?.maintainMetrics(now);
-      checks?.sweep(now);
       probes?.sweep(now);
       alerts?.sweep(now);
-      notifications?.flush();
       alertNotifications?.sweep(now);
     } catch {
       telemetry.internalError("metric_maintenance_failed", started);
@@ -190,7 +171,6 @@ export async function startCenter(options: CenterOptions) {
     } finally {
       try {
         await catchup?.dispose();
-        await notifications?.close();
         await alertNotifications?.close();
       } finally {
         database?.close();

@@ -280,7 +280,7 @@ it("opens matching AlertInspector, ProbeInspector, or bare GuardRuleInspector fo
                 updatedAt: at,
                 entries: [],
                 resolution: {
-                  checkIds: [
+                  ruleIds: [
                     "builtin:node-offline",
                     "alerts/disk-usage.ts",
                     "probes/lan-dns-vip.ts",
@@ -338,7 +338,7 @@ it("opens matching AlertInspector, ProbeInspector, or bare GuardRuleInspector fo
 
   await page.getByRole("button", { name: "builtin:node-offline" }).click();
   let dialog = page.getByRole("dialog", { name: "节点失联" });
-  await expect.element(dialog.getByText(builtinDef.description!)).toBeVisible();
+  await expect.element(dialog.getByText(builtinDef.description)).toBeVisible();
   expect(dialog.getByRole("button", { name: "重试" }).query()).toBeNull();
   await dialog.getByRole("button", { name: "关闭" }).click();
 

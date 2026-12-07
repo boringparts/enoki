@@ -460,7 +460,7 @@ export async function sendNotificationSinkTest(
       error: true,
     });
     telemetry.telemetry.increment(scope, "failed", 1);
-    throw new Error(safeDeliveryErrorMessage(error));
+    throw new Error(safeDeliveryErrorMessage(error), { cause: error });
   }
 }
 

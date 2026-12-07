@@ -12,7 +12,6 @@ import type { CenterDatabase, LensActivation } from "@enoki/db";
 import { Hono, type Context } from "hono";
 
 import { createAlertService, type AlertService } from "./alert-service.ts";
-import type { CheckService } from "./check-service.ts";
 import {
   emptyQuery,
   failure,
@@ -31,6 +30,7 @@ import { createProbeService, type ProbeService } from "./probe-service.ts";
 import { createQueryContext, observationFrame } from "./rule-data.ts";
 import { lensRunnerFor } from "./rule-runners.ts";
 import { readNodeAt } from "./surface-routes.ts";
+import type { SurfaceService } from "./surface-service.ts";
 
 function parseCsvSet<T extends string>(
   raw: string | undefined,
@@ -59,7 +59,7 @@ function parseKinds(
 function resolveLensScopeContext(
   context: Context<Env>,
   database: CenterDatabase,
-  checks: CheckService,
+  surfaces: SurfaceService,
   telemetry: Observability,
   now: number,
   at: number,
@@ -76,12 +76,7 @@ function resolveLensScopeContext(
       undefined,
       telemetry.snapshots,
     );
-    const topology = checks.readDirectory(
-      at,
-      now,
-      { status: false, checkLinks: false },
-      query,
-    );
+    const topology = surfaces.readDirectory(at, now, query);
     const frame = query.frame();
     return {
       effectiveAt: at,
@@ -98,11 +93,10 @@ function resolveLensScopeContext(
   const found = readNodeAt(
     context,
     database,
-    checks,
+    surfaces,
     now,
     requestedNode,
     String(at),
-    false,
   );
   if (found instanceof Response) return found;
   const { node, at: effectiveAt, topology, frame: cachedFrame } = found;
@@ -193,7 +187,7 @@ function evaluateCollection(
 /** Exposes current lens definitions, single-card projections, and single-track batch collections. */
 export function lensRouter(
   database: CenterDatabase | undefined,
-  checks: CheckService | undefined,
+  surfaces: SurfaceService | undefined,
   telemetry: Observability,
   probes: ProbeService | undefined = database === undefined
     ? undefined
@@ -247,7 +241,7 @@ export function lensRouter(
       });
     })
     .get("/lenses/:lensId/result", scalarQuery("at", "node"), (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined || surfaces === undefined)
         return failure(context, 503, "database_unavailable");
       const now = telemetry.clock.now();
       const { at: time, node: requestedNode } = context.req.valid("query");
@@ -275,7 +269,7 @@ export function lensRouter(
         const resolved = resolveLensScopeContext(
           context,
           database,
-          checks,
+          surfaces,
           telemetry,
           now,
           at,
@@ -314,7 +308,7 @@ export function lensRouter(
       "/lens-results",
       scalarQuery("at", "scope", "node", "kinds"),
       (context) => {
-        if (database === undefined || checks === undefined)
+        if (database === undefined || surfaces === undefined)
           return failure(context, 503, "database_unavailable");
         const now = telemetry.clock.now();
         const {
@@ -347,7 +341,7 @@ export function lensRouter(
           const resolved = resolveLensScopeContext(
             context,
             database,
-            checks,
+            surfaces,
             telemetry,
             now,
             at,

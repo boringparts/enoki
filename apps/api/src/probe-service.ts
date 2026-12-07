@@ -20,13 +20,13 @@ import type { ProbeRead } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
 import {
-  checkIsRetired,
-  checkTarget,
   createQueryContext,
   envelopeSignals,
   evaluateProbe,
   observationFrame,
   readSignals,
+  resolveRuleTarget,
+  ruleTargetsRetired,
   signalKey,
   type ObservationFrame,
   type ProbeEvaluationOutcome,
@@ -134,7 +134,7 @@ export function createProbeService(
     frame: ObservationFrame,
     signals: readonly ProbeSignal[],
   ): void {
-    const resolvedTargetId = checkTarget(rule, frame, database).nodeId;
+    const resolvedTargetId = resolveRuleTarget(rule, frame, database).nodeId;
     database.setProbeDependencies(rule.path, signals, resolvedTargetId);
   }
 
@@ -217,7 +217,7 @@ export function createProbeService(
         frame,
         queryAt,
         skipHistorical: (rule: ProbeRevision, time: number): boolean =>
-          checkIsRetired(
+          ruleTargetsRetired(
             rule,
             frame(time),
             database,
@@ -248,7 +248,7 @@ export function createProbeService(
         createSliceReaders();
       const liveRules = database
         .readRules(undefined, "probe")
-        .filter((rule) => !checkIsRetired(rule, frame(now), database));
+        .filter((rule) => !ruleTargetsRetired(rule, frame(now), database));
       const endIndex = Math.min(changes.length, nextIndex + Math.max(1, limit));
       const sliceStart = nextIndex;
       const retainedFrom = probeRawRetainedFrom(now);
@@ -295,7 +295,11 @@ export function createProbeService(
         for (const rule of liveRules) {
           let targetChanged = false;
           if (topologyChanged && rule.binding.targetAddress !== undefined) {
-            const nextTargetId = checkTarget(rule, frame(now), database).nodeId;
+            const nextTargetId = resolveRuleTarget(
+              rule,
+              frame(now),
+              database,
+            ).nodeId;
             const previousTargetId = database.readProbeTargetId(rule.path);
             targetChanged =
               previousTargetId === undefined
@@ -690,7 +694,7 @@ export function createProbeService(
         return;
       }
       const frame = observationFrame(database, now);
-      if (checkIsRetired(revision, frame, database)) {
+      if (ruleTargetsRetired(revision, frame, database)) {
         database.removeProbeDependencies(path);
         return;
       }
@@ -708,7 +712,7 @@ export function createProbeService(
         const tick = Math.floor(now / sweepInterval) * sweepInterval;
         const trigger = `sweep:${tick}`;
         for (const rule of rules) {
-          if (checkIsRetired(rule, frame, database)) continue;
+          if (ruleTargetsRetired(rule, frame, database)) continue;
           if (database.hasProbeEvaluation(rule.path, trigger)) continue;
           const result = run(rule, frame, now);
           record(rule, trigger, now, result);

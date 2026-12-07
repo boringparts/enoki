@@ -1,29 +1,37 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 
+import type { ProbeVerdict } from "@enoki/core";
 import {
-  createCheckRunner,
   createLensRunner,
+  createProbeRunner,
   createRuleScript,
   ruleStepBudget,
-  type CheckInvocation,
   type LensContext,
   type LensNode,
+  type ProbeInvocation,
 } from "@enoki/engine";
 
-const invocation: CheckInvocation = {
+const invocation: ProbeInvocation = {
   at: 120_000,
-  self: { id: "router", onlineState: "up" },
+  self: { id: "router", title: "Router", onlineState: "up" },
   target: null,
   nodes: {},
+  allNodes: [],
   ttlSeconds: 30,
 };
 
-function check(exportsBody: string) {
-  return createCheckRunner(`exports.default = {
+function probe(exportsBody: string) {
+  return createProbeRunner(`exports.default = {
     name: "Budget", source: "router", ttlSeconds: 30,
     evaluate(ctx) { ${exportsBody} }
   };`);
+}
+
+function readingText(verdict: ProbeVerdict): string {
+  return verdict.state === "unknown"
+    ? ""
+    : String(verdict.reading?.value ?? "");
 }
 
 void it("scales the deterministic step ceiling linearly with the node count", () => {
@@ -77,7 +85,7 @@ void it("aborts while, for, and recursive infinite loops deterministically", () 
     ["recursion", "function spin(n) { return spin(n + 1); } return spin(0);"],
   ] as const;
   for (const [label, body] of bodies) {
-    const execution = check(body).evaluate(invocation, () => undefined);
+    const execution = probe(body).evaluate(invocation, () => undefined);
     assert.equal(execution.ok, false, label);
     if (!execution.ok) {
       assert.equal(execution.errorCode, "step_budget_exceeded", label);
@@ -88,22 +96,23 @@ void it("aborts while, for, and recursive infinite loops deterministically", () 
 });
 
 void it("reuses a frozen context while keeping the simulated clock and module state isolated", () => {
-  const runner = check(`
+  const runner = probe(`
     globalThis.__probeState = (globalThis.__probeState ?? 0) + 1;
-    return ctx.up([
+    return ctx.up({ value: [
       String(Date.now()),
       new Date().toISOString(),
       ctx.at,
       String(globalThis.__probeState),
       String(typeof Math.random),
-    ].join("|"));
+    ].join("|") });
   `);
   for (const at of [120_000, 240_000]) {
     const execution = runner.evaluate({ ...invocation, at }, () => undefined);
     assert.equal(execution.ok, true);
     if (!execution.ok) continue;
-    const [now, date, contextAt, state, random] =
-      execution.value.detail.split("|");
+    const [now, date, contextAt, state, random] = readingText(
+      execution.value,
+    ).split("|");
     assert.equal(now, String(at));
     assert.equal(date, new Date(at).toISOString());
     assert.equal(contextAt, new Date(at).toISOString());
@@ -113,25 +122,27 @@ void it("reuses a frozen context while keeping the simulated clock and module st
 });
 
 void it("discards a context that a rule polluted with an undeletable global", () => {
-  const runner = check(`
+  const runner = probe(`
     if (typeof globalThis.__stuck === "undefined")
       Object.defineProperty(globalThis, "__stuck", { value: "first", configurable: false });
-    return ctx.up(String(globalThis.__stuck));
+    return ctx.up({ value: String(globalThis.__stuck) });
   `);
   const first = runner.evaluate(invocation, () => undefined);
   assert.equal(first.ok, true);
-  if (first.ok) assert.equal(first.value.detail, "first");
+  if (first.ok) assert.equal(readingText(first.value), "first");
   const second = runner.evaluate(
     { ...invocation, at: 240_000 },
     () => undefined,
   );
   assert.equal(second.ok, true);
-  if (second.ok) assert.equal(second.value.detail, "first");
+  if (second.ok) assert.equal(readingText(second.value), "first");
 });
 
 void it("rejects nested sandbox execution from a running rule host callback", () => {
-  const inner = check("return ctx.up();");
-  const outer = check(`return ctx.up(String(ctx.self.attr("sys.load")));`);
+  const inner = probe("return ctx.up();");
+  const outer = probe(
+    `return ctx.up({ value: String(ctx.self.attr("sys.load")) });`,
+  );
   let nestedError = "";
   // The read callback runs inside the outer sandbox; starting another sandbox
   // must be rejected instead of sharing the outer step budget.
@@ -141,16 +152,19 @@ void it("rejects nested sandbox execution from a running rule host callback", ()
     } catch (error) {
       nestedError = error instanceof Error ? error.message : String(error);
     }
-    return { value: nestedError, observedAt: invocation.at };
+    return { value: nestedError, observedAt: invocation.at, stale: false };
   });
   assert.match(nestedError, /Nested rule sandbox execution/u);
   assert.equal(execution.ok, true);
   if (execution.ok)
-    assert.match(execution.value.detail, /Nested rule sandbox execution/u);
+    assert.match(
+      readingText(execution.value),
+      /Nested rule sandbox execution/u,
+    );
 });
 
 void it("resists marker bypass, __enokiCharge shadowing, negative argument charges, and braceless loop arrow syntax collisions", () => {
-  const markerLoop = check(`
+  const markerLoop = probe(`
     const marker = "/*@enoki:instrumented*/";
     if (marker.length > 0) while (true) {}
     return ctx.up();
@@ -170,7 +184,7 @@ void it("resists marker bypass, __enokiCharge shadowing, negative argument charg
       "{ const __enokiCharge = Number; while (true) {} } return ctx.up();",
     ],
   ] as const) {
-    const runner = check(body);
+    const runner = probe(body);
     const blocked = runner.evaluate(invocation, () => undefined);
     assert.equal(blocked.ok, false, `Expected failure for ${label}`);
     if (!blocked.ok) {
@@ -179,7 +193,7 @@ void it("resists marker bypass, __enokiCharge shadowing, negative argument charg
     }
   }
 
-  const argChargeBypass = check(`
+  const argChargeBypass = probe(`
     if (typeof arguments[1] === "function") arguments[1](-1000000);
     while (true) {}
     return ctx.up();
@@ -192,33 +206,33 @@ void it("resists marker bypass, __enokiCharge shadowing, negative argument charg
   for (const [label, body, expectedDetail] of [
     [
       "braceless while false arrow",
-      "let f; while (false) f = () => 1\nreturn ctx.up('ok');",
+      "let f; while (false) f = () => 1\nreturn ctx.up({ value: 'ok' });",
       "ok",
     ],
     [
       "nested braceless while false arrows",
-      "let f; while (false) while (false) f = () => () => 1\nreturn ctx.up('ok');",
+      "let f; while (false) while (false) f = () => () => 1\nreturn ctx.up({ value: 'ok' });",
       "ok",
     ],
     [
       "braceless while executed arrow",
-      "let i = 0, f; while (i++ < 1) f = () => 42\nreturn ctx.up(String(f()));",
+      "let i = 0, f; while (i++ < 1) f = () => 42\nreturn ctx.up({ value: String(f()) });",
       "42",
     ],
     [
       "braceless do-while arrow without semicolon",
-      "let f; do f = () => 7\nwhile (false)\nreturn ctx.up(String(f()));",
+      "let f; do f = () => 7\nwhile (false)\nreturn ctx.up({ value: String(f()) });",
       "7",
     ],
   ] as const) {
-    const res = check(body).evaluate(invocation, () => undefined);
+    const res = probe(body).evaluate(invocation, () => undefined);
     assert.equal(res.ok, true, `${label}: ${res.ok ? "" : res.error.message}`);
-    if (res.ok) assert.equal(res.value.detail, expectedDetail, label);
+    if (res.ok) assert.equal(readingText(res.value), expectedDetail, label);
   }
 });
 
 void it("eliminates globalThis.__enoki* bridges, strips host callback prototypes, and wraps host errors in the sandbox realm", () => {
-  const exploit = check(`
+  const exploit = probe(`
     const leakedGlobals = Reflect.ownKeys(globalThis).filter(
       (key) => typeof key === "string" && key.startsWith("__enoki"),
     );
@@ -228,20 +242,21 @@ void it("eliminates globalThis.__enoki* bridges, strips host callback prototypes
     } catch (error) {
       escaped = "blocked:" + (error instanceof Error ? error.name : typeof error);
     }
-    return ctx.up(JSON.stringify({
+    return ctx.up({ value: JSON.stringify({
       hasRead: "__enokiRead" in globalThis,
       hasInput: "__enokiInput" in globalThis,
       hasBudget: "__enokiBudget" in globalThis,
       leakedGlobals,
       escaped,
-    }));
+    }) });
   `).evaluate(invocation, () => ({
     value: "unused",
     observedAt: invocation.at,
+    stale: false,
   }));
   assert.equal(exploit.ok, true);
   if (exploit.ok) {
-    assert.deepEqual(JSON.parse(exploit.value.detail), {
+    assert.deepEqual(JSON.parse(readingText(exploit.value)), {
       hasRead: false,
       hasInput: false,
       hasBudget: false,
@@ -303,7 +318,7 @@ void it("eliminates globalThis.__enoki* bridges, strips host callback prototypes
 });
 
 void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics across calls", () => {
-  const runner = check(`
+  const runner = probe(`
     const hidden = [
       Object.getPrototypeOf(globalThis),
       Object.getPrototypeOf([][Symbol.iterator]()),
@@ -341,8 +356,8 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
       .map((value) => String(value ?? ""))
       .join("|");
     /secret-([a-z]+)/.exec("secret-token");
-    return ctx.up(
-      JSON.stringify({
+    return ctx.up({
+      value: JSON.stringify({
         unfrozen,
         mutated,
         leaked,
@@ -351,12 +366,12 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
         globalProtoLeaked,
         prevCapture,
       }),
-    );
+    });
   `);
   const first = runner.evaluate(invocation, () => undefined);
   assert.equal(first.ok, true);
   if (first.ok) {
-    assert.deepEqual(JSON.parse(first.value.detail), {
+    assert.deepEqual(JSON.parse(readingText(first.value)), {
       unfrozen: 0,
       mutated: false,
       leaked: false,
@@ -372,7 +387,7 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
   );
   assert.equal(second.ok, true);
   if (second.ok) {
-    assert.deepEqual(JSON.parse(second.value.detail), {
+    assert.deepEqual(JSON.parse(readingText(second.value)), {
       unfrozen: 0,
       mutated: false,
       leaked: false,
@@ -387,11 +402,11 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
 void it("excludes host callback I/O time from the outer wall-clock safety net while aborting pure JS hangs", () => {
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   const callsByKey = new Map<string, number>();
-  const slowIoRunner = check(`
+  const slowIoRunner = probe(`
     const a = ctx.self.attr("sys.a");
     const b = ctx.self.attr("sys.b");
     const aAgain = ctx.self.attr("sys.a");
-    return ctx.up(String(a) + ":" + String(b) + ":" + String(aAgain));
+    return ctx.up({ value: String(a) + ":" + String(b) + ":" + String(aAgain) });
   `);
   const nativeSucceeded = slowIoRunner.evaluate(
     invocation,
@@ -400,7 +415,11 @@ void it("excludes host callback I/O time from the outer wall-clock safety net wh
       // Wait 20ms per read so multiple slow reads exceed wallClockLimitMs: 30,
       // while checking that already-cached keys are never re-fetched on replay.
       Atomics.wait(sleepBuf, 0, 0, 20);
-      return { value: key === "sys.a" ? "A" : "B", observedAt: invocation.at };
+      return {
+        value: key === "sys.a" ? "A" : "B",
+        observedAt: invocation.at,
+        stale: false,
+      };
     },
     { wallClockLimitMs: 30 },
   );
@@ -412,7 +431,7 @@ void it("excludes host callback I/O time from the outer wall-clock safety net wh
       : `${nativeSucceeded.errorCode}: ${nativeSucceeded.error.message}`,
   );
   if (nativeSucceeded.ok) {
-    assert.equal(nativeSucceeded.value.detail, "A:B:A");
+    assert.equal(readingText(nativeSucceeded.value), "A:B:A");
   }
   assert.equal(callsByKey.get("sys.a"), 1);
 
@@ -424,7 +443,11 @@ void it("excludes host callback I/O time from the outer wall-clock safety net wh
       while (performance.now() < until) {
         // Busy-wait inside host JS callback.
       }
-      return { value: key === "sys.a" ? "A" : "B", observedAt: invocation.at };
+      return {
+        value: key === "sys.a" ? "A" : "B",
+        observedAt: invocation.at,
+        stale: false,
+      };
     },
     { wallClockLimitMs: 30 },
   );
@@ -436,10 +459,10 @@ void it("excludes host callback I/O time from the outer wall-clock safety net wh
       : `${jsSucceeded.errorCode}: ${jsSucceeded.error.message}`,
   );
   if (jsSucceeded.ok) {
-    assert.equal(jsSucceeded.value.detail, "A:B:A");
+    assert.equal(readingText(jsSucceeded.value), "A:B:A");
   }
 
-  const catastrophic = check(`
+  const catastrophic = probe(`
     /(a+)+$/.test("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!");
     return ctx.up();
   `).evaluate(invocation, () => undefined, { wallClockLimitMs: 30 });
@@ -448,15 +471,15 @@ void it("excludes host callback I/O time from the outer wall-clock safety net wh
     assert.equal(catastrophic.errorCode, "wall_clock_exceeded");
   }
 
-  const ioThenCatastrophic = check(`
+  const ioThenCatastrophic = probe(`
     const a = ctx.self.attr("sys.a");
     /(a+)+$/.test("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!");
-    return ctx.up(String(a));
+    return ctx.up({ value: String(a) });
   `).evaluate(
     invocation,
     () => {
       Atomics.wait(sleepBuf, 0, 0, 45);
-      return { value: "A", observedAt: invocation.at };
+      return { value: "A", observedAt: invocation.at, stale: false };
     },
     { wallClockLimitMs: 30 },
   );

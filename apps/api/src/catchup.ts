@@ -2,9 +2,7 @@ import type { ObservationEnvelope } from "@enoki/core";
 import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
 
 import type { AlertCatchupSession, AlertService } from "./alert-service.ts";
-import type { CheckService, CatchupSession } from "./check-service.ts";
 import type { NotificationService } from "./notification-service.ts";
-import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
 import type { ProbeCatchupSession, ProbeService } from "./probe-service.ts";
 
@@ -12,35 +10,32 @@ const catchupScope = { category: "catchup", key: "catchup" } as const;
 const defaultSliceSize = 16;
 
 type QueuedCatchup = {
-  readonly session: CatchupSession;
   readonly probeSession?: ProbeCatchupSession | undefined;
   readonly alertSession?: AlertCatchupSession | undefined;
+  readonly totalItems: number;
+  readonly reachesLiveFrontier: boolean;
   readonly totalBytes: number;
   remainingBytes: number;
 };
 
 export type CatchupOptions = {
   readonly database: CenterDatabase;
-  readonly checks: CheckService;
   readonly probes?: ProbeService | undefined;
   readonly alerts?: AlertService | undefined;
   readonly telemetry: Observability;
-  readonly notifications?: NotificationSink | undefined;
   readonly alertNotifications?: NotificationService | undefined;
   readonly sliceSize?: number | undefined;
 };
 
 /**
- * In-process single-thread catchup queue that drains historical check, probe, and
+ * In-process single-thread catchup queue that drains historical probe and
  * alert evaluations in bounded chronological slices between `setImmediate` yields.
  */
 export function createCatchupQueue({
   database,
-  checks,
   probes,
   alerts,
   telemetry,
-  notifications,
   alertNotifications,
   sliceSize = defaultSliceSize,
 }: CatchupOptions) {
@@ -69,11 +64,17 @@ export function createCatchupQueue({
     let bytes = 0;
     let oldestAt = Number.POSITIVE_INFINITY;
     for (const item of queue) {
-      depth += item.session.remainingItems();
+      depth +=
+        (item.probeSession?.remainingItems() ?? 0) +
+        (item.alertSession?.remainingItems() ?? 0);
       bytes += item.remainingBytes;
-      const itemOldest = item.session.oldestRemainingAt();
-      if (itemOldest !== undefined && itemOldest < oldestAt) {
-        oldestAt = itemOldest;
+      for (const candidate of [
+        item.probeSession?.oldestRemainingAt(),
+        item.alertSession?.oldestRemainingAt(),
+      ]) {
+        if (candidate !== undefined && candidate < oldestAt) {
+          oldestAt = candidate;
+        }
       }
     }
     telemetry.telemetry.watermark(catchupScope, {
@@ -96,9 +97,6 @@ export function createCatchupQueue({
     const head = queue[0]!;
     try {
       const processed = database.transact(() => {
-        const checksProcessed = head.session.isDone()
-          ? 0
-          : head.session.runNextSlice(sliceSize);
         const probesProcessed =
           head.probeSession === undefined || head.probeSession.isDone()
             ? 0
@@ -107,22 +105,20 @@ export function createCatchupQueue({
           head.alertSession === undefined || head.alertSession.isDone()
             ? 0
             : head.alertSession.runNextSlice(sliceSize);
-        return Math.max(checksProcessed, probesProcessed, alertsProcessed);
+        return Math.max(probesProcessed, alertsProcessed);
       });
       if (
-        head.session.isDone() &&
         (head.probeSession === undefined || head.probeSession.isDone()) &&
         (head.alertSession === undefined || head.alertSession.isDone())
       ) {
         head.remainingBytes = 0;
         queue.shift();
-        converged = head.session.reachesLiveFrontier;
+        converged = head.reachesLiveFrontier;
       } else {
         const consumedBytes = Math.min(
           head.remainingBytes,
           Math.floor(
-            (head.totalBytes * processed) /
-              Math.max(1, head.session.totalItems),
+            (head.totalBytes * processed) / Math.max(1, head.totalItems),
           ),
         );
         head.remainingBytes = Math.max(0, head.remainingBytes - consumedBytes);
@@ -143,7 +139,6 @@ export function createCatchupQueue({
     }
     if (converged && !disposed) {
       // Only flush after the batch's live frontier transaction commits.
-      notifications?.flush();
       alertNotifications?.flush();
     }
     if (!disposed && queue.length > 0) {
@@ -168,34 +163,29 @@ export function createCatchupQueue({
       readonly reachesLiveFrontier?: boolean | undefined;
     }): void {
       if (disposed) return;
-      const session = checks.prepareCatchup(
-        job.envelopes,
-        job.acceptedAt,
-        job.corrections,
-        job.reachesLiveFrontier ?? true,
-      );
+      const reachesLiveFrontier = job.reachesLiveFrontier ?? true;
       const probeSession = probes?.prepareCatchup(
         job.envelopes,
         job.acceptedAt,
         job.corrections,
-        job.reachesLiveFrontier ?? true,
+        reachesLiveFrontier,
       );
       const alertSession = alerts?.prepareCatchup(
         job.envelopes,
         job.acceptedAt,
         job.corrections,
-        job.reachesLiveFrontier ?? true,
+        reachesLiveFrontier,
       );
-      if (
-        session.totalItems === 0 &&
-        (probeSession === undefined || probeSession.totalItems === 0) &&
-        (alertSession === undefined || alertSession.totalItems === 0)
-      )
-        return;
+      const totalItems = Math.max(
+        probeSession?.totalItems ?? 0,
+        alertSession?.totalItems ?? 0,
+      );
+      if (totalItems === 0) return;
       queue.push({
-        session,
         probeSession,
         alertSession,
+        totalItems,
+        reachesLiveFrontier,
         totalBytes: Math.max(0, job.bytes),
         remainingBytes: Math.max(0, job.bytes),
       });

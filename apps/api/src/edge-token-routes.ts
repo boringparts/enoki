@@ -4,7 +4,7 @@ import { Hono } from "hono";
 
 import { emptyQuery, failure, type Env } from "./http.ts";
 
-/** Read-only endpoints for observer credential metadata and the configured notification sink. */
+/** Read-only endpoints for observer credential metadata. */
 export function edgeTokenRouter(database: CenterDatabase | undefined) {
   return new Hono<Env>()
     .get("/edge-tokens", emptyQuery, (context) => {
@@ -24,10 +24,5 @@ export function edgeTokenRouter(database: CenterDatabase | undefined) {
         return failure(context, 404, "edge_token_not_found");
       }
       return context.json(token, 200);
-    })
-    .get("/notification-sink", emptyQuery, (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      return context.json({ url: database.readNotificationSink() }, 200);
     });
 }

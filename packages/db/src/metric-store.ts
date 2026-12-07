@@ -55,6 +55,38 @@ export type MetricWindowSummary = Omit<MetricWindow, "segments"> & {
   lastRawProvenance?: Provenance;
 };
 
+export type EdgeCollectorSelfObservation = {
+  collectorId: string;
+  durationMs: number;
+  steps?: number;
+  observedAt: number;
+};
+
+export type EdgeObserverSelfObservation = {
+  bufferBacklogCount?: number;
+  bufferBacklogBytes?: number;
+  lastUploadRttMs?: number;
+  lastUploadSuccessAt?: number;
+  collectors: EdgeCollectorSelfObservation[];
+};
+
+type EdgeSampleRow = {
+  observedAt: number;
+  envelopeId: string;
+  sampleIndex: number;
+  value: number;
+};
+
+function isNewerEdgeSample(next: EdgeSampleRow, prev: EdgeSampleRow): boolean {
+  if (next.observedAt !== prev.observedAt) {
+    return next.observedAt > prev.observedAt;
+  }
+  if (next.envelopeId !== prev.envelopeId) {
+    return next.envelopeId > prev.envelopeId;
+  }
+  return next.sampleIndex > prev.sampleIndex;
+}
+
 const sampleColumns = `
   observed_at AS observedAt, envelope_id AS envelopeId, sample_index AS sampleIndex,
   value, previous_value AS previousValue
@@ -183,6 +215,26 @@ export function createMetricStore(sqlite: DatabaseSync) {
   `);
   const lastSample = sqlite.prepare(`
     SELECT observed_at AS observedAt, value
+    FROM metric_samples WHERE series_id = ? AND observed_at BETWEEN ? AND ?
+    ORDER BY observed_at DESC, envelope_id DESC, sample_index DESC LIMIT 1
+  `);
+  const edgeSeriesForObserver = sqlite.prepare(`
+    SELECT id, collector_id AS collectorId, key
+    FROM metric_series
+    WHERE observer_id = ?
+      AND first_at <= ?
+      AND key IN (
+        'edge.collector.duration_ms',
+        'edge.collector.steps',
+        'edge.buffer.backlog_count',
+        'edge.buffer.backlog_bytes',
+        'edge.uplink.last_rtt_ms',
+        'edge.uplink.last_success_at'
+      )
+    ORDER BY collector_id, key, id
+  `);
+  const lastEdgeSample = sqlite.prepare(`
+    SELECT observed_at AS observedAt, envelope_id AS envelopeId, sample_index AS sampleIndex, value
     FROM metric_samples WHERE series_id = ? AND observed_at BETWEEN ? AND ?
     ORDER BY observed_at DESC, envelope_id DESC, sample_index DESC LIMIT 1
   `);
@@ -1024,6 +1076,94 @@ export function createMetricStore(sqlite: DatabaseSync) {
         hours,
         samples,
         gaps: uncovered(from, at, coverageSegments),
+      };
+    },
+    readEdgeObserverSelfObservation(
+      observerId: string,
+      at: number,
+      now: number,
+    ): EdgeObserverSelfObservation {
+      const retainedFrom = rawCutoff(now);
+      const nodeGauges = new Map<string, EdgeSampleRow>();
+      const byCollector = new Map<
+        string,
+        { duration?: EdgeSampleRow; steps?: EdgeSampleRow }
+      >();
+
+      for (const series of edgeSeriesForObserver.all(observerId, at) as Array<{
+        id: number;
+        collectorId: string;
+        key: string;
+      }>) {
+        const sample = lastEdgeSample.get(series.id, retainedFrom, at) as
+          | EdgeSampleRow
+          | undefined;
+        if (sample === undefined || !Number.isFinite(sample.value)) continue;
+        if (
+          series.key === "edge.collector.duration_ms" ||
+          series.key === "edge.collector.steps"
+        ) {
+          const entry = byCollector.get(series.collectorId) ?? {};
+          const slot =
+            series.key === "edge.collector.duration_ms" ? "duration" : "steps";
+          const current = entry[slot];
+          if (current === undefined || isNewerEdgeSample(sample, current)) {
+            entry[slot] = sample;
+            byCollector.set(series.collectorId, entry);
+          }
+          continue;
+        }
+        const current = nodeGauges.get(series.key);
+        if (current === undefined || isNewerEdgeSample(sample, current)) {
+          nodeGauges.set(series.key, sample);
+        }
+      }
+
+      const collectors: EdgeCollectorSelfObservation[] = [];
+      for (const [collectorId, entry] of byCollector) {
+        if (entry.duration === undefined) continue;
+        const duration = entry.duration;
+        const steps =
+          entry.steps !== undefined &&
+          (entry.steps.envelopeId === duration.envelopeId ||
+            entry.steps.observedAt >= duration.observedAt)
+            ? Math.max(0, Math.round(entry.steps.value))
+            : undefined;
+        collectors.push({
+          collectorId,
+          durationMs: Math.max(0, duration.value),
+          ...(steps === undefined ? {} : { steps }),
+          observedAt: duration.observedAt,
+        });
+      }
+      collectors.sort(
+        (left, right) =>
+          right.durationMs - left.durationMs ||
+          right.observedAt - left.observedAt ||
+          left.collectorId.localeCompare(right.collectorId),
+      );
+
+      const backlogCount = nodeGauges.get("edge.buffer.backlog_count")?.value;
+      const backlogBytes = nodeGauges.get("edge.buffer.backlog_bytes")?.value;
+      const uploadRtt = nodeGauges.get("edge.uplink.last_rtt_ms")?.value;
+      const uploadSuccessAt = nodeGauges.get(
+        "edge.uplink.last_success_at",
+      )?.value;
+
+      return {
+        ...(backlogCount === undefined
+          ? {}
+          : { bufferBacklogCount: Math.max(0, Math.round(backlogCount)) }),
+        ...(backlogBytes === undefined
+          ? {}
+          : { bufferBacklogBytes: Math.max(0, Math.round(backlogBytes)) }),
+        ...(uploadRtt === undefined
+          ? {}
+          : { lastUploadRttMs: Math.max(0, uploadRtt) }),
+        ...(uploadSuccessAt === undefined
+          ? {}
+          : { lastUploadSuccessAt: Math.max(0, Math.round(uploadSuccessAt)) }),
+        collectors,
       };
     },
     readMetricBuckets(

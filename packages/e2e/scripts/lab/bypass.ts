@@ -186,10 +186,10 @@ export async function bypassGateway(run: LabRun) {
     { url: lab.center.url, adminToken: lab.adminToken },
     "bypass-gateway",
   );
-  await until("VIP check follows the primary router", lab.topology, (graph) =>
-    graph.checkLinks.some(
+  await until("VIP probe follows the primary router", lab.topology, (graph) =>
+    graph.probeLinks.some(
       (l) =>
-        l.checkId === "gateway-vip" &&
+        l.probeId === "gateway-vip" &&
         l.targetId === primary &&
         l.status === "evaluated" &&
         l.verdict.state === "up",
@@ -198,13 +198,13 @@ export async function bypassGateway(run: LabRun) {
   await run.ns("router", "ip", "addr", "del", vip + "/24", "dev", "lan0");
   await run.ns("bypass", "ip", "addr", "add", vip + "/24", "dev", "lan0");
   await ownership([secondary], false);
-  await until("VIP check follows the standby router", lab.topology, (graph) =>
-    graph.checkLinks.some(
+  await until("VIP probe follows the standby router", lab.topology, (graph) =>
+    graph.probeLinks.some(
       (l) =>
-        l.checkId === "gateway-vip" &&
+        l.probeId === "gateway-vip" &&
         l.targetId === secondary &&
         l.status === "evaluated" &&
-        l.verdict.state === "degraded",
+        l.verdict.state === "down",
     ),
   );
   await lab.checkpoint("handoff");

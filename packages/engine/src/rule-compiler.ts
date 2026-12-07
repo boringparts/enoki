@@ -49,8 +49,9 @@ export type RuleCompilation =
   | { readonly ok: false; readonly diagnostics: readonly RuleDiagnostic[] };
 
 /**
- * Checks candidate check and lens sources against the server-generated ambient @enoki/sdk
- * definitions and emits CommonJS for the rule runner. Diagnostic positions are one-based.
+ * Validates candidate alert, probe, lens, and notification policy sources against
+ * the server-generated ambient @enoki/sdk definitions and emits CommonJS for the
+ * rule runner. Diagnostic positions are one-based.
  */
 export function compileRuleWorkspace(
   sdkDeclaration: string,
@@ -64,7 +65,7 @@ export function compileRuleWorkspace(
 
   for (const [sourcePath, source] of sources) {
     const match =
-      /^(checks|alerts|probes|lenses)\/[^/\\]+\.ts$/u.exec(sourcePath) ??
+      /^(alerts|probes|lenses)\/[^/\\]+\.ts$/u.exec(sourcePath) ??
       (sourcePath === "notifications.ts"
         ? ([sourcePath, "notifications"] as const)
         : null);
@@ -80,15 +81,13 @@ export function compileRuleWorkspace(
     const fileName = workspacePath(sourcePath);
     const witness = workspacePath(`.enoki/rule-${witnesses.size}.ts`);
     const definition =
-      match[1] === "checks"
-        ? "CheckDefinition"
-        : match[1] === "alerts"
-          ? "AlertDefinition"
-          : match[1] === "probes"
-            ? "ProbeDefinition"
-            : match[1] === "notifications"
-              ? "NotificationPolicyDefinition"
-              : "LensDefinition";
+      match[1] === "alerts"
+        ? "AlertDefinition"
+        : match[1] === "probes"
+          ? "ProbeDefinition"
+          : match[1] === "notifications"
+            ? "NotificationPolicyDefinition"
+            : "LensDefinition";
     const moduleSpecifier = JSON.stringify(`../${sourcePath.slice(0, -3)}.js`);
 
     // A type-only witness verifies defaults that have no annotation or satisfies clause.

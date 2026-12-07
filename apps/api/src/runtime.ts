@@ -9,7 +9,6 @@ import {
   observationEnvelopeSchema,
   observerIdSchema,
   workspacePushSchema,
-  notificationSinkSchema,
   type ObservationEnvelope,
 } from "@enoki/core";
 import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
@@ -21,17 +20,20 @@ import { routePath } from "hono/route";
 import type { AlertService } from "./alert-service.ts";
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CatchupQueue } from "./catchup.ts";
-import type { CheckService } from "./check-service.ts";
 import { emptyQuery, failure, readJson, type Env } from "./http.ts";
 import { readIngestJson } from "./ingest-body.ts";
 import { knowledgeRouter } from "./knowledge-routes.ts";
+import { resolveCaseNodeTitle } from "./knowledge.ts";
 import {
   sendNotificationSinkTest,
   type NotificationService,
 } from "./notification-service.ts";
-import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
 import type { ProbeService } from "./probe-service.ts";
+import {
+  createSurfaceService,
+  type SurfaceService,
+} from "./surface-service.ts";
 import { mountWebRoutes } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
@@ -70,8 +72,9 @@ export function createApp(
   adminHash: Buffer,
   telemetry: Observability,
   webRoot?: string,
-  checks?: CheckService,
-  notifications?: NotificationSink,
+  surfaces: SurfaceService | undefined = database === undefined
+    ? undefined
+    : createSurfaceService(database, telemetry.snapshots),
   catchup?: CatchupQueue,
   probes?: ProbeService,
   alerts?: AlertService,
@@ -126,14 +129,23 @@ export function createApp(
   const app = mountWebRoutes(
     middleware,
     database,
-    checks,
+    surfaces,
     telemetry,
     probes,
     alerts,
   )
-    .get("/api/diagnostics", (context) =>
-      context.json(telemetry.diagnosticsSnapshot()),
-    )
+    .get("/api/diagnostics", (context) => {
+      const snapshot = telemetry.diagnosticsSnapshot();
+      if (database === undefined) return context.json(snapshot);
+      const at = telemetry.clock.now();
+      const edgeAgents = database.withReadSnapshot(() =>
+        database.readOnlineEdgeSelfObservations(at, at).map((agent) => ({
+          ...agent,
+          title: resolveCaseNodeTitle(database, agent.nodeId, at),
+        })),
+      );
+      return context.json({ ...snapshot, edgeAgents });
+    })
     .get("/api/health", (context) => {
       context.header("Cache-Control", "no-store");
       try {
@@ -225,15 +237,11 @@ export function createApp(
               revision as Parameters<AlertService["activate"]>[1],
               now,
             );
-            return;
           }
-          checks?.activate(
-            path,
-            revision as Parameters<CheckService["activate"]>[1],
-            now,
-          );
         },
-        checks === undefined ? undefined : (at) => checks.read(at, now),
+        surfaces === undefined
+          ? undefined
+          : (at) => surfaces.readDirectory(at, now),
         (changed) => {
           if (changed.has(notificationPolicyPath)) {
             if (alertNotifications !== undefined) {
@@ -265,7 +273,6 @@ export function createApp(
         );
       }
       if (request.data.dryRun !== true) {
-        notifications?.flush();
         alertNotifications?.flush();
       }
       return context.json(result.result);
@@ -343,18 +350,7 @@ export function createApp(
         );
       }
     })
-    .put("/api/notification-sink", async (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const sink = notificationSinkSchema.safeParse(
-        await readJson(context.req.raw),
-      );
-      if (!sink.success)
-        return failure(context, 400, "invalid_notification_sink");
-      database.setNotificationSink(sink.data.url);
-      return context.body(null, 204);
-    })
-    .route("/api", knowledgeRouter(database, checks, telemetry.clock))
+    .route("/api", knowledgeRouter(database, surfaces, telemetry.clock))
     .post("/api/ingest", async (context) => {
       const ingestStartedAt = performance.now();
       if (database === undefined)
@@ -402,13 +398,6 @@ export function createApp(
             deferred = { observations, corrections, reachesLiveFrontier };
             return;
           }
-          checks?.accept(
-            observations,
-            now,
-            !isLiveRealTimeBatch,
-            corrections,
-            reachesLiveFrontier,
-          );
           probes?.accept(
             observations,
             now,
@@ -435,7 +424,6 @@ export function createApp(
           reachesLiveFrontier: deferred.reachesLiveFrontier,
         });
       } else if (flushedSync && accepted.length > 0) {
-        notifications?.flush();
         alertNotifications?.flush();
       }
       telemetry.ingestFinished({

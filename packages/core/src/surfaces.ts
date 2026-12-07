@@ -13,11 +13,6 @@ import {
   type AttributeRevision,
 } from "./attributes.ts";
 import {
-  checkAvailabilitySchema,
-  checkLinkSchema,
-  checkResultCollectionItemSchema,
-} from "./checks.ts";
-import {
   caseIndexSchema,
   guardrailSchema,
   type Guardrail,
@@ -120,7 +115,6 @@ export const nodeSurfaceSchema = z.object({
   lastSeenAt: z.number().optional(),
   metrics: z.array(metricCatalogEntrySchema).optional(),
   lensOutcomes: z.array(lensBlockOutcomeSchema).optional(),
-  checks: z.array(checkAvailabilitySchema),
 });
 export type NodeSurface = z.infer<typeof nodeSurfaceSchema>;
 
@@ -142,7 +136,6 @@ export const topologySurfaceSchema = z.object({
   at: z.number(),
   nodes: z.array(nodeSurfaceSchema),
   links: z.array(topologyLinkSchema),
-  checkLinks: z.array(checkLinkSchema),
   probeLinks: z.array(probeLinkSchema).optional(),
   lanScopes: z.array(lanScopeSchema),
 });
@@ -210,21 +203,6 @@ export const topologyWithStatusSchema = topologyGraphSchema.extend({
 });
 export type TopologyWithStatus = z.infer<typeof topologyWithStatusSchema>;
 
-export const topologyWithCheckLinksSchema = topologyGraphSchema.extend({
-  checkLinks: z.array(checkLinkSchema),
-});
-export type TopologyWithCheckLinks = z.infer<
-  typeof topologyWithCheckLinksSchema
->;
-
-export const topologyWithStatusAndCheckLinksSchema =
-  topologyWithStatusSchema.extend({
-    checkLinks: z.array(checkLinkSchema),
-  });
-export type TopologyWithStatusAndCheckLinks = z.infer<
-  typeof topologyWithStatusAndCheckLinksSchema
->;
-
 export const topologyWithProbeLinksSchema = topologyGraphSchema.extend({
   probeLinks: z.array(probeLinkSchema),
 });
@@ -240,22 +218,8 @@ export type TopologyWithStatusAndProbeLinks = z.infer<
   typeof topologyWithStatusAndProbeLinksSchema
 >;
 
-export const topologyWithAllLinksSchema = topologyWithCheckLinksSchema.extend({
-  probeLinks: z.array(probeLinkSchema),
-});
-export type TopologyWithAllLinks = z.infer<typeof topologyWithAllLinksSchema>;
-
-export const topologyWithStatusAndAllLinksSchema =
-  topologyWithStatusAndCheckLinksSchema.extend({
-    probeLinks: z.array(probeLinkSchema),
-  });
-export type TopologyWithStatusAndAllLinks = z.infer<
-  typeof topologyWithStatusAndAllLinksSchema
->;
-
 export const nodeStatusPartSchema = z.enum([
   "online",
-  "checks",
   "conflicts",
   "indicator",
 ]);
@@ -276,11 +240,6 @@ export const nodeStatusOnlineSchema = nodeStatusBaseSchema.extend({
   collectorErrors: nodeSurfaceSchema.shape.collectorErrors,
 });
 export type NodeStatusOnline = z.infer<typeof nodeStatusOnlineSchema>;
-
-export const nodeStatusChecksSchema = nodeStatusBaseSchema.extend({
-  checks: z.array(checkResultCollectionItemSchema),
-});
-export type NodeStatusChecks = z.infer<typeof nodeStatusChecksSchema>;
 
 export const nodeStatusConflictsSchema = nodeStatusBaseSchema.extend({
   topologyConflicts: z.array(topologyConflictSchema),
@@ -360,7 +319,6 @@ export function projectNodeSurface(
     ...(role === undefined ? {} : { role }),
     activeAlerts: [],
     nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
-    checks: [],
     attributes,
     ...collectorErrors(attributes),
   };
@@ -377,7 +335,6 @@ export function projectTopologySurface(
       const surface = projectNodeSurface(node, query);
       return withGuardrail(surface, guardrails?.get(node.nodeId));
     }),
-    checkLinks: [],
   };
 }
 
@@ -487,7 +444,6 @@ export function projectRetiredNode(
     onlineState,
     activeAlerts: [],
     nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
-    checks: [],
   };
 }
 
@@ -511,7 +467,6 @@ export const briefNodeSchema = nodeSurfaceSchema
     lanScopes: true,
     lastSeenAt: true,
     guardrail: true,
-    checks: true,
   })
   .extend({
     guardrailScope: z.literal("current").optional(),
@@ -530,7 +485,7 @@ export const briefNodeSchema = nodeSurfaceSchema
   });
 
 export const briefSurfaceSchema = topologySurfaceSchema
-  .pick({ at: true, lanScopes: true, checkLinks: true, probeLinks: true })
+  .pick({ at: true, lanScopes: true, probeLinks: true })
   .extend({
     guardrailScope: z.literal("current"),
     verdictScope: z.literal("current"),

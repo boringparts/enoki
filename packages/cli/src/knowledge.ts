@@ -15,7 +15,7 @@ import {
   caseVerdictSchema,
   createCaseSchema,
   guardrailSchema,
-  guardingCheckIdsSchema,
+  guardingRuleIdsSchema,
   knowledgeNodeIdSchema,
   retirementSchema,
   type CaseRecord,
@@ -128,8 +128,8 @@ function caseLines(record: CaseRecord): string[] {
     ),
     ...(record.resolution === undefined
       ? []
-      : "checkIds" in record.resolution
-        ? [`Guarding checks: ${record.resolution.checkIds.join(", ")}`]
+      : "ruleIds" in record.resolution
+        ? [`Guarding rules: ${record.resolution.ruleIds.join(", ")}`]
         : [`Exemption: ${record.resolution.exemption}`]),
   ];
 }
@@ -378,32 +378,32 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
       parent: "case",
       name: "archive",
       description:
-        "Archive an open case with a final verdict and guarding checks or an exemption.",
+        "Archive an open case with a final verdict and guarding rules or an exemption.",
       fields: {
         caseId,
         verdict,
-        checkIds: {
+        ruleIds: {
           kind: "repeatableOption",
-          longOption: "--check",
-          description: "Active guarding check ID",
+          longOption: "--rule",
+          description: "Active guarding rule ID",
         },
         exemption: {
           kind: "valueOption",
           longOption: "--exemption",
-          description: "Reason no guarding check is needed",
+          description: "Reason no guarding rule is needed",
         },
       },
       input: caseInput.extend({
         verdict: caseVerdictSchema,
-        checkIds: guardingCheckIdsSchema.optional(),
+        ruleIds: guardingRuleIdsSchema.optional(),
         exemption: caseExemptionSchema.optional(),
       }),
       usageConstraints: [
         {
           kind: "when",
           all: [{ kind: "present", field: "exemption" }],
-          onMatch: { forbid: ["checkIds"] },
-          otherwise: { require: ["checkIds"] },
+          onMatch: { forbid: ["ruleIds"] },
+          otherwise: { require: ["ruleIds"] },
         },
       ],
       examples: [
@@ -411,7 +411,7 @@ export function knowledgeCommands(define: DefineCli<CliDependencies>) {
           input: {
             ...caseExample,
             verdict: "The new route restored DNS",
-            checkIds: ["resolver-route"],
+            ruleIds: ["alerts/resolver-route.ts"],
           },
         },
       ],

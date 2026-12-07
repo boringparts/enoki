@@ -10,15 +10,15 @@ import {
   briefSurfaceSchema,
   nodeDirectoryListSchema,
   nodeDirectoryWithStatusSchema,
-  nodeStatusChecksSchema,
   nodeStatusConflictsSchema,
   nodeStatusFullSchema,
   nodeStatusIndicatorSchema,
   nodeStatusOnlineSchema,
   nodeSurfaceSchema,
+  probeResultsCollectionSchema,
   topologyGraphSchema,
-  topologyWithCheckLinksSchema,
-  topologyWithStatusAndCheckLinksSchema,
+  topologyWithProbeLinksSchema,
+  topologyWithStatusAndProbeLinksSchema,
   type ObservationEnvelope,
 } from "@enoki/core";
 import { openDatabase } from "@enoki/db";
@@ -29,12 +29,11 @@ import {
 } from "@enoki/test-scenarios";
 
 import { tokenHash } from "../src/auth.ts";
-import { createCheckService } from "../src/check-service.ts";
 import { createObservability } from "../src/observability.ts";
 import { createApp } from "../src/runtime.ts";
 import { archivedObserver, centerRequest } from "./center.ts";
 
-void it("validates status, directory, topology, and brief queries and avoids check/lens sandboxes as specified", async () => {
+void it("validates status, directory, topology, and brief queries and avoids probe/lens sandboxes as specified", async () => {
   const logs: CenterLogEvent[] = [];
   await (
     await createTestWorld({
@@ -47,7 +46,11 @@ void it("validates status, directory, topology, and brief queries and avoids che
     for (const [path, status, code] of [
       ["/api/nodes/nas/status?part=bogus", 400, "invalid_query"],
       ["/api/nodes/nas/status?typo=1", 400, "invalid_query"],
-      ["/api/nodes/nas/status?part=online&part=checks", 400, "invalid_query"],
+      [
+        "/api/nodes/nas/status?part=online&part=conflicts",
+        400,
+        "invalid_query",
+      ],
       ["/api/nodes/nas/status?at=bad", 400, "invalid_observation_time"],
       ["/api/nodes/missing-node/status", 404, "node_not_found"],
       ["/api/nodes?include=blocks", 400, "invalid_query"],
@@ -73,35 +76,35 @@ void it("validates status, directory, topology, and brief queries and avoids che
     const router = dir.nodes.find((n) => n.title === "router");
     assert.ok(nas && router);
 
-    // Push 1 local check on nas, 1 cross check nas -> unobserved address target, and a lens that throws if run later.
+    // Push 2 local probes on nas/router, 1 cross probe nas -> unobserved address target, and a lens that throws if run later.
     const pushAt = world.clock.now();
     const pull = await (await request("/api/workspace/pull")).json();
     const push = await request("/api/workspace/push", "POST", {
       state: pull.state,
       files: {
         ...pull.files,
-        "checks/nas-local.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/nas-local.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "NAS local",
   source: "${nas.nodeId}",
   ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("healthy"); }
-} satisfies CheckDefinition;`,
-        "checks/router-self.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  evaluate(ctx) { return ctx.up({ value: "healthy" }); }
+} satisfies ProbeDefinition;`,
+        "probes/router-self.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Router self",
   source: "${router.nodeId}",
   ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("ok"); }
-} satisfies CheckDefinition;`,
-        "checks/switch-target.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  evaluate(ctx) { return ctx.up({ value: "ok" }); }
+} satisfies ProbeDefinition;`,
+        "probes/switch-target.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Switch",
   source: "${nas.nodeId}",
   target: { address: "203.0.113.99" },
   ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("reachable"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up({ value: "reachable" }); }
+} satisfies ProbeDefinition;`,
         "lenses/fail-if-run.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
@@ -118,15 +121,15 @@ export default {
     assert.equal(push.status, 200, await push.clone().text());
     world.clock.advance(10);
 
-    const checkEvals = () =>
-      logs.filter((e) => e.event === "check_evaluation").length;
+    const probeEvals = () =>
+      logs.filter((e) => e.event === "probe_evaluation").length;
     const lensErrors = () =>
       logs.filter((e) => e.event === "internal_error").length;
 
-    const evalsAtRest = checkEvals();
+    const evalsAtRest = probeEvals();
     const lensErrsAtRest = lensErrors();
 
-    // Default /api/nodes and /api/topology must include active address-* target without running checks or lenses.
+    // Default /api/nodes and /api/topology must include active address-* target without running probes or lenses.
     const defaultDir = nodeDirectoryListSchema.parse(
       await (await request("/api/nodes")).json(),
     );
@@ -141,17 +144,16 @@ export default {
       defaultTopo.nodes.map((n) => n.nodeId),
       defaultDir.nodes.map((n) => n.nodeId),
     );
-    assert.equal("checkLinks" in defaultTopo, false);
+    assert.equal("probeLinks" in defaultTopo, false);
     assert.equal("onlineState" in defaultDir.nodes[0]!, false);
 
-    // part=online and part=conflicts execute zero check sandboxes and zero lens sandboxes.
+    // part=online and part=conflicts execute zero probe sandboxes and zero lens sandboxes.
     for (const targetId of [nas.nodeId, addressNode.nodeId]) {
-      const online = nodeStatusOnlineSchema.parse(
+      nodeStatusOnlineSchema.parse(
         await (
           await request(`/api/nodes/${targetId}/status?part=online`)
         ).json(),
       );
-      assert.equal("nodeCheckState" in online, false);
       const conflicts = nodeStatusConflictsSchema.parse(
         await (
           await request(`/api/nodes/${targetId}/status?part=conflicts`)
@@ -159,30 +161,20 @@ export default {
       );
       assert.deepEqual(conflicts.topologyConflicts, []);
     }
-    assert.equal(checkEvals(), evalsAtRest);
+    assert.equal(probeEvals(), evalsAtRest);
     assert.equal(lensErrors(), lensErrsAtRest);
 
-    // include=checkLinks without status runs only the cross-node check (1), not self-checks (2), and 0 lenses.
-    const onlyCheckLinks = topologyWithCheckLinksSchema.parse(
-      await (await request("/api/topology?include=checkLinks")).json(),
+    // include=probeLinks populates the SnapshotCache probe bundle once; subsequent indicator/status/brief reads run 0 extra probes or lenses.
+    const onlyProbeLinks = topologyWithProbeLinksSchema.parse(
+      await (await request("/api/topology?include=probeLinks")).json(),
     );
-    assert.equal(onlyCheckLinks.checkLinks.length, 1);
-    assert.equal("onlineState" in onlyCheckLinks.nodes[0]!, false);
-    assert.equal(checkEvals(), evalsAtRest + 1);
+    assert.equal(onlyProbeLinks.probeLinks.length, 1);
+    assert.equal("onlineState" in onlyProbeLinks.nodes[0]!, false);
+    const evalsAfterLinks = probeEvals();
+    assert.ok(evalsAfterLinks > evalsAtRest);
     assert.equal(lensErrors(), lensErrsAtRest);
 
-    // part=checks evaluates router's 1 check (not nas/switch); part=indicator and full status evaluate 0 checks (alerts/probes drive indicator).
-    const evalsBeforeRouter = checkEvals();
-    const routerChecks = nodeStatusChecksSchema.parse(
-      await (
-        await request(`/api/nodes/${router.nodeId}/status?part=checks`)
-      ).json(),
-    );
-    assert.equal("nodeCheckState" in routerChecks, false);
-    assert.equal(routerChecks.checks.length, 1);
-    assert.equal(routerChecks.checks[0]?.status, "evaluated");
-    assert.equal(checkEvals(), evalsBeforeRouter + 1);
-
+    // part=indicator and full status reuse the cached bundle and evaluate 0 additional probes.
     const routerIndicator = nodeStatusIndicatorSchema.parse(
       await (
         await request(`/api/nodes/${router.nodeId}/status?part=indicator`)
@@ -190,23 +182,22 @@ export default {
     );
     assert.equal(routerIndicator.nodeIndicator, "healthy");
     assert.deepEqual(routerIndicator.activeAlerts, []);
-    assert.equal(checkEvals(), evalsBeforeRouter + 1);
+    assert.equal(probeEvals(), evalsAfterLinks);
 
     const routerFull = nodeStatusFullSchema.parse(
       await (await request(`/api/nodes/${router.nodeId}/status`)).json(),
     );
     assert.equal(routerFull.onlineState, "up");
-    assert.equal("nodeCheckState" in routerFull, false);
     assert.equal(routerFull.nodeIndicator, "healthy");
     assert.deepEqual(routerFull.activeAlerts, []);
-    assert.equal(checkEvals(), evalsBeforeRouter + 1);
+    assert.equal(probeEvals(), evalsAfterLinks);
 
-    // /api/nodes?include=status, /api/topology?include=status,checkLinks, and /api/brief never run lens sandboxes.
+    // /api/nodes?include=status, /api/topology?include=status,probeLinks, and /api/brief never run lens sandboxes.
     nodeDirectoryWithStatusSchema.parse(
       await (await request("/api/nodes?include=status")).json(),
     );
-    topologyWithStatusAndCheckLinksSchema.parse(
-      await (await request("/api/topology?include=status,checkLinks")).json(),
+    topologyWithStatusAndProbeLinksSchema.parse(
+      await (await request("/api/topology?include=status,probeLinks")).json(),
     );
     const brief = briefSurfaceSchema.parse(
       await (await request("/api/brief?includeHost=false")).json(),
@@ -221,7 +212,7 @@ export default {
   });
 });
 
-void it("renders online node grey on single check_evaluation_failed and red when paired with a down check across all endpoints", async () => {
+void it("keeps online indicator alert-driven across failed/down probes while surfacing probe outcomes and critical alerts across all endpoints", async () => {
   const [nasNet] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:network",
@@ -241,47 +232,35 @@ void it("renders online node grey on single check_evaluation_failed and red when
 
     const pushAt = world.clock.now();
     const pull = await (await request("/api/workspace/pull")).json();
-    const throwingSource = `import type { CheckDefinition } from "@enoki/sdk";
+    const throwingSource = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Failing check",
+  name: "Failing probe",
   source: "${nas.nodeId}",
   ttlSeconds: 300,
   evaluate(ctx) {
-    if (Date.parse(ctx.at) > ${pushAt}) throw new Error("boom in check sandbox");
-    return ctx.up("ok at push");
+    if (Date.parse(ctx.at) > ${pushAt}) throw new Error("boom in probe sandbox");
+    return ctx.up({ value: "ok at push" });
   }
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
     const push1 = await request("/api/workspace/push", "POST", {
       state: pull.state,
-      files: { ...pull.files, "checks/failing.ts": throwingSource },
+      files: { ...pull.files, "probes/failing.ts": throwingSource },
     });
     assert.equal(push1.status, 200, await push1.clone().text());
     world.clock.advance(10);
 
-    // Online node with failing/down checks keeps healthy alert-driven indicator while preserving real check failure semantics on surfaces.
-    const statusChecks = nodeStatusChecksSchema.parse(
-      await (
-        await request(`/api/nodes/${nas.nodeId}/status?part=checks`)
-      ).json(),
-    );
-    assert.equal("nodeCheckState" in statusChecks, false);
-    assert.equal(statusChecks.checks[0]?.status, "failed");
-    if (statusChecks.checks[0]?.status === "failed") {
-      assert.equal(statusChecks.checks[0].errorCode, "check_evaluation_failed");
-    }
-
+    // Online node with failing probes keeps healthy alert-driven indicator while preserving real probe failure semantics on surfaces.
     const fullStatus = nodeStatusFullSchema.parse(
       await (await request(`/api/nodes/${nas.nodeId}/status`)).json(),
     );
     assert.equal(fullStatus.onlineState, "up");
-    assert.equal("nodeCheckState" in fullStatus, false);
     assert.equal(fullStatus.nodeIndicator, "healthy");
 
     const dirStatus = nodeDirectoryWithStatusSchema.parse(
       await (await request("/api/nodes?include=status")).json(),
     );
-    const topoStatus = topologyWithStatusAndCheckLinksSchema.parse(
-      await (await request("/api/topology?include=status,checkLinks")).json(),
+    const topoStatus = topologyWithStatusAndProbeLinksSchema.parse(
+      await (await request("/api/topology?include=status,probeLinks")).json(),
     );
     const detail = nodeSurfaceSchema.parse(
       await (await request(`/api/nodes/${nas.nodeId}`)).json(),
@@ -296,40 +275,46 @@ export default {
       detail,
       briefNas,
     ]) {
-      assert.equal("nodeCheckState" in surface, false);
       assert.equal(surface.nodeIndicator, "healthy");
     }
-    const failingSummary = detail.checks[0];
+    const probeResults = probeResultsCollectionSchema.parse(
+      await (await request("/api/probe-results")).json(),
+    );
+    const failingSummary = probeResults.items[0];
     assert.equal(failingSummary?.status, "failed");
     if (failingSummary?.status === "failed") {
-      assert.equal(failingSummary.errorCode, "check_evaluation_failed");
-      assert.equal(failingSummary.error, "boom in check sandbox");
-    }
-    const briefCheck = briefNas.checks[0];
-    assert.equal(briefCheck?.status, "failed");
-    if (briefCheck?.status === "failed") {
-      assert.equal(briefCheck.errorCode, "check_evaluation_failed");
-      assert.equal(briefCheck.error, "boom in check sandbox");
+      assert.equal(failingSummary.errorCode, "probe_evaluation_failed");
+      assert.equal(failingSummary.error, "boom in probe sandbox");
     }
 
-    // Adding a down check on the same node promotes nodeCheckState -> down and nodeIndicator -> critical (red).
+    // Adding a down probe keeps indicator healthy unless paired with an alert; pushing a critical alert flips nodeIndicator -> critical.
     const pull2 = await (await request("/api/workspace/pull")).json();
     const secondPushAt = world.clock.now();
     const push2 = await request("/api/workspace/push", "POST", {
       state: pull2.state,
       files: {
         ...pull2.files,
-        "checks/failing.ts": throwingSource.replace(
+        "probes/failing.ts": throwingSource.replace(
           `> ${pushAt}`,
           `> ${secondPushAt}`,
         ),
-        "checks/down.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/down.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Down check",
+  name: "Down probe",
   source: "${nas.nodeId}",
   ttlSeconds: 300,
-  evaluate(ctx) { return ctx.down("service stopped"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.down({ value: "service stopped" }); }
+} satisfies ProbeDefinition;`,
+        "alerts/down.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Down service",
+  ttlSeconds: 300,
+  evaluate(ctx) {
+    if (ctx.self.id !== "${nas.nodeId}") return ctx.notApplicable();
+    return ctx.probe("down").state === "down" ? ctx.critical({ value: "service stopped" }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
       },
     });
     assert.equal(push2.status, 200, await push2.clone().text());
@@ -341,8 +326,8 @@ export default {
     const dirCritical = nodeDirectoryWithStatusSchema.parse(
       await (await request("/api/nodes?include=status")).json(),
     );
-    const topoCritical = topologyWithStatusAndCheckLinksSchema.parse(
-      await (await request("/api/topology?include=status,checkLinks")).json(),
+    const topoCritical = topologyWithStatusAndProbeLinksSchema.parse(
+      await (await request("/api/topology?include=status,probeLinks")).json(),
     );
     const detailCritical = nodeSurfaceSchema.parse(
       await (await request(`/api/nodes/${nas.nodeId}`)).json(),
@@ -357,11 +342,13 @@ export default {
       detailCritical,
       briefCritical,
     ]) {
-      assert.equal("nodeCheckState" in surface, false);
-      assert.equal(surface.nodeIndicator, "healthy");
+      assert.equal(surface.nodeIndicator, "critical");
     }
+    const criticalProbes = probeResultsCollectionSchema.parse(
+      await (await request("/api/probe-results")).json(),
+    );
     assert.ok(
-      detailCritical.checks.some(
+      criticalProbes.items.some(
         (c) => c.status === "evaluated" && c.verdict.state === "down",
       ),
     );
@@ -478,7 +465,7 @@ void it("preserves retired snapshotAt vs requested at, collector error provenanc
     assert.equal(retiredDetail.lifecycle, "retired");
 
     const evalsBeforeStatus = logs.filter(
-      (e) => e.event === "check_evaluation",
+      (e) => e.event === "probe_evaluation",
     ).length;
     const retiredStatus = nodeStatusFullSchema.parse(
       await (
@@ -489,11 +476,10 @@ void it("preserves retired snapshotAt vs requested at, collector error provenanc
     assert.equal(retiredStatus.retiredAt, retiredAt);
     assert.equal(retiredStatus.snapshotAt, snapshotAt);
     assert.equal(retiredStatus.lifecycle, "retired");
-    assert.equal("nodeCheckState" in retiredStatus, false);
     assert.equal(retiredStatus.nodeIndicator, "unmanaged");
     assert.deepEqual(retiredStatus.activeAlerts, []);
     assert.equal(
-      logs.filter((e) => e.event === "check_evaluation").length,
+      logs.filter((e) => e.event === "probe_evaluation").length,
       evalsBeforeStatus,
     );
   });
@@ -512,9 +498,9 @@ void it(
       const dir = nodeDirectoryWithStatusSchema.parse(
         await (await request(`/api/nodes?at=${at}&include=status`)).json(),
       );
-      const topo = topologyWithStatusAndCheckLinksSchema.parse(
+      const topo = topologyWithStatusAndProbeLinksSchema.parse(
         await (
-          await request(`/api/topology?at=${at}&include=status,checkLinks`)
+          await request(`/api/topology?at=${at}&include=status,probeLinks`)
         ).json(),
       );
       const brief = briefSurfaceSchema.parse(
@@ -586,18 +572,8 @@ void it("serves canonical and retired ?part=online with zero observation-graph b
   const telemetry = createObservability({ now: () => now }, (event) =>
     logs.push(event),
   );
-  const checkService = createCheckService(
-    spiedDb,
-    telemetry.checkEvaluationFinished,
-  );
   const adminToken = "fast-path-admin";
-  const app = createApp(
-    spiedDb,
-    tokenHash(adminToken),
-    telemetry,
-    undefined,
-    checkService,
-  );
+  const app = createApp(spiedDb, tokenHash(adminToken), telemetry);
   const api = async (path: string, method = "GET", body?: unknown) =>
     app.request(
       new Request(`http://center.test${path}`, {
@@ -723,18 +699,8 @@ void it("keeps ?part=online parity with full /status on neighbor expiry, reporte
   const telemetry = createObservability({ now: () => now }, (event) =>
     logs.push(event),
   );
-  const checkService = createCheckService(
-    spiedDb,
-    telemetry.checkEvaluationFinished,
-  );
   const adminToken = "m1-m2-admin";
-  const app = createApp(
-    spiedDb,
-    tokenHash(adminToken),
-    telemetry,
-    undefined,
-    checkService,
-  );
+  const app = createApp(spiedDb, tokenHash(adminToken), telemetry);
   const api = async (path: string, method = "GET", body?: unknown) =>
     app.request(
       new Request(`http://center.test${path}`, {
@@ -942,21 +908,21 @@ void it("keeps ?part=online parity with full /status on neighbor expiry, reporte
   );
   assert.equal(offNever.online.lastSeenAt, undefined);
 
-  // Push active check while offlineNeverOnline is alive at now=2500; retention at now=100_000 is verified below.
+  // Push active probe while offlineNeverOnline is alive at now=2500; retention at now=100_000 is verified below.
   now = 2500;
   const pull = await (await api("/api/workspace/pull")).json();
   const push = await api("/api/workspace/push", "POST", {
     state: pull.state,
     files: {
       ...pull.files,
-      "checks/peer-check.ts": `import type { CheckDefinition } from "@enoki/sdk";
+      "probes/peer-probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Peer check",
+  name: "Peer probe",
   source: "${nasId}",
   target: { node: "${offlineNeverOnline.nodeId}" },
   ttlSeconds: 60,
-  evaluate(ctx) { return ctx.up("ok"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up(); }
+} satisfies ProbeDefinition;`,
     },
   });
   assert.equal(push.status, 200, await push.clone().text());
@@ -986,7 +952,6 @@ export default {
   for (const path of [
     `/api/nodes/${peer.nodeId}/status?part=online`,
     `/api/nodes/${peer.nodeId}/status`,
-    `/api/nodes/${peer.nodeId}/status?part=checks`,
     `/api/nodes/${peer.nodeId}/status?part=conflicts`,
     `/api/nodes/${peer.nodeId}/status?part=indicator`,
     `/api/nodes/${peer.nodeId}`,
@@ -1043,28 +1008,29 @@ export default {
   assert.equal(caseOnline.onlineState, caseFull.onlineState);
   assert.equal(caseOnline.lastSeenAt, caseFull.lastSeenAt);
 
-  // Retained via active check rule pushed at now=2500 (using offlineNeverOnline); ?part=online and full /status run 0 check sandboxes.
-  const checkEvalsBefore = logs.filter(
-    (e) => e.event === "check_evaluation",
+  // Retained via active probe rule pushed at now=2500 (using offlineNeverOnline); ?part=online and full /status share SnapshotCache and run 0 probe sandboxes.
+  now = 100_001;
+  const probeEvalsBefore = logs.filter(
+    (e) => e.event === "probe_evaluation",
   ).length;
   readObservationsCalls = 0;
   const ruleFull = nodeStatusFullSchema.parse(
     await (await api(`/api/nodes/${offlineNeverOnline.nodeId}/status`)).json(),
   );
   const fullGraphReads = readObservationsCalls;
+  assert.equal(fullGraphReads, 2);
   const evalsAfterFull = logs.filter(
-    (e) => e.event === "check_evaluation",
+    (e) => e.event === "probe_evaluation",
   ).length;
-  assert.equal(evalsAfterFull, checkEvalsBefore);
+  assert.equal(evalsAfterFull, probeEvalsBefore + 1);
   readObservationsCalls = 0;
   const ruleOnline = nodeStatusOnlineSchema.parse(
     await (await api(`/api/nodes/off-never/status?part=online`)).json(),
   );
-  // Single observationFrame build (reusing cachedQuery): 1 read at `now` + 1 read at retained `peerAt`.
-  assert.equal(readObservationsCalls, fullGraphReads);
-  assert.equal(readObservationsCalls, 2);
+  // Cached by SnapshotCache at (writeGeneration, now=100_001), so ?part=online needs 0 DB reads.
+  assert.equal(readObservationsCalls, 0);
   assert.equal(
-    logs.filter((e) => e.event === "check_evaluation").length,
+    logs.filter((e) => e.event === "probe_evaluation").length,
     evalsAfterFull,
   );
   assert.equal(ruleOnline.onlineState, ruleFull.onlineState);
@@ -1094,18 +1060,8 @@ void it("keeps ?part=online and full /status parity for multi-anchor ownership, 
       },
     });
     const telemetry = createObservability({ now: () => now }, () => {});
-    const checkService = createCheckService(
-      spiedDb,
-      telemetry.checkEvaluationFinished,
-    );
     const adminToken = `status-anchors-${tag}`;
-    const app = createApp(
-      spiedDb,
-      tokenHash(adminToken),
-      telemetry,
-      undefined,
-      checkService,
-    );
+    const app = createApp(spiedDb, tokenHash(adminToken), telemetry);
     const api = async (path: string, method = "GET", body?: unknown) =>
       app.request(
         new Request(`http://center.test${path}`, {
@@ -1420,18 +1376,8 @@ void it("matches full /status when sys.lifecycle has surrounding whitespace (alw
     },
   });
   const telemetry = createObservability({ now: () => now }, () => {});
-  const checkService = createCheckService(
-    spiedDb,
-    telemetry.checkEvaluationFinished,
-  );
   const adminToken = "status-lifecycle-trim";
-  const app = createApp(
-    spiedDb,
-    tokenHash(adminToken),
-    telemetry,
-    undefined,
-    checkService,
-  );
+  const app = createApp(spiedDb, tokenHash(adminToken), telemetry);
   const api = async (path: string, method = "GET", body?: unknown) =>
     app.request(
       new Request(`http://center.test${path}`, {

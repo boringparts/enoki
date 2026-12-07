@@ -9,7 +9,6 @@ import {
 import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
-import type { CheckService } from "./check-service.ts";
 import { failure, readJson, type Env } from "./http.ts";
 import {
   changeCase,
@@ -17,10 +16,11 @@ import {
   retireNode,
 } from "./knowledge.ts";
 import type { Clock } from "./observability.ts";
+import type { SurfaceService } from "./surface-service.ts";
 
 export function knowledgeRouter(
   database: CenterDatabase | undefined,
-  checks: CheckService | undefined,
+  surfaces: SurfaceService | undefined,
   clock: Clock,
 ) {
   return new Hono<Env>()
@@ -43,7 +43,7 @@ export function knowledgeRouter(
       });
     })
     .post("/nodes/:nodeId/retire", async (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined || surfaces === undefined)
         return failure(context, 503, "database_unavailable");
       const input = retireNodeSchema.safeParse(await readJson(context.req.raw));
       if (!input.success) return failure(context, 400, "invalid_retirement");
@@ -53,7 +53,7 @@ export function knowledgeRouter(
         context.req.param("nodeId"),
         input.data.rebindTo,
         now,
-        (at) => checks.read(at, now),
+        (at) => surfaces.readDirectory(at, now),
       );
       return "code" in result
         ? failure(context, result.status, result.code)

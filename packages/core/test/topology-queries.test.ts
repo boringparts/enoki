@@ -99,15 +99,18 @@ void it("validates topology query response schemas for nodes, scopes, links, own
     true,
   );
 
-  const checkLink = {
-    kind: "check" as const,
-    linkId: "check:vip",
-    checkId: "vip",
+  const probeLink = {
+    kind: "probe" as const,
+    linkId: "probe:vip",
+    probeId: "vip",
     name: "VIP",
     sourceId: "n00000001",
     targetId: "n00000002",
     status: "evaluated" as const,
-    verdict: { state: "up" as const, detail: "ok" },
+    revisionId: 1,
+    ttlSeconds: 60,
+    evaluatedAt: 1000,
+    verdict: { state: "up" as const, reading: { value: "reachable" } },
   };
   assert.equal(
     topologyLinksResponseSchema.safeParse({
@@ -119,13 +122,13 @@ void it("validates topology query response schemas for nodes, scopes, links, own
           sourceId: "n00000001",
           targetId: "n00000002",
         },
-        checkLink,
+        probeLink,
       ],
     }).success,
     true,
   );
   assert.equal(
-    topologyLinkDetailResponseSchema.safeParse({ at: 1000, link: checkLink })
+    topologyLinkDetailResponseSchema.safeParse({ at: 1000, link: probeLink })
       .success,
     true,
   );

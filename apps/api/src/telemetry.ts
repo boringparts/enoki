@@ -275,7 +275,7 @@ export function createTelemetrySink(): TelemetrySink {
         }),
       );
       entries.sort(compareDiagnosticsEntries);
-      return { generatedAt, entries };
+      return { generatedAt, entries, edgeAgents: [] };
     },
   };
 }

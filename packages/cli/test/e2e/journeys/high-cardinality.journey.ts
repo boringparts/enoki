@@ -5,7 +5,7 @@ import {
   metricWindowSchema,
   nodeDirectoryWithStatusSchema,
   nodeStatusFullSchema,
-  topologyWithStatusAndCheckLinksSchema,
+  topologyWithStatusAndProbeLinksSchema,
 } from "@enoki/core";
 import { loadHighCardinalityNetwork } from "@enoki/test-scenarios";
 
@@ -16,13 +16,13 @@ const journey: CliJourney = {
   async run({ world, command }) {
     const at = await loadHighCardinalityNetwork(world);
     const response = await fetch(
-      new URL("/api/topology?include=status,checkLinks", world.url),
+      new URL("/api/topology?include=status,probeLinks", world.url),
       {
         headers: { Authorization: "Bearer " + world.adminToken },
       },
     );
     assert.equal(response.status, 200);
-    const topology = topologyWithStatusAndCheckLinksSchema.parse(
+    const topology = topologyWithStatusAndProbeLinksSchema.parse(
       await response.json(),
     );
     const dirResponse = await fetch(
@@ -37,7 +37,7 @@ const journey: CliJourney = {
     );
     assert.deepEqual(directory.nodes, topology.nodes);
     assert.ok(topology.nodes.length >= 40);
-    assert.ok(topology.checkLinks.length >= 15);
+    assert.ok((topology.probeLinks ?? []).length >= 15);
 
     const started = performance.now();
     const brief = await command(["brief", "--output=structured"]);
@@ -82,7 +82,7 @@ const journey: CliJourney = {
       assert.equal(status.nodeIndicator, sampleNode.nodeIndicator);
       assert.equal(status.onlineState, sampleNode.onlineState);
     }
-    assert.deepEqual(result.checkLinks, topology.checkLinks);
+    assert.deepEqual(result.probeLinks ?? [], topology.probeLinks ?? []);
     assert.deepEqual(result.lanScopes, topology.lanScopes);
 
     const textStarted = performance.now();
@@ -91,7 +91,7 @@ const journey: CliJourney = {
     const compactMs = Math.round(performance.now() - textStarted);
     assert.ok(compactMs < 5000, "Packed brief exceeded five seconds");
     console.info(
-      `Packed brief: ${result.nodes.length} nodes and ${result.checkLinks.length} checks in ${structuredMs} ms structured / ${compactMs} ms text`,
+      `Packed brief: ${result.nodes.length} nodes and ${(result.probeLinks ?? []).length} probes in ${structuredMs} ms structured / ${compactMs} ms text`,
     );
     for (const node of topology.nodes)
       assert.ok(compact.stdout.includes(node.title), node.title);

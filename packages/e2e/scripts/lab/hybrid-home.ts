@@ -221,40 +221,38 @@ export async function hybridHome(run: LabRun) {
   const context = { url: lab.center.url, adminToken: lab.adminToken };
   await loadScenarioContent(context, "hybrid-home");
   const ready = await until(
-    "healthy switch, DNS VIP, cloud and billing checks",
+    "healthy switch, DNS VIP, cloud and billing probes",
     lab.topology,
-    ({ nodes: views, checkLinks }) =>
+    ({ probes, probeLinks }) =>
       ["dns-vip", "proxy-1-region", "proxy-2-region", "switch-http"].every(
         (id) =>
-          checkLinks.some(
+          probeLinks.some(
             (l) =>
-              l.checkId === id &&
+              l.probeId === id &&
               l.status === "evaluated" &&
               l.verdict.state === "up",
           ),
       ) &&
       [
         ["monthly-traffic", "up"],
-        ["relay-certificate", "degraded"],
+        ["relay-certificate", "up"],
       ].every(([id, state]) =>
-        views.some((n) =>
-          n.checks.some(
-            (c) =>
-              c.checkId === id &&
-              c.status === "evaluated" &&
-              c.verdict.state === state,
-          ),
+        probes.some(
+          (c) =>
+            c.probeId === id &&
+            c.status === "evaluated" &&
+            c.verdict.state === state,
         ),
       ),
   );
-  const switchId = ready.checkLinks.find(
-    (l) => l.checkId === "switch-http",
+  const switchId = ready.probeLinks.find(
+    (l) => l.probeId === "switch-http",
   )!.targetId;
   const sw = ready.nodes.find((n) => n.nodeId === switchId)!;
   assert.equal(sw.onlineState, "unmanaged");
   assert.equal(sw.nodeIndicator, "healthy");
   assert.equal(
-    ready.checkLinks.find((l) => l.checkId === "dns-vip")!.targetId,
+    ready.probeLinks.find((l) => l.probeId === "dns-vip")!.targetId,
     nodes.dns!.nodeId,
   );
   await lab.checkpoint("baseline");

@@ -7,23 +7,42 @@ import {
   metricUnitScale,
   metricWindowSchema,
   nodeSurfaceSchema,
+  probeResultsCollectionSchema,
   timelineEventKindSchema,
   timelineSurfaceSchema,
+  type ActiveAlert,
   type BriefSurface,
-  type CheckLink,
-  type CheckSurface,
   type MetricCatalogEntry,
   type MetricWindow,
   type NodeSurface,
+  type ProbeLink,
+  type ProbeResultCollectionItem,
 } from "@enoki/core";
 import { z } from "zod";
 
 import { centerErrorMessages, type CenterErrorCode } from "./center.ts";
 import type { CliDependencies } from "./edge.ts";
+import {
+  formatDuration,
+  formatLensOutcome,
+  formatReading,
+  formatTime,
+  structuredOutput,
+} from "./format.ts";
+
+const probeResultCollectionItemSchema =
+  probeResultsCollectionSchema.shape.items.element;
+
+const briefOutputSchema = briefSurfaceSchema.extend({
+  probeResults: z.array(probeResultCollectionItemSchema).optional(),
+});
 
 const batchSchema = z.object({
   nodes: z.array(
-    nodeSurfaceSchema.extend({ metricWindow: metricWindowSchema.optional() }),
+    nodeSurfaceSchema.extend({
+      metricWindow: metricWindowSchema.optional(),
+      probeResults: z.array(probeResultCollectionItemSchema).optional(),
+    }),
   ),
 });
 
@@ -41,7 +60,6 @@ const failures = {
     }),
   },
 };
-const structured = { description: "Machine-readable JSON" };
 const isoTime = z.iso.datetime({ offset: true });
 const timeFields = {
   at: {
@@ -57,20 +75,29 @@ const timeFields = {
     description: "Window start in ISO 8601",
   },
 } as const;
-const formatTime = (at: number): string => new Date(at).toISOString();
 
-function formatCheckOutcome(check: CheckSurface | CheckLink): string {
-  if (check.status === "evaluated") {
-    return `${check.verdict.state}${check.verdict.detail ? ` — ${check.verdict.detail}` : ""}`;
+function formatAlertLine(alert: ActiveAlert, at: number): string {
+  const reading =
+    alert.reading === undefined ? "" : ` (${formatReading(alert.reading, at)})`;
+  const activeFor = formatDuration(Math.max(0, at - alert.activeSince));
+  return `  Alert [${alert.severity}] ${alert.alertId}: ${alert.title}${reading} (active ${activeFor})`;
+}
+
+function formatProbeOutcome(
+  probe: ProbeLink | ProbeResultCollectionItem,
+  at: number,
+): string {
+  if (probe.status === "evaluated") {
+    const reading =
+      "reading" in probe.verdict ? probe.verdict.reading : undefined;
+    return `${probe.verdict.state}${
+      reading === undefined ? "" : ` — ${formatReading(reading, at)}`
+    }`;
   }
-  if (check.status === "insufficient") {
-    return `insufficient (retained from ${formatTime(check.coverage.retainedFrom)})`;
+  if (probe.status === "insufficient") {
+    return `insufficient (retained from ${formatTime(probe.coverage.retainedFrom)})`;
   }
-  const confirmed =
-    check.lastConfirmed === undefined
-      ? ""
-      : ` [last confirmed ${check.lastConfirmed.verdict.state} at ${formatTime(check.lastConfirmed.confirmedAt)}${check.lastConfirmed.verdict.detail ? ` — ${check.lastConfirmed.verdict.detail}` : ""}]`;
-  return `failed (${check.error})${confirmed}`;
+  return `failed (${probe.error})`;
 }
 
 function queryPath(
@@ -83,7 +110,7 @@ function queryPath(
     cursor?: string | undefined;
     kind?: string | undefined;
     node?: string | undefined;
-    check?: string | undefined;
+    alert?: string | undefined;
     windowSeconds?: string | undefined;
     monthlyResetDayAttr?: string | undefined;
   },
@@ -96,7 +123,7 @@ function queryPath(
     cursor,
     kind,
     node,
-    check,
+    alert,
     windowSeconds,
     monthlyResetDayAttr,
   } = options;
@@ -107,7 +134,7 @@ function queryPath(
   if (cursor !== undefined) query.set("cursor", cursor);
   if (kind !== undefined) query.set("kind", kind);
   if (node !== undefined) query.set("node", node);
-  if (check !== undefined) query.set("check", check);
+  if (alert !== undefined) query.set("alert", alert);
   if (windowSeconds !== undefined) query.set("windowSeconds", windowSeconds);
   if (monthlyResetDayAttr !== undefined)
     query.set("monthlyResetDayAttr", monthlyResetDayAttr);
@@ -220,55 +247,44 @@ function diagnosticLines(
   return lines;
 }
 
-function formatDuration(milliseconds: number): string {
-  const seconds = Math.floor(milliseconds / 1000);
-  const units = [
-    [Math.floor(seconds / 86_400), "d"],
-    [Math.floor((seconds % 86_400) / 3600), "h"],
-    [Math.floor((seconds % 3600) / 60), "m"],
-    [seconds % 60, "s"],
-  ] as const;
-  return (
-    units
-      .filter(([value]) => value > 0)
-      .slice(0, 2)
-      .map(([value, unit]) => `${value}${unit}`)
-      .join(" ") || "0s"
-  );
-}
-
 function briefLines({
+  at,
   lanScopes,
   nodes,
   cases,
-  checkLinks,
+  probeLinks = [],
+  probeResults = [],
   guardrailScope,
   verdictScope,
-}: BriefSurface): string[] {
+}: z.infer<typeof briefOutputSchema>): string[] {
   const lines: string[] = [];
   const described = new Set<string>();
+  const displayedProbes = new Set<string>();
   function describe(node: BriefSurface["nodes"][number]): string[] {
     if (described.has(node.nodeId)) return [`  ${node.title}	${node.nodeId}`];
     described.add(node.nodeId);
     const hasGuardrail = Boolean(
       node.guardrail?.pointer.length || node.guardrail?.taboo.length,
     );
+    const ownedProbes = probeResults.filter(
+      (probe) => probe.ownerNodeId === node.nodeId,
+    );
+    for (const probe of ownedProbes) {
+      displayedProbes.add(probe.probeId);
+    }
     return [
       nodeLine(node),
       ...diagnosticLines(node),
       `  Online state: ${node.onlineState}\tHealth: ${node.nodeIndicator}`,
-      ...(node.activeAlerts ?? []).map(
-        (alert) =>
-          `  Alert [${alert.severity}] ${alert.alertId}: ${alert.title}`,
-      ),
+      ...(node.activeAlerts ?? []).map((alert) => formatAlertLine(alert, at)),
       ...(hasGuardrail
         ? [`  Guardrail scope: ${node.guardrailScope ?? guardrailScope}`]
         : []),
       ...(node.guardrail?.pointer.map((value) => `  Pointer: ${value}`) ?? []),
       ...(node.guardrail?.taboo.map((value) => `  Taboo: ${value}`) ?? []),
-      ...node.checks.map(
-        (check) =>
-          `  Check ${check.checkId} (${check.name}, ${check.sourceId}${check.targetId === undefined ? "" : ` → ${check.targetId}`}): ${formatCheckOutcome(check)}`,
+      ...ownedProbes.map(
+        (probe) =>
+          `  Probe ${probe.probeId} (${probe.name}, ${probe.sourceId}${probe.targetId === undefined ? "" : ` → ${probe.targetId}`}): ${formatProbeOutcome(probe, at)}`,
       ),
       ...(node.openCases?.map(
         ({ caseId, title, verdict, verdictScope: scope }) =>
@@ -284,17 +300,27 @@ function briefLines({
   const others = nodes.filter(({ nodeId }) => !described.has(nodeId));
   if (others.length > 0)
     lines.push("Outside LAN scopes", ...others.flatMap(describe));
-  const displayedChecks = new Set(
-    nodes.flatMap(({ checks }) => checks.map(({ checkId }) => checkId)),
-  );
-  for (const link of checkLinks) {
+  for (const link of probeLinks) {
     if (
       (link.status !== "evaluated" || link.verdict.state !== "up") &&
-      !displayedChecks.has(link.checkId)
-    )
+      !displayedProbes.has(link.probeId)
+    ) {
+      displayedProbes.add(link.probeId);
       lines.push(
-        `Check ${link.checkId} (${link.name}, ${link.sourceId} → ${link.targetId}): ${formatCheckOutcome(link)}`,
+        `Probe ${link.probeId} (${link.name}, ${link.sourceId} → ${link.targetId}): ${formatProbeOutcome(link, at)}`,
       );
+    }
+  }
+  for (const probe of probeResults) {
+    if (
+      (probe.status !== "evaluated" || probe.verdict.state !== "up") &&
+      !displayedProbes.has(probe.probeId)
+    ) {
+      displayedProbes.add(probe.probeId);
+      lines.push(
+        `Probe ${probe.probeId} (${probe.name}, ${probe.sourceId}${probe.targetId === undefined ? "" : ` → ${probe.targetId}`}): ${formatProbeOutcome(probe, at)}`,
+      );
+    }
   }
   const displayedCases = new Set(
     nodes.flatMap(
@@ -325,7 +351,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
       parent: "cli",
       name: "brief",
       description:
-        "Summarize the network, abnormal checks and troubleshooting knowledge.",
+        "Summarize the network, active alerts, probes and troubleshooting knowledge.",
       fields: {
         at: timeFields.at,
         includeHost: {
@@ -347,7 +373,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
               brief: {
                 description: "Network overview",
                 exitCode: 0,
-                schema: briefSurfaceSchema,
+                schema: briefOutputSchema,
               },
             },
           },
@@ -359,15 +385,28 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
               decode: async (response) =>
                 briefSurfaceSchema.parse(await response.json()),
             });
-            return result.ok
-              ? outcome.data.brief(result.value)
-              : outcome.failure.centerError({ code: result.code });
+            if (!result.ok) {
+              return outcome.failure.centerError({ code: result.code });
+            }
+            const probeResults = await dependencies.request({
+              path: queryPath("/api/probe-results", { at: input.at }),
+              method: "GET",
+              decode: async (response) =>
+                probeResultsCollectionSchema.parse(await response.json()),
+            });
+            if (!probeResults.ok) {
+              return outcome.failure.centerError({ code: probeResults.code });
+            }
+            return outcome.data.brief({
+              ...result.value,
+              probeResults: probeResults.value.items,
+            });
           },
         });
         return {
           default: "text",
           modes: {
-            structured: execution.structured(structured),
+            structured: execution.structured(structuredOutput),
             text: execution.text({
               description: "Nodes grouped by LAN domain",
               success: {
@@ -457,7 +496,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
           },
           failures,
           async handler({ input, dependencies, outcome }) {
-            const nodes: (NodeSurface & { metricWindow?: MetricWindow })[] = [];
+            const nodes: z.infer<typeof batchSchema>["nodes"] = [];
             for (const nodeId of input.nodeIds) {
               const path = `/api/nodes/${encodeURIComponent(nodeId)}`;
               const result = await dependencies.request({
@@ -494,48 +533,89 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                 });
               nodes.push({ ...result.value, metricWindow: metric.value });
             }
-            return outcome.data.nodes({ nodes });
+            const probeResults = await dependencies.request({
+              path: queryPath("/api/probe-results", { at: input.at }),
+              method: "GET",
+              decode: async (response) =>
+                probeResultsCollectionSchema.parse(await response.json()),
+            });
+            if (!probeResults.ok) {
+              return outcome.failure.centerError({ code: probeResults.code });
+            }
+            return outcome.data.nodes({
+              nodes: nodes.map((node) => ({
+                ...node,
+                probeResults:
+                  node.lifecycle === "retired"
+                    ? []
+                    : probeResults.value.items.filter(
+                        (probe) =>
+                          probe.ownerNodeId === node.nodeId ||
+                          probe.sourceId === node.nodeId ||
+                          probe.targetId === node.nodeId,
+                      ),
+              })),
+            });
           },
         });
         return {
           default: "text",
           modes: {
-            structured: execution.structured(structured),
+            structured: execution.structured(structuredOutput),
             text: execution.text({
               description: "Node identity, status, addresses and attributes",
               success: {
                 nodes: ({ nodes }) => {
-                  const [first, ...rest] = nodes.flatMap((node) => [
-                    `${nodeLine(node)}\tOnline state: ${node.onlineState}\tHealth: ${node.nodeIndicator}`,
-                    ...(node.activeAlerts ?? []).map(
-                      (alert) =>
-                        `  Alert [${alert.severity}] ${alert.alertId}: ${alert.title}`,
-                    ),
-                    ...(node.retiredAt === undefined
-                      ? []
-                      : [
-                          `  Retired: ${formatTime(node.retiredAt)}${
-                            node.snapshotAt === undefined
-                              ? ""
-                              : ` (snapshot ${formatTime(node.snapshotAt)})`
-                          }`,
-                        ]),
-                    ...diagnosticLines(node),
-                    ...node.checks.map(
-                      (check) =>
-                        `  ${check.name}: ${formatCheckOutcome(check)}`,
-                    ),
-                    ...Object.entries(node.attributes)
-                      .filter(
-                        ([key]) =>
-                          !Object.hasOwn(node.collectorErrors ?? {}, key),
-                      )
-                      .map(([key, value]) => `  ${key}: ${String(value)}`),
-                    ...metricSummaryLines(node.metrics ?? [], node.at),
-                    ...(node.metricWindow === undefined
-                      ? []
-                      : metricLines(node.metricWindow)),
-                  ]);
+                  const [first, ...rest] = nodes.flatMap((node) => {
+                    const nodeAt = node.at ?? Date.now();
+                    const viewBlockLines =
+                      (node.lensOutcomes?.length ?? 0) === 0
+                        ? []
+                        : [
+                            "  View blocks:",
+                            ...node.lensOutcomes!.flatMap((outcomeItem) => {
+                              const [heading, ...details] = formatLensOutcome(
+                                outcomeItem,
+                                nodeAt,
+                              );
+                              return [
+                                `    ${heading}`,
+                                ...details.map((line) => `      ${line}`),
+                              ];
+                            }),
+                          ];
+                    return [
+                      `${nodeLine(node)}\tOnline state: ${node.onlineState}\tHealth: ${node.nodeIndicator}`,
+                      ...(node.activeAlerts ?? []).map((alert) =>
+                        formatAlertLine(alert, nodeAt),
+                      ),
+                      ...(node.retiredAt === undefined
+                        ? []
+                        : [
+                            `  Retired: ${formatTime(node.retiredAt)}${
+                              node.snapshotAt === undefined
+                                ? ""
+                                : ` (snapshot ${formatTime(node.snapshotAt)})`
+                            }`,
+                          ]),
+                      ...diagnosticLines(node),
+                      ...(node.probeResults ?? []).map(
+                        (probe) =>
+                          `  Probe ${probe.probeId} (${probe.name}, ${probe.sourceId}${probe.targetId === undefined ? "" : ` → ${probe.targetId}`}): ${formatProbeOutcome(probe, nodeAt)}`,
+                      ),
+                      ...viewBlockLines,
+                      ...Object.entries(node.attributes)
+                        .filter(
+                          ([key]) =>
+                            !Object.hasOwn(node.collectorErrors ?? {}, key),
+                        )
+                        .map(([key, value]) => `  ${key}: ${String(value)}`),
+                      ...metricSummaryLines(node.metrics ?? [], node.at),
+                      ...(node.metricWindow === undefined
+                        ? []
+                        : metricLines(node.metricWindow)),
+                    ];
+                  });
                   return first === undefined
                     ? text.line("No nodes requested")
                     : text.lines([first, ...rest]);
@@ -579,11 +659,11 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
           placeholder: "node",
           description: "Filter by node ID, observer ID, or title",
         },
-        check: {
+        alert: {
           kind: "valueOption",
-          longOption: "--check",
-          placeholder: "check-id",
-          description: "Filter transition events by check ID",
+          longOption: "--alert",
+          placeholder: "alert-id",
+          description: "Filter transition events by alert ID",
         },
       },
       input: z.object({
@@ -596,7 +676,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
         cursor: z.string().min(1).optional(),
         kind: timelineEventKindSchema.optional(),
         node: z.string().min(1).optional(),
-        check: z.string().min(1).optional(),
+        alert: z.string().min(1).optional(),
       }),
       examples: [{ input: {} }],
       outputs: (mode) => {
@@ -627,7 +707,7 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
         return {
           default: "text",
           modes: {
-            structured: execution.structured(structured),
+            structured: execution.structured(structuredOutput),
             text: execution.text({
               description: "Timeline events in observation order",
               success: {
@@ -641,14 +721,11 @@ export function topologyCommands(define: DefineCli<CliDependencies>) {
                     if (event.kind === "nodeRetired")
                       return `${time}\t${event.nodeId}\tNode retired: ${event.title}${event.rebindTo === undefined ? "" : ` → ${event.rebindTo}`}`;
                     if (event.kind === "transitionEvent") {
-                      if ("alertKey" in event) {
-                        const suffix =
-                          event.suppressedReason === undefined
-                            ? ""
-                            : `\t(${event.suppressedReason})`;
-                        return `${time}\t${event.subjectNodeId ?? "global"}\t${event.title}\t${event.fromState} → ${event.toState}\t${event.cause}${suffix}`;
-                      }
-                      return `${time}\t${event.nodeId}\t${event.name}\t${event.before.state} → ${event.after.state}\t${event.transitionCause}`;
+                      const suffix =
+                        event.suppressedReason === undefined
+                          ? ""
+                          : `\t(${event.suppressedReason})`;
+                      return `${time}\t${event.subjectNodeId ?? "global"}\t${event.title}\t${event.fromState} → ${event.toState}\t${event.cause}${suffix}`;
                     }
                     const previous = event.revision.previousValue;
                     const { observerId, collectorId } =

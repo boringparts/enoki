@@ -33,24 +33,24 @@ async function ingestSelf(
   });
 }
 
-const fineCheck = (
+const fineProbe = (
   source: string,
-) => `import type { CheckDefinition } from "@enoki/sdk";
+) => `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Fine", source: ${JSON.stringify(source)}, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("fine"); }
-} satisfies CheckDefinition;`;
+  evaluate(ctx) { return ctx.up({ value: "fine" }); }
+} satisfies ProbeDefinition;`;
 
-const typoCheck = (
+const typoProbe = (
   source: string,
-) => `import type { CheckDefinition } from "@enoki/sdk";
+) => `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Typo", source: ${JSON.stringify(source)}, ttlSeconds: 300,
   evaluate(ctx) {
     const value = ctx.self.metric("sys.uptime_secondz");
-    return value === undefined ? ctx.unknown("missing") : ctx.up("present");
+    return value === undefined ? ctx.unknown() : ctx.up({ value: "present" });
   }
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
 
 function directory(response: Response) {
   return response.json() as Promise<{
@@ -73,22 +73,22 @@ void it("blocks every push when an unchanged rule throws or times out during the
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/unstable.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/unstable.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Unstable", source: ${JSON.stringify(nas.nodeId)}, ttlSeconds: 300,
   evaluate(ctx) {
     if (Date.parse(ctx.at) >= ${failureAt}) throw new Error("sandbox exploded");
-    return ctx.up("stable");
+    return ctx.up({ value: "stable" });
   }
-} satisfies CheckDefinition;`,
-        "checks/slow.ts": `import type { CheckDefinition } from "@enoki/sdk";
+} satisfies ProbeDefinition;`,
+        "probes/slow.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Slow", source: ${JSON.stringify(nas.nodeId)}, ttlSeconds: 300,
   evaluate(ctx) {
     if (Date.parse(ctx.at) >= ${failureAt}) while (true) {}
-    return ctx.up("fast");
+    return ctx.up({ value: "fast" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(created.status, 200, await created.clone().text());
@@ -101,7 +101,7 @@ export default {
         dryRun,
         files: {
           ...next.files,
-          "checks/fine.ts": fineCheck(nas.nodeId),
+          "probes/fine.ts": fineProbe(nas.nodeId),
         },
       });
       assert.equal(blocked.status, 422, await blocked.clone().text());
@@ -109,14 +109,14 @@ export default {
       assert.equal(body.code, "preview_failed");
       assert.deepEqual(
         body.diagnostics.map(({ path }: { path: string }) => path),
-        ["checks/slow.ts", "checks/unstable.ts"],
+        ["probes/slow.ts", "probes/unstable.ts"],
       );
       assert.match(body.diagnostics[0].message, /step budget/u);
       assert.match(body.diagnostics[1].message, /sandbox exploded/u);
     }
     assert.equal(
       (await (await request("/api/workspace/pull")).json()).files[
-        "checks/fine.ts"
+        "probes/fine.ts"
       ],
       undefined,
     );
@@ -133,7 +133,7 @@ void it("blocks warnings from files changed in this push unless ignoreWarnings i
     const nas = nodes.nodes.find(({ title }) => title === "nas");
     assert.ok(nas);
     const pulled = await (await request("/api/workspace/pull")).json();
-    const files = { ...pulled.files, "checks/typo.ts": typoCheck(nas.nodeId) };
+    const files = { ...pulled.files, "probes/typo.ts": typoProbe(nas.nodeId) };
 
     for (const dryRun of [true, false]) {
       const blocked = await request("/api/workspace/push", "POST", {
@@ -150,7 +150,7 @@ void it("blocks warnings from files changed in this push unless ignoreWarnings i
       assert.equal(body.code, "workspace_warnings");
       assert.equal(body.changedWarnings, true);
       const warning = body.diagnostics.find(
-        ({ path }) => path === "checks/typo.ts",
+        ({ path }) => path === "probes/typo.ts",
       );
       assert.ok(warning);
       assert.match(warning.message, /sys\.uptime_secondz/u);
@@ -172,7 +172,7 @@ void it("blocks warnings from files changed in this push unless ignoreWarnings i
     const dryBody = (await dryPreview.json()) as WorkspacePushResult;
     assert.equal(dryBody.changedWarnings, true);
     assert.ok(
-      dryBody.warnings.some(({ path }) => path === "checks/typo.ts"),
+      dryBody.warnings.some(({ path }) => path === "probes/typo.ts"),
       JSON.stringify(dryBody.warnings),
     );
     assert.deepEqual(
@@ -190,9 +190,9 @@ void it("blocks warnings from files changed in this push unless ignoreWarnings i
     assert.equal(publishedBody.changedWarnings, true);
     assert.equal(
       (await (await request("/api/workspace/pull")).json()).files[
-        "checks/typo.ts"
+        "probes/typo.ts"
       ],
-      files["checks/typo.ts"],
+      files["probes/typo.ts"],
     );
 
     const hard = await request("/api/workspace/push", "POST", {
@@ -200,8 +200,8 @@ void it("blocks warnings from files changed in this push unless ignoreWarnings i
       ignoreWarnings: true,
       files: {
         ...(await (await request("/api/workspace/pull")).json()).files,
-        "checks/typo.ts": typoCheck(nas.nodeId).replace(
-          'ctx.up("present")',
+        "probes/typo.ts": typoProbe(nas.nodeId).replace(
+          'ctx.up({ value: "present" })',
           "42",
         ),
       },
@@ -224,26 +224,26 @@ void it("reports pre-existing warnings without blocking unrelated rule edits", a
     const seeded = await request("/api/workspace/push", "POST", {
       state: pulled.state,
       ignoreWarnings: true,
-      files: { ...pulled.files, "checks/typo.ts": typoCheck(nas.nodeId) },
+      files: { ...pulled.files, "probes/typo.ts": typoProbe(nas.nodeId) },
     });
     assert.equal(seeded.status, 200, await seeded.clone().text());
 
     const next = await (await request("/api/workspace/pull")).json();
     const edited = await request("/api/workspace/push", "POST", {
       state: next.state,
-      files: { ...next.files, "checks/fine.ts": fineCheck(nas.nodeId) },
+      files: { ...next.files, "probes/fine.ts": fineProbe(nas.nodeId) },
     });
     assert.equal(edited.status, 200, await edited.clone().text());
     const body = (await edited.json()) as WorkspacePushResult;
     assert.equal(body.changedWarnings, false);
-    const warning = body.warnings.find(({ path }) => path === "checks/typo.ts");
+    const warning = body.warnings.find(({ path }) => path === "probes/typo.ts");
     assert.ok(warning, JSON.stringify(body.warnings));
     assert.match(warning.message, /Node .*sys\.uptime_secondz/u);
     assert.equal(
       (await (await request("/api/workspace/pull")).json()).files[
-        "checks/fine.ts"
+        "probes/fine.ts"
       ],
-      fineCheck(nas.nodeId),
+      fineProbe(nas.nodeId),
     );
   });
 });
@@ -288,7 +288,7 @@ export default {
   });
 });
 
-void it("warns about checks bound to retired nodes without blocking unrelated edits", async () => {
+void it("warns about probes bound to retired nodes without blocking unrelated edits", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -302,7 +302,7 @@ void it("warns about checks bound to retired nodes without blocking unrelated ed
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/nas.ts": fineCheck(nas.nodeId),
+        "probes/nas.ts": fineProbe(nas.nodeId),
       },
     });
     assert.equal(created.status, 200, await created.clone().text());
@@ -318,13 +318,13 @@ void it("warns about checks bound to retired nodes without blocking unrelated ed
     assert.ok(active);
     const unrelated = await request("/api/workspace/push", "POST", {
       state: next.state,
-      files: { ...next.files, "checks/fine.ts": fineCheck(active.nodeId) },
+      files: { ...next.files, "probes/fine.ts": fineProbe(active.nodeId) },
     });
     assert.equal(unrelated.status, 200, await unrelated.clone().text());
     const unrelatedBody = (await unrelated.json()) as WorkspacePushResult;
     assert.equal(unrelatedBody.changedWarnings, false);
     const existing = unrelatedBody.warnings.find(
-      ({ path }) => path === "checks/nas.ts",
+      ({ path }) => path === "probes/nas.ts",
     );
     assert.ok(existing, JSON.stringify(unrelatedBody.warnings));
     assert.match(existing.message, /retired/u);
@@ -334,16 +334,16 @@ void it("warns about checks bound to retired nodes without blocking unrelated ed
       state: current.state,
       files: {
         ...current.files,
-        "checks/retired-source.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/retired-source.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Retired source", source: "nas", ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("fine"); }
-} satisfies CheckDefinition;`,
-        "checks/retired-target.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  evaluate(ctx) { return ctx.up({ value: "fine" }); }
+} satisfies ProbeDefinition;`,
+        "probes/retired-target.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Retired target", source: ${JSON.stringify(active.nodeId)}, target: { node: "nas" }, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("fine"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up({ value: "fine" }); }
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(blocked.status, 422, await blocked.clone().text());
@@ -353,8 +353,8 @@ export default {
     };
     assert.equal(blockedBody.code, "workspace_warnings");
     for (const path of [
-      "checks/retired-source.ts",
-      "checks/retired-target.ts",
+      "probes/retired-source.ts",
+      "probes/retired-target.ts",
     ]) {
       const warning = blockedBody.diagnostics.find(
         (diagnostic) => diagnostic.path === path,
@@ -368,11 +368,11 @@ export default {
       ignoreWarnings: true,
       files: {
         ...current.files,
-        "checks/retired-source.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/retired-source.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Retired source", source: "nas", ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("fine"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up({ value: "fine" }); }
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(published.status, 200, await published.clone().text());
@@ -385,7 +385,7 @@ export default {
   });
 });
 
-void it("blocks a new retired-node check even when the push observes a pre-retirement time", async () => {
+void it("blocks a new retired-node probe even when the push observes a pre-retirement time", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -410,7 +410,7 @@ void it("blocks a new retired-node check even when the push observes a pre-retir
       at: new Date(beforeRetirement).toISOString(),
       files: {
         ...next.files,
-        "checks/retired-at.ts": fineCheck("nas"),
+        "probes/retired-at.ts": fineProbe("nas"),
       },
     });
     assert.equal(blocked.status, 422, await blocked.clone().text());
@@ -422,20 +422,20 @@ void it("blocks a new retired-node check even when the push observes a pre-retir
     assert.equal(body.code, "workspace_warnings");
     assert.equal(body.changedWarnings, true);
     const warning = body.diagnostics.find(
-      ({ path }) => path === "checks/retired-at.ts",
+      ({ path }) => path === "probes/retired-at.ts",
     );
     assert.ok(warning, JSON.stringify(body.diagnostics));
     assert.match(warning.message, /retired node "nas"/u);
     assert.equal(
       (await (await request("/api/workspace/pull")).json()).files[
-        "checks/retired-at.ts"
+        "probes/retired-at.ts"
       ],
       undefined,
     );
   });
 });
 
-void it("reports every distinct retired check endpoint and deduplicates a shared node", async () => {
+void it("reports every distinct retired probe endpoint and deduplicates a shared node", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -461,29 +461,29 @@ void it("reports every distinct retired check endpoint and deduplicates a shared
       ignoreWarnings: true,
       files: {
         ...pulled.files,
-        "checks/retired-both.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/retired-both.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Both retired", source: "nas", target: { node: "dns" }, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("fine"); }
-} satisfies CheckDefinition;`,
-        "checks/retired-same.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  evaluate(ctx) { return ctx.up({ value: "fine" }); }
+} satisfies ProbeDefinition;`,
+        "probes/retired-same.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Same retired", source: "nas", target: { node: "nas" }, ttlSeconds: 300,
-  evaluate(ctx) { return ctx.up("fine"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up({ value: "fine" }); }
+} satisfies ProbeDefinition;`,
       },
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
     const body = (await pushed.json()) as WorkspacePushResult;
     const both = body.warnings.filter(
-      ({ path }) => path === "checks/retired-both.ts",
+      ({ path }) => path === "probes/retired-both.ts",
     );
     assert.equal(both.length, 2, JSON.stringify(body.warnings));
     const messages = both.map(({ message }) => message).sort();
     assert.match(messages[0]!, /retired node "dns"/u);
     assert.match(messages[1]!, /retired node "nas"/u);
     const same = body.warnings.filter(
-      ({ path }) => path === "checks/retired-same.ts",
+      ({ path }) => path === "probes/retired-same.ts",
     );
     assert.equal(same.length, 1, JSON.stringify(body.warnings));
     assert.match(same[0]!.message, /retired node "nas"/u);
@@ -506,7 +506,7 @@ void it("rejects an ambiguous live title instead of silently binding its retired
       state: seeded.state,
       files: {
         ...seeded.files,
-        "checks/bound.ts": fineCheck("gw"),
+        "probes/bound.ts": fineProbe("gw"),
       },
     });
     assert.equal(created.status, 200, await created.clone().text());
@@ -548,7 +548,7 @@ void it("rejects an ambiguous live title instead of silently binding its retired
       ignoreWarnings: true,
       files: {
         ...pulled.files,
-        "checks/ambiguous.ts": fineCheck("gw"),
+        "probes/ambiguous.ts": fineProbe("gw"),
       },
     });
     assert.equal(blocked.status, 422, await blocked.clone().text());
@@ -563,7 +563,7 @@ void it("rejects an ambiguous live title instead of silently binding its retired
     );
     assert.equal(
       (await (await request("/api/workspace/pull")).json()).files[
-        "checks/ambiguous.ts"
+        "probes/ambiguous.ts"
       ],
       undefined,
     );

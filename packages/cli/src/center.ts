@@ -35,7 +35,7 @@ export const centerErrorMessages = {
   invalid_case: "The center rejected the case.",
   invalid_case_entry: "The center rejected the case entry.",
   invalid_case_resolution:
-    "Specify a final verdict and either guarding checks or an exemption.",
+    "Specify a final verdict and either guarding rules or an exemption.",
   case_exists: "A case with this ID already exists.",
   case_not_found: "No case matches the requested ID.",
   case_entry_not_found: "No case entry matches the requested ID.",
@@ -44,8 +44,15 @@ export const centerErrorMessages = {
   invalid_entry_id: "The center rejected the case entry ID.",
   final_verdict_required:
     "Supply a final verdict that updates the current verdict.",
-  guarding_check_not_found:
-    "One or more guarding checks are inactive or unknown.",
+  guarding_rule_not_found:
+    "One or more guarding rules are inactive or unknown.",
+  invalid_notification_sink_name:
+    "The center rejected the notification sink name.",
+  invalid_notification_sink:
+    "The center rejected the notification sink configuration.",
+  notification_sink_not_found:
+    "No notification sink matches the requested name.",
+  notification_delivery_failed: "The test notification could not be delivered.",
   invalid_retirement: "The center rejected the retirement.",
   node_already_retired: "The node was already retired with different options.",
   invalid_rebind_target: "Select an active replacement node.",
@@ -57,16 +64,18 @@ type CenterFailure = {
   readonly ok: false;
   readonly code: CenterErrorCode;
   readonly diagnostics?: RuleDiagnostic[];
+  readonly message?: string;
 };
 
 const errorBody = z.object({
   code: z.string(),
   diagnostics: z.array(ruleDiagnosticSchema).optional(),
+  message: z.string().optional(),
 });
 
 async function responseError(response: Response): Promise<CenterFailure> {
   const { status } = response;
-  if ([400, 404, 409, 422].includes(status)) {
+  if ([400, 404, 409, 422, 502].includes(status)) {
     const parsed = errorBody.safeParse(
       await response.json().catch(() => undefined),
     );
@@ -78,6 +87,7 @@ async function responseError(response: Response): Promise<CenterFailure> {
         ...(body.diagnostics === undefined
           ? {}
           : { diagnostics: body.diagnostics }),
+        ...(body.message === undefined ? {} : { message: body.message }),
       };
     }
   } else {

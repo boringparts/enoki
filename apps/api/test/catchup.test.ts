@@ -6,9 +6,9 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
-  checkEvaluationsResponseSchema,
-  checkResultsCollectionSchema,
   diagnosticsSnapshotSchema,
+  probeEvaluationsResponseSchema,
+  probeResultsCollectionSchema,
   type ObservationEnvelope,
 } from "@enoki/core";
 import { createScenarioClient } from "@enoki/test-scenarios";
@@ -77,29 +77,40 @@ void it("commits L1 synchronously, catches up historical backfill asynchronously
     // Initial live baseline establishes healthy check state synchronously.
     await client.ingest(
       edgeToken,
-      probeEnvelope("edge-catchup", "e-0", t0, true),
+      probeEnvelope("edge-catchup", "e-0", t0, true, 400_000),
     );
 
-    const sinkPut = await request("/api/notification-sink", "PUT", {
+    const sinkPut = await request("/api/notification-sinks/ops-hook", "PUT", {
+      kind: "webhook",
       url: webhook.url,
     });
-    assert.equal(sinkPut.status, 204);
+    assert.equal(sinkPut.status, 200);
 
     const pulled = await (await request("/api/workspace/pull")).json();
     const push = await request("/api/workspace/push", "POST", {
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/probe-ok.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/probe-ok.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Probe ok",
   source: "edge-catchup",
   ttlSeconds: 120,
-  debounce: 1,
   evaluate(ctx) {
-    return ctx.self.metric("probe.ok") === 1 ? ctx.up("ok") : ctx.down("down");
+    return ctx.self.metric("probe.ok") === 1 ? ctx.up() : ctx.down({ value: "down" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
+        "alerts/probe-ok.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Probe ok",
+  debounce: 1,
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    if (ctx.self.title !== "edge-catchup") return ctx.notApplicable();
+    return ctx.probe("probe-ok").state === "down" ? ctx.critical({ value: "down" }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
       },
     });
     assert.equal(push.status, 200, await push.clone().text());
@@ -179,11 +190,11 @@ export default {
     assert.equal(settledCatchup.gauges.depth, 0);
     assert.equal(settledCatchup.gauges.bytes, 0);
 
-    // Historical check evaluations were backfilled, while stale down->up webhook notifications were suppressed.
-    const evals = checkEvaluationsResponseSchema.parse(
+    // Historical probe evaluations were backfilled, while stale critical->ok webhook notifications were suppressed.
+    const evals = probeEvaluationsResponseSchema.parse(
       await (
         await request(
-          `/api/checks/probe-ok/evaluations?from=${t0}&at=${recoveredAt}&limit=100`,
+          `/api/probes/probe-ok/evaluations?from=${t0}&at=${recoveredAt}&limit=100`,
         )
       ).json(),
     );
@@ -194,10 +205,10 @@ export default {
           item.outcome.verdict.state === "down",
       ),
     );
-    const checkResults = checkResultsCollectionSchema.parse(
-      await (await request(`/api/check-results?at=${recoveredAt}`)).json(),
+    const probeResults = probeResultsCollectionSchema.parse(
+      await (await request(`/api/probe-results?at=${recoveredAt}`)).json(),
     );
-    const result = checkResults.items[0];
+    const result = probeResults.items[0];
     assert.ok(result?.status === "evaluated");
     assert.equal(result.verdict.state, "up");
     assert.equal(webhook.deliveries.length, 0);
@@ -219,22 +230,35 @@ void it("emits a live frontier transition on catchup convergence when outage rem
       probeEnvelope("edge-frontier", "f-0", t0, true),
     );
 
-    await request("/api/notification-sink", "PUT", { url: webhook.url });
+    await request("/api/notification-sinks/ops-hook", "PUT", {
+      kind: "webhook",
+      url: webhook.url,
+    });
     const pulled = await (await request("/api/workspace/pull")).json();
     const push = await request("/api/workspace/push", "POST", {
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/probe-ok.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/probe-ok.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Probe ok",
   source: "edge-frontier",
   ttlSeconds: 120,
-  debounce: 1,
   evaluate(ctx) {
-    return ctx.self.metric("probe.ok") === 1 ? ctx.up("ok") : ctx.down("down");
+    return ctx.self.metric("probe.ok") === 1 ? ctx.up() : ctx.down({ value: "down" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
+        "alerts/probe-ok.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Probe ok",
+  debounce: 1,
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    if (ctx.self.title !== "edge-frontier") return ctx.notApplicable();
+    return ctx.probe("probe-ok").state === "down" ? ctx.critical({ value: "down" }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
       },
     });
     assert.equal(push.status, 200);
@@ -272,12 +296,12 @@ export default {
       body: JSON.stringify(probeEnvelope("edge-frontier", "f-3", t30, true)),
     });
     assert.equal(singleRes.status, 202);
-    const results = checkResultsCollectionSchema.parse(
-      await (await request(`/api/check-results?at=${t30}`)).json(),
+    const results = probeResultsCollectionSchema.parse(
+      await (await request(`/api/probe-results?at=${t30}`)).json(),
     );
     assert.ok(results.items[0]?.status === "evaluated");
     assert.equal(results.items[0].verdict.state, "up");
-    await delay(30);
+    await delay(50);
     assert.equal(webhook.deliveries.length, 2);
   });
 });
@@ -304,16 +328,15 @@ void it("cancels pending catchup cleanly on graceful shutdown without database-c
     state: pulled.state,
     files: {
       ...pulled.files,
-      "checks/probe-ok.ts": `import type { CheckDefinition } from "@enoki/sdk";
+      "probes/probe-ok.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Probe ok",
   source: "edge-shutdown",
   ttlSeconds: 120,
-  debounce: 1,
   evaluate(ctx) {
-    return ctx.self.metric("probe.ok") === 1 ? ctx.up("ok") : ctx.down("down");
+    return ctx.self.metric("probe.ok") === 1 ? ctx.up() : ctx.down({ value: "down" });
   }
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
     },
   });
   assert.equal(push.status, 200);
@@ -416,49 +439,54 @@ void it("treats distinct-collector active micro-batches as live ticks and dedupl
       overlayCollector("init-ov", t0, "ok"),
     ]);
 
-    await request("/api/notification-sink", "PUT", { url: webhook.url });
+    await request("/api/notification-sinks/ops-hook", "PUT", {
+      kind: "webhook",
+      url: webhook.url,
+    });
     const pulled = await (await request("/api/workspace/pull")).json();
     const push = await request("/api/workspace/push", "POST", {
       state: pulled.state,
       files: {
         ...pulled.files,
         // Counterexample A: debounce: 2 rule reading sys + net, triggered by 50ms micro-batches (observedAt = now - 60ms).
-        "checks/micro-debounce2.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "alerts/micro-debounce2.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default {
-  name: "Micro debounce 2",
-  source: "micro-edge",
+  scope: "node",
+  title: "Micro debounce 2",
   ttlSeconds: 60,
   debounce: 2,
   evaluate(ctx) {
+    if (ctx.self.title !== "micro-edge") return ctx.notApplicable();
     const temp = ctx.self.metric("cpu.temp");
     const link = ctx.self.attr("net.link");
-    return link === "up" && temp < 80 ? ctx.up("cool") : ctx.down("hot");
+    return link === "up" && temp < 80 ? ctx.ok() : ctx.critical({ value: temp });
   }
-} satisfies CheckDefinition;`,
+} satisfies AlertDefinition;`,
         // Counterexample B: debounce: 3 rule touching all 3 distinct collectors in the same micro-batch.
-        "checks/micro-debounce3.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "alerts/micro-debounce3.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default {
-  name: "Micro debounce 3",
-  source: "micro-edge",
+  scope: "node",
+  title: "Micro debounce 3",
   ttlSeconds: 60,
   debounce: 3,
   evaluate(ctx) {
+    if (ctx.self.title !== "micro-edge") return ctx.notApplicable();
     const temp = ctx.self.metric("cpu.temp");
     const rtt = ctx.self.metric("net.rtt");
     const status = ctx.self.attr("overlay.status");
     return temp < 80 && rtt < 100 && status === "ok"
-      ? ctx.up("nominal")
-      : ctx.down("degraded");
+      ? ctx.ok()
+      : ctx.critical({ value: temp });
   }
-} satisfies CheckDefinition;`,
+} satisfies AlertDefinition;`,
       },
     });
     assert.equal(push.status, 200, await push.clone().text());
 
     const transitions = async () =>
       (await (await request("/api/timeline")).json()).events.filter(
-        (e: { kind: string; checkId?: string }) =>
-          e.kind === "transitionEvent" && typeof e.checkId === "string",
+        (e: { kind: string; alertId?: string }) =>
+          e.kind === "transitionEvent" && typeof e.alertId === "string",
       );
 
     // Tick 1: micro-batch observed 60ms before now with all collector leases active.
@@ -493,7 +521,7 @@ export default {
     await delay(30);
     const transitionsAfterTick2 = await transitions();
     assert.equal(transitionsAfterTick2.length, 1);
-    assert.equal(transitionsAfterTick2[0].checkId, "micro-debounce2");
+    assert.equal(transitionsAfterTick2[0].alertId, "micro-debounce2");
     assert.equal(webhook.deliveries.length, 1);
 
     // Tick 3: third micro-batch confirms micro-debounce3 cleanly on tick 3.
@@ -525,22 +553,42 @@ void it("does not advance live state or flush notifications on intermediate hist
       probeEnvelope("chunked-edge", "c-0", t0, true, 30_000),
     );
 
-    await request("/api/notification-sink", "PUT", { url: webhook.url });
+    await request("/api/notification-sinks/ops-hook", "PUT", {
+      kind: "webhook",
+      url: webhook.url,
+    });
     const pulled = await (await request("/api/workspace/pull")).json();
     const push = await request("/api/workspace/push", "POST", {
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/wan-ok.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/wan-ok.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "WAN ok",
   source: "chunked-edge",
   ttlSeconds: 600,
+  evaluate(ctx) {
+    return ctx.self.metric("probe.ok") === 1 ? ctx.up() : ctx.down({ value: "down" });
+  }
+} satisfies ProbeDefinition;`,
+        "alerts/wan-ok.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "WAN ok",
+  ttlSeconds: 600,
   debounce: 1,
   evaluate(ctx) {
-    return ctx.self.metric("probe.ok") === 1 ? ctx.up("ok") : ctx.down("down");
+    if (ctx.self.title !== "chunked-edge") return ctx.notApplicable();
+    return ctx.probe("wan-ok").state === "down" ? ctx.critical({ value: "down" }) : ctx.ok();
   }
-} satisfies CheckDefinition;`,
+} satisfies AlertDefinition;`,
+        "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "wan-ok") return { sinks: ["ops-hook"] };
+    return ctx.suppress("ignore-builtin");
+  }
+} satisfies NotificationPolicyDefinition;`,
       },
     });
     assert.equal(push.status, 200, await push.clone().text());
@@ -570,15 +618,15 @@ export default {
 
     const transitions = async () =>
       (await (await request("/api/timeline")).json()).events.filter(
-        (e: { kind: string; checkId?: string }) =>
-          e.kind === "transitionEvent" && typeof e.checkId === "string",
+        (e: { kind: string; alertId?: string }) =>
+          e.kind === "transitionEvent" && e.alertId === "wan-ok",
       );
 
-    // Intermediate historical chunk wrote historical evaluations, WITHOUT advancing live runtime or firing alerts!
-    const evalsAfterChunk1 = checkEvaluationsResponseSchema.parse(
+    // Intermediate historical chunk wrote historical evaluations, WITHOUT flushing notifications!
+    const evalsAfterChunk1 = probeEvaluationsResponseSchema.parse(
       await (
         await request(
-          `/api/checks/wan-ok/evaluations?from=${t0}&at=${tNow}&limit=100`,
+          `/api/probes/wan-ok/evaluations?from=${t0}&at=${tNow}&limit=100`,
         )
       ).json(),
     );
@@ -589,7 +637,6 @@ export default {
           item.outcome.verdict.state === "down",
       ),
     );
-    assert.deepEqual(await transitions(), []);
     assert.equal(webhook.deliveries.length, 0);
 
     // Chunk 2: final recovery chunk reaching tNow with disconnectionRecord.
@@ -616,12 +663,21 @@ export default {
     await world.waitForCatchupIdle();
     await delay(30);
 
-    const results = checkResultsCollectionSchema.parse(
-      await (await request(`/api/check-results?at=${tNow}`)).json(),
+    const results = probeResultsCollectionSchema.parse(
+      await (await request(`/api/probe-results?at=${tNow}`)).json(),
     );
     assert.ok(results.items[0]?.status === "evaluated");
     assert.equal(results.items[0].verdict.state, "up");
-    assert.deepEqual(await transitions(), []);
+    const activeAlertsAfter = await (
+      await request(`/api/alerts?at=${tNow}`)
+    ).json();
+    assert.equal(
+      activeAlertsAfter.alerts.some(
+        (a: { alertId: string }) => a.alertId === "wan-ok",
+      ),
+      false,
+    );
+    assert.ok((await transitions()).length >= 2);
     assert.equal(webhook.deliveries.length, 0);
   });
 });

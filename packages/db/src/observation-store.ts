@@ -36,8 +36,13 @@ import {
   type TopologyOutput,
 } from "@enoki/core";
 
-import type { CheckSignal } from "./check-store.ts";
 import { collectTimelineSlice } from "./timeline-cursor.ts";
+
+export type ObservationSignal = {
+  nodeId: string;
+  kind: "attr" | "metric";
+  key: string;
+};
 
 type ObservationStamp = Pick<
   ObservationEnvelope,
@@ -50,7 +55,7 @@ type ObservationStamp = Pick<
 export type NeighborCorrection = Pick<
   ObservationStamp,
   "observerId" | "envelopeId" | "observedAt"
-> & { signals: CheckSignal[] };
+> & { signals: ObservationSignal[] };
 
 export type StoredTopologyClaim = {
   observerId: string;
@@ -150,7 +155,6 @@ function publicNodeId(id: number): string {
 export function createObservationStore(
   sqlite: DatabaseSync,
   mergeNodeKnowledge: (nodeId: string, aliasId: string) => void,
-  invalidateAttributeChecks: (nodeId: string, key: string) => void,
 ) {
   const hasCollectorLeasesTable =
     sqlite
@@ -639,7 +643,7 @@ export function createObservationStore(
           differences.set(fingerprint, field);
         }
       }
-      const signals: CheckSignal[] = [...differences.values()]
+      const signals: ObservationSignal[] = [...differences.values()]
         .filter((field) => field.count !== 0)
         .map(({ id, key }) => ({
           nodeId: publicNodeId(id),
@@ -683,11 +687,8 @@ export function createObservationStore(
     `)
       .all() as { anchor: string; owner: number; prior: number; key: string }[];
     const anchors = new Set<string>();
-    for (const { anchor, owner, prior, key } of mismatches) {
+    for (const { anchor } of mismatches) {
       anchors.add(anchor);
-      // An earlier upgrade could already have moved the field without refreshing its checks.
-      invalidateAttributeChecks(publicNodeId(prior), key);
-      invalidateAttributeChecks(publicNodeId(owner), key);
     }
     repairPeerSamples(Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, [
       ...anchors,
@@ -706,6 +707,19 @@ export function createObservationStore(
   const readObservers = sqlite.prepare(`
     SELECT observer_id AS observerId, max(observed_at) AS lastSelfAt
     FROM self_observations WHERE observed_at <= ? GROUP BY observer_id ORDER BY observer_id
+  `);
+  const onlineObserversAt = sqlite.prepare(`
+    SELECT DISTINCT
+      printf('n%08d', coalesce(n.alias_of, i.node_id)) AS nodeId,
+      t.observer_id AS observerId,
+      t.output AS output
+    FROM topology_intervals t
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
+    JOIN topology_nodes n ON n.id = i.node_id
+    LEFT JOIN retirements r
+      ON r.node_id = printf('n%08d', coalesce(n.alias_of, i.node_id)) AND r.retired_at <= ?
+    WHERE t.valid_from <= ? AND t.valid_to > ? AND r.node_id IS NULL
+    ORDER BY nodeId ASC, t.observer_id ASC
   `);
   const latestConfirmationJoin = `
     JOIN attribute_confirmations c ON c.rowid = (
@@ -1915,6 +1929,23 @@ export function createObservationStore(
         times.add(validFrom);
       }
       return [...times];
+    },
+    readOnlineObservers(
+      at: number,
+    ): Array<{ nodeId: string; observerId: string }> {
+      const observers: Array<{ nodeId: string; observerId: string }> = [];
+      const seen = new Set<string>();
+      for (const row of onlineObserversAt.all(at, at, at) as Array<{
+        nodeId: string;
+        observerId: string;
+        output: string;
+      }>) {
+        if (seen.has(row.observerId)) continue;
+        if (!hasTopology(JSON.parse(row.output) as TopologyOutput)) continue;
+        seen.add(row.observerId);
+        observers.push({ nodeId: row.nodeId, observerId: row.observerId });
+      }
+      return observers;
     },
     read(at: number) {
       const identities = new Map<string, string>(

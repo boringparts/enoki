@@ -228,13 +228,13 @@ void it("stores stable entry IDs, paginates same-millisecond entries, and projec
   assert.equal(expandedAt400[0]?.entries?.length, 4);
 
   // Rule reference lookup distinguishes active windows by nodeId.
-  db.activateRule("checks/blackbox.ts", t0 + 50, {
-    path: "checks/blackbox.ts",
+  db.activateRule("probes/blackbox.ts", t0 + 50, {
+    path: "probes/blackbox.ts",
     source: "",
     hash: "h1",
     javascript: "",
     binding: {
-      kind: "check",
+      kind: "probe",
       header: {
         name: "Blackbox",
         source: nodeId,
@@ -249,7 +249,7 @@ void it("stores stable entry IDs, paginates same-millisecond entries, and projec
   });
   assert.equal(db.hasRuleReferenceToNode("address-abc", t0 + 49), false);
   assert.equal(db.hasRuleReferenceToNode("address-abc", t0 + 50), true);
-  db.activateRule("checks/blackbox.ts", t0 + 150);
+  db.activateRule("probes/blackbox.ts", t0 + 150);
   assert.equal(db.hasRuleReferenceToNode("address-abc", t0 + 150), false);
 });
 
@@ -264,13 +264,13 @@ void it("replaces frozen snapshots inside stored retirement evidence with lightw
     reason: "network_change",
     recent: [{ collectorId: "builtin:network" }],
   };
-  const legacySnapshot = {
+  const retiredSnapshot = {
     nodeId,
     href: `/nodes/${nodeId}`,
-    title: "legacy-router",
-    onlineState: "offline",
-    nodeCheckState: "unchecked",
-    nodeIndicator: "unknown",
+    title: "retired-router",
+    onlineState: "unmanaged",
+    nodeIndicator: "unmanaged",
+    activeAlerts: [],
     claimAuthority: "self",
     lifecycle: "retired",
     lanScopes: [],
@@ -278,7 +278,6 @@ void it("replaces frozen snapshots inside stored retirement evidence with lightw
     attributes: {},
     attributeRevisions: {},
     topologyConflicts: [],
-    checks: [],
     disconnectionRecords: [
       {
         kind: "disconnectionRecord",
@@ -297,16 +296,15 @@ void it("replaces frozen snapshots inside stored retirement evidence with lightw
     nodeId,
     retiredAt,
     snapshotAt: retiredAt,
-    title: "legacy-router",
+    title: "retired-router",
   });
-  first.freezeRetirementSnapshot(nodeId, legacySnapshot);
+  first.freezeRetirementSnapshot(nodeId, retiredSnapshot);
   first.close();
 
   const reopened = openDatabase(dbPath);
   t.after(() => reopened.close());
   const snapshot = reopened.readRetirementSnapshot(nodeId);
   assert.ok(snapshot?.disconnectionRecords);
-  assert.equal("nodeCheckState" in snapshot, false);
   assert.equal(snapshot.nodeIndicator, "unmanaged");
   assert.deepEqual(snapshot.activeAlerts, []);
   const [record] = snapshot.disconnectionRecords;

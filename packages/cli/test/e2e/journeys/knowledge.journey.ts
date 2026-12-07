@@ -279,23 +279,68 @@ const journey: CliJourney = {
         await fetch(new URL("/api/workspace/pull", world.url), { headers })
       ).json(),
     );
-    const checkDetail = "The gateway route flaps.\nThe link remains up.";
-    const source = `import type { CheckDefinition } from "@enoki/sdk";
+    const probeDetail = "The gateway route flaps; the link remains up.";
+    const probeSource = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Gateway path",
   source: "${id}",
   ttlSeconds: 60,
-  evaluate(ctx) { return ctx.degraded(${JSON.stringify(checkDetail)}); }
-} satisfies CheckDefinition;`;
+  evaluate(ctx) { return ctx.down({ value: ${JSON.stringify(probeDetail)} }); }
+} satisfies ProbeDefinition;`;
+    const alertSource = `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Gateway path alert",
+  evaluate(ctx) {
+    if (ctx.self.id !== "${id}") return ctx.notApplicable();
+    const p = ctx.probe("probes/gateway-path.ts");
+    return p?.state === "down" ? ctx.warning({ value: ${JSON.stringify(probeDetail)} }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`;
     const publish = await fetch(new URL("/api/workspace/push", world.url), {
       method: "POST",
       headers,
       body: JSON.stringify({
         state,
-        files: { ...files, "checks/gateway-path.ts": source },
+        files: {
+          ...files,
+          "probes/gateway-path.ts": probeSource,
+          "alerts/gateway-path.ts": alertSource,
+        },
       }),
     });
     assert.equal(publish.status, 200, await publish.text());
+
+    assert.equal(
+      (
+        await command([
+          "case",
+          "open",
+          "route-fix",
+          "--title",
+          "Guarded route",
+          "--node",
+          id,
+          "--verdict",
+          "Investigating",
+        ])
+      ).exitCode,
+      0,
+    );
+    const archivedWithRule = await command([
+      "case",
+      "archive",
+      "route-fix",
+      "--verdict",
+      "Guarded by alert",
+      "--rule",
+      "alerts/gateway-path.ts",
+    ]);
+    assert.equal(archivedWithRule.exitCode, 0, archivedWithRule.stderr);
+    assert.match(
+      archivedWithRule.stdout,
+      /Guarding rules: alerts\/gateway-path\.ts/u,
+    );
 
     const brief = await command(["brief"]);
     assert.equal(brief.exitCode, 0, brief.stderr);
@@ -304,8 +349,8 @@ export default {
       ...guardrail.taboo,
       "Intermittent upstream route",
       "Past incident",
-      "The gateway route flaps.",
-      "The link remains up.",
+      "Guarded route",
+      probeDetail,
     ]) {
       assert.ok(brief.stdout.includes(item), item);
     }
@@ -330,6 +375,7 @@ export default {
     assert.partialDeepStrictEqual(JSON.parse(structured.stdout).data.cases, [
       { caseId: "nat-loss" },
       { caseId: "old-incident", archivedAt: now },
+      { caseId: "route-fix", archivedAt: now },
     ]);
     assert.partialDeepStrictEqual(
       JSON.parse(structured.stdout).data.nodes.find(
@@ -337,14 +383,17 @@ export default {
       ),
       {
         guardrail,
-        checks: [
-          {
-            checkId: "gateway-path",
-            verdict: { state: "degraded", detail: checkDetail },
-          },
-        ],
         openCases: [{ caseId: "nat-loss" }],
       },
+    );
+    assert.partialDeepStrictEqual(
+      JSON.parse(structured.stdout).data.probeResults,
+      [
+        {
+          probeId: "gateway-path",
+          verdict: { state: "down", reading: { value: probeDetail } },
+        },
+      ],
     );
     const lastSeenAt: number = node.lastSeenAt;
     assert.ok(Number.isSafeInteger(lastSeenAt));

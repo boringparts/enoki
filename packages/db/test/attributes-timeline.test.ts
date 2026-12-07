@@ -242,13 +242,13 @@ void it("paginates same-millisecond timeline events across all five kinds withou
   t.after(() => db.close());
 
   const sameMs = Date.UTC(2025, 2, 1, 12, 0, 0);
-  const rule = db.activateRule("checks/cpu.ts", sameMs - 1000, {
-    path: "checks/cpu.ts",
+  const rule = db.activateRule("probes/cpu.ts", sameMs - 1000, {
+    path: "probes/cpu.ts",
     source: "export default {}",
     hash: "h1",
     javascript: "exports.default = {}",
     binding: {
-      kind: "check",
+      kind: "probe",
       header: { name: "CPU", source: "router", ttlSeconds: 60 },
       sourceId: "router",
       refs: {},
@@ -285,17 +285,20 @@ void it("paginates same-millisecond timeline events across all five kinds withou
   const nasId = db.nodeIdForObserver("nas")!;
 
   for (let i = 0; i < 4; i++) {
-    db.recordTransition({
-      kind: "transitionEvent",
+    const alertId = i % 2 === 0 ? "cpu" : "mem";
+    db.recordAlertTransition({
       observedAt: sameMs,
-      checkId: i % 2 === 0 ? "cpu" : "mem",
-      name: i % 2 === 0 ? "CPU" : "MEM",
-      nodeId: i % 2 === 0 ? routerId : nasId,
+      alertKey: `alerts/${alertId}.ts`,
+      alertId,
+      alertKind: "custom",
+      scope: "node",
+      title: i % 2 === 0 ? "CPU" : "MEM",
+      subjectNodeId: i % 2 === 0 ? routerId : nasId,
       previousRevisionId: rule.revisionId,
       revisionId: rule.revisionId,
-      before: { state: "up", detail: "ok" },
-      after: { state: "down", detail: `fail-${i}` },
-      transitionCause: "realityChange",
+      fromState: "ok",
+      toState: "critical",
+      cause: "realityChange",
     });
   }
 
@@ -387,20 +390,17 @@ void it("paginates same-millisecond timeline events across all five kinds withou
   );
   assert.equal(new Set(paged.map((e) => e.eventRef)).size, paged.length);
 
-  // Filter by kind, check, and node.
+  // Filter by alert and node.
   const transitionsForCpu = db.queryTimeline({
     from: sameMs - 1000,
     at: sameMs,
     limit: 50,
-    checkId: "cpu",
+    alertId: "cpu",
   });
   assert.equal(transitionsForCpu.events.length, 2);
   assert.ok(
     transitionsForCpu.events.every(
-      (event) =>
-        event.kind === "transitionEvent" &&
-        "checkId" in event &&
-        event.checkId === "cpu",
+      (event) => event.kind === "transitionEvent" && event.alertId === "cpu",
     ),
   );
 
@@ -415,7 +415,7 @@ void it("paginates same-millisecond timeline events across all five kinds withou
     nasEvents.events.every((event) =>
       event.kind === "caseArchived"
         ? event.nodeIds.includes(nasId)
-        : event.kind === "transitionEvent" && "alertKey" in event
+        : event.kind === "transitionEvent"
           ? event.subjectNodeId === nasId
           : event.nodeId === nasId,
     ),

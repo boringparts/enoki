@@ -18,7 +18,7 @@ import {
   projectTopologySurface,
   topologyGraphSchema,
   topologySurfaceSchema,
-  topologyWithStatusAndCheckLinksSchema,
+  topologyWithStatusSchema,
   unobservedAddressNode,
   withAlertIndicators,
   type ActiveAlert,
@@ -100,24 +100,14 @@ void test("five-state deriveNodeIndicator obeys critical > warning > asleep > he
   }
 });
 
-void test("retirement preserves the observed snapshot and clears all active alerts and check responsibility", () => {
+void test("retirement preserves the observed snapshot and clears all active alerts", () => {
   const endpoint = projectNodeSurface(
     unobservedAddressNode("peer", { address: "192.0.2.3", scopeKey: "global" }),
   );
   const observed = withAlertIndicators(
     {
       ...endpoint,
-      checks: [
-        {
-          status: "evaluated",
-          checkId: "port",
-          name: "Port",
-          revisionId: 1,
-          sourceId: "router",
-          targetId: "peer",
-          verdict: { state: "down", detail: "unreachable" },
-        },
-      ],
+      onlineState: "up",
     },
     [makeActiveAlert("critical", "peer")],
   );
@@ -131,7 +121,6 @@ void test("retirement preserves the observed snapshot and clears all active aler
   assert.equal(archived.nodeIndicator, "unmanaged");
   assert.equal(archived.highestAlertSeverity, undefined);
   assert.deepEqual(archived.activeAlerts, []);
-  assert.deepEqual(archived.checks, []);
   assert.deepEqual(archived.addresses, observed.addresses);
   assert.equal(observed.nodeIndicator, "critical");
 });
@@ -141,21 +130,20 @@ void test("strict wire schemas accept explicit empty arrays and reject missing f
     unobservedAddressNode("peer", { address: "192.0.2.3", scopeKey: "global" }),
   );
   const parsedEndpoint = nodeSurfaceSchema.parse(endpoint);
-  assert.deepEqual(parsedEndpoint.checks, []);
-  const { checks: _c, ...missingChecks } = endpoint;
-  assert.equal(nodeSurfaceSchema.safeParse(missingChecks).success, false);
+  assert.deepEqual(parsedEndpoint.topologyConflicts, []);
+  const { topologyConflicts: _c, ...missingConflicts } = endpoint;
+  assert.equal(nodeSurfaceSchema.safeParse(missingConflicts).success, false);
 
   const validTopology = {
     at: 100,
     nodes: [endpoint],
     links: [],
-    checkLinks: [],
     lanScopes: [],
   };
-  assert.deepEqual(topologySurfaceSchema.parse(validTopology).checkLinks, []);
-  const { checkLinks: _cl, ...missingCheckLinks } = validTopology;
+  assert.deepEqual(topologySurfaceSchema.parse(validTopology).lanScopes, []);
+  const { lanScopes: _ls, ...missingLanScopes } = validTopology;
   assert.equal(
-    topologySurfaceSchema.safeParse(missingCheckLinks).success,
+    topologySurfaceSchema.safeParse(missingLanScopes).success,
     false,
   );
 });
@@ -170,17 +158,6 @@ void test("directory, topology graph, retired detail, and brief projections enfo
         }),
       ),
       onlineState: "up",
-      checks: [
-        {
-          checkId: "probe",
-          revisionId: 1,
-          sourceId: "peer",
-          name: "Probe",
-          status: "failed",
-          errorCode: "check_evaluation_failed",
-          error: "boom",
-        },
-      ],
     },
     [makeActiveAlert("warning", "peer")],
   );
@@ -207,14 +184,13 @@ void test("directory, topology graph, retired detail, and brief projections enfo
   assert.equal(directoryWithStatus.nodes[0]!.highestAlertSeverity, "warning");
 
   const graph = topologyGraphSchema.parse(projectTopologyGraph(surface));
-  assert.equal("checkLinks" in graph, false);
-  const fullGraph = topologyWithStatusAndCheckLinksSchema.parse(
+  assert.equal("probeLinks" in graph, false);
+  const fullGraph = topologyWithStatusSchema.parse(
     projectTopologyGraphWithIncludes(surface, {
       status: true,
-      checkLinks: true,
     }),
   );
-  assert.deepEqual(fullGraph.checkLinks, []);
+  assert.equal(fullGraph.nodes[0]!.nodeIndicator, "warning");
 
   const retired = projectRetiredNode(endpoint, {
     nodeId: "peer",
@@ -245,5 +221,5 @@ void test("directory, topology graph, retired detail, and brief projections enfo
   assert.equal(brief.guardrailScope, "current");
   assert.equal(brief.verdictScope, "current");
   assert.equal(brief.cases[0]!.verdictScope, "current");
-  assert.equal(brief.nodes[0]!.checks[0]!.status, "failed");
+  assert.equal(brief.nodes[0]!.activeAlerts[0]!.severity, "warning");
 });

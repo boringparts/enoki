@@ -107,13 +107,13 @@ export default {
 } satisfies AlertDefinition;`,
     ],
     [
-      "legacy nodeCheckState in lens",
+      "nonexistent property on lens self",
       `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
   kind: "stat",
-  title: "Legacy",
-  project: (ctx) => ctx.stat({ value: ctx.self.nodeCheckState }),
+  title: "Bad lens field",
+  project: (ctx) => ctx.stat({ value: (ctx.self as { bogus: string }).bogus }),
 } satisfies LensDefinition;`,
     ],
   ] as const) {

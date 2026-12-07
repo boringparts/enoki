@@ -107,10 +107,10 @@ void it("deduplicates by (observerId, envelopeId) and rolls back the entire tran
           },
         },
         () => {
-          throw new Error("Simulated check commit failure");
+          throw new Error("Simulated observation commit failure");
         },
       ),
-    /Simulated check commit failure/u,
+    /Simulated observation commit failure/u,
   );
 
   assert.equal(db.nodeIdForObserver("router"), undefined);

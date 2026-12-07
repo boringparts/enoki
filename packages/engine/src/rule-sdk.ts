@@ -39,37 +39,6 @@ ${attributes}
   export type MetricKey = ${literalUnion(catalog.metricKeys)};
   export type ProbeRef = ${literalUnion(catalog.probeIds ?? [])};
   export type SinkName = ${literalUnion(catalog.sinkNames ?? [])};
-  export type CheckVerdict = { state: "up" | "degraded" | "down" | "unknown"; detail: string };
-  export interface CheckNodeReader<A = Attributes, M extends string = MetricKey> {
-    readonly id: string;
-    readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
-    attr<K extends keyof A & string>(key: K): A[K];
-    attr<T = unknown>(key: string & {}): T;
-    metric(key: M | (string & {})): number;
-    counterDelta(key: M | (string & {}), window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
-    counterDelta(keys: readonly (M | (string & {}))[], window: { windowSeconds: number } | { monthlyResetDayAttr: keyof A & string | (string & {}) }): number;
-    untilDays(key: keyof A & string | (string & {})): number;
-    sinceSeconds(key: keyof A & string | (string & {})): number;
-    isFresh(key: keyof A & string | M | (string & {}), customTtlSeconds?: number): boolean;
-  }
-  export interface CheckEvalContext<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
-    readonly at: string;
-    readonly self: CheckNodeReader<A, M>;
-    readonly target: CheckNodeReader<A, M> | null;
-    node(ref: N): CheckNodeReader<A, M>;
-    up(detail?: string): CheckVerdict;
-    degraded(detail: string): CheckVerdict;
-    down(detail: string): CheckVerdict;
-    unknown(detail: string): CheckVerdict;
-  }
-  export interface CheckDefinition<N extends string = NodeRef, A = Attributes, M extends string = MetricKey> {
-    name: string;
-    source: N;
-    target?: { node: N } | { address: string; scope?: string };
-    ttlSeconds: number;
-    debounce?: number;
-    evaluate(ctx: CheckEvalContext<N, A, M>): CheckVerdict;
-  }
   export type MetricUnit = "bytes" | "bps" | "s" | "ms" | "pct" | "count" | "celsius" | "watts" | "volts";
   export type SemanticUnitKind = ${literalUnion(semanticUnitKinds)};
   type UnitBase = { readonly base: number; readonly units: readonly [string, ...string[]] };

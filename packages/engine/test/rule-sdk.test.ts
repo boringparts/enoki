@@ -16,7 +16,7 @@ const sdk = createRuleSdk({
 function completionsAt(source: string, marker: string): string[] {
   const files = new Map([
     ["/workspace/.enoki/sdk.d.ts", sdk],
-    ["/workspace/checks/probe.ts", source],
+    ["/workspace/probes/probe.ts", source],
   ]);
   const host: ts.LanguageServiceHost = {
     getScriptFileNames: () => [...files.keys()],
@@ -45,32 +45,32 @@ function completionsAt(source: string, marker: string): string[] {
   assert.notEqual(position, -1, `Missing marker ${marker}`);
   return (
     service
-      .getCompletionsAtPosition("/workspace/checks/probe.ts", position, {})
+      .getCompletionsAtPosition("/workspace/probes/probe.ts", position, {})
       ?.entries.map(({ name }) => name) ?? []
   );
 }
 
-void it("suggests observed attribute and metric keys on check and lens readers", () => {
-  const check = `import type { CheckNodeReader } from "@enoki/sdk";
-declare const ctx: { self: CheckNodeReader };
+void it("suggests observed attribute and metric keys on probe and lens readers", () => {
+  const probe = `import type { ProbeNodeReader } from "@enoki/sdk";
+declare const ctx: { self: ProbeNodeReader };
 ctx.self.attr("ATTR");
 ctx.self.metric("METRIC");
 ctx.self.counterDelta("COUNTER", { windowSeconds: 60 });
 ctx.self.isFresh("FRESH");
 `;
-  assert.deepEqual(completionsAt(check, "ATTR").toSorted(), [
+  assert.deepEqual(completionsAt(probe, "ATTR").toSorted(), [
     "sys.cores",
     "sys.hostname",
   ]);
-  assert.deepEqual(completionsAt(check, "METRIC").toSorted(), [
+  assert.deepEqual(completionsAt(probe, "METRIC").toSorted(), [
     "sys.load_1m",
     "sys.uptime_seconds",
   ]);
-  assert.deepEqual(completionsAt(check, "COUNTER").toSorted(), [
+  assert.deepEqual(completionsAt(probe, "COUNTER").toSorted(), [
     "sys.load_1m",
     "sys.uptime_seconds",
   ]);
-  assert.deepEqual(completionsAt(check, "FRESH").toSorted(), [
+  assert.deepEqual(completionsAt(probe, "FRESH").toSorted(), [
     "sys.cores",
     "sys.hostname",
     "sys.load_1m",
@@ -92,8 +92,8 @@ ctx.self.counterDelta("COUNTER", { windowSeconds: 60 });
   ]);
 });
 
-void it("narrows observed keys and still accepts unknown keys on check and lens readers", () => {
-  const source = `import type { CheckDefinition } from "@enoki/sdk";
+void it("narrows observed keys and still accepts unknown keys on probe and lens readers", () => {
+  const source = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Reader surface", source: "router", ttlSeconds: 30,
   evaluate(ctx) {
@@ -112,12 +112,12 @@ export default {
     const freshAttr: boolean = ctx.self.isFresh("sys.hostname");
     const freshMetric: boolean = ctx.self.isFresh("sys.load_1m");
     const freshUnknown: boolean = ctx.self.isFresh("sys.unobserved_fresh");
-    return ctx.up([hostname, cores, unknownAttr, metric, single, list, reset, freshAttr, freshMetric, freshUnknown].length.toString());
+    return ctx.up({ value: [hostname, cores, unknownAttr, metric, single, list, reset, freshAttr, freshMetric, freshUnknown].length });
   },
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
   const compiled = compileRuleWorkspace(
     sdk,
-    new Map([["checks/reader.ts", source]]),
+    new Map([["probes/reader.ts", source]]),
   );
   assert.ok(
     compiled.ok,
@@ -157,7 +157,7 @@ export default {
   );
   const rejected = compileRuleWorkspace(
     sdk,
-    new Map([["checks/reader.ts", widened]]),
+    new Map([["probes/reader.ts", widened]]),
   );
   assert.equal(rejected.ok, false);
   assert.match(rejected.ok ? "" : rejected.diagnostics[0]!.message, /string/u);

@@ -1040,7 +1040,6 @@ it.each(["node overview", "topology drawer"])(
           nodeId,
           href,
           at,
-          checks: [],
           lensOutcomes: [missing, failed],
         },
         [`/api/lenses/load/result?at=${at}&node=${nodeId}`]: {

@@ -13,15 +13,15 @@ const journey: CliJourney = {
     const work = join(workDir, "rules");
     const pull = await command(["pull", work]);
     assert.equal(pull.exitCode, 0, pull.stderr);
-    const typo = join(work, "checks", "typo.ts");
-    const typoSource = `import type { CheckDefinition } from "@enoki/sdk";
+    const typo = join(work, "probes", "typo.ts");
+    const typoSource = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Typo", source: "Bypass client", ttlSeconds: 600,
   evaluate(ctx) {
     const value = ctx.self.metric("sys.uptime_secondz");
-    return value === undefined ? ctx.unknown("missing") : ctx.up("present");
+    return value === undefined ? ctx.unknown() : ctx.up({ value: "present" });
   }
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
     await writeFile(typo, typoSource);
     const state = join(work, ".enoki", "state.json");
     const before = await readFile(state, "utf8");
@@ -53,20 +53,20 @@ export default {
     assert.match(pushed.stdout, /Workspace warnings/u);
     assert.equal(await readFile(typo, "utf8"), typoSource);
 
-    const unrelatedPath = join(work, "checks", "fine.ts");
+    const unrelatedPath = join(work, "probes", "fine.ts");
     await writeFile(
       unrelatedPath,
-      `import type { CheckDefinition } from "@enoki/sdk";
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Fine", source: "Bypass client", ttlSeconds: 600,
-  evaluate(ctx) { return ctx.up("fine"); }
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.up({ value: "fine" }); }
+} satisfies ProbeDefinition;`,
     );
     const unrelated = await command(["push", work]);
     assert.equal(unrelated.exitCode, 0, unrelated.stderr);
-    assert.match(unrelated.stdout, /checks\/fine\.ts/u);
+    assert.match(unrelated.stdout, /probes\/fine\.ts/u);
     assert.match(unrelated.stdout, /Workspace warnings \(\d+\):/u);
-    assert.match(unrelated.stdout, /checks\/typo\.ts/u);
+    assert.match(unrelated.stdout, /probes\/typo\.ts/u);
 
     const lensPath = join(work, "lenses", "typo-lens.ts");
     await writeFile(

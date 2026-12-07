@@ -25,7 +25,6 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
     nodes: [],
     lanScopes: [],
     links: [],
-    checkLinks: [],
     probeLinks: [],
   };
   for (const [index, site] of sites.entries()) {
@@ -75,7 +74,6 @@ function createNetworkSurface(sites: readonly string[]): TopologySurface {
         attributes: {},
         attributeRevisions: {},
         topologyConflicts: [],
-        checks: [],
       });
       if (sourceId !== nodeId && state !== undefined)
         surface.probeLinks!.push({
@@ -128,7 +126,6 @@ export function topologyWithStatus(
 ): TopologyWithStatusAndProbeLinks {
   return projectTopologyGraphWithIncludes(surface, {
     status: true,
-    checkLinks: false,
     probeLinks: true,
   }) as TopologyWithStatusAndProbeLinks;
 }

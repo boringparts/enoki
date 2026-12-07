@@ -5,6 +5,7 @@ import {
   type AlertKind,
   type AlertScope,
   type AlertSeverity,
+  type AttributeValue,
   type LensBlockKind,
   type LensBlockOutcome,
   type LensHeader,
@@ -19,7 +20,6 @@ import {
 } from "@enoki/core";
 
 import type { AlertProbeSnapshot } from "./alert-runner.ts";
-import type { CheckRead, CheckReading } from "./check-runner.ts";
 import {
   createRuleScript,
   ruleStepBudget,
@@ -46,7 +46,12 @@ export type LensNode = {
   alerts?: readonly LensAlertSnapshot[];
 };
 export type LensRead = (
-  | (CheckRead & { kind: "attr" | "metric" | "counter" })
+  | {
+      nodeId: string;
+      kind: "attr" | "metric" | "counter";
+      key: string;
+      window?: { windowSeconds: number } | { monthlyResetDayAttr: string };
+    }
   | { nodeId: string; kind: "list"; key: string }
 ) & { relative: boolean };
 
@@ -66,7 +71,9 @@ type Invocation = {
   context?: LensContext;
   unitKinds?: readonly SemanticUnitKind[];
 };
-export type LensReading = CheckReading & {
+export type LensReading = {
+  value: AttributeValue;
+  observedAt: number;
   stale: boolean;
   provenance?: Provenance;
   window?: LensInputWindow;

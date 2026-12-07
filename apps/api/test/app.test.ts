@@ -249,8 +249,8 @@ void it("issues, lists and selectively revokes observer-bound edge credentials",
         404,
         "edge_token_not_found",
       ],
-      ["GET", "/api/notification-sink?at=0", adminToken, 400, "invalid_query"],
-      ["GET", "/api/notification-sink?at=0", routerA, 401, "unauthorized"],
+      ["GET", "/api/notification-sinks", undefined, 401, "unauthorized"],
+      ["GET", "/api/notification-sinks", routerA, 401, "unauthorized"],
     ] as const) {
       const response = await fetch(new URL(path, url), {
         method,
@@ -393,7 +393,7 @@ void it("reports an unavailable database without exposing its internal error", a
       for (const path of [
         "/api/edge-tokens",
         "/api/edge-tokens/router",
-        "/api/notification-sink",
+        "/api/notification-sinks",
       ]) {
         const unavailable = await fetch(new URL(path, center.url), {
           headers: {

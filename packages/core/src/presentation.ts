@@ -1,10 +1,7 @@
-import type { CheckLink, CheckSurface } from "./checks.ts";
-import type { CaseIndex, CaseNodeSummary, Guardrail } from "./knowledge.ts";
+import type { CaseIndex, CaseNodeSummary } from "./knowledge.ts";
 import type { LensBlockOutcome } from "./lenses.ts";
 import type { MetricCatalogEntry } from "./metrics.ts";
 import {
-  projectNodeSurface,
-  withGuardrail,
   type NodeDirectoryEntry,
   type NodeDirectoryList,
   type NodeDirectoryStatusEntry,
@@ -12,16 +9,11 @@ import {
   type NodeSurface,
   type TopologyGraph,
   type TopologySurface,
-  type TopologyWithAllLinks,
-  type TopologyWithCheckLinks,
   type TopologyWithProbeLinks,
   type TopologyWithStatus,
-  type TopologyWithStatusAndAllLinks,
-  type TopologyWithStatusAndCheckLinks,
   type TopologyWithStatusAndProbeLinks,
   type BriefSurface,
 } from "./surfaces.ts";
-import { unobservedAddressNode } from "./topology.ts";
 
 /** Pairs filtered case items with lightweight node link summaries for the referenced nodes. */
 export function projectCaseSurface<T extends CaseIndex>(
@@ -150,19 +142,15 @@ export function projectTopologyGraph(topology: TopologySurface): TopologyGraph {
   };
 }
 
-/** Projects a topology graph with optional node status, cross-node check links, and probe links. */
+/** Projects a topology graph with optional node status and probe links. */
 export function projectTopologyGraphWithIncludes(
   topology: TopologySurface,
-  includes: { status: boolean; checkLinks: boolean; probeLinks?: boolean },
+  includes: { status: boolean; probeLinks?: boolean },
 ):
   | TopologyGraph
   | TopologyWithStatus
-  | TopologyWithCheckLinks
-  | TopologyWithStatusAndCheckLinks
   | TopologyWithProbeLinks
-  | TopologyWithStatusAndProbeLinks
-  | TopologyWithAllLinks
-  | TopologyWithStatusAndAllLinks {
+  | TopologyWithStatusAndProbeLinks {
   return {
     at: topology.at,
     nodes: topology.nodes.map((node) =>
@@ -172,7 +160,6 @@ export function projectTopologyGraphWithIncludes(
     ),
     links: topology.links,
     lanScopes: topology.lanScopes,
-    ...(includes.checkLinks ? { checkLinks: topology.checkLinks } : {}),
     ...(includes.probeLinks ? { probeLinks: topology.probeLinks ?? [] } : {}),
   };
 }
@@ -191,68 +178,6 @@ export function projectNodeDetail(
   };
 }
 
-function toCheckLink(check: CheckSurface, targetId: string): CheckLink {
-  const identity = {
-    linkId: `check:${check.checkId}`,
-    checkId: check.checkId,
-    name: check.name,
-    sourceId: check.sourceId,
-    targetId,
-  };
-  if (check.status === "evaluated") {
-    return { ...identity, status: "evaluated", verdict: check.verdict };
-  }
-  if (check.status === "insufficient") {
-    return { ...identity, status: "insufficient", coverage: check.coverage };
-  }
-  return {
-    ...identity,
-    status: "failed",
-    errorCode: check.errorCode,
-    error: check.error,
-    ...(check.lastConfirmed === undefined
-      ? {}
-      : { lastConfirmed: check.lastConfirmed }),
-  };
-}
-
-export function projectCheckTopology(
-  topology: TopologySurface,
-  summaries: readonly {
-    check: CheckSurface;
-    targetAddress?: { address: string; scopeKey: string };
-  }[],
-  guardrails: ReadonlyMap<string, Guardrail>,
-): TopologySurface {
-  const nodes = new Map(topology.nodes.map((node) => [node.nodeId, node]));
-  const checks = new Map<string, CheckSurface[]>();
-  const checkLinks: TopologySurface["checkLinks"] = [];
-  for (const { check, targetAddress } of summaries) {
-    const { targetId, sourceId } = check;
-    const owner = targetId ?? sourceId;
-    const assigned = checks.get(owner) ?? [];
-    assigned.push(check);
-    checks.set(owner, assigned);
-    if (targetId === undefined || targetId === sourceId) continue;
-    checkLinks.push(toCheckLink(check, targetId));
-    if (targetAddress !== undefined && !nodes.has(targetId))
-      nodes.set(
-        targetId,
-        withGuardrail(
-          projectNodeSurface(unobservedAddressNode(targetId, targetAddress)),
-          guardrails.get(targetId),
-        ),
-      );
-  }
-  return {
-    ...topology,
-    nodes: [...nodes.values()].map((node) => ({
-      ...node,
-      checks: checks.get(node.nodeId) ?? [],
-    })),
-    checkLinks,
-  };
-}
 const recentArchiveWindowMs = 7 * 86_400_000;
 const recentArchiveLimit = 5;
 
@@ -262,7 +187,7 @@ export function createBrief(
   caseIndex: readonly CaseIndex[],
   includeHost: boolean,
 ): BriefSurface {
-  const { at, lanScopes, checkLinks, probeLinks } = topology;
+  const { at, lanScopes, probeLinks } = topology;
   const witnessed = new Set(topology.links.map((link) => link.targetId));
   const open = caseIndex.filter(({ archivedAt }) => archivedAt === undefined);
   const recent = caseIndex
@@ -276,7 +201,6 @@ export function createBrief(
   return {
     at,
     lanScopes,
-    checkLinks,
     ...(probeLinks === undefined ? {} : { probeLinks }),
     guardrailScope: "current",
     verdictScope: "current",
@@ -294,7 +218,6 @@ export function createBrief(
         addresses,
         lastSeenAt,
         guardrail,
-        checks,
       } = node;
       const openCases = open
         .filter(({ nodeIds }) => nodeIds.includes(nodeId))
@@ -335,10 +258,6 @@ export function createBrief(
             scope,
             ...(scope === "lan" && lanScopes.length > 1 ? { scopeKey } : {}),
           })),
-        checks: checks.filter(
-          (check) =>
-            check.status !== "evaluated" || check.verdict.state !== "up",
-        ),
         ...(lastSeenAt !== undefined &&
         onlineState !== "up" &&
         (onlineState !== "unmanaged" ||

@@ -6,7 +6,6 @@ import {
   observedAtSchema,
   type AlertPreview,
   type AlertVerdict,
-  type CheckVerdict,
   type LensPreview,
   type NotificationPolicyPreview,
   type ProbeVerdict,
@@ -18,8 +17,6 @@ import {
 import type {
   AlertBinding,
   CenterDatabase,
-  CheckBinding,
-  CheckRevision,
   LensActivation,
   NotificationPolicyActivation,
   ProbeBinding,
@@ -34,8 +31,8 @@ import {
   unobservedLensKeyDiagnostic,
   type AlertProbeSnapshot,
   type AlertRead,
-  type CheckRead,
   type LensRead,
+  type ProbeRead,
   type RuleDiagnostic,
   type RuleMeasurement,
 } from "@enoki/engine";
@@ -49,20 +46,17 @@ import { buildNotificationPolicySnapshot } from "./notification-service.ts";
 import type { Observability } from "./observability.ts";
 import { createProbeService } from "./probe-service.ts";
 import {
-  checkTarget,
   createQueryContext,
   evaluateAlert,
-  evaluateCheck,
   evaluateProbe,
   observationFrame,
   observedCatalog,
   resolveAlertBinding,
-  resolveCheckBinding,
   resolveProbeBinding,
+  resolveRuleTarget,
 } from "./rule-data.ts";
 import {
   alertRunnerFor,
-  checkRunnerFor,
   lensRunnerFor,
   notificationPolicyRunnerFor,
   probeRunnerFor,
@@ -81,7 +75,6 @@ const tsconfig =
         noEmit: true,
       },
       include: [
-        "checks/*.ts",
         "alerts/*.ts",
         "probes/*.ts",
         "lenses/*.ts",
@@ -137,19 +130,20 @@ function diagnosticOrder(left: RuleDiagnostic, right: RuleDiagnostic): number {
   );
 }
 
+type RuleReadKind = ProbeRead["kind"];
+
 type NodeLensRead = {
   path: string;
   key: string;
   nodeIds: Set<string>;
-  kinds: Set<CheckRead["kind"]>;
+  kinds: Set<RuleReadKind>;
 };
 
 function workspaceOrder(path: string): number {
   if (path === notificationPolicyPath) return -1;
-  if (path.startsWith("checks/")) return 0;
-  if (path.startsWith("probes/")) return 1;
-  if (path.startsWith("alerts/")) return 2;
-  return 3;
+  if (path.startsWith("probes/")) return 0;
+  if (path.startsWith("alerts/")) return 1;
+  return 2;
 }
 
 function compareWorkspacePaths(left: string, right: string): number {
@@ -304,7 +298,7 @@ export function pushWorkspace(
       }
       return projection;
     }
-    function observedKeys(kind: CheckRead["kind"]): Set<string> {
+    function observedKeys(kind: RuleReadKind): Set<string> {
       const key = kind === "attr" || kind === "fresh" ? "attr" : "metric";
       const cached = observedKindKeys.get(key);
       if (cached !== undefined) return cached;
@@ -320,7 +314,7 @@ export function pushWorkspace(
     }
     function unseen(
       path: string,
-      { nodeId, kind, key }: CheckRead,
+      { nodeId, kind, key }: Pick<ProbeRead, "nodeId" | "kind" | "key">,
     ): RuleDiagnostic | undefined {
       if (kind === "health") return undefined;
       const attributes =
@@ -363,7 +357,7 @@ export function pushWorkspace(
         path,
         key: read.key,
         nodeIds: new Set<string>(),
-        kinds: new Set<CheckRead["kind"]>(),
+        kinds: new Set<RuleReadKind>(),
       };
       entry.nodeIds.add(read.nodeId);
       entry.kinds.add(read.kind);
@@ -387,7 +381,6 @@ export function pushWorkspace(
         }
         return;
       }
-      const label = binding.kind === "probe" ? "Probe" : "Check";
       const nodeIds = new Set<string>();
       for (const id of [binding.sourceId, binding.targetId])
         if (id !== undefined) nodeIds.add(database.resolveNodeId(id));
@@ -396,7 +389,7 @@ export function pushWorkspace(
         if (retirement !== undefined)
           addWarning({
             path,
-            message: `${label} references retired node ${JSON.stringify(retirement.title)} (${nodeId}).`,
+            message: `Probe references retired node ${JSON.stringify(retirement.title)} (${nodeId}).`,
           });
       }
     }
@@ -438,7 +431,7 @@ export function pushWorkspace(
             { getRunner: () => runner },
           );
           const sourceId = database.resolveNodeId(activation.binding.sourceId);
-          const { nodeId: targetId } = checkTarget(
+          const { nodeId: targetId } = resolveRuleTarget(
             activation,
             observed,
             database,
@@ -475,7 +468,7 @@ export function pushWorkspace(
     function previewAlertRule(
       rulePath: string,
       activation: RuleActivation<AlertBinding>,
-      onRead?: (scope: "node" | "global", read: CheckRead) => void,
+      onRead?: (scope: "node" | "global", read: ProbeRead) => void,
       getRunner?: () => ReturnType<typeof alertRunnerFor>,
     ): { preview: AlertPreview; measurement: RuleMeasurement } {
       const { header } = activation.binding;
@@ -818,7 +811,7 @@ export function pushWorkspace(
                 relative:
                   scope === "node" &&
                   observed.topology.nodes.some((n) => n.nodeId === read.nodeId),
-              } as LensRead),
+              }),
             () => runner,
           );
           if (changedPath) {
@@ -905,84 +898,12 @@ export function pushWorkspace(
         }
         continue;
       }
-      try {
-        const javascript = compilation.javascript.get(path)!;
-        const dependencies = compilation.dependencies.get(path);
-        const runner = checkRunnerFor({ hash: hash(source), javascript });
-        const header = runner.header(now);
-        const previousRevision =
-          previous !== undefined &&
-          "binding" in previous &&
-          "activatedAt" in previous &&
-          previous.binding.kind === "check"
-            ? (previous as CheckRevision)
-            : undefined;
-        const candidate: RuleActivation<CheckBinding> = {
-          path,
-          source,
-          hash: hash(source),
-          javascript,
-          binding: resolveCheckBinding(
-            header,
-            live,
-            previousRevision,
-            dependencies,
-          ),
-        };
-        candidates.set(path, candidate);
-        retiredWarnings(path, candidate.binding);
-        let before: CheckVerdict | null = null;
-        if (
-          changedPath &&
-          previous !== undefined &&
-          "binding" in previous &&
-          previous.binding.kind === "check"
-        ) {
-          try {
-            before = evaluateCheck(
-              database,
-              observed,
-              previous as RuleActivation<CheckBinding>,
-              now,
-              (result) => {
-                if (changedPath) telemetry.checkEvaluationFinished(result);
-              },
-            ).verdict;
-          } catch {
-            before = {
-              state: "unknown",
-              detail: "The previous revision could not be evaluated.",
-            };
-          }
-        }
-        const after = evaluateCheck(
-          database,
-          observed,
-          candidate,
-          now,
-          changedPath ? telemetry.checkEvaluationFinished : () => {},
-          {
-            onRead: (read) => addWarning(unseen(path, read)),
-            getRunner: () => runner,
-          },
-        );
-        if (changedPath)
-          previews.set(path, {
-            path,
-            before,
-            after: after.verdict,
-            measurement: after.measurement,
-          });
-      } catch (error) {
-        reject(path, error);
-      }
     }
 
     for (const path of [...changed].sort()) {
       if (sources.has(path)) continue;
       const previous = current.get(path);
       let before:
-        | CheckVerdict
         | ProbeVerdict
         | AlertPreview
         | LensPreview
@@ -994,16 +915,6 @@ export function pushWorkspace(
           const preview = previewPolicyDecision(previous);
           before = preview.preview;
           measurement = preview.measurement;
-        } else if (previous?.binding.kind === "check") {
-          const evaluated = evaluateCheck(
-            database,
-            observed,
-            previous as RuleActivation<CheckBinding>,
-            now,
-            telemetry.checkEvaluationFinished,
-          );
-          before = evaluated.verdict;
-          measurement = evaluated.measurement;
         } else if (previous?.binding.kind === "probe") {
           const evaluated = evaluateProbe(
             database,
@@ -1050,17 +961,10 @@ export function pushWorkspace(
           after: null,
           measurement,
         });
-      else if (path.startsWith("probes/"))
-        previews.set(path, {
-          path,
-          before: before as ProbeVerdict | null,
-          after: null,
-          measurement,
-        });
       else
         previews.set(path, {
           path,
-          before: before as CheckVerdict | null,
+          before: before as ProbeVerdict | null,
           after: null,
           measurement,
         });
@@ -1107,7 +1011,7 @@ export function pushWorkspace(
     });
 
     if (request.dryRun !== true) {
-      // Activate policy, checks, and probes before alerts so same-push alert
+      // Activate policy and probes before alerts so same-push alert
       // activations evaluate and route against updated rules and policy.
       for (const path of [...changed].sort(compareWorkspacePaths)) {
         if (path === notificationPolicyPath) {

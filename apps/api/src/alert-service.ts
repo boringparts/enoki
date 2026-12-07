@@ -29,12 +29,12 @@ import type { AlertProbeSnapshot, LensAlertSnapshot } from "@enoki/engine";
 import type { Observability } from "./observability.ts";
 import type { HostProbeSnapshot, ProbeService } from "./probe-service.ts";
 import {
-  checkIsRetired,
   createQueryContext,
   envelopeSignals,
   evaluateAlert,
   observationFrame,
   resolveNodeAt,
+  ruleTargetsRetired,
   type ObservationFrame,
   type QueryContext,
 } from "./rule-data.ts";
@@ -1351,7 +1351,7 @@ export function createAlertService({
         return;
       }
       const frame = observationFrame(database, now);
-      if (checkIsRetired(revision, frame, database)) {
+      if (ruleTargetsRetired(revision, frame, database)) {
         database.removeAlertDependencies(path);
         database.removeAlertRuntimesForKey(path);
         const transitions: AlertTransitionEvent[] = [];
@@ -1511,7 +1511,6 @@ export function createAlertService({
           at,
           nodes: [surface],
           links: [],
-          checkLinks: [],
           lanScopes: [],
         },
         at,

@@ -6,7 +6,6 @@ import {
   claimAuthoritySchema,
   type ClaimAuthority,
 } from "./attributes.ts";
-import { transitionEventSchema } from "./checks.ts";
 import { retirementEventSchema } from "./knowledge.ts";
 import {
   disconnectionRecordSchema,
@@ -46,7 +45,6 @@ export type TimelineEventKind = z.infer<typeof timelineEventKindSchema>;
 export const timelineEventSchema = z.union([
   disconnectionRecordSchema,
   attributeEventSchema,
-  transitionEventSchema,
   alertTransitionEventSchema,
   retirementEventSchema,
   caseArchivedEventSchema,
@@ -57,7 +55,6 @@ export type TimelineEvent = z.infer<typeof timelineEventSchema>;
 export const timelineEventEntrySchema = z.union([
   disconnectionRecordSchema.safeExtend({ eventRef: z.string() }),
   attributeEventSchema.extend({ eventRef: z.string() }),
-  transitionEventSchema.extend({ eventRef: z.string() }),
   alertTransitionEventSchema.extend({ eventRef: z.string() }),
   retirementEventSchema.extend({ eventRef: z.string() }),
   caseArchivedEventSchema.extend({ eventRef: z.string() }),
@@ -68,7 +65,6 @@ export type TimelineEventEntry = z.infer<typeof timelineEventEntrySchema>;
 export const timelineEventListItemSchema = z.union([
   disconnectionRecordSummarySchema,
   attributeEventSchema.extend({ eventRef: z.string() }),
-  transitionEventSchema.extend({ eventRef: z.string() }),
   alertTransitionEventSchema.extend({ eventRef: z.string() }),
   retirementEventSchema.extend({ eventRef: z.string() }),
   caseArchivedEventSchema.extend({ eventRef: z.string() }),
@@ -109,7 +105,7 @@ export type TimelineEventDetailResponse = z.infer<
 export type DecodedTimelineEventRef =
   | {
       kind: "transitionEvent";
-      source: "alert" | "check";
+      source: "alert";
       id: number;
       eventRef: string;
     }
@@ -129,7 +125,6 @@ export type DecodedTimelineEventRef =
   | { kind: "nodeRetired"; nodeId: string; retiredAt: number }
   | { kind: "caseArchived"; caseId: string; archivedAt: number };
 
-const transitionEventRefPattern = /^transition-([1-9]\d*)$/u;
 const alertTransitionEventRefPattern = /^alert-transition-([1-9]\d*)$/u;
 
 /**
@@ -215,13 +210,6 @@ function encodeDecodedTimelineRef(decoded: DecodedTimelineEventRef): string {
 export function decodeTimelineEventRef(
   ref: string,
 ): DecodedTimelineEventRef | undefined {
-  const transitionMatch = transitionEventRefPattern.exec(ref);
-  if (transitionMatch !== null) {
-    const id = Number(transitionMatch[1]);
-    return Number.isSafeInteger(id) && id > 0
-      ? { kind: "transitionEvent", source: "check", id, eventRef: ref }
-      : undefined;
-  }
   const alertTransitionMatch = alertTransitionEventRefPattern.exec(ref);
   if (alertTransitionMatch !== null) {
     const id = Number(alertTransitionMatch[1]);

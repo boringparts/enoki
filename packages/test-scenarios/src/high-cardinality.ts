@@ -109,11 +109,11 @@ function buildBillingCycle(): {
     {
       kind: "rules",
       files: {
-        "checks/backup-counter.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/backup-counter.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Backup interface counter", source: "proxy-2-9", ttlSeconds: 86400,
-  evaluate(ctx) { return ctx.self.metric("net.lan0.rx_bytes") >= 0 ? ctx.up() : ctx.down("Missing counter"); },
-} satisfies CheckDefinition;`,
+  evaluate(ctx) { return ctx.self.metric("net.lan0.rx_bytes") >= 0 ? ctx.up() : ctx.down({ value: "missing_counter" }); },
+} satisfies ProbeDefinition;`,
       },
     },
   ];
@@ -246,16 +246,16 @@ function buildPlan(): HighCardinalityPlan {
         : sources[(i + Math.floor(sources.length / 2)) % sources.length]!.output
             .attributes!["sys.name"];
     const cross = i % 2 === 0;
-    files["checks/" + source.observerId + ".ts"] =
-      `import type { CheckDefinition } from "@enoki/sdk";
+    files["probes/" + source.observerId + ".ts"] =
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: ${JSON.stringify((cross ? "Peer online from " : "Available memory on ") + name)},
-  source: ${JSON.stringify(name)}, ttlSeconds: 300, debounce: 1,
+  source: ${JSON.stringify(name)}, ttlSeconds: 300,
   ${cross ? "target: {node: " + JSON.stringify(target) + "}," : ""}
   evaluate(ctx) {
-    return ${cross ? 'ctx.target?.onlineState === "up"' : 'ctx.self.metric("sys.mem_avail_bytes") > 0'} ? ctx.up() : ctx.down("Observation unavailable");
+    return ${cross ? 'ctx.target?.onlineState === "up"' : 'ctx.self.metric("sys.mem_avail_bytes") > 0'} ? ctx.up() : ctx.down({ value: "unavailable" });
   },
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
   }
   steps.push({ kind: "rules", files });
   return { steps, at: inspection };

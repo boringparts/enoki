@@ -14,7 +14,6 @@ import type { CenterDatabase } from "@enoki/db";
 import { Hono } from "hono";
 
 import { createAlertService, type AlertService } from "./alert-service.ts";
-import type { CheckService } from "./check-service.ts";
 import { failure, observedTime, scalarQuery, type Env } from "./http.ts";
 import type { Observability } from "./observability.ts";
 import { createProbeService, type ProbeService } from "./probe-service.ts";
@@ -24,6 +23,7 @@ import {
   resolveNodeAt,
   type ObservationFrame,
 } from "./rule-data.ts";
+import type { SurfaceService } from "./surface-service.ts";
 
 type ResolvedNode =
   | {
@@ -270,7 +270,7 @@ function normalizeScopeKeyAt(
 /** Read-only topology evidence endpoints for node identities, addresses, scopes, links, owners, and claims. */
 export function topologyRouter(
   database: CenterDatabase | undefined,
-  checks: CheckService | undefined,
+  surfaces: SurfaceService | undefined,
   telemetry: Observability,
   probes: ProbeService | undefined = database === undefined
     ? undefined
@@ -455,7 +455,7 @@ export function topologyRouter(
         : context.json(detail, 200);
     })
     .get("/topology/links", scalarQuery("at", "kind", "node"), (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined)
         return failure(context, 503, "database_unavailable");
       const now = clock.now();
       const {
@@ -468,16 +468,13 @@ export function topologyRouter(
         return failure(context, 400, "invalid_observation_time");
       if (
         kindQuery !== undefined &&
-        !["gateway", "neighbor", "check", "probe", "network"].includes(
-          kindQuery,
-        )
+        !["gateway", "neighbor", "probe", "network"].includes(kindQuery)
       )
         return failure(context, 400, "invalid_query");
       if (nodeQuery === "") return failure(context, 400, "invalid_query");
       const kind = kindQuery as
         | "gateway"
         | "neighbor"
-        | "check"
         | "probe"
         | "network"
         | undefined;
@@ -491,12 +488,7 @@ export function topologyRouter(
         );
         let filterNodeId: string | undefined;
         if (nodeQuery !== undefined) {
-          const resolved = resolveNodeIdentityOrRetired(
-            database,
-            () => frame,
-            nodeQuery,
-            at,
-          );
+          const resolved = resolveNodeAt(database, nodeQuery, at, () => frame);
           if (resolved === undefined || resolved.kind === "retired") {
             return [];
           }
@@ -504,7 +496,7 @@ export function topologyRouter(
         }
 
         const items: TopologyLinkItem[] = [];
-        if (kind !== "check" && kind !== "probe") {
+        if (kind !== "probe") {
           for (const link of frame.topology.links) {
             if (kind !== undefined && kind !== "network" && link.kind !== kind)
               continue;
@@ -518,12 +510,9 @@ export function topologyRouter(
           }
         }
         const query =
-          kind === undefined || kind === "check" || kind === "probe"
+          kind === undefined || kind === "probe"
             ? createQueryContext(database, at, now, frame, telemetry.snapshots)
             : undefined;
-        if (query !== undefined && (kind === undefined || kind === "check")) {
-          items.push(...checks.readCheckLinks(at, now, filterNodeId, query));
-        }
         if (
           query !== undefined &&
           probes !== undefined &&
@@ -538,7 +527,7 @@ export function topologyRouter(
       return context.json({ at, links }, 200);
     })
     .get("/topology/links/:linkId", scalarQuery("at"), (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined)
         return failure(context, 503, "database_unavailable");
       const now = clock.now();
       const { at: atQuery } = context.req.valid("query");
@@ -548,9 +537,6 @@ export function topologyRouter(
       const linkId = context.req.param("linkId");
       const link = database.withReadSnapshot<TopologyLinkItem | undefined>(
         () => {
-          if (linkId.startsWith("check:")) {
-            return checks.readCheckLink(linkId.slice("check:".length), at, now);
-          }
           if (linkId.startsWith("probe:") && probes !== undefined) {
             return probes.readProbeLink(linkId.slice("probe:".length), at, now);
           }
@@ -682,7 +668,7 @@ export function topologyRouter(
       },
     )
     .get("/nodes/:nodeId/status", scalarQuery("at", "part"), (context) => {
-      if (database === undefined || checks === undefined)
+      if (database === undefined || surfaces === undefined)
         return failure(context, 503, "database_unavailable");
       const now = clock.now();
       const { at: atQuery, part: partQuery } = context.req.valid("query");
@@ -697,7 +683,7 @@ export function topologyRouter(
         return failure(context, 400, "invalid_query");
       const requestedId = context.req.param("nodeId");
       return database.withReadSnapshot(() => {
-        const status = checks.readNodeStatus(requestedId, at, now, part);
+        const status = surfaces.readNodeStatus(requestedId, at, now, part);
         if (status === undefined)
           return failure(context, 404, "node_not_found");
         if (

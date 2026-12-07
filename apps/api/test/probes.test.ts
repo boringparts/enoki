@@ -527,7 +527,7 @@ export default {
     );
     assert.equal(dryRun.changes.length, 1);
     assert.equal(dryRun.changes[0]?.path, "probes/svc.ts");
-    assert.ok(dryRun.changes[0]!.measurement.steps > 0);
+    assert.ok(dryRun.changes[0].measurement.steps > 0);
     // Dry run must NOT persist the probe.
     assert.equal((await request("/api/probes/svc")).status, 404);
 
@@ -1099,7 +1099,6 @@ export default {
 
 void it("memoizes probe evaluations, probeLinks, and HostProbeSnapshots in SnapshotCache by (writeGeneration, at)", async () => {
   const { tokenHash } = await import("../src/auth.ts");
-  const { createCheckService } = await import("../src/check-service.ts");
   const { createObservability } = await import("../src/observability.ts");
   const { createApp } = await import("../src/runtime.ts");
   const { pushWorkspace } = await import("../src/workspace.ts");
@@ -1113,11 +1112,6 @@ void it("memoizes probe evaluations, probeLinks, and HostProbeSnapshots in Snaps
   const database = openDatabase(":memory:");
   try {
     const adminToken = "test-admin-secret";
-    const checks = createCheckService(
-      database,
-      telemetry.checkEvaluationFinished,
-      telemetry.snapshots,
-    );
     const probes = createProbeService(
       database,
       telemetry.probeEvaluationFinished,
@@ -1128,7 +1122,6 @@ void it("memoizes probe evaluations, probeLinks, and HostProbeSnapshots in Snaps
       tokenHash(adminToken),
       telemetry,
       undefined,
-      checks,
       undefined,
       undefined,
       probes,
@@ -1150,7 +1143,6 @@ void it("memoizes probe evaluations, probeLinks, and HostProbeSnapshots in Snaps
       now,
       undefined,
       (obs, corr) => {
-        checks.accept(obs, now, false, corr, true);
         probes.accept(obs, now, false, corr, true);
       },
     );

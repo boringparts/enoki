@@ -53,8 +53,8 @@ const entryLabels = {
   decision: "决策",
 };
 
-function guardRuleEntries(checkIds: readonly string[]) {
-  return checkIds.map((ruleId) => ({
+function guardRuleEntries(ruleIds: readonly string[]) {
+  return ruleIds.map((ruleId) => ({
     ruleId,
     target: resolveGuardRuleTarget(ruleId),
   }));
@@ -135,12 +135,12 @@ function guardRuleEntries(checkIds: readonly string[]) {
               免测 · {{ file.resolution.exemption }}
             </p>
             <div
-              v-if="file.resolution && 'checkIds' in file.resolution"
+              v-if="file.resolution && 'ruleIds' in file.resolution"
               class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm"
             >
               <span class="text-muted">守护规则</span>
               <template
-                v-for="entry in guardRuleEntries(file.resolution.checkIds)"
+                v-for="entry in guardRuleEntries(file.resolution.ruleIds)"
                 :key="entry.ruleId"
               >
                 <AlertInspector

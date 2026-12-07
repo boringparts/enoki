@@ -1,11 +1,13 @@
 export { hourRetentionMs, rawRetentionMs } from "./metric-hours.ts";
-export type { MetricWindowSummary } from "./metric-store.ts";
+export type {
+  EdgeCollectorSelfObservation,
+  EdgeObserverSelfObservation,
+  MetricWindowSummary,
+} from "./metric-store.ts";
 export { openDatabase, type CenterDatabase } from "./database.ts";
 export type {
   AlertBinding,
   AlertRevision,
-  CheckBinding,
-  CheckRevision,
   ProbeBinding,
   ProbeRevision,
   RuleActivation,
@@ -25,14 +27,6 @@ export {
   type ProbeEvaluationInput,
   type ProbeSignal,
 } from "./probe-store.ts";
-export {
-  checkHourRetentionMs,
-  checkRawRetainedFrom,
-  checkRawRetentionMs,
-  type CheckEvaluation,
-  type CheckSignal,
-  type Notification,
-} from "./check-store.ts";
 export type { LensActivation, LensBinding } from "./lens-store.ts";
 export type {
   NotificationOutboxEntry,
@@ -44,6 +38,7 @@ export type {
 export type {
   CollectorLease,
   NeighborCorrection,
+  ObservationSignal,
   ReadTopologyClaimsQuery,
   StoredTopologyClaim,
 } from "./observation-store.ts";

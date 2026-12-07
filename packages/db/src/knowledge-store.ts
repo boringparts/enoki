@@ -1,14 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import {
-  collectorErrors,
   decodeCaseEntryId,
-  deriveNodeIndicator,
   encodeCaseEntryCursor,
   encodeCaseEntryId,
   encodeDisconnectionRecordRef,
   encodeTimelineEventRef,
-  withAlertIndicators,
   type CaseEntriesResponse,
   type CaseEntry,
   type CaseEntryDetail,
@@ -32,27 +29,6 @@ type RetirementRecord = Retirement & { title: string; snapshotAt: number };
 type RetirementRow = Omit<RetirementRecord, "rebindTo"> & {
   rebindTo: string | null;
 };
-
-function normalizeRetiredSnapshot(raw: Record<string, unknown>): NodeSurface {
-  const {
-    nodeCheckState: _legacyCheckState,
-    highestAlertSeverity: _prevSeverity,
-    ...rest
-  } = raw;
-  const onlineState =
-    rest["onlineState"] === "up" ||
-    rest["onlineState"] === "asleep" ||
-    rest["onlineState"] === "offline" ||
-    rest["onlineState"] === "unmanaged"
-      ? rest["onlineState"]
-      : "unmanaged";
-  return {
-    ...(rest as Omit<NodeSurface, "activeAlerts" | "nodeIndicator">),
-    onlineState,
-    activeAlerts: [],
-    nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
-  };
-}
 
 function retirement({ rebindTo, ...row }: RetirementRow): RetirementRecord {
   return rebindTo === null ? row : { ...row, rebindTo };
@@ -158,75 +134,11 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
   ) {
     sqlite.exec("ALTER TABLE retirements ADD COLUMN snapshot TEXT");
   }
-  // A retired snapshot can outlive the observations it came from. Upgrade its
-  // frozen evidence in place so later declarations cannot change its history.
-  const oldSnapshots = sqlite.prepare(
-    "SELECT node_id, snapshot FROM retirements WHERE json_type(snapshot, '$.addressConflicts') = 'array'",
-  );
+  // Collections no longer inline frozen snapshots. Fold older retirement evidence
+  // into the same lightweight references so retired node detail stays readable.
   const replaceSnapshot = sqlite.prepare(
     "UPDATE retirements SET snapshot = ? WHERE node_id = ? AND snapshot = ?",
   );
-  for (const row of oldSnapshots.all()) {
-    const {
-      healthState,
-      coverageState: _coverage,
-      addressConflicts,
-      ...node
-    } = JSON.parse(String(row.snapshot)) as Omit<
-      NodeSurface,
-      "onlineState" | "topologyConflicts" | "activeAlerts" | "nodeIndicator"
-    > & {
-      nodeCheckState?: string;
-      nodeIndicator?: string;
-      healthState: "up" | "asleep" | "unknown";
-      coverageState: string;
-      addressConflicts: Omit<
-        Extract<NodeSurface["topologyConflicts"][number], { kind: "address" }>,
-        "kind"
-      >[];
-    };
-    const onlineState =
-      node.claimAuthority === "neighbor"
-        ? "unmanaged"
-        : healthState === "unknown"
-          ? "offline"
-          : healthState;
-    const { nodeCheckState: _dropCheckState, ...restNode } = node;
-    const snapshot = withAlertIndicators(
-      {
-        ...restNode,
-        onlineState,
-        activeAlerts: [],
-        nodeIndicator: deriveNodeIndicator({ onlineState, activeAlerts: [] }),
-        topologyConflicts: addressConflicts.map((entry) => ({
-          kind: "address",
-          ...entry,
-        })),
-        ...collectorErrors(node.attributes),
-      },
-      [],
-    );
-    replaceSnapshot.run(JSON.stringify(snapshot), row.node_id!, row.snapshot!);
-  }
-  const legacySixStateSnapshots = sqlite.prepare(`
-    SELECT node_id, snapshot FROM retirements
-    WHERE snapshot IS NOT NULL AND (
-      json_type(snapshot, '$.nodeCheckState') IS NOT NULL
-      OR json_type(snapshot, '$.activeAlerts') IS NULL
-      OR json_extract(snapshot, '$.nodeIndicator') IN ('unknown', 'unchecked')
-    )
-  `);
-  for (const row of legacySixStateSnapshots.all()) {
-    const parsed = JSON.parse(String(row.snapshot)) as Record<string, unknown>;
-    const normalized = normalizeRetiredSnapshot(parsed);
-    replaceSnapshot.run(
-      JSON.stringify(normalized),
-      row.node_id!,
-      row.snapshot!,
-    );
-  }
-  // Collections no longer inline frozen snapshots. Fold older retirement evidence
-  // into the same lightweight references so retired node detail stays readable.
   const legacyDisconnectionSnapshots = sqlite.prepare(`
     SELECT node_id, snapshot FROM retirements
     WHERE EXISTS (
@@ -503,9 +415,7 @@ export function createKnowledgeStore(sqlite: DatabaseSync) {
         | undefined;
       return row?.snapshot == null
         ? undefined
-        : normalizeRetiredSnapshot(
-            JSON.parse(row.snapshot) as Record<string, unknown>,
-          );
+        : (JSON.parse(row.snapshot) as NodeSurface);
     },
     freezeRetirementSnapshot(nodeId: string, node: NodeSurface): void {
       setSnapshot.run(JSON.stringify(node), nodeId);

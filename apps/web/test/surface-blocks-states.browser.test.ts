@@ -282,7 +282,6 @@ it("keeps sibling blocks visible when one card fails and recovers the failed car
         error: "Internal calculation failure",
       },
     ],
-    checks: [],
   };
 
   const singlePath = `/api/lenses/broken-stat/result?at=1000&node=${encodeURIComponent(baseNode.nodeId)}`;

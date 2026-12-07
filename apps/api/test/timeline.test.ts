@@ -170,7 +170,7 @@ void it("validates timeline fields and window bounds after authentication", asyn
       ["limit=1&limit=1", "invalid_query"],
       ["kind=unknownKind", "invalid_query"],
       ["node=", "invalid_query"],
-      ["check=", "invalid_query"],
+      ["alert=", "invalid_query"],
       ["cursor=not-a-cursor", "invalid_cursor"],
       ["at=1.5", "invalid_observation_time"],
       ["from=bad", "invalid_timeline_window"],
@@ -185,10 +185,14 @@ void it("validates timeline fields and window bounds after authentication", asyn
     }
     for (const [path, status, code] of [
       ["/api/timeline/not-an-event-ref", 400, "invalid_event_ref"],
-      ["/api/timeline/transition-0", 400, "invalid_event_ref"],
-      ["/api/timeline/transition-1?at=bad", 400, "invalid_observation_time"],
-      ["/api/timeline/transition-1?typo=1", 400, "invalid_query"],
-      ["/api/timeline/transition-999", 404, "timeline_event_not_found"],
+      ["/api/timeline/alert-transition-0", 400, "invalid_event_ref"],
+      [
+        "/api/timeline/alert-transition-1?at=bad",
+        400,
+        "invalid_observation_time",
+      ],
+      ["/api/timeline/alert-transition-1?typo=1", 400, "invalid_query"],
+      ["/api/timeline/alert-transition-999", 404, "timeline_event_not_found"],
     ] as const) {
       const anonymous = await fetch(new URL(path, world.url));
       assert.equal(anonymous.status, 401, path);
@@ -254,17 +258,29 @@ void it("filters all five timeline event kinds, opens event details with frozenS
       envelopeId: "router-init",
     });
 
-    // Install a check on split that starts up and transitions to degraded on attribute change.
+    // Install an alert on split that starts ok and transitions to warning on attribute change.
+    const initialNodesBody = await (await request("/api/nodes")).json();
+    const splitNode = initialNodesBody.nodes.find(
+      (n: { title: string }) => n.title === "Bypass client",
+    );
+    const routerNode = initialNodesBody.nodes.find(
+      (n: { nodeId: string }) => n.nodeId !== splitNode?.nodeId,
+    );
+    assert.ok(splitNode && routerNode);
+
     const pulled = await (await request("/api/workspace/pull")).json();
     const pushRes = await request("/api/workspace/push", "POST", {
       state: pulled.state,
       files: {
         ...pulled.files,
-        "checks/split-mode.ts": `import type { CheckDefinition } from "@enoki/sdk";
+        "alerts/split-mode.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default {
-  name: "Split mode", source: "split", ttlSeconds: 600,
-  evaluate(ctx) { return ctx.self.attr("sys.hostname") === "split" ? ctx.up("ok") : ctx.degraded("changed"); }
-} satisfies CheckDefinition;`,
+  scope: "node", title: "Split mode",
+  evaluate(ctx) {
+    if (ctx.self.id !== "${splitNode.nodeId}") return ctx.notApplicable();
+    return ctx.self.attr("sys.hostname") === "split" ? ctx.ok() : ctx.warning({ value: "changed" });
+  }
+} satisfies AlertDefinition;`,
       },
     });
     assert.equal(pushRes.status, 200, await pushRes.clone().text());
@@ -275,14 +291,6 @@ export default {
     // 3) caseArchived at sameMs,
     // 4) nodeRetired at sameMs.
     world.clock.advance(sameMs - world.clock.now());
-    const nodesBody = await (await request("/api/nodes")).json();
-    const splitNode = nodesBody.nodes.find(
-      (n: { title: string }) => n.title === "Bypass client",
-    );
-    const routerNode = nodesBody.nodes.find(
-      (n: { nodeId: string }) => n.nodeId !== splitNode?.nodeId,
-    );
-    assert.ok(splitNode && routerNode);
 
     assert.equal(
       (
@@ -299,7 +307,7 @@ export default {
       (
         await request("/api/cases/split-outage/archive", "POST", {
           verdict: "Carrier recovered",
-          checkIds: ["split-mode"],
+          ruleIds: ["alerts/split-mode.ts"],
         })
       ).status,
       200,
@@ -413,16 +421,16 @@ export default {
     );
     assert.equal(new Set(paged.map((e) => e.eventRef)).size, paged.length);
 
-    // Filter by kind, node (nodeId and observerId), and check.
-    const byCheck = timelineSurfaceSchema.parse(
+    // Filter by kind, node (nodeId and observerId), and alert.
+    const byAlert = timelineSurfaceSchema.parse(
       await (
         await request(
-          `/api/timeline?check=split-mode&from=${sameMs}&at=${sameMs}`,
+          `/api/timeline?alert=split-mode&from=${sameMs}&at=${sameMs}`,
         )
       ).json(),
     );
-    assert.equal(byCheck.events.length, 1);
-    assert.equal(byCheck.events[0]?.kind, "transitionEvent");
+    assert.equal(byAlert.events.length, 1);
+    assert.equal(byAlert.events[0]?.kind, "transitionEvent");
 
     const byObserver = timelineSurfaceSchema.parse(
       await (
@@ -443,7 +451,7 @@ export default {
       byNode.events.every((e) =>
         e.kind === "caseArchived"
           ? e.nodeIds.includes(splitNode.nodeId)
-          : e.kind === "transitionEvent" && "alertKey" in e
+          : e.kind === "transitionEvent"
             ? e.subjectNodeId === splitNode.nodeId
             : e.nodeId === splitNode.nodeId,
       ),

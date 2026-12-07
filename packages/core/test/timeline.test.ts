@@ -18,19 +18,6 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
   const events: TimelineEvent[] = [
     {
       kind: "transitionEvent",
-      eventId: "transition-12",
-      observedAt: baseTime,
-      checkId: "load",
-      name: "Load",
-      nodeId: "n00000001",
-      previousRevisionId: 1,
-      revisionId: 2,
-      before: { state: "up", detail: "ok" },
-      after: { state: "degraded", detail: "high" },
-      transitionCause: "realityChange",
-    },
-    {
-      kind: "transitionEvent",
       eventId: "alert-transition-42",
       observedAt: baseTime,
       alertKey: "alerts/high-temp.ts",
@@ -99,18 +86,12 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
     assert.ok(decoded, event.kind);
     assert.equal(decoded.kind, event.kind);
     if (event.kind === "transitionEvent") {
-      assert.equal(
-        eventRef,
-        "alertKey" in event ? "alert-transition-42" : "transition-12",
-      );
-      assert.equal(
-        "source" in decoded ? decoded.source : undefined,
-        "alertKey" in event ? "alert" : "check",
-      );
+      assert.equal(eventRef, "alert-transition-42");
+      assert.equal("source" in decoded ? decoded.source : undefined, "alert");
     } else {
       assert.match(eventRef, /^te_[A-Za-z0-9_-]+$/u);
     }
-    return { ...event, eventRef } as TimelineEventEntry;
+    return { ...event, eventRef };
   });
   const listEntries: TimelineEventListItem[] = events.map((event) => {
     const eventRef = encodeTimelineEventRef(event);
@@ -128,19 +109,18 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
     };
   });
 
-  const cursor = encodeTimelineCursor(baseTime, entries[1]!.eventRef);
+  const cursor = encodeTimelineCursor(baseTime, entries[0]!.eventRef);
   assert.match(cursor, /^tc_[A-Za-z0-9_-]+$/u);
   assert.deepEqual(decodeTimelineCursor(cursor), {
     observedAt: baseTime,
-    eventRef: entries[1]!.eventRef,
+    eventRef: entries[0]!.eventRef,
   });
 
   for (const invalidRef of [
     "",
-    "transition-0",
-    "transition--1",
-    "transition-abc",
+    "transition-12",
     "alert-transition-0",
+    "alert-transition--1",
     "alert-transition-abc",
     "te_",
     "te_not!base64",
@@ -158,9 +138,9 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
   for (const invalidCursor of [
     "",
     "tc_",
-    entries[1]!.eventRef,
+    entries[0]!.eventRef,
     "tc_" + Buffer.from('[100,"bad"]').toString("base64url"),
-    "tc_" + Buffer.from('[1.5,"transition-1"]').toString("base64url"),
+    "tc_" + Buffer.from('[1.5,"alert-transition-1"]').toString("base64url"),
   ]) {
     assert.equal(decodeTimelineCursor(invalidCursor), undefined, invalidCursor);
   }

@@ -30,9 +30,17 @@ export const caseIdSchema = z
   .max(64)
   .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u);
 export const caseVerdictSchema = shortLine(320);
-const checkIdSchema = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u);
+const ruleIdSegmentPattern = "[a-zA-Z0-9][a-zA-Z0-9._-]*";
+export const guardingRuleIdSchema = z
+  .string()
+  .regex(
+    new RegExp(
+      `^(?:${ruleIdSegmentPattern}|builtin:${ruleIdSegmentPattern}|(?:alerts|probes)\\/${ruleIdSegmentPattern}(?:\\.ts)?)$`,
+      "u",
+    ),
+  );
 const caseNodeIdsSchema = z.array(knowledgeNodeIdSchema);
-export const guardingCheckIdsSchema = z.array(checkIdSchema).min(1);
+export const guardingRuleIdsSchema = z.array(guardingRuleIdSchema).min(1);
 export const caseExemptionSchema = shortLine(200);
 
 export const createCaseSchema = z.strictObject({
@@ -49,18 +57,18 @@ export const caseEntryInputSchema = z.strictObject({
   text: shortLine(200),
 });
 
-const guardingChecksSchema = z.strictObject({
-  checkIds: guardingCheckIdsSchema,
+const guardingRulesSchema = z.strictObject({
+  ruleIds: guardingRuleIdsSchema,
 });
 const exemptionResolutionSchema = z.strictObject({
   exemption: caseExemptionSchema,
 });
 export const caseResolutionSchema = z.union([
-  guardingChecksSchema,
+  guardingRulesSchema,
   exemptionResolutionSchema,
 ]);
 export const archiveCaseSchema = z.union([
-  guardingChecksSchema.extend(updateCaseSchema.shape),
+  guardingRulesSchema.extend(updateCaseSchema.shape),
   exemptionResolutionSchema.extend(updateCaseSchema.shape),
 ]);
 

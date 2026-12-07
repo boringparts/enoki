@@ -3,7 +3,7 @@ import { it } from "node:test";
 
 import {
   compileRuleWorkspace,
-  createCheckRunner,
+  createProbeRunner,
   createRuleSdk,
   detectRuleDependencies,
 } from "@enoki/engine";
@@ -14,14 +14,14 @@ void it("type-checks rules against the supplied catalog and locates errors in th
     attributes: new Map([["sys.cores", new Set(["number"])]]),
     metricKeys: [],
   });
-  const path = "checks/cores.ts";
-  const valid = `import type { CheckDefinition } from "@enoki/sdk";
+  const path = "probes/cores.ts";
+  const valid = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Cores", source: "router", ttlSeconds: 30,
   evaluate(ctx) {
-    return ctx.up(ctx.self.attr("sys.cores").toFixed(0));
+    return ctx.up({ value: ctx.self.attr("sys.cores").toFixed(0) });
   },
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
   const compiled = compileRuleWorkspace(sdk, new Map([[path, valid]]));
   assert.ok(compiled.ok);
   assert.ok(compiled.javascript.get(path));
@@ -106,8 +106,6 @@ export default {
   assert.ok(selfOnly.ok);
   if (selfOnly.ok) {
     assert.deepEqual(selfOnly.dependencies.get("lenses/self-state.ts"), {
-      nodeCheckState: false,
-      selfNodeCheckState: false,
       probes: false,
       alerts: false,
       nodeIndicator: true,
@@ -133,8 +131,6 @@ export default {
   assert.ok(allNodes.ok);
   if (allNodes.ok) {
     assert.deepEqual(allNodes.dependencies.get("lenses/all-states.ts"), {
-      nodeCheckState: false,
-      selfNodeCheckState: false,
       probes: false,
       alerts: true,
       nodeIndicator: true,
@@ -157,8 +153,6 @@ export default {
   assert.ok(unrelated.ok);
   if (unrelated.ok)
     assert.deepEqual(unrelated.dependencies.get("lenses/load.ts"), {
-      nodeCheckState: false,
-      selfNodeCheckState: false,
       probes: false,
       alerts: false,
       nodeIndicator: false,
@@ -169,31 +163,25 @@ export default {
   scope: "node", kind: "stat", title: "Destructured",
   project(ctx: any) {
     const { probes, alerts, nodeIndicator } = ctx;
-    const { "nodeCheckState": selfState } = ctx.self;
-    return ctx.stat({ value: String([probes, alerts, nodeIndicator, selfState].length) });
+    return ctx.stat({ value: String([probes, alerts, nodeIndicator].length) });
   },
 };`);
   assert.deepEqual(destructured, {
-    nodeCheckState: true,
-    selfNodeCheckState: true,
     probes: true,
     alerts: true,
     nodeIndicator: true,
   });
 
-  const destructuredNodes = detectRuleDependencies(`
+  const destructuredProbes = detectRuleDependencies(`
 export default {
-  scope: "node", kind: "stat", title: "Destructured nodes",
+  scope: "node", kind: "stat", title: "Destructured probes",
   project(ctx: any) {
-    const { nodes } = ctx;
-    const { ["nodeCheckState"]: selfState } = ctx.self;
-    return ctx.stat({ value: nodes().length + ":" + selfState });
+    const { ["probes"]: currentProbes } = ctx;
+    return ctx.stat({ value: currentProbes.length });
   },
 };`);
-  assert.deepEqual(destructuredNodes, {
-    nodeCheckState: true,
-    selfNodeCheckState: false,
-    probes: false,
+  assert.deepEqual(destructuredProbes, {
+    probes: true,
     alerts: false,
     nodeIndicator: false,
   });
@@ -202,13 +190,15 @@ export default {
 export default {
   scope: "node", kind: "stat", title: "Dynamic self",
   project(ctx: any) {
-    const k = "nodeCheckState";
+    const k = "nodeIndicator";
     return ctx.stat({ value: String(ctx.self[k]) });
   },
 };`);
-  assert.equal(dynamicSelfAccess.nodeCheckState, true);
-  assert.equal(dynamicSelfAccess.selfNodeCheckState, true);
-  assert.equal(dynamicSelfAccess.nodeIndicator, true);
+  assert.deepEqual(dynamicSelfAccess, {
+    probes: true,
+    alerts: true,
+    nodeIndicator: true,
+  });
 
   const dynamicCtxAccess = detectRuleDependencies(`
 export default {
@@ -219,8 +209,6 @@ export default {
   },
 };`);
   assert.deepEqual(dynamicCtxAccess, {
-    nodeCheckState: true,
-    selfNodeCheckState: false,
     probes: true,
     alerts: true,
     nodeIndicator: true,
@@ -249,8 +237,6 @@ export default {
     assert.deepEqual(
       helperSelfParam.dependencies.get("lenses/peer-helper.ts"),
       {
-        nodeCheckState: false,
-        selfNodeCheckState: false,
         probes: false,
         alerts: false,
         nodeIndicator: true,
@@ -278,8 +264,6 @@ export default {
   assert.ok(regexIndex.ok);
   if (regexIndex.ok) {
     assert.deepEqual(regexIndex.dependencies.get("lenses/regex-index.ts"), {
-      nodeCheckState: false,
-      selfNodeCheckState: false,
       probes: false,
       alerts: false,
       nodeIndicator: false,
@@ -507,21 +491,21 @@ void it("rejects reserved __enoki identifiers and keeps marker strings and brace
       sdk,
       new Map([
         [
-          "checks/shadow.ts",
-          `import type { CheckDefinition } from "@enoki/sdk";
+          "probes/shadow.ts",
+          `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Shadow", source: "router", ttlSeconds: 30,
   evaluate(ctx) {
     ${snippet}
     return ctx.up();
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
         ],
       ]),
     );
     assert.equal(rejected.ok, false, `Expected rejection for ${label}`);
     if (!rejected.ok) {
-      assert.equal(rejected.diagnostics[0]?.path, "checks/shadow.ts");
+      assert.equal(rejected.diagnostics[0]?.path, "probes/shadow.ts");
       assert.match(rejected.diagnostics[0]?.message ?? "", /__enoki/u);
     }
   }
@@ -530,30 +514,31 @@ export default {
     sdk,
     new Map([
       [
-        "checks/marker.ts",
-        `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/marker.ts",
+        `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Marker", source: "router", ttlSeconds: 30,
   evaluate() {
     const marker = "/*@enoki:instrumented*/";
     if (marker.length > 0) while (true) {}
-    return { state: "up", detail: "" };
+    return { state: "up" };
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       ],
     ]),
   );
   assert.ok(markerCompiled.ok);
   if (markerCompiled.ok) {
-    const runner = createCheckRunner(
-      markerCompiled.javascript.get("checks/marker.ts")!,
+    const runner = createProbeRunner(
+      markerCompiled.javascript.get("probes/marker.ts")!,
     );
     const execution = runner.evaluate(
       {
         at: 120_000,
-        self: { id: "router", onlineState: "up" },
+        self: { id: "router", title: "Router", onlineState: "up" },
         target: null,
         nodes: {},
+        allNodes: [],
         ttlSeconds: 30,
       },
       () => undefined,
@@ -568,8 +553,8 @@ export default {
     sdk,
     new Map([
       [
-        "checks/braceless.ts",
-        `import type { CheckDefinition } from "@enoki/sdk";
+        "probes/braceless.ts",
+        `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Braceless", source: "router", ttlSeconds: 30,
   evaluate(ctx) {
@@ -577,28 +562,31 @@ export default {
     while (false) f = () => 1;
     let i = 0;
     while (i++ < 1) f = () => 9;
-    return ctx.up(String(f?.()));
+    return ctx.up({ value: String(f?.()) });
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
       ],
     ]),
   );
   assert.ok(bracelessCompiled.ok);
   if (bracelessCompiled.ok) {
-    const runner = createCheckRunner(
-      bracelessCompiled.javascript.get("checks/braceless.ts")!,
+    const runner = createProbeRunner(
+      bracelessCompiled.javascript.get("probes/braceless.ts")!,
     );
     const execution = runner.evaluate(
       {
         at: 120_000,
-        self: { id: "router", onlineState: "up" },
+        self: { id: "router", title: "Router", onlineState: "up" },
         target: null,
         nodes: {},
+        allNodes: [],
         ttlSeconds: 30,
       },
       () => undefined,
     );
     assert.equal(execution.ok, true);
-    if (execution.ok) assert.equal(execution.value.detail, "9");
+    if (execution.ok && execution.value.state === "up") {
+      assert.equal(execution.value.reading?.value, "9");
+    }
   }
 });

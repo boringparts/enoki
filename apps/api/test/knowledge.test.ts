@@ -15,8 +15,8 @@ import {
   caseIndexListSchema,
   caseIndexWithIncludesSchema,
   caseSurfaceSchema,
-  checkResultsCollectionSchema,
   guardrailSchema,
+  probeResultsCollectionSchema,
 } from "@enoki/core";
 import {
   createScenarioClient,
@@ -140,7 +140,7 @@ void it("validates single case filters and replay times after authentication", a
   });
 });
 
-void it("archives a case only with a final verdict and a real guarding check or exemption", async () => {
+void it("archives a case only with a final verdict and a real guarding rule or exemption", async () => {
   const world = await createTestWorld();
   await world.run(async () => {
     const request = centerRequest(world);
@@ -182,11 +182,13 @@ void it("archives a case only with a final verdict and a real guarding check or 
     for (const [body, status] of [
       [{ exemption: "One-off migration" }, 400],
       [{ verdict: "Final" }, 400],
-      [{ verdict: "Final", checkIds: ["absent-check"] }, 422],
+      [{ verdict: "Final", ruleIds: ["absent-rule"] }, 422],
+      [{ verdict: "Final", ruleIds: ["builtin:absent"] }, 422],
+      [{ verdict: "Final", ruleIds: ["checks/old.ts"] }, 400],
       [
         {
           verdict: "Final",
-          checkIds: ["absent-check"],
+          ruleIds: ["absent-rule"],
           exemption: "One-off migration",
         },
         400,
@@ -235,6 +237,28 @@ void it("archives a case only with a final verdict and a real guarding check or 
       (await request(path, "PATCH", { verdict: "Later" })).status,
       409,
     );
+    const builtinCase = {
+      ...brief,
+      caseId: "builtin-guarded",
+      verdict: "Investigating host loss",
+    };
+    assert.equal(
+      (await request("/api/cases", "POST", builtinCase)).status,
+      201,
+    );
+    const builtinArchivedAt = world.clock.advance(1);
+    const builtinArchived = await request(
+      "/api/cases/builtin-guarded/archive",
+      "POST",
+      {
+        verdict: "Covered by node-offline builtin alert",
+        ruleIds: ["builtin:node-offline"],
+      },
+    );
+    assert.equal(builtinArchived.status, 200);
+    assert.deepEqual((await builtinArchived.json()).resolution, {
+      ruleIds: ["builtin:node-offline"],
+    });
     assert.equal(
       (await request("/api/cases", "POST", { ...brief, caseId: "still-open" }))
         .status,
@@ -244,6 +268,10 @@ void it("archives a case only with a final verdict and a real guarding check or 
     assert.partialDeepStrictEqual(await (await request("/api/cases")).json(), {
       cases: [
         { caseId: "still-open" },
+        {
+          caseId: "builtin-guarded",
+          verdict: "Covered by node-offline builtin alert",
+        },
         { caseId: brief.caseId, archivedAt, verdict: resolution.verdict },
       ],
     });
@@ -251,6 +279,11 @@ void it("archives a case only with a final verdict and a real guarding check or 
       await (await request("/api/timeline")).json(),
       {
         events: [
+          {
+            kind: "caseArchived",
+            caseId: "builtin-guarded",
+            observedAt: builtinArchivedAt,
+          },
           {
             kind: "caseArchived",
             caseId: brief.caseId,
@@ -263,7 +296,7 @@ void it("archives a case only with a final verdict and a real guarding check or 
   });
 });
 
-void it("keeps knowledge and a named check on the anchored device, then retires and rebinds its knowledge", async () => {
+void it("keeps knowledge and a named probe on the anchored device, then retires and rebinds its knowledge", async () => {
   const world = await createTestWorld();
   await world.run(async () => {
     const request = centerRequest(world);
@@ -298,17 +331,35 @@ void it("keeps knowledge and a named check on the anchored device, then retires 
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    const source = `import type { CheckDefinition } from "@enoki/sdk";
+    const probeSource = `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Peer link",
   source: "${home.nodeId}",
   target: { node: "${peer.nodeId}" },
   ttlSeconds: 60,
-  evaluate(ctx) { return ctx.target?.onlineState === "unmanaged" ? ctx.down("Peer unavailable") : ctx.degraded("Route is flapping"); }
-} satisfies CheckDefinition;`;
+  evaluate(ctx) {
+    return ctx.target?.onlineState === "unmanaged"
+      ? ctx.down({ value: "unreachable" })
+      : ctx.up({ value: "reachable" });
+  }
+} satisfies ProbeDefinition;`;
+    const alertSource = `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Peer link down",
+  evaluate(ctx) {
+    const p = ctx.probe("peer-link");
+    if (p === undefined || p.state === "unknown") return ctx.notApplicable();
+    return p.state === "down" ? ctx.warning({ value: "down" }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`;
     const push = await request("/api/workspace/push", "POST", {
       state,
-      files: { ...files, "checks/peer-link.ts": source },
+      files: {
+        ...files,
+        "probes/peer-link.ts": probeSource,
+        "alerts/peer-link-down.ts": alertSource,
+      },
     });
     assert.equal(push.status, 200, await push.clone().text());
     await scenario.advance();
@@ -319,14 +370,18 @@ export default {
       title: "laptop",
       claimAuthority: "self",
       guardrail: note,
-      checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       openCaseCount: 1,
     });
+    const probeResultsBefore = probeResultsCollectionSchema.parse(
+      await (await request(`/api/probe-results?node=${peer.nodeId}`)).json(),
+    );
+    assert.partialDeepStrictEqual(probeResultsBefore.items, [
+      { probeId: "peer-link", targetId: peer.nodeId },
+    ]);
     const otherRef = initial.find((n: { title: string }) => n.title === "nas");
     assert.ok(otherRef);
     const other = await (await request(`/api${otherRef.href}`)).json();
     assert.equal(other.guardrail, undefined);
-    assert.deepEqual(other.checks, []);
     world.clock.advance(10);
     const retiredAt = world.clock.now();
     const retirement = await request(`${nodePath}/retire`, "POST", {
@@ -356,16 +411,15 @@ export default {
         ),
       );
     }
-    const activeChecks = checkResultsCollectionSchema.parse(
+    const activeProbes = probeResultsCollectionSchema.parse(
       await (
-        await request("/api/check-results?include=recent,availability")
+        await request("/api/probe-results?include=recent,availability")
       ).json(),
     );
     assert.ok(
-      activeChecks.items.every((item) => item.ownerNodeId !== peer.nodeId),
+      activeProbes.items.every((item) => item.ownerNodeId !== peer.nodeId),
     );
     const archived = await (await request(nodePath)).json();
-    assert.deepEqual(archived.checks, []);
     assert.equal(archived.guardrail, undefined);
     assert.deepEqual(archived.addresses, frozen.addresses);
     assert.deepEqual(archived.attributeHistory, frozen.attributeHistory);
@@ -377,22 +431,30 @@ export default {
       retiredAt,
       title: "laptop",
     });
-    assert.equal("nodeCheckState" in archived, false);
+    assert.deepEqual(archived.activeAlerts, []);
     assert.partialDeepStrictEqual(
       await (await request(`${nodePath}?at=${beforeRetirement}`)).json(),
       {
         lifecycle: "ephemeral",
         onlineState: "up",
-        checks: [{ checkId: "peer-link", targetId: peer.nodeId }],
       },
     );
+    const historicalProbes = probeResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/probe-results?at=${beforeRetirement}&node=${peer.nodeId}`,
+        )
+      ).json(),
+    );
+    assert.partialDeepStrictEqual(historicalProbes.items, [
+      { probeId: "peer-link", targetId: peer.nodeId },
+    ]);
     const reused = await (await request(`/api${other.href}`)).json();
     assert.partialDeepStrictEqual(reused, {
       guardrail: note,
       openCaseCount: 1,
     });
     assert.deepEqual(reused.topologyConflicts, []);
-    assert.deepEqual(reused.checks, []);
     assert.deepEqual(
       (await (await request(`/api/cases/${caseId}`)).json()).nodeIds,
       [home.nodeId, other.nodeId].sort((a: string, b: string) =>
@@ -401,20 +463,20 @@ export default {
     );
     const archive = await request(`/api/cases/${caseId}/archive`, "POST", {
       verdict: "The old node was decommissioned",
-      checkIds: ["peer-link"],
+      ruleIds: ["probes/peer-link.ts", "alerts/peer-link-down.ts"],
     });
     assert.equal(archive.status, 200);
     assert.deepEqual((await archive.json()).resolution, {
-      checkIds: ["peer-link"],
+      ruleIds: ["probes/peer-link.ts", "alerts/peer-link-down.ts"],
     });
     const { events } = await (
       await request(`/api/timeline?from=${retiredAt}`)
     ).json();
     assert.ok(
       !events.some(
-        (event: { kind: string; checkId?: string; observedAt: number }) =>
+        (event: { kind: string; alertId?: string; observedAt: number }) =>
           event.kind === "transitionEvent" &&
-          event.checkId === "peer-link" &&
+          event.alertId === "peer-link-down" &&
           event.observedAt > retiredAt,
       ),
     );
@@ -427,11 +489,11 @@ export default {
   });
 });
 
-void it("accepts late observations without running checks on a retired source or target", async () => {
+void it("accepts late observations without running probes on a retired source or target", async () => {
   const evaluations: number[] = [];
   const world = await createTestWorld({
     writeFailureLog(event) {
-      if (event.event === "check_evaluation") evaluations.push(event.at);
+      if (event.event === "probe_evaluation") evaluations.push(event.at);
     },
   });
   await world.run(async () => {
@@ -458,14 +520,16 @@ void it("accepts late observations without running checks on a retired source or
         `source: "${peer.nodeId}", target: { node: "${router.nodeId}" }`,
       ],
     ]) {
-      files[`checks/${id}.ts`] =
-        `import type { CheckDefinition } from "@enoki/sdk";
+      files[`probes/${id}.ts`] =
+        `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "${id}", ${binding}, ttlSeconds: 60,
   evaluate(ctx) {
-    return ctx.node("${router.nodeId}").metric("sys.uptime_seconds") >= 0 ? ctx.up() : ctx.down("Renamed");
+    return ctx.node("${router.nodeId}").metric("sys.uptime_seconds") >= 0
+      ? ctx.up()
+      : ctx.down({ value: "renamed" });
   }
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
     }
     const pushed = await request("/api/workspace/push", "POST", {
       state,
@@ -485,16 +549,15 @@ export default {
     world.dumpLogs();
     assert.ok(evaluations.includes(originalAt));
     assert.ok(!evaluations.includes(world.clock.now()));
-    const historical = checkResultsCollectionSchema.parse(
+    const historical = probeResultsCollectionSchema.parse(
       await (
-        await request(`/api/check-results?at=${lastAt}&include=availability`)
+        await request(`/api/probe-results?at=${lastAt}&include=availability`)
       ).json(),
     );
     assert.equal(historical.items.length, 2);
-    for (const check of historical.items)
-      assert.deepEqual(check.availability?.counts, {
+    for (const probe of historical.items)
+      assert.deepEqual(probe.availability?.counts, {
         up: 2,
-        degraded: 0,
         down: 0,
         unknown: 0,
       });
@@ -598,8 +661,8 @@ void it("captures a timestamp-only retirement when an older database first reope
     assert.equal(archived.title, node.title);
     assert.deepEqual(archived.attributes, node.attributes);
     assert.deepEqual(archived.addresses, node.addresses);
-    assert.equal("nodeCheckState" in archived, false);
-    assert.deepEqual(archived.checks, []);
+    assert.equal(archived.nodeIndicator, "unmanaged");
+    assert.deepEqual(archived.activeAlerts, []);
   }
 });
 
@@ -670,7 +733,7 @@ void it("preserves the retired guest's missing parent when its former host later
 void it("retains referenced peers across lease expiry and restart, and forgets an unreferenced peer", async () => {
   const [discovery] = homeSamples("nas", "builtin:tailscale");
   assert.ok(discovery?.leaseMs);
-  for (const reference of ["guardrail", "case", "check", "none"]) {
+  for (const reference of ["guardrail", "case", "probe", "none"]) {
     await (
       await createTestWorld({ now: discovery.observedAt })
     ).run(async (world) => {
@@ -703,20 +766,20 @@ void it("retains referenced peers across lease expiry and restart, and forgets a
           ).status,
           201,
         );
-      if (reference === "check") {
+      if (reference === "probe") {
         const { state, files } = await (
           await request("/api/workspace/pull")
         ).json();
-        files["checks/peer.ts"] =
-          `import type {CheckDefinition} from "@enoki/sdk";
-export default {name:"Peer",source:"${observer.nodeId}",target:{node:"${peer.nodeId}"},ttlSeconds:90,evaluate(ctx){return ctx.down("Offline");}} satisfies CheckDefinition;`;
+        files["probes/peer.ts"] =
+          `import type { ProbeDefinition } from "@enoki/sdk";
+export default { name: "Peer", source: "${observer.nodeId}", target: { node: "${peer.nodeId}" }, ttlSeconds: 90, evaluate(ctx) { return ctx.down({ value: "offline" }); } } satisfies ProbeDefinition;`;
         const pushed = await request("/api/workspace/push", "POST", {
           state,
           files,
         });
         assert.equal(pushed.status, 200, await pushed.clone().text());
       }
-      world.clock.advance(discovery.leaseMs! + 1);
+      world.clock.advance(discovery.leaseMs + 1);
       await world.restart();
       const response = await request(path);
       assert.equal(response.status, reference === "none" ? 404 : 200);
@@ -738,8 +801,10 @@ export default {name:"Peer",source:"${observer.nodeId}",target:{node:"${peer.nod
       }
       if (reference === "case")
         assert.partialDeepStrictEqual(retained.openCases, [{ caseId: "peer" }]);
-      if (reference === "check")
-        assert.partialDeepStrictEqual(retained.checks, [{ checkId: "peer" }]);
+      if (reference === "probe")
+        assert.partialDeepStrictEqual(brief.probeLinks, [
+          { probeId: "peer", targetId: peer.nodeId },
+        ]);
     });
   }
 });
@@ -754,7 +819,7 @@ void it("retains knowledge on a shared gateway when both observers' routes expir
   );
   const firstAt = Math.min(...routes.map((s) => s.observedAt));
   const lastAt = Math.max(...routes.map((s) => s.observedAt));
-  const expiredAt = Math.max(...routes.map((s) => s.observedAt + s.leaseMs!));
+  const expiredAt = Math.max(...routes.map((s) => s.observedAt + s.leaseMs));
   await (
     await createTestWorld({ now: firstAt - 1 })
   ).run(async (world) => {
@@ -865,61 +930,7 @@ void it("honors an explicit last contact timestamp from an offline Tailnet peer"
   });
 });
 
-void it("migrates a materialized retirement without losing its frozen conflicts or collector error", async (t) => {
-  const world = await legacyRetirementWorld(t);
-  const [network] = homeSamples("nas", "builtin:network");
-  assert.ok(network);
-  const request = centerRequest(world);
-  await archivedObserver(world)(network);
-  const {
-    nodes: [nodeRef],
-  } = await (await request("/api/nodes")).json();
-  const node = await (await request(`/api${nodeRef.href}`)).json();
-  assert.equal(
-    (await request(`/api${node.href}/retire`, "POST", {})).status,
-    200,
-  );
-  const address = node.addresses[0]!;
-  const conflict = {
-    address: address.address,
-    scopeKey: address.scopeKey,
-    nodeIds: [node.nodeId, "copy"],
-  };
-  await world.reopenLegacyDatabase((old) => {
-    const { snapshot } = old.prepare("SELECT snapshot FROM retirements").get()!;
-    const frozen = JSON.parse(String(snapshot));
-    delete frozen.onlineState;
-    delete frozen.nodeCheckState;
-    delete frozen.topologyConflicts;
-    Object.assign(frozen, {
-      healthState: "up",
-      coverageState: "unchecked",
-      addressConflicts: [conflict],
-    });
-    frozen.attributes["edge.collector.network.last_error"] =
-      "Gateway disappeared";
-    old
-      .prepare("UPDATE retirements SET snapshot = ?")
-      .run(JSON.stringify(frozen));
-  });
-  const response = await request(`/api${node.href}`);
-  assert.equal(response.status, 200);
-  const archived = await response.json();
-  assert.partialDeepStrictEqual(archived, {
-    onlineState: "offline",
-    nodeIndicator: "unmanaged",
-    attributes: node.attributes,
-    topologyConflicts: [{ kind: "address", ...conflict }],
-    collectorErrors: {
-      "edge.collector.network.last_error": "Gateway disappeared",
-    },
-  });
-  assert.equal("nodeCheckState" in archived, false);
-  for (const key of ["healthState", "coverageState", "addressConflicts"])
-    assert.equal(Object.hasOwn(archived, key), false);
-});
-
-void it("reads compact case indexes, individual entries, and guardrails across replay times with zero check runs", async () => {
+void it("reads compact case indexes, individual entries, and guardrails across replay times with zero rule runs", async () => {
   const logs: CenterLogEvent[] = [];
   const [nasSample] = homeSamples("nas", "builtin:tailscale");
   const [laptopSample] = homeSamples("laptop", "builtin:tailscale");
@@ -947,23 +958,23 @@ void it("reads compact case indexes, individual entries, and guardrails across r
     assert.ok(nas && provisionalLaptop);
     const provisionalId = provisionalLaptop.nodeId as string;
 
-    // Push a blackbox address check AND a check that throws if evaluated later so any full-network check evaluation is caught.
+    // Push a blackbox address probe AND a probe that throws if evaluated later so any unexpected evaluation is caught.
     world.clock.advance(10);
     const rulePushAt = world.clock.now();
     const { state, files } = await (
       await request("/api/workspace/pull")
     ).json();
-    files["checks/blackbox.ts"] =
-      `import type { CheckDefinition } from "@enoki/sdk";
+    files["probes/blackbox.ts"] =
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Blackbox",
   source: "${nas.nodeId}",
   target: { address: "203.0.113.55" },
   ttlSeconds: 60,
-  evaluate(ctx) { return ctx.up("ok"); }
-} satisfies CheckDefinition;`;
-    files["checks/exploding.ts"] =
-      `import type { CheckDefinition } from "@enoki/sdk";
+  evaluate(ctx) { return ctx.up({ value: "ok" }); }
+} satisfies ProbeDefinition;`;
+    files["probes/exploding.ts"] =
+      `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "Exploding",
   source: "${nas.nodeId}",
@@ -972,20 +983,20 @@ export default {
     if (Date.parse(ctx.at) > ${rulePushAt}) {
       throw new Error("must not run on case or guardrail reads");
     }
-    return ctx.up("ok");
+    return ctx.up({ value: "ok" });
   }
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
     const pushed = await request("/api/workspace/push", "POST", {
       state,
       files,
     });
     assert.equal(pushed.status, 200, await pushed.clone().text());
 
-    const checkLinks = (
-      await (await request("/api/topology?include=status,checkLinks")).json()
-    ).checkLinks as { checkId: string; targetId: string }[];
-    const blackboxId = checkLinks.find(
-      (l) => l.checkId === "blackbox",
+    const probeLinks = (
+      await (await request("/api/topology?include=status,probeLinks")).json()
+    ).probeLinks as { probeId: string; targetId: string }[];
+    const blackboxId = probeLinks.find(
+      (l) => l.probeId === "blackbox",
     )?.targetId;
     assert.ok(blackboxId);
     const provisionalIdentity = await (
@@ -1189,7 +1200,9 @@ export default {
 
     // Record evaluation count right before performing read queries.
     const evalsBeforeReads = logs.filter(
-      (event) => event.event === "check_evaluation",
+      (event) =>
+        event.event === "probe_evaluation" ||
+        event.event === "alert_evaluation",
     ).length;
 
     // 1. Default compact index at archivedAt omits entries/resolution and attaches node titles.
@@ -1371,9 +1384,13 @@ export default {
     );
 
     assert.equal(
-      logs.filter((event) => event.event === "check_evaluation").length,
+      logs.filter(
+        (event) =>
+          event.event === "probe_evaluation" ||
+          event.event === "alert_evaluation",
+      ).length,
       evalsBeforeReads,
-      "Expected zero check evaluations when reading cases, entries, and guardrails",
+      "Expected zero probe/alert evaluations when reading cases, entries, and guardrails",
     );
 
     // Writing a guardrail through the merged alias updates the canonical node's guardrail.

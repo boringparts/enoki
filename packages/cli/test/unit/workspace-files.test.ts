@@ -12,12 +12,11 @@ function sha256(content: string): string {
 }
 
 void describe("workspace files", () => {
-  void it("syncs and reads checks, probes, lenses folders, and optional root notifications.ts", async () => {
+  void it("syncs and reads alerts, probes, lenses folders, and optional root notifications.ts", async () => {
     const dir = await mkdtemp(join(tmpdir(), "enoki-ws-"));
     try {
       const files = await workspaceFiles(dir);
       const remoteFiles = {
-        "checks/a.ts": "// check\n",
         "alerts/al.ts": "// alert\n",
         "probes/p.ts": "// probe\n",
         "lenses/l.ts": "// lens\n",
@@ -51,7 +50,6 @@ void describe("workspace files", () => {
       const snapshot = await workspaceFiles(dir);
       assert.deepStrictEqual(Object.keys(snapshot.files).sort(), [
         "alerts/al.ts",
-        "checks/a.ts",
         "lenses/l.ts",
         "notifications.ts",
         "probes/local.ts",

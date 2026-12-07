@@ -39,22 +39,22 @@ function connectivity(
   target?: string,
   ttlSeconds = 5,
 ) {
-  return `import type { CheckDefinition } from "@enoki/sdk";
+  return `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: ${JSON.stringify(name)}, source: ${JSON.stringify(source)},
   ${target ? `target: { address: ${JSON.stringify(target)} },` : ""}
-  ttlSeconds: ${ttlSeconds}, debounce: 1,
-  evaluate(ctx) { return ctx.self.metric(${JSON.stringify(key)}) === 1 ? ctx.up() : ctx.down("未连通"); },
-} satisfies CheckDefinition;`;
+  ttlSeconds: ${ttlSeconds},
+  evaluate(ctx) { return ctx.self.metric(${JSON.stringify(key)}) === 1 ? ctx.up() : ctx.down({ value: "disconnected" }); },
+} satisfies ProbeDefinition;`;
 }
 
 const bypassRules = {
-  "checks/carrier.ts": connectivity(
+  "probes/carrier.ts": connectivity(
     "分流客户端载波",
     "Bypass client",
     "lan.stable_carrier",
   ),
-  "checks/upstream.ts": connectivity(
+  "probes/upstream.ts": connectivity(
     "分流客户端上游通路",
     "Bypass client",
     "lan.upstream_connected",
@@ -167,7 +167,7 @@ export default {
     return ctx.comparison({ ...spec, items: complete });
   },
 } satisfies LensDefinition;`,
-  "checks/gateway-vip.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  "probes/gateway-vip.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "虚拟网关归属",
   source: "Primary client",
@@ -175,32 +175,32 @@ export default {
   ttlSeconds: 60,
   evaluate(ctx) {
     const owner = ctx.target;
-    if (owner?.onlineState !== "up") return ctx.unknown("无法确认虚拟网关归属");
+    if (owner?.onlineState !== "up") return ctx.unknown();
     if (owner.id === ctx.node("Primary router").id)
-      return ctx.up("主路由持有虚拟网关地址");
+      return ctx.up({ value: "primary" });
     if (owner.id === ctx.node("Bypass router").id)
-      return ctx.degraded("旁路由已接管虚拟网关地址");
-    return ctx.unknown("虚拟网关归属不明");
+      return ctx.down({ value: "bypass" });
+    return ctx.unknown();
   },
-} satisfies CheckDefinition;`,
+} satisfies ProbeDefinition;`,
 };
 
 function guestOnline(name: string, target: string) {
-  return `import type { CheckDefinition } from "@enoki/sdk";
+  return `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: ${JSON.stringify(name)},
   source: "Virtualization host",
   target: { node: ${JSON.stringify(target)} },
   ttlSeconds: 30,
   evaluate(ctx) {
-    if (ctx.target?.onlineState !== "up") return ctx.unknown("尚未收到来宾的在线观测");
-    return ctx.up("来宾在线");
+    if (ctx.target?.onlineState !== "up") return ctx.unknown();
+    return ctx.up();
   },
-} satisfies CheckDefinition;`;
+} satisfies ProbeDefinition;`;
 }
 
 const virtualizationRules = {
-  "checks/host-upstream.ts": connectivity(
+  "probes/host-upstream.ts": connectivity(
     "宿主机上游通路",
     "Virtualization host",
     "lan.upstream_connected",
@@ -238,7 +238,7 @@ export default {
     });
   },
 } satisfies LensDefinition;`,
-  "checks/host-memory.ts": `import type { CheckDefinition } from "@enoki/sdk";
+  "probes/host-memory.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
   name: "宿主机可用内存",
   source: "Virtualization host",
@@ -246,14 +246,14 @@ export default {
   evaluate(ctx) {
     const available = ctx.self.metric("sys.mem_avail_bytes");
     const total = ctx.self.metric("sys.mem_total_bytes");
-    if (total <= 0) return ctx.unknown("内存总量无效");
+    if (total <= 0) return ctx.unknown();
     return available < total * 0.1
-      ? ctx.degraded("可用内存不足 10%")
+      ? ctx.down({ value: available, unit: ctx.units.bytes })
       : ctx.up();
   },
-} satisfies CheckDefinition;`,
-  "checks/router-guest.ts": guestOnline("软路由来宾在线", "Virtual router"),
-  "checks/storage-guest.ts": guestOnline("存储来宾在线", "Virtual NAS"),
+} satisfies ProbeDefinition;`,
+  "probes/router-guest.ts": guestOnline("软路由来宾在线", "Virtual router"),
+  "probes/storage-guest.ts": guestOnline("存储来宾在线", "Virtual NAS"),
   "lenses/guest-resources.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "global",

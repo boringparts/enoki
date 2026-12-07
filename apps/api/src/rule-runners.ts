@@ -2,7 +2,6 @@ import type { RuleDependencies } from "@enoki/core";
 import type { RuleActivation } from "@enoki/db";
 import {
   createAlertRunner,
-  createCheckRunner,
   createLensRunner,
   createNotificationPolicyRunner,
   createProbeRunner,
@@ -24,7 +23,6 @@ function cached<T>(cache: Map<string, T>, key: string, create: () => T): T {
   return value;
 }
 
-const checkRunners = new Map<string, ReturnType<typeof createCheckRunner>>();
 const alertRunners = new Map<string, ReturnType<typeof createAlertRunner>>();
 const probeRunners = new Map<string, ReturnType<typeof createProbeRunner>>();
 const lensRunners = new Map<string, ReturnType<typeof createLensRunner>>();
@@ -41,12 +39,6 @@ type RuleSource = Pick<RuleActivation, "hash" | "javascript">;
  * source, so an unchanged rule keeps one compiled script and frozen context
  * regardless of which read path evaluates it.
  */
-export function checkRunnerFor(rule: RuleSource) {
-  return cached(checkRunners, rule.hash, () =>
-    createCheckRunner(rule.javascript),
-  );
-}
-
 export function alertRunnerFor(rule: RuleSource) {
   return cached(alertRunners, rule.hash, () =>
     createAlertRunner(rule.javascript),

@@ -908,7 +908,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     if (role === "detail") {
       detailHandles.push({
         slot,
-        handle: handle as ScreenQueryHandle<unknown>,
+        handle: handle,
       });
     }
 
