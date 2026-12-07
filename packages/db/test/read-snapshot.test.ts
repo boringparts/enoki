@@ -226,20 +226,27 @@ void it("increments writeGeneration monotonically on committed transactions only
 
   const initial = db.writeGeneration();
   assert.equal(Number.isInteger(initial), true);
+  assert.equal(db.isWriting(), false);
 
   db.withReadSnapshot(() => {
+    assert.equal(db.isWriting(), false);
     db.readObservations(Date.UTC(2025, 0, 1));
   });
   assert.equal(db.writeGeneration(), initial);
 
   assert.throws(() => {
     db.transact(() => {
+      assert.equal(db.isWriting(), true);
       throw new Error("abort transaction");
     });
   }, /abort transaction/);
+  assert.equal(db.isWriting(), false);
   assert.equal(db.writeGeneration(), initial);
 
-  db.transact(() => {});
+  db.transact(() => {
+    assert.equal(db.isWriting(), true);
+  });
+  assert.equal(db.isWriting(), false);
   assert.equal(db.writeGeneration(), initial + 1);
 
   const t0 = Date.UTC(2025, 0, 1);

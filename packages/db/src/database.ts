@@ -533,6 +533,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         observationsStore.lastAttributeConfirmationAt,
       transact,
       withReadSnapshot,
+      /** True while inside an uncommitted top-level write transaction. */
+      isWriting: (): boolean => writing,
       /** Returns the count of committed top-level write transactions on this instance. */
       writeGeneration: (): number => writeGenerationCount,
       /** Throws if the SQLite store cannot serve a query. */

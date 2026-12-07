@@ -46,8 +46,8 @@ export type AdvanceAlertRuntimeInput = {
   debounce: number;
   result: AlertEvaluationResult;
   now: number;
-  observedAt?: number;
-  replay?: boolean;
+  observedAt?: number | undefined;
+  replay?: boolean | undefined;
   /** Evaluates the prior confirmed revision against the same input frame for cause attribution. */
   evaluatePriorRevision?: (
     revisionId: number,
@@ -114,8 +114,7 @@ export function advanceAlertRuntime({
     Number.isInteger(debounce) && debounce > 0 ? debounce : 1;
   const lastObservationAt =
     observedAt === undefined
-      ? (previous?.lastObservationAt ??
-        (previous === undefined ? now : undefined))
+      ? previous?.lastObservationAt
       : Math.max(previous?.lastObservationAt ?? observedAt, observedAt);
 
   if (result.status === "failed") {
@@ -216,7 +215,13 @@ export function advanceAlertRuntime({
     lastEvaluatedAt: now,
   };
 
-  if ((!late && !replay) || verdict.state !== previous.latest.state) {
+  const strictlyNewerObservation =
+    observedAt !== undefined &&
+    (previous.lastObservationAt === undefined ||
+      observedAt > previous.lastObservationAt);
+  const allowAdvance = !late && (!replay || strictlyNewerObservation);
+
+  if (allowAdvance || verdict.state !== previous.latest.state) {
     if (prior.verdict.state === verdict.state) {
       runtime.confirmed = nextConfirmed;
       delete runtime.pendingState;
@@ -232,13 +237,6 @@ export function advanceAlertRuntime({
       return { runtime };
     }
 
-    const cause = resolveTransitionCause(
-      prior.revisionId,
-      prior.verdict.state,
-      revisionId,
-      verdict.state,
-      evaluatePriorRevision,
-    );
     const prevActiveSince = previous.activeSince;
     const enteringActive = isActiveAlertState(verdict.state);
     const recovering = isRecoveryState(verdict.state);
@@ -248,6 +246,7 @@ export function advanceAlertRuntime({
         ? undefined
         : prevActiveSince;
     const eventActiveSince = enteringActive ? nextActiveSince : prevActiveSince;
+    const emitTransition = enteringActive || prevActiveSince !== undefined;
     const reading = verdictReading(verdict);
 
     runtime.confirmed = nextConfirmed;
@@ -258,6 +257,18 @@ export function advanceAlertRuntime({
     } else {
       runtime.activeSince = nextActiveSince;
     }
+
+    if (!emitTransition) {
+      return { runtime };
+    }
+
+    const cause = resolveTransitionCause(
+      prior.revisionId,
+      prior.verdict.state,
+      revisionId,
+      verdict.state,
+      evaluatePriorRevision,
+    );
 
     return {
       runtime,

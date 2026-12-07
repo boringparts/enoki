@@ -189,11 +189,16 @@ function readGraph(
         ),
     );
   }
-  return collectObservationGraph(
-    at,
-    { ...observations, peerContacts },
-    retired,
-  );
+  let nextIntervalExpiryAt = Number.POSITIVE_INFINITY;
+  for (const interval of observations.intervals) {
+    if (interval.validTo > at && interval.validTo < nextIntervalExpiryAt) {
+      nextIntervalExpiryAt = interval.validTo;
+    }
+  }
+  return {
+    ...collectObservationGraph(at, { ...observations, peerContacts }, retired),
+    nextIntervalExpiryAt,
+  };
 }
 
 export function observationFrame(
@@ -216,10 +221,15 @@ function buildObservationFrame(
   includeRetiredNode?: string,
 ) {
   const retired = database.readRetiredNodeIds(at, includeRetiredNode);
-  const collectorLeases = buildCollectorLeaseIndex(
-    database.readActiveCollectorLeases(at),
-  );
+  const activeCollectorLeases = database.readActiveCollectorLeases(at);
+  const collectorLeases = buildCollectorLeaseIndex(activeCollectorLeases);
   const evidence = readGraph(database, at, retired);
+  let nextLeaseExpiryAt = evidence.nextIntervalExpiryAt;
+  for (const lease of activeCollectorLeases) {
+    if (lease.validTo > at && lease.validTo < nextLeaseExpiryAt) {
+      nextLeaseExpiryAt = lease.validTo;
+    }
+  }
   const { graph } = evidence;
   const snapshots = new Map([[at, evidence]]);
   function evidenceAt(time: number) {
@@ -439,6 +449,7 @@ function buildObservationFrame(
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
     collectorLeases,
+    nextLeaseExpiryAt,
   };
 }
 
@@ -2025,6 +2036,7 @@ export function evaluateAlert(
   result: AlertEvaluationResult;
   measurement: RuleMeasurement;
   signals: AlertSignal[];
+  nextExpiryAt: number;
 } {
   const { binding } = rule;
   const resolveNode = (id: string): AlertNode => {
@@ -2066,6 +2078,7 @@ export function evaluateAlert(
   const startedAt = performance.now();
   let dbReads = 0;
   let errorCode: "alert_evaluation_failed" | null = null;
+  let nextExpiryAt = Number.POSITIVE_INFINITY;
   let measurement: RuleMeasurement = {
     steps: 0,
     durationMs: 0,
@@ -2122,6 +2135,24 @@ export function evaluateAlert(
           ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
         });
         if (reading === undefined) return undefined;
+        if (!reading.stale) {
+          const effectiveAt =
+            reading.observedAt ?? reading.provenance?.observedAt;
+          if (ttlSeconds !== undefined && effectiveAt !== undefined) {
+            nextExpiryAt = Math.min(
+              nextExpiryAt,
+              effectiveAt + ttlSeconds * 1000 + 1,
+            );
+          }
+          if (reading.provenance !== undefined) {
+            const lease = frame.collectorLeases.get(
+              `${reading.provenance.observerId}\0${reading.provenance.collectorId}`,
+            );
+            if (lease !== undefined && lease.validTo > frame.topology.at) {
+              nextExpiryAt = Math.min(nextExpiryAt, lease.validTo);
+            }
+          }
+        }
         return {
           value: reading.value,
           observedAt: reading.observedAt,
@@ -2141,12 +2172,14 @@ export function evaluateAlert(
         },
         measurement,
         signals: [...dependencies.values()],
+        nextExpiryAt,
       };
     }
     return {
       result: { status: "evaluated", verdict: execution.value },
       measurement,
       signals: [...dependencies.values()],
+      nextExpiryAt,
     };
   } catch (error) {
     errorCode = "alert_evaluation_failed";
@@ -2159,6 +2192,7 @@ export function evaluateAlert(
       },
       measurement,
       signals: [...dependencies.values()],
+      nextExpiryAt,
     };
   } finally {
     report({

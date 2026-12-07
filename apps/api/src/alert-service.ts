@@ -8,12 +8,14 @@ import {
   type AlertKind,
   type AlertScope,
   type AlertSeverity,
+  type AlertState,
   type AlertTransitionEvent,
   type AlertVerdict,
   type BuiltinAlertId,
   type NodeIndicator,
   type NodeSurface,
   type ObservationEnvelope,
+  type ProgrammaticReading,
   type TopologySurface,
 } from "@enoki/core";
 import type {
@@ -170,10 +172,31 @@ export function createAlertService({
   snapshots,
   onConfirmedLiveTransitions: initialListener,
 }: AlertServiceOptions) {
+  type FrontierOriginSnapshot = {
+    state: AlertState;
+    revisionId: number;
+    activeSince?: number;
+  };
+
   let liveListener: AlertTransitionListener | undefined = initialListener;
   let lastSweep: number | undefined;
   let nextExpiryAt: number | undefined;
   const externalFailures = new Map<string, Map<string, string>>();
+  // Preserves pre-catchup live states across multiple async chunks until reaching live frontier.
+  const pendingFrontierOrigin = new Map<
+    string,
+    FrontierOriginSnapshot | null
+  >();
+  const pendingFrontierLatestEvent = new Map<string, AlertTransitionEvent>();
+  const pendingCatchupPaths = new Set<string>();
+
+  function recordLiveExpiry(now: number, candidate: number): void {
+    if (!Number.isFinite(candidate) || candidate <= now) return;
+    nextExpiryAt =
+      nextExpiryAt === undefined
+        ? candidate
+        : Math.min(nextExpiryAt, candidate);
+  }
 
   function builtinMeta(alertId: BuiltinAlertId) {
     return BUILTIN_ALERTS_BY_ID.get(alertId)!;
@@ -191,16 +214,33 @@ export function createAlertService({
     debounce: number;
     result: Parameters<typeof advanceAlertRuntime>[0]["result"];
     now: number;
-    observedAt: number;
+    observedAt?: number | undefined;
     replay: boolean;
+    recordCatchupOrigin?: boolean;
     evaluatePriorRevision?: (
       revisionId: number,
     ) => Parameters<typeof advanceAlertRuntime>[0]["result"] | undefined;
   }): AlertTransitionEvent | undefined {
     const subjectKey = input.subjectNodeId ?? "";
+    const instanceKey = `${input.alertKey}\0${subjectKey}`;
     const previous = database.readAlertRuntime(input.alertKey, subjectKey);
+    if (input.recordCatchupOrigin && !pendingFrontierOrigin.has(instanceKey)) {
+      pendingFrontierOrigin.set(
+        instanceKey,
+        previous?.confirmed === undefined
+          ? null
+          : {
+              state: previous.confirmed.verdict.state,
+              revisionId: previous.confirmed.revisionId,
+              ...(previous.activeSince === undefined
+                ? {}
+                : { activeSince: previous.activeSince }),
+            },
+      );
+    }
     if (
       input.replay &&
+      input.observedAt !== undefined &&
       previous?.lastObservationAt !== undefined &&
       input.observedAt < previous.lastObservationAt
     ) {
@@ -245,8 +285,8 @@ export function createAlertService({
       });
     }
     if (transition === undefined) return undefined;
-    return database.recordAlertTransition({
-      observedAt: input.observedAt,
+    const event = database.recordAlertTransition({
+      observedAt: input.observedAt ?? input.now,
       alertKey: input.alertKey,
       alertId: input.alertId,
       alertKind: input.alertKind,
@@ -267,24 +307,48 @@ export function createAlertService({
         ? {}
         : { activeSince: transition.activeSince }),
     });
+    if (input.recordCatchupOrigin) {
+      pendingFrontierLatestEvent.set(instanceKey, event);
+    }
+    return event;
   }
 
-  function evaluateRuleFailedBuiltin(
+  function reconcileRuleFailedBuiltin(
+    frame: ObservationFrame,
     now: number,
-    observedAt: number,
+    observedAt: number | undefined,
     replay: boolean,
-    failuresBySubject: ReadonlyMap<string, ReadonlySet<string>>,
     transitionsOut: AlertTransitionEvent[],
+    recordCatchupOrigin = false,
   ): void {
     const meta = builtinMeta("builtin:rule-failed");
+    const activePaths = new Set(
+      database.readRules(frame.topology.at, "alert").map((rule) => rule.path),
+    );
     const combined = new Map<string, Set<string>>();
-    for (const [subjectKey, entries] of failuresBySubject) {
-      const set = combined.get(subjectKey) ?? new Set<string>();
-      for (const entry of entries) set.add(entry);
-      combined.set(subjectKey, set);
+    // Derive active custom rule failures across all persisted alert_runtime rows so
+    // partial passes, external updates, or rule removals never clobber sibling failures.
+    for (const row of database.listAlertRuntimes()) {
+      if (row.alertKind !== "custom") continue;
+      if (row.runtime.latest.state !== "failed") continue;
+      if (!activePaths.has(row.alertKey)) continue;
+      if (row.subjectNodeId !== "" && frame.retired.has(row.subjectNodeId)) {
+        continue;
+      }
+      const node =
+        row.subjectNodeId === ""
+          ? undefined
+          : frame.nodes.get(row.subjectNodeId);
+      const countsAsRuleFailed =
+        row.scope === "global" || node?.onlineState === "up";
+      if (!countsAsRuleFailed) continue;
+      const set = combined.get(row.subjectNodeId) ?? new Set<string>();
+      set.add(row.alertId);
+      combined.set(row.subjectNodeId, set);
     }
     for (const [sourceKey, subjects] of externalFailures) {
       for (const [subjectKey, message] of subjects) {
+        if (subjectKey !== "" && frame.retired.has(subjectKey)) continue;
         const set = combined.get(subjectKey) ?? new Set<string>();
         set.add(`${sourceKey}: ${message}`);
         combined.set(subjectKey, set);
@@ -297,6 +361,10 @@ export function createAlertService({
     ]);
     for (const subjectKey of subjectKeys) {
       const subjectNodeId = subjectKey === "" ? undefined : subjectKey;
+      if (subjectNodeId !== undefined && frame.retired.has(subjectNodeId)) {
+        database.removeAlertRuntime("builtin:rule-failed", subjectKey);
+        continue;
+      }
       const failedSet = combined.get(subjectKey);
       const verdict: AlertVerdict =
         failedSet !== undefined && failedSet.size > 0
@@ -319,6 +387,7 @@ export function createAlertService({
         now,
         observedAt,
         replay,
+        recordCatchupOrigin,
       });
       if (ev !== undefined) transitionsOut.push(ev);
     }
@@ -328,9 +397,10 @@ export function createAlertService({
     frame: ObservationFrame,
     now: number,
     {
-      observedAt = frame.topology.at,
+      observedAt,
       replay = false,
       suppressNotifications = false,
+      recordCatchupOrigin = false,
       ruleFilter,
       cleanRetired = true,
       includeBuiltins = true,
@@ -342,19 +412,20 @@ export function createAlertService({
         undefined,
       ),
     }: {
-      observedAt?: number;
+      observedAt?: number | undefined;
       replay?: boolean;
       suppressNotifications?: boolean;
+      recordCatchupOrigin?: boolean;
       ruleFilter?: (rule: AlertRevision) => boolean;
       cleanRetired?: boolean;
       includeBuiltins?: boolean;
       query?: QueryContext;
     } = {},
-  ): void {
+  ): number {
     const at = frame.topology.at;
     const transitions: AlertTransitionEvent[] = [];
-    const failuresBySubject = new Map<string, Set<string>>();
     const activeNodeIds = new Set(frame.nodes.keys());
+    let passNextExpiryAt = frame.nextLeaseExpiryAt;
 
     if (cleanRetired) {
       for (const record of database.listAlertRuntimes()) {
@@ -368,11 +439,16 @@ export function createAlertService({
     }
 
     const activeRules = database.readRules(at, "alert");
-    // Evaluate all probes once at `at` before entering any alert sandbox (zero nested sandboxes).
-    const hostProbes =
-      activeRules.length > 0 && database.readRules(at, "probe").length > 0
-        ? (probes?.readProbesAt(at, now, query) ?? [])
-        : [];
+    const rulesToEvaluate =
+      ruleFilter === undefined ? activeRules : activeRules.filter(ruleFilter);
+    const needsProbes =
+      rulesToEvaluate.some(
+        (rule) => rule.binding.dependencies?.probes === true,
+      ) && database.readRules(at, "probe").length > 0;
+    // Evaluate probes at most once when at least one evaluated alert depends on probe snapshots.
+    const hostProbes = needsProbes
+      ? (probes?.readProbesAt(at, now, query) ?? [])
+      : [];
     const engineProbes = toEngineProbeSnapshots(hostProbes);
 
     const activePaths = new Set(activeRules.map((rule) => rule.path));
@@ -399,8 +475,7 @@ export function createAlertService({
       map.set(JSON.stringify([signal.nodeId, signal.kind, signal.key]), signal);
     };
 
-    for (const rule of activeRules) {
-      if (ruleFilter !== undefined && !ruleFilter(rule)) continue;
+    for (const rule of rulesToEvaluate) {
       const { header, dependencies } = rule.binding;
       const targets: Array<string | undefined> =
         header.scope === "node"
@@ -458,23 +533,17 @@ export function createAlertService({
           reportEvaluation,
           { getRunner: () => alertRunnerFor(rule), query },
         );
+        if (
+          Number.isFinite(evaluation.nextExpiryAt) &&
+          evaluation.nextExpiryAt > at
+        ) {
+          passNextExpiryAt = Math.min(
+            passNextExpiryAt,
+            evaluation.nextExpiryAt,
+          );
+        }
         for (const signal of evaluation.signals) {
           addSignal(rule.path, signal);
-        }
-
-        if (evaluation.result.status === "failed") {
-          const subjectNode =
-            subjectNodeId === undefined
-              ? undefined
-              : frame.nodes.get(subjectNodeId);
-          const countsAsRuleFailed =
-            header.scope === "global" || subjectNode?.onlineState === "up";
-          if (countsAsRuleFailed) {
-            const subjectKey = subjectNodeId ?? "";
-            const set = failuresBySubject.get(subjectKey) ?? new Set<string>();
-            set.add(alertIdFromKey(rule.path));
-            failuresBySubject.set(subjectKey, set);
-          }
         }
 
         const transition = applyAlertEvaluation({
@@ -493,6 +562,7 @@ export function createAlertService({
           now,
           observedAt,
           replay,
+          recordCatchupOrigin,
           evaluatePriorRevision: (priorRevisionId) => {
             const old = database.readRuleRevision(priorRevisionId, "alert");
             if (old === undefined) return undefined;
@@ -553,50 +623,31 @@ export function createAlertService({
             now,
             observedAt,
             replay,
+            recordCatchupOrigin,
           });
           if (transition !== undefined) transitions.push(transition);
         }
       }
 
-      if (ruleFilter === undefined) {
-        evaluateRuleFailedBuiltin(
-          now,
-          observedAt,
-          replay,
-          failuresBySubject,
-          transitions,
-        );
-      } else if (failuresBySubject.size > 0) {
-        // Partial live evaluation still surfaces or resolves rule failures for affected subjects.
-        const existingFailed = new Set(
-          database
-            .listAlertRuntimes("builtin:rule-failed")
-            .filter((row) => row.runtime.confirmed?.verdict.state === "warning")
-            .map((row) => row.subjectNodeId),
-        );
-        if (failuresBySubject.size > 0 || existingFailed.size > 0) {
-          evaluateRuleFailedBuiltin(
-            now,
-            observedAt,
-            replay,
-            failuresBySubject,
-            transitions,
-          );
-        }
-      }
+      reconcileRuleFailedBuiltin(
+        frame,
+        now,
+        observedAt,
+        replay,
+        transitions,
+        recordCatchupOrigin,
+      );
     }
 
     const validity = query.validUntilNow();
     if (Number.isFinite(validity)) {
-      nextExpiryAt =
-        nextExpiryAt === undefined
-          ? validity
-          : Math.min(nextExpiryAt, validity);
+      passNextExpiryAt = Math.min(passNextExpiryAt, validity);
     }
 
     if (!suppressNotifications && transitions.length > 0) {
       liveListener?.(transitions);
     }
+    return passNextExpiryAt;
   }
 
   function createAcceptBatch(
@@ -606,26 +657,25 @@ export function createAlertService({
     corrections: readonly NeighborCorrection[],
     reachesLiveFrontier = true,
   ) {
-    if (!reachesLiveFrontier) {
-      return {
-        totalItems: 0,
-        reachesLiveFrontier,
-        remainingItems: (): number => 0,
-        oldestRemainingAt: (): number | undefined => undefined,
-        isDone: (): boolean => true,
-        runAllSync: (): void => {},
-        runNextSlice: (_limit: number): number => 0,
-      };
-    }
-    const changes: readonly (ObservationEnvelope | NeighborCorrection)[] =
-      corrections.length === 0
-        ? envelopes
-        : [...envelopes, ...corrections].sort(
-            (a, b) => a.observedAt - b.observedAt,
+    const rawChanges: readonly (ObservationEnvelope | NeighborCorrection)[] =
+      corrections.length === 0 ? envelopes : [...envelopes, ...corrections];
+    const changes =
+      rawChanges.length <= 1
+        ? rawChanges
+        : [...rawChanges].sort(
+            (left, right) => left.observedAt - right.observedAt,
           );
     let nextIndex = 0;
     const touchedLiveSignals = new Map<string, AlertSignal>();
     let sawLiveOrFrontierTrigger = false;
+    let maxBatchObservedAt: number | undefined;
+    const probeDepPaths = () =>
+      new Set(
+        database
+          .readRules(now, "alert")
+          .filter((rule) => rule.binding.dependencies?.probes === true)
+          .map((rule) => rule.path),
+      );
 
     function collectSignals(
       envelope: ObservationEnvelope | NeighborCorrection,
@@ -637,7 +687,12 @@ export function createAlertService({
     }
 
     function runSliceRange(limit: number): number {
-      if (nextIndex >= changes.length) return 0;
+      const canFlushOnly =
+        nextIndex >= changes.length &&
+        reachesLiveFrontier &&
+        pendingFrontierOrigin.size > 0;
+      if (nextIndex >= changes.length && !canFlushOnly) return 0;
+
       const frames = new Map<number, ObservationFrame>();
       const frame = (time: number) => {
         let existing = frames.get(time);
@@ -650,11 +705,19 @@ export function createAlertService({
       const endIndex = Math.min(changes.length, nextIndex + Math.max(1, limit));
       const sliceStart = nextIndex;
       const historicalTimes = new Set<number>();
+      const captureOrigins =
+        replay || !reachesLiveFrontier || pendingFrontierOrigin.size > 0;
 
       while (nextIndex < endIndex) {
         const entry = changes[nextIndex]!;
         nextIndex++;
         const at = entry.observedAt;
+        if (at <= now) {
+          maxBatchObservedAt =
+            maxBatchObservedAt === undefined
+              ? at
+              : Math.max(maxBatchObservedAt, at);
+        }
         const f = frame(at);
         const sigs = collectSignals(entry, f);
         for (const sig of sigs) {
@@ -663,51 +726,97 @@ export function createAlertService({
             sig,
           );
         }
-        if (at < now && replay) {
+        if (!reachesLiveFrontier || (at < now && replay)) {
           historicalTimes.add(at);
         } else if (at <= now) {
           sawLiveOrFrontierTrigger = true;
         }
       }
 
-      // During historical replay slices (disconnected backfill), update alert transitions at each historical
-      // timestamp while strictly suppressing outgoing live notifications.
+      const matchingPaths = database.alertsForSignals([
+        ...touchedLiveSignals.values(),
+      ]);
+      for (const path of matchingPaths) pendingCatchupPaths.add(path);
+
+      // During historical replay chunks (including intermediate `!reachesLiveFrontier` chunks),
+      // advance historical runtimes & transition rows chronologically while keeping notifications suppressed.
       for (const histAt of [...historicalTimes].sort((a, b) => a - b)) {
         const f = frame(histAt);
-        const matchingPaths = database.alertsForSignals([
-          ...touchedLiveSignals.values(),
-        ]);
+        const ruleFilter = (rule: AlertRevision) =>
+          matchingPaths.has(rule.path) ||
+          pendingCatchupPaths.has(rule.path) ||
+          rule.binding.dependencies?.probes === true;
         evaluatePass(f, histAt, {
           observedAt: histAt,
           replay: true,
           suppressNotifications: true,
+          recordCatchupOrigin: captureOrigins,
           cleanRetired: false,
           includeBuiltins: false,
-          ruleFilter: (rule) =>
-            matchingPaths.has(rule.path) ||
-            rule.binding.dependencies?.probes === true,
+          ruleFilter,
         });
       }
 
       if (nextIndex === changes.length && reachesLiveFrontier) {
         const current = frame(now);
-        const matchingPaths = database.alertsForSignals([
-          ...touchedLiveSignals.values(),
-        ]);
-        const evaluateLiveRules =
-          matchingPaths.size > 0 || sawLiveOrFrontierTrigger
+        const probeRules = probeDepPaths();
+        const ruleFilter =
+          sawLiveOrFrontierTrigger ||
+          (matchingPaths.size === 0 &&
+            pendingCatchupPaths.size === 0 &&
+            probeRules.size === 0)
             ? undefined
             : (rule: AlertRevision) =>
                 matchingPaths.has(rule.path) ||
+                pendingCatchupPaths.has(rule.path) ||
                 rule.binding.dependencies?.probes === true;
-        evaluatePass(current, now, {
-          observedAt: now,
-          replay: replay && !sawLiveOrFrontierTrigger,
-          suppressNotifications: replay && !sawLiveOrFrontierTrigger,
-          ...(evaluateLiveRules === undefined
-            ? {}
-            : { ruleFilter: evaluateLiveRules }),
+        const passExpiry = evaluatePass(current, now, {
+          observedAt: sawLiveOrFrontierTrigger ? now : maxBatchObservedAt,
+          replay: captureOrigins ? !sawLiveOrFrontierTrigger : false,
+          suppressNotifications: captureOrigins,
+          recordCatchupOrigin: captureOrigins,
+          ...(ruleFilter === undefined ? {} : { ruleFilter }),
         });
+        recordLiveExpiry(now, passExpiry);
+
+        if (captureOrigins) {
+          const convergedTransitions: AlertTransitionEvent[] = [];
+          for (const [instanceKey, origin] of pendingFrontierOrigin) {
+            const event = pendingFrontierLatestEvent.get(instanceKey);
+            if (event === undefined) continue;
+            const separator = instanceKey.indexOf("\0");
+            const alertKey = instanceKey.slice(0, separator);
+            const subjectKey = instanceKey.slice(separator + 1);
+            const currentRuntime = database.readAlertRuntime(
+              alertKey,
+              subjectKey,
+            );
+            const originState: AlertState = origin?.state ?? "unknown";
+            const currentState: AlertState =
+              currentRuntime?.confirmed?.verdict.state ?? "unknown";
+            const currentActive =
+              currentState === "warning" || currentState === "critical";
+            const sameState = originState === currentState;
+            const reopenedIncident =
+              currentActive &&
+              origin?.activeSince !== currentRuntime?.activeSince;
+            if (sameState && !reopenedIncident) continue;
+            if (!currentActive && origin?.activeSince === undefined) continue;
+            convergedTransitions.push({
+              ...event,
+              fromState: originState,
+              ...(origin === undefined || origin === null
+                ? {}
+                : { previousRevisionId: origin.revisionId }),
+            });
+          }
+          pendingFrontierOrigin.clear();
+          pendingFrontierLatestEvent.clear();
+          pendingCatchupPaths.clear();
+          if (convergedTransitions.length > 0) {
+            liveListener?.(convergedTransitions);
+          }
+        }
       }
 
       return endIndex - sliceStart;
@@ -721,8 +830,13 @@ export function createAlertService({
         changes[nextIndex]?.observedAt,
       isDone: (): boolean => nextIndex >= changes.length,
       runAllSync: (): void => {
-        if (changes.length === 0) return;
-        runSliceRange(changes.length);
+        if (
+          changes.length === 0 &&
+          !(reachesLiveFrontier && pendingFrontierOrigin.size > 0)
+        ) {
+          return;
+        }
+        runSliceRange(Math.max(1, changes.length));
       },
       runNextSlice: (limit: number): number => runSliceRange(limit),
     };
@@ -734,10 +848,14 @@ export function createAlertService({
     query = createQueryContext(database, at, now, undefined, snapshots),
   ): SnapshotAlertBundle {
     const frame = query.frame();
+    const rulesAt = new Map(
+      database.readRules(at, "alert").map((rule) => [rule.path, rule]),
+    );
     const hasProbes = database.readRules(at, "probe").length > 0;
     const hostProbes = hasProbes
       ? (probes?.readProbesAt(at, now, query) ?? [])
       : [];
+    const engineProbes = toEngineProbeSnapshots(hostProbes);
     const upProbeOwners = new Set<string>();
     for (const probe of hostProbes) {
       if (probe.status === "evaluated" && probe.verdict?.state === "up") {
@@ -747,9 +865,56 @@ export function createAlertService({
 
     const isLiveView = at >= now;
     const mergedByKey = new Map<string, ActiveAlert>();
+    let evalNextExpiryAt = Number.POSITIVE_INFINITY;
+
+    function verifyCustomAlertAt(
+      rule: AlertRevision,
+      subjectNodeId: string | undefined,
+      fallbackSeverity: AlertSeverity,
+      fallbackReading: ProgrammaticReading | undefined,
+    ): { severity: AlertSeverity; reading?: ProgrammaticReading } | undefined {
+      const evaluation = evaluateAlert(
+        database,
+        frame,
+        rule,
+        subjectNodeId,
+        engineProbes,
+        now,
+        () => {},
+        { getRunner: () => alertRunnerFor(rule), query },
+      );
+      if (
+        isLiveView &&
+        Number.isFinite(evaluation.nextExpiryAt) &&
+        evaluation.nextExpiryAt > at
+      ) {
+        evalNextExpiryAt = Math.min(evalNextExpiryAt, evaluation.nextExpiryAt);
+      }
+      if (evaluation.result.status !== "evaluated") return undefined;
+      const verdict = evaluation.result.verdict;
+      if (verdict.state === "unknown" || verdict.state === "not_applicable") {
+        return undefined;
+      }
+      const debounce = rule.binding.header.debounce ?? 1;
+      if (verdict.state === "ok") {
+        if (debounce <= 1) return undefined;
+        return {
+          severity: fallbackSeverity,
+          ...(fallbackReading === undefined
+            ? {}
+            : { reading: fallbackReading }),
+        };
+      }
+      const reading = verdict.reading ?? fallbackReading;
+      return {
+        severity: debounce <= 1 ? verdict.state : fallbackSeverity,
+        ...(reading === undefined ? {} : { reading }),
+      };
+    }
 
     if (isLiveView) {
-      // Live queries read debounced confirmed custom/failed states from alert_runtime.
+      // Verify debounced custom alerts against frame(at) so expired inputs omit immediately
+      // and escalated readings reflect live state before the next periodic sweep.
       for (const alert of database.readActiveAlerts()) {
         if (
           alert.subjectNodeId !== undefined &&
@@ -764,8 +929,6 @@ export function createAlertService({
         ) {
           continue;
         }
-        // Reconcile the three zero-debounce structural builtins with the fresh frame at `at`
-        // so lease expirations / conflict transitions take effect even between periodic sweeps.
         if (
           alert.alertId === "builtin:node-offline" ||
           alert.alertId === "builtin:topology-conflict" ||
@@ -793,6 +956,37 @@ export function createAlertService({
           alert.subjectNodeId === undefined
             ? undefined
             : frame.nodes.get(alert.subjectNodeId)?.title;
+        if (alert.kind === "custom") {
+          const rule = rulesAt.get(alert.alertKey);
+          if (rule === undefined) continue;
+          const verified = verifyCustomAlertAt(
+            rule,
+            alert.subjectNodeId,
+            alert.severity,
+            alert.reading,
+          );
+          if (verified === undefined) continue;
+          mergedByKey.set(`${alert.alertKey}\0${alert.subjectNodeId ?? ""}`, {
+            ...alert,
+            severity: verified.severity,
+            ...(verified.reading === undefined
+              ? {}
+              : { reading: verified.reading }),
+            ...(subjectTitle === undefined ? {} : { subjectTitle }),
+            lastEvaluatedAt: at,
+          });
+          continue;
+        }
+        if (
+          alert.alertId === "builtin:rule-failed" &&
+          alert.subjectNodeId !== undefined
+        ) {
+          const node = frame.nodes.get(alert.subjectNodeId);
+          const hasExternal = [...externalFailures.values()].some((subjects) =>
+            subjects.has(alert.subjectNodeId!),
+          );
+          if (node?.onlineState !== "up" && !hasExternal) continue;
+        }
         mergedByKey.set(`${alert.alertKey}\0${alert.subjectNodeId ?? ""}`, {
           ...alert,
           ...(subjectTitle === undefined ? {} : { subjectTitle }),
@@ -812,6 +1006,11 @@ export function createAlertService({
           if (liveBuiltin === undefined) continue;
           const meta = builtinMeta(builtinId);
           const stored = database.readAlertRuntime(builtinId, node.nodeId);
+          const storedState = stored?.confirmed?.verdict.state;
+          const liveActiveSince =
+            storedState === "warning" || storedState === "critical"
+              ? (stored?.activeSince ?? at)
+              : at;
           mergedByKey.set(key, {
             alertKey: meta.alertKey,
             alertId: meta.alertId,
@@ -826,16 +1025,13 @@ export function createAlertService({
             ...(liveBuiltin.reading === undefined
               ? {}
               : { reading: liveBuiltin.reading }),
-            activeSince: stored?.activeSince ?? at,
+            activeSince: liveActiveSince,
             lastEvaluatedAt: at,
           });
         }
       }
     } else {
-      // Historical replay: reconstruct confirmed custom alerts at `at` from alert_transitions + historical revisions.
-      const rulesAt = new Map(
-        database.readRules(at, "alert").map((rule) => [rule.path, rule]),
-      );
+      // Historical replay: reconstruct confirmed alerts at `at` and verify custom rules against frame(at).
       const latestPerInstance = new Map<string, AlertTransitionEvent>();
       let cursor = undefined;
       for (;;) {
@@ -866,17 +1062,7 @@ export function createAlertService({
         ) {
           continue;
         }
-        if (event.alertKind === "custom") {
-          const rule = rulesAt.get(event.alertKey);
-          if (rule === undefined) continue;
-          if (
-            rule.binding.header.scope === "node" &&
-            (event.subjectNodeId === undefined ||
-              !frame.nodes.has(event.subjectNodeId))
-          ) {
-            continue;
-          }
-        } else if (
+        if (
           event.alertId === "builtin:node-offline" ||
           event.alertId === "builtin:topology-conflict" ||
           event.alertId === "builtin:collector-error"
@@ -887,20 +1073,54 @@ export function createAlertService({
           event.subjectNodeId === undefined
             ? undefined
             : frame.nodes.get(event.subjectNodeId)?.title;
-        const ruleRev = rulesAt.get(event.alertKey);
+        if (event.alertKind === "custom") {
+          const rule = rulesAt.get(event.alertKey);
+          if (rule === undefined) continue;
+          if (
+            rule.binding.header.scope === "node" &&
+            (event.subjectNodeId === undefined ||
+              !frame.nodes.has(event.subjectNodeId))
+          ) {
+            continue;
+          }
+          const verified = verifyCustomAlertAt(
+            rule,
+            event.subjectNodeId,
+            event.toState,
+            event.reading,
+          );
+          if (verified === undefined) continue;
+          mergedByKey.set(key, {
+            alertKey: event.alertKey,
+            alertId: event.alertId,
+            kind: event.alertKind,
+            scope: event.scope,
+            title: rule.binding.header.title,
+            ...(rule.binding.header.description === undefined
+              ? {}
+              : { description: rule.binding.header.description }),
+            revisionId: event.revisionId,
+            activatedAt: rule.activatedAt,
+            severity: verified.severity,
+            ...(event.subjectNodeId === undefined
+              ? {}
+              : { subjectNodeId: event.subjectNodeId }),
+            ...(subjectTitle === undefined ? {} : { subjectTitle }),
+            ...(verified.reading === undefined
+              ? {}
+              : { reading: verified.reading }),
+            activeSince: event.activeSince ?? event.observedAt,
+            lastEvaluatedAt: at,
+          });
+          continue;
+        }
         mergedByKey.set(key, {
           alertKey: event.alertKey,
           alertId: event.alertId,
           kind: event.alertKind,
           scope: event.scope,
-          title: ruleRev?.binding.header.title ?? event.title,
-          ...(ruleRev?.binding.header.description === undefined
-            ? {}
-            : { description: ruleRev.binding.header.description }),
+          title: event.title,
           revisionId: event.revisionId,
-          ...(ruleRev === undefined
-            ? {}
-            : { activatedAt: ruleRev.activatedAt }),
           severity: event.toState,
           ...(event.subjectNodeId === undefined
             ? {}
@@ -925,6 +1145,13 @@ export function createAlertService({
           const historicalTransition = latestPerInstance.get(
             `${builtinId}\0${node.nodeId}`,
           );
+          const activeSince =
+            historicalTransition !== undefined &&
+            (historicalTransition.toState === "warning" ||
+              historicalTransition.toState === "critical") &&
+            historicalTransition.activeSince !== undefined
+              ? historicalTransition.activeSince
+              : at;
           mergedByKey.set(`${builtinId}\0${node.nodeId}`, {
             alertKey: meta.alertKey,
             alertId: meta.alertId,
@@ -939,7 +1166,7 @@ export function createAlertService({
             ...(liveBuiltin.reading === undefined
               ? {}
               : { reading: liveBuiltin.reading }),
-            activeSince: historicalTransition?.activeSince ?? at,
+            activeSince,
             lastEvaluatedAt: at,
           });
         }
@@ -968,12 +1195,20 @@ export function createAlertService({
       );
     }
 
+    const validUntilNow = isLiveView
+      ? Math.min(
+          frame.nextLeaseExpiryAt,
+          evalNextExpiryAt,
+          query.validUntilNow(),
+        )
+      : query.validUntilNow();
+
     return {
       at,
       alerts,
       byNode,
       indicatorsByNode,
-      validUntilNow: query.validUntilNow(),
+      validUntilNow,
     };
   }
 
@@ -1109,7 +1344,7 @@ export function createAlertService({
         database.removeAlertRuntimesForKey(path);
         database.removeAlertDependencies(path);
         evaluatePass(frame, now, {
-          observedAt: now,
+          observedAt: undefined,
           ruleFilter: () => false,
         });
         if (closingTransitions.length > 0) liveListener?.(closingTransitions);
@@ -1119,12 +1354,33 @@ export function createAlertService({
       if (checkIsRetired(revision, frame, database)) {
         database.removeAlertDependencies(path);
         database.removeAlertRuntimesForKey(path);
+        const transitions: AlertTransitionEvent[] = [];
+        reconcileRuleFailedBuiltin(frame, now, undefined, false, transitions);
+        if (transitions.length > 0) liveListener?.(transitions);
         return;
       }
-      evaluatePass(frame, now, {
-        observedAt: now,
+      const passExpiry = evaluatePass(frame, now, {
+        observedAt: undefined,
         ruleFilter: (rule) => rule.path === path,
       });
+      recordLiveExpiry(now, passExpiry);
+    },
+    reconcileProbeDependents(
+      now: number,
+      excludePaths?: ReadonlySet<string>,
+    ): void {
+      const frame = observationFrame(database, now);
+      const probeDeps = database.alertsForSignals([
+        { nodeId: "*", kind: "probe", key: "*" },
+      ]);
+      const passExpiry = evaluatePass(frame, now, {
+        observedAt: undefined,
+        ruleFilter: (rule) =>
+          (rule.binding.dependencies?.probes === true ||
+            probeDeps.has(rule.path)) &&
+          !(excludePaths?.has(rule.path) ?? false),
+      });
+      recordLiveExpiry(now, passExpiry);
     },
     sweep(now: number): void {
       if (
@@ -1137,7 +1393,8 @@ export function createAlertService({
       nextExpiryAt = undefined;
       database.transact(() => {
         const frame = observationFrame(database, now);
-        evaluatePass(frame, now, { observedAt: now });
+        const passExpiry = evaluatePass(frame, now, { observedAt: undefined });
+        recordLiveExpiry(now, passExpiry);
       });
       lastSweep = now;
     },
@@ -1161,8 +1418,9 @@ export function createAlertService({
         map.set(subjectKey, error);
       }
       database.transact(() => {
+        const frame = observationFrame(database, now);
         const transitions: AlertTransitionEvent[] = [];
-        evaluateRuleFailedBuiltin(now, now, false, new Map(), transitions);
+        reconcileRuleFailedBuiltin(frame, now, undefined, false, transitions);
         if (transitions.length > 0) liveListener?.(transitions);
       });
     },

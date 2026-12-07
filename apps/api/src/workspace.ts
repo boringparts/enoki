@@ -134,6 +134,19 @@ type NodeLensRead = {
   kinds: Set<CheckRead["kind"]>;
 };
 
+function workspaceOrder(path: string): number {
+  if (path.startsWith("checks/")) return 0;
+  if (path.startsWith("probes/")) return 1;
+  if (path.startsWith("alerts/")) return 2;
+  return 3;
+}
+
+function compareWorkspacePaths(left: string, right: string): number {
+  return (
+    workspaceOrder(left) - workspaceOrder(right) || left.localeCompare(right)
+  );
+}
+
 /** Serializes optimistic merge, full-workspace validation, warning gating, and activation. */
 export function pushWorkspace(
   database: CenterDatabase,
@@ -142,6 +155,7 @@ export function pushWorkspace(
   telemetry: Observability,
   activated?: (path: string, revision: RuleRevision | undefined) => void,
   topologyAt?: (at: number) => TopologySurface,
+  onActivated?: (changed: ReadonlySet<string>) => void,
 ): WorkspaceResult {
   const at = request.at === undefined ? now : Date.parse(request.at);
   if (!observedAtSchema.safeParse(at).success)
@@ -548,7 +562,7 @@ export function pushWorkspace(
       stepBudget: 0,
     };
 
-    for (const path of [...sources.keys()].sort()) {
+    for (const path of [...sources.keys()].sort(compareWorkspacePaths)) {
       const source = sources.get(path)!;
       const previous = current.get(path);
       const changedPath = changed.has(path);
@@ -914,7 +928,9 @@ export function pushWorkspace(
     });
 
     if (request.dryRun !== true) {
-      for (const path of changed) {
+      // Activate checks and probes before alerts so same-push alert
+      // activations evaluate against updated probe definitions and results.
+      for (const path of [...changed].sort(compareWorkspacePaths)) {
         if (path.startsWith("lenses/")) {
           database.activateLens(path, lenses.get(path));
           continue;
@@ -922,6 +938,7 @@ export function pushWorkspace(
         const revision = database.activateRule(path, now, candidates.get(path));
         activated?.(path, revision);
       }
+      onActivated?.(changed);
     }
     return {
       result: {

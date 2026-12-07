@@ -226,6 +226,11 @@ export function createApp(
           );
         },
         checks === undefined ? undefined : (at) => checks.read(at, now),
+        (changed) => {
+          if ([...changed].some((path) => path.startsWith("probes/"))) {
+            alerts?.reconcileProbeDependents(now, changed);
+          }
+        },
       );
       if ("status" in result) {
         const { status, code, diagnostics, changedWarnings } = result;

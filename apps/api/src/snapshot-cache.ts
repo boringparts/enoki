@@ -205,6 +205,14 @@ export function createSnapshotCache(
       includeRetiredNode: string | undefined,
       buildFrame: () => ObservationFrame,
     ): ReadSnapshotEntry {
+      // Uncommitted writes inside a transaction do not bump writeGeneration()
+      // until COMMIT, so bypass cached snapshots while writing.
+      if (database.isWriting()) {
+        return {
+          frame: freezeFrame(buildFrame()),
+          directories: new Map(),
+        };
+      }
       const store = activeStore(database);
       const key = snapshotKey(at, includeRetiredNode);
       const existing = store.entries.get(key);
@@ -228,6 +236,7 @@ export function createSnapshotCache(
       dirKey: SnapshotDirectoryKey,
       now: number,
     ): TopologySurface | undefined {
+      if (database.isWriting()) return undefined;
       const store = byDatabase.get(database);
       if (
         store === undefined ||
@@ -247,9 +256,10 @@ export function createSnapshotCache(
       topology: TopologySurface,
       validUntilNow: number,
     ): TopologySurface {
+      const frozen = freezeTopology(topology);
+      if (database.isWriting()) return frozen;
       const store = activeStore(database);
       const entry = store.entries.get(snapshotKey(at, undefined));
-      const frozen = freezeTopology(topology);
       if (entry !== undefined && nowStillValid(validUntilNow)) {
         entry.directories.set(dirKey, { topology: frozen, validUntilNow });
       }
@@ -261,6 +271,9 @@ export function createSnapshotCache(
       now: number,
       buildBundle: () => SnapshotProbeBundle,
     ): SnapshotProbeBundle {
+      if (database.isWriting()) {
+        return freezeProbeBundle(buildBundle());
+      }
       const { slot, hit } = getOrBuildProbeSlot(database, at, now, buildBundle);
       onLookup?.(hit);
       return slot.bundle;
@@ -275,6 +288,11 @@ export function createSnapshotCache(
         bundle: SnapshotProbeBundle,
       ) => readonly HostProbeSnapshot[],
     ): readonly HostProbeSnapshot[] {
+      if (database.isWriting()) {
+        return freezeHostSnapshots(
+          buildHostItems(freezeProbeBundle(buildBundle())),
+        );
+      }
       const { slot, hit } = getOrBuildProbeSlot(database, at, now, buildBundle);
       onLookup?.(hit);
       if (
@@ -300,6 +318,9 @@ export function createSnapshotCache(
       now: number,
       buildBundle: () => SnapshotAlertBundle,
     ): SnapshotAlertBundle {
+      if (database.isWriting()) {
+        return freezeAlertBundle(buildBundle());
+      }
       const store = activeStore(database);
       const existing = store.alertsByAt.get(at);
       if (existing !== undefined && now < existing.validUntilNow) {

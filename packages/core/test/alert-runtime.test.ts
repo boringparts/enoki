@@ -152,8 +152,7 @@ function oracleAdvance(
 } {
   const lastObservationAt =
     step.observedAt === undefined
-      ? (previous?.lastObservationAt ??
-        (previous === undefined ? step.now : undefined))
+      ? previous?.lastObservationAt
       : Math.max(
           previous?.lastObservationAt ?? step.observedAt,
           step.observedAt,
@@ -260,7 +259,13 @@ function oracleAdvance(
     lastEvaluatedAt: step.now,
   };
 
-  if ((!late && !step.replay) || verdict.state !== previous.latest.state) {
+  const strictlyNewerObs =
+    step.observedAt !== undefined &&
+    (previous.lastObservationAt === undefined ||
+      step.observedAt > previous.lastObservationAt);
+  const allowAdvance = !late && (!step.replay || strictlyNewerObs);
+
+  if (allowAdvance || verdict.state !== previous.latest.state) {
     if (previous.confirmed.verdict.state === verdict.state) {
       runtime.confirmed = confirmedNow;
       delete runtime.pendingState;
@@ -276,12 +281,6 @@ function oracleAdvance(
       return { runtime };
     }
 
-    const cause = oracleCause(
-      previous.confirmed.revisionId,
-      previous.confirmed.verdict.state,
-      step,
-      verdict.state,
-    );
     const active = verdict.state === "warning" || verdict.state === "critical";
     const recover =
       verdict.state === "ok" || verdict.state === "not_applicable";
@@ -291,12 +290,24 @@ function oracleAdvance(
         ? undefined
         : previous.activeSince;
     const eventActiveSince = active ? nextActiveSince : previous.activeSince;
+    const emitTransition = active || previous.activeSince !== undefined;
 
     runtime.confirmed = confirmedNow;
     delete runtime.pendingState;
     runtime.pendingCount = 0;
     if (nextActiveSince === undefined) delete runtime.activeSince;
     else runtime.activeSince = nextActiveSince;
+
+    if (!emitTransition) {
+      return { runtime };
+    }
+
+    const cause = oracleCause(
+      previous.confirmed.revisionId,
+      previous.confirmed.verdict.state,
+      step,
+      verdict.state,
+    );
 
     return {
       runtime,
@@ -331,7 +342,10 @@ void it("satisfies debounce, failure isolation, activeSince lifecycle, and attri
   for (const seed of seeds) {
     let actual: AlertRuntime | undefined;
     let expected: OracleRuntime | undefined;
+    let everConfirmedActive = false;
+    let transitionCount = 0;
     for (const [index, step] of generateSteps(seed).entries()) {
+      const priorActiveSince = actual?.activeSince;
       const actualOut = advanceAlertRuntime({
         previous: actual,
         revisionId: step.revisionId,
@@ -354,6 +368,33 @@ void it("satisfies debounce, failure isolation, activeSince lifecycle, and attri
       expected = expectedOut.runtime;
 
       const confirmedState = actual.confirmed?.verdict.state;
+      if (confirmedState === "warning" || confirmedState === "critical") {
+        everConfirmedActive = true;
+      }
+      if (actualOut.transition !== undefined) {
+        transitionCount++;
+        const to = actualOut.transition.toState;
+        if (to !== "warning" && to !== "critical") {
+          assert.equal(
+            typeof priorActiveSince,
+            "number",
+            `seed=0x${seed.toString(16)} step=${index} non-active transition ${actualOut.transition.fromState}->${to} requires prior activeSince`,
+          );
+          assert.equal(
+            actualOut.transition.activeSince,
+            priorActiveSince,
+            `seed=0x${seed.toString(16)} step=${index} non-active transition must carry prior activeSince`,
+          );
+        }
+      }
+      if (!everConfirmedActive) {
+        assert.equal(
+          transitionCount,
+          0,
+          `seed=0x${seed.toString(16)} step=${index} sequence without confirmed active state must emit 0 transitions`,
+        );
+      }
+
       if (confirmedState === "ok" || confirmedState === "not_applicable") {
         assert.equal(
           actual.activeSince,
@@ -370,6 +411,146 @@ void it("satisfies debounce, failure isolation, activeSince lifecycle, and attri
       }
     }
   }
+});
+
+void it("suppresses transitions between non-active states, preserves lastObservationAt across sweeps, and advances debounce on chronological replay", () => {
+  // Never-active sequence oscillating ok <-> unknown <-> not_applicable emits 0 transitions across randomized seeds.
+  for (let i = 0; i < 20; i++) {
+    const seed = (0xfeed0000 + i * 31) >>> 0;
+    const rng = createRandom(seed);
+    let rt: AlertRuntime | undefined;
+    const nonActive: AlertVerdict[] = [
+      { state: "ok" },
+      { state: "unknown" },
+      { state: "not_applicable" },
+    ];
+    for (let step = 0; step < 30; step++) {
+      const verdict = pick(rng, nonActive);
+      const out = advanceAlertRuntime({
+        previous: rt,
+        revisionId: 1,
+        debounce: step % 2 === 0 ? 1 : 2,
+        result: { status: "evaluated", verdict },
+        now: 1_000 + step * 100,
+        observedAt: 1_000 + step * 100,
+      });
+      assert.equal(
+        out.transition,
+        undefined,
+        `seed=0x${seed.toString(16)} step=${step} non-active transition must be suppressed`,
+      );
+      rt = out.runtime;
+    }
+  }
+
+  // debounce: 2 single unconfirmed warning blip followed by recovery emits 0 transitions (from undefined AND from ok).
+  const blip1 = advanceAlertRuntime({
+    previous: undefined,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "warning" } },
+    now: 1_000,
+    observedAt: 1_000,
+  });
+  assert.equal(blip1.transition, undefined);
+  const recoverFromUnconfirmed1 = advanceAlertRuntime({
+    previous: blip1.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "ok" } },
+    now: 2_000,
+    observedAt: 2_000,
+  });
+  assert.equal(recoverFromUnconfirmed1.transition, undefined);
+  const recoverFromUnconfirmed = advanceAlertRuntime({
+    previous: recoverFromUnconfirmed1.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "ok" } },
+    now: 2_500,
+    observedAt: 2_500,
+  });
+  assert.equal(recoverFromUnconfirmed.runtime.confirmed?.verdict.state, "ok");
+  assert.equal(recoverFromUnconfirmed.transition, undefined);
+
+  const blipFromOk = advanceAlertRuntime({
+    previous: recoverFromUnconfirmed.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "warning" } },
+    now: 3_000,
+    observedAt: 3_000,
+  });
+  assert.equal(blipFromOk.transition, undefined);
+  const clearFromOk = advanceAlertRuntime({
+    previous: blipFromOk.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "ok" } },
+    now: 3_500,
+    observedAt: 3_500,
+  });
+  assert.equal(clearFromOk.runtime.confirmed?.verdict.state, "ok");
+  assert.equal(clearFromOk.transition, undefined);
+
+  // sweep(now) with observedAt=undefined must not poison lastObservationAt, so later reconnect backfill is not treated as late.
+  const afterSweep = advanceAlertRuntime({
+    previous: undefined,
+    revisionId: 0,
+    debounce: 1,
+    result: { status: "evaluated", verdict: { state: "critical" } },
+    now: 50_000,
+    observedAt: undefined,
+  });
+  assert.equal(afterSweep.runtime.lastObservationAt, undefined);
+
+  // Chronological replay samples (observedAt strictly increasing) advance debounce >= 2.
+  const r1 = advanceAlertRuntime({
+    previous: recoverFromUnconfirmed.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "warning" } },
+    now: 20_050,
+    observedAt: 10_000,
+    replay: true,
+  });
+  assert.equal(r1.transition, undefined);
+  assert.equal(r1.runtime.pendingCount, 1);
+
+  const r2 = advanceAlertRuntime({
+    previous: r1.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "warning" } },
+    now: 20_050,
+    observedAt: 20_000,
+    replay: true,
+  });
+  assert.equal(r2.transition?.toState, "warning");
+  assert.equal(r2.runtime.activeSince, 20_050);
+
+  // Duplicate re-evaluation at same observedAt during replay does not double-count debounce.
+  const rDup = advanceAlertRuntime({
+    previous: r2.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "critical" } },
+    now: 20_050,
+    observedAt: 20_000,
+    replay: true,
+  });
+  assert.equal(rDup.runtime.pendingCount, 1);
+  const rDup2 = advanceAlertRuntime({
+    previous: rDup.runtime,
+    revisionId: 1,
+    debounce: 2,
+    result: { status: "evaluated", verdict: { state: "critical" } },
+    now: 20_050,
+    observedAt: 20_000,
+    replay: true,
+  });
+  assert.equal(rDup2.transition, undefined);
+  assert.equal(rDup2.runtime.pendingCount, 1);
 });
 
 void it("preserves activeSince across warning/critical escalations and transient unknown, clearing only on recovery", () => {
