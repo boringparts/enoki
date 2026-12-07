@@ -2,6 +2,9 @@ import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 
 import {
+  notificationPolicyPath,
+  notificationSinkConfigSchema,
+  notificationSinkNameSchema,
   observationBatchSchema,
   observationEnvelopeSchema,
   observerIdSchema,
@@ -19,9 +22,13 @@ import type { AlertService } from "./alert-service.ts";
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CatchupQueue } from "./catchup.ts";
 import type { CheckService } from "./check-service.ts";
-import { failure, readJson, type Env } from "./http.ts";
+import { emptyQuery, failure, readJson, type Env } from "./http.ts";
 import { readIngestJson } from "./ingest-body.ts";
 import { knowledgeRouter } from "./knowledge-routes.ts";
+import {
+  sendNotificationSinkTest,
+  type NotificationService,
+} from "./notification-service.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
 import type { ProbeService } from "./probe-service.ts";
@@ -68,6 +75,7 @@ export function createApp(
   catchup?: CatchupQueue,
   probes?: ProbeService,
   alerts?: AlertService,
+  alertNotifications?: NotificationService,
 ) {
   const middleware = new Hono<Env>()
     .onError((_error, context) => {
@@ -227,6 +235,18 @@ export function createApp(
         },
         checks === undefined ? undefined : (at) => checks.read(at, now),
         (changed) => {
+          if (changed.has(notificationPolicyPath)) {
+            if (alertNotifications !== undefined) {
+              alertNotifications.onPolicyUpdated(now);
+            } else {
+              alerts?.recordExternalRuleFailure(
+                notificationPolicyPath,
+                undefined,
+                null,
+                now,
+              );
+            }
+          }
           if ([...changed].some((path) => path.startsWith("probes/"))) {
             alerts?.reconcileProbeDependents(now, changed);
           }
@@ -244,8 +264,84 @@ export function createApp(
           status,
         );
       }
-      if (request.data.dryRun !== true) notifications?.flush();
+      if (request.data.dryRun !== true) {
+        notifications?.flush();
+        alertNotifications?.flush();
+      }
       return context.json(result.result);
+    })
+    .get("/api/notification-sinks", emptyQuery, (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      return context.json({ sinks: database.listNotificationSinks() }, 200);
+    })
+    .put("/api/notification-sinks/:name", emptyQuery, async (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const nameParsed = notificationSinkNameSchema.safeParse(
+        context.req.param("name"),
+      );
+      if (!nameParsed.success)
+        return failure(context, 400, "invalid_notification_sink_name");
+      const configParsed = notificationSinkConfigSchema.safeParse(
+        await readJson(context.req.raw),
+      );
+      if (!configParsed.success)
+        return failure(context, 400, "invalid_notification_sink");
+      const summary = database.upsertNotificationSink(
+        nameParsed.data,
+        configParsed.data,
+        telemetry.clock.now(),
+      );
+      return context.json(summary, 200);
+    })
+    .delete("/api/notification-sinks/:name", emptyQuery, (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const nameParsed = notificationSinkNameSchema.safeParse(
+        context.req.param("name"),
+      );
+      if (!nameParsed.success)
+        return failure(context, 400, "invalid_notification_sink_name");
+      if (!database.deleteNotificationSink(nameParsed.data)) {
+        return failure(context, 404, "notification_sink_not_found");
+      }
+      return context.body(null, 204);
+    })
+    .post("/api/notification-sinks/:name/test", emptyQuery, async (context) => {
+      if (database === undefined)
+        return failure(context, 503, "database_unavailable");
+      const nameParsed = notificationSinkNameSchema.safeParse(
+        context.req.param("name"),
+      );
+      if (!nameParsed.success)
+        return failure(context, 400, "invalid_notification_sink_name");
+      if (database.readNotificationSinkSummary(nameParsed.data) === undefined) {
+        return failure(context, 404, "notification_sink_not_found");
+      }
+      try {
+        const res =
+          alertNotifications !== undefined
+            ? await alertNotifications.sendTest(nameParsed.data)
+            : await sendNotificationSinkTest(
+                database,
+                nameParsed.data,
+                telemetry,
+              );
+        return context.json(res, 200);
+      } catch (error) {
+        context.set("errorCode", "notification_delivery_failed");
+        return context.json(
+          {
+            code: "notification_delivery_failed",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Notification delivery failed.",
+          },
+          502,
+        );
+      }
     })
     .put("/api/notification-sink", async (context) => {
       if (database === undefined)
@@ -340,6 +436,7 @@ export function createApp(
         });
       } else if (flushedSync && accepted.length > 0) {
         notifications?.flush();
+        alertNotifications?.flush();
       }
       telemetry.ingestFinished({
         startedAt: ingestStartedAt,

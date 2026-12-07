@@ -4,6 +4,7 @@ import {
   createAlertRunner,
   createCheckRunner,
   createLensRunner,
+  createNotificationPolicyRunner,
   createProbeRunner,
   detectRuleDependencies,
 } from "@enoki/engine";
@@ -27,6 +28,10 @@ const checkRunners = new Map<string, ReturnType<typeof createCheckRunner>>();
 const alertRunners = new Map<string, ReturnType<typeof createAlertRunner>>();
 const probeRunners = new Map<string, ReturnType<typeof createProbeRunner>>();
 const lensRunners = new Map<string, ReturnType<typeof createLensRunner>>();
+const policyRunners = new Map<
+  string,
+  ReturnType<typeof createNotificationPolicyRunner>
+>();
 const dependencyCache = new Map<string, RuleDependencies>();
 
 type RuleSource = Pick<RuleActivation, "hash" | "javascript">;
@@ -57,6 +62,12 @@ export function probeRunnerFor(rule: RuleSource) {
 export function lensRunnerFor(rule: RuleSource) {
   return cached(lensRunners, rule.hash, () =>
     createLensRunner(rule.javascript),
+  );
+}
+
+export function notificationPolicyRunnerFor(rule: RuleSource) {
+  return cached(policyRunners, rule.hash, () =>
+    createNotificationPolicyRunner(rule.javascript),
   );
 }
 

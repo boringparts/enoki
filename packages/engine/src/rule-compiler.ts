@@ -63,9 +63,11 @@ export function compileRuleWorkspace(
   files.set(workspaceSdk, sdkDeclaration);
 
   for (const [sourcePath, source] of sources) {
-    const match = /^(checks|alerts|probes|lenses)\/[^/\\]+\.ts$/u.exec(
-      sourcePath,
-    );
+    const match =
+      /^(checks|alerts|probes|lenses)\/[^/\\]+\.ts$/u.exec(sourcePath) ??
+      (sourcePath === "notifications.ts"
+        ? ([sourcePath, "notifications"] as const)
+        : null);
     if (!match || sourcePath.includes("\0")) {
       return {
         ok: false,
@@ -84,7 +86,9 @@ export function compileRuleWorkspace(
           ? "AlertDefinition"
           : match[1] === "probes"
             ? "ProbeDefinition"
-            : "LensDefinition";
+            : match[1] === "notifications"
+              ? "NotificationPolicyDefinition"
+              : "LensDefinition";
     const moduleSpecifier = JSON.stringify(`../${sourcePath.slice(0, -3)}.js`);
 
     // A type-only witness verifies defaults that have no annotation or satisfies clause.

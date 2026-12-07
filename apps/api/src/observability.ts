@@ -39,6 +39,7 @@ export type RuleEvaluationRecord = {
     | "alert_evaluation_failed"
     | "probe_evaluation_failed"
     | "lens_evaluation_failed"
+    | "policy_evaluation_failed"
     | null;
 };
 
@@ -62,10 +63,15 @@ export type LensEvaluationReport = (
     readonly errorCode: "lens_evaluation_failed" | null;
   },
 ) => void;
+export type PolicyEvaluationReport = (
+  result: Omit<RuleEvaluationRecord, "errorCode"> & {
+    readonly errorCode: "policy_evaluation_failed" | null;
+  },
+) => void;
 
 type RuleLogFields = {
   readonly at: number;
-  readonly ruleKind: "check" | "alert" | "probe" | "lens";
+  readonly ruleKind: "check" | "alert" | "probe" | "lens" | "policy";
   readonly ruleId: string;
   readonly nodeId: string | null;
   readonly durationMs: number;
@@ -97,6 +103,11 @@ export type CenterLogEvent =
       readonly event: "lens_evaluation";
       readonly level: "info" | "error";
       readonly errorCode: "lens_evaluation_failed" | null;
+    })
+  | (RuleLogFields & {
+      readonly event: "policy_evaluation";
+      readonly level: "info" | "error";
+      readonly errorCode: "policy_evaluation_failed" | null;
     })
   | {
       readonly event: "request";
@@ -153,13 +164,14 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
   }
 
   function ruleEvaluation(
-    ruleKind: "check" | "alert" | "probe" | "lens",
+    ruleKind: "check" | "alert" | "probe" | "lens" | "policy",
     result: Omit<RuleEvaluationRecord, "errorCode"> & {
       readonly errorCode:
         | "check_evaluation_failed"
         | "alert_evaluation_failed"
         | "probe_evaluation_failed"
         | "lens_evaluation_failed"
+        | "policy_evaluation_failed"
         | null;
     },
   ): void {
@@ -215,7 +227,7 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
         steps,
         dbReads,
       });
-    } else {
+    } else if (ruleKind === "lens") {
       write({
         event: "lens_evaluation",
         level: errorCode === null ? "info" : "error",
@@ -224,6 +236,19 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
         ruleId,
         nodeId: nodeId ?? null,
         errorCode: errorCode as "lens_evaluation_failed" | null,
+        durationMs,
+        steps,
+        dbReads,
+      });
+    } else {
+      write({
+        event: "policy_evaluation",
+        level: errorCode === null ? "info" : "error",
+        at,
+        ruleKind,
+        ruleId,
+        nodeId: nodeId ?? null,
+        errorCode: errorCode as "policy_evaluation_failed" | null,
         durationMs,
         steps,
         dbReads,
@@ -284,6 +309,9 @@ export function createObservability(clock: Clock, write: CenterLogWriter) {
     lensEvaluationFinished: ((result) => {
       ruleEvaluation("lens", result);
     }) satisfies LensEvaluationReport,
+    policyEvaluationFinished: ((result) => {
+      ruleEvaluation("policy", result);
+    }) satisfies PolicyEvaluationReport,
     /** Records an ingest request once its L1 write settles. */
     ingestFinished(result: {
       readonly startedAt: number;

@@ -5,6 +5,7 @@ export type RuleCatalog = {
   attributes: ReadonlyMap<string, ReadonlySet<string>>;
   metricKeys: Iterable<string>;
   probeIds?: readonly string[];
+  sinkNames?: readonly string[];
 };
 
 function literalUnion(values: Iterable<string>): string {
@@ -37,6 +38,7 @@ ${attributes}
   }
   export type MetricKey = ${literalUnion(catalog.metricKeys)};
   export type ProbeRef = ${literalUnion(catalog.probeIds ?? [])};
+  export type SinkName = ${literalUnion(catalog.sinkNames ?? [])};
   export type CheckVerdict = { state: "up" | "degraded" | "down" | "unknown"; detail: string };
   export interface CheckNodeReader<A = Attributes, M extends string = MetricKey> {
     readonly id: string;
@@ -324,6 +326,69 @@ ${attributes}
     title: string;
     description?: string;
     project(ctx: LensProjectContext<N, A, M, P>): LensOutcome;
+  }
+  export type NotificationAction = "open" | "escalate" | "deescalate" | "recover";
+  export interface NotificationTransitionInput<N extends string = NodeRef> {
+    readonly eventId: string;
+    readonly observedAt: number;
+    readonly action: NotificationAction;
+    readonly alertKey: string;
+    readonly alertId: string;
+    readonly alertKind: "custom" | "builtin";
+    readonly scope: "node" | "global";
+    readonly title: string;
+    readonly severity: "warning" | "critical";
+    readonly fromState: "not_applicable" | "ok" | "warning" | "critical" | "unknown";
+    readonly toState: "not_applicable" | "ok" | "warning" | "critical" | "unknown";
+    readonly cause: "realityChange" | "standardChange" | "both";
+    readonly subjectNodeId?: N | (string & {});
+    readonly subjectTitle?: string;
+    readonly reading?: ProgrammaticReading;
+    readonly activeSince?: number;
+  }
+  export interface NotificationPolicyNodeReader<A = Attributes, N extends string = NodeRef> {
+    readonly id: N | (string & {});
+    readonly title: string;
+    readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
+    readonly nodeIndicator: NodeIndicator;
+    alerts(): Array<LensActiveAlert<N>>;
+    attr<K extends keyof A & string>(key: K): A[K] | undefined;
+    attr<T = unknown>(key: string & {}): T | undefined;
+  }
+  const notificationSuppressedResult: unique symbol;
+  export type NotificationSuppressed = { readonly [notificationSuppressedResult]: true };
+  export type NotificationRouteDecision<S extends string = SinkName> = {
+    readonly sinks: readonly S[];
+    readonly repeatMinutes?: number;
+  };
+  export type NotificationPolicyDecision<S extends string = SinkName> =
+    | NotificationRouteDecision<S>
+    | NotificationSuppressed
+    | void;
+  export interface NotificationPolicyContext<
+    N extends string = NodeRef,
+    P extends string = ProbeRef,
+    S extends string = SinkName,
+    A = Attributes,
+  > {
+    readonly at: string;
+    readonly event: NotificationTransitionInput<N>;
+    readonly self?: NotificationPolicyNodeReader<A, N>;
+    readonly units: LensUnits;
+    node(ref: N): NotificationPolicyNodeReader<A, N>;
+    nodes(): Array<NotificationPolicyNodeReader<A, N>>;
+    alerts(): Array<LensActiveAlert<N>>;
+    probe(id: P | (string & {})): ProbeSnapshot<P, N> | undefined;
+    probes(): Array<ProbeSnapshot<P, N>>;
+    suppress(reason: string): NotificationSuppressed;
+  }
+  export interface NotificationPolicyDefinition<
+    N extends string = NodeRef,
+    P extends string = ProbeRef,
+    S extends string = SinkName,
+    A = Attributes,
+  > {
+    route(ctx: NotificationPolicyContext<N, P, S, A>): NotificationPolicyDecision<S>;
   }
 }
 `;

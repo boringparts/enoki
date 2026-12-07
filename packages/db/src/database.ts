@@ -32,6 +32,7 @@ import { createCheckStore } from "./check-store.ts";
 import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
+import { createNotificationStore } from "./notification-store.ts";
 import {
   createObservationStore,
   type NeighborCorrection,
@@ -153,6 +154,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const lenses = createLensStore(sqlite);
     const probes = createProbeStore(sqlite);
     const alerts = createAlertStore(sqlite);
+    const notifications = createNotificationStore(sqlite);
     let writing = false;
     let writeGenerationCount = 0;
     let snapshotDepth = 0;
@@ -428,6 +430,99 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...probes,
       ...alerts,
       ...knowledge,
+      listNotificationSinks: () => notifications.listNotificationSinks(),
+      listNotificationSinkNames: () =>
+        notifications.listNotificationSinkNames(),
+      readNotificationSinkSummary: (name: string) =>
+        notifications.readNotificationSinkSummary(name),
+      readNotificationSinkForDelivery: (name: string) =>
+        notifications.readNotificationSinkForDelivery(name),
+      upsertNotificationSink: (
+        name: Parameters<typeof notifications.upsertNotificationSink>[0],
+        config: Parameters<typeof notifications.upsertNotificationSink>[1],
+        updatedAt = now(),
+      ) =>
+        transact(() =>
+          notifications.upsertNotificationSink(name, config, updatedAt),
+        ),
+      deleteNotificationSink: (name: string) =>
+        transact(() => notifications.deleteNotificationSink(name)),
+      allocateNotificationMessageHeaders: (
+        args: Parameters<
+          typeof notifications.allocateNotificationMessageHeaders
+        >[0],
+      ) =>
+        transact(() => notifications.allocateNotificationMessageHeaders(args)),
+      readNotificationIncident: (
+        alertKey: string,
+        subjectNodeId: string | undefined,
+        activeSince: number,
+      ) =>
+        notifications.readNotificationIncident(
+          alertKey,
+          subjectNodeId,
+          activeSince,
+        ),
+      openNotificationIncident: (
+        args: Parameters<typeof notifications.openNotificationIncident>[0],
+      ) => transact(() => notifications.openNotificationIncident(args)),
+      updateNotificationIncidentSeverity: (
+        args: Parameters<
+          typeof notifications.updateNotificationIncidentSeverity
+        >[0],
+      ) =>
+        transact(() => notifications.updateNotificationIncidentSeverity(args)),
+      closeNotificationIncident: (
+        args: Parameters<typeof notifications.closeNotificationIncident>[0],
+      ) => transact(() => notifications.closeNotificationIncident(args)),
+      enqueueNotificationOutbox: (
+        args: Parameters<typeof notifications.enqueueNotificationOutbox>[0],
+      ) => transact(() => notifications.enqueueNotificationOutbox(args)),
+      readDueNotificationOutbox: (at: number, limit?: number) =>
+        notifications.readDueNotificationOutbox(at, limit),
+      readNotificationOutboxStats: () =>
+        notifications.readNotificationOutboxStats(),
+      markNotificationOutboxDelivered: (id: number, deliveredAt = now()) =>
+        transact(() =>
+          notifications.markNotificationOutboxDelivered(id, deliveredAt),
+        ),
+      markNotificationOutboxFailed: (
+        id: number,
+        error: string,
+        nextAttemptAt: number,
+      ) =>
+        transact(() =>
+          notifications.markNotificationOutboxFailed(id, error, nextAttemptAt),
+        ),
+      upsertNotificationRepeat: (
+        args: Parameters<typeof notifications.upsertNotificationRepeat>[0],
+      ) => transact(() => notifications.upsertNotificationRepeat(args)),
+      readDueNotificationRepeats: (at: number) =>
+        notifications.readDueNotificationRepeats(at),
+      advanceNotificationRepeat: (
+        alertKey: string,
+        subjectNodeId = "",
+        nextRepeatAt: number,
+        updatedAt = now(),
+      ) =>
+        transact(() =>
+          notifications.advanceNotificationRepeat(
+            alertKey,
+            subjectNodeId,
+            nextRepeatAt,
+            updatedAt,
+          ),
+        ),
+      clearNotificationRepeat: (alertKey: string, subjectNodeId = "") =>
+        transact(() =>
+          notifications.clearNotificationRepeat(alertKey, subjectNodeId),
+        ),
+      readNotificationPolicy: () => notifications.readNotificationPolicy(),
+      setNotificationPolicy: (
+        entry: Parameters<typeof notifications.setNotificationPolicy>[0],
+        updatedAt = now(),
+      ) =>
+        transact(() => notifications.setNotificationPolicy(entry, updatedAt)),
       setAlertDependencies: (
         ...args: Parameters<typeof alerts.setAlertDependencies>
       ) => transact(() => alerts.setAlertDependencies(...args)),

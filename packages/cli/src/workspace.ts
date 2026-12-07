@@ -9,6 +9,7 @@ import {
 } from "@boringparts/cli-contract";
 import {
   formatUnitValue,
+  notificationPolicyPath,
   ruleDiagnosticSchema,
   workspacePullSchema,
   workspacePushResultSchema,
@@ -18,6 +19,7 @@ import {
   type LensBlockOutcome,
   type LensPartial,
   type LensPreview,
+  type NotificationPolicyPreview,
   type ProbeVerdict,
   type RuleDiagnostic,
   type UnitFormat,
@@ -287,11 +289,39 @@ function alertPreviewLines(
   ];
 }
 
+function policyPreviewLabel(preview: NotificationPolicyPreview | null): string {
+  if (preview === null) return "—";
+  const { decision } = preview;
+  if (decision.kind === "suppress") return `suppress (${decision.reason})`;
+  const sinks =
+    decision.sinks.length === 0 ? "silent" : decision.sinks.join(", ");
+  return decision.repeatMinutes === undefined
+    ? `route [${sinks}]`
+    : `route [${sinks}] (repeat ${decision.repeatMinutes}m)`;
+}
+
 function previewLines(
   { path, before, after, measurement }: WorkspacePushResult["changes"][number],
   at: number,
 ): string[] {
   const measured = `${measurement.steps} steps, ${measurement.durationMs.toFixed(1)} ms`;
+  if (
+    path === notificationPolicyPath ||
+    (before !== null && "decision" in before) ||
+    (after !== null && "decision" in after)
+  ) {
+    const beforeLabel = policyPreviewLabel(
+      before !== null && "decision" in before
+        ? (before as NotificationPolicyPreview)
+        : null,
+    );
+    const afterLabel = policyPreviewLabel(
+      after !== null && "decision" in after
+        ? (after as NotificationPolicyPreview)
+        : null,
+    );
+    return [`${path}  ${beforeLabel} → ${afterLabel}  (${measured})`];
+  }
   if (path.startsWith("alerts/")) {
     return [
       `${path}  (${measured})`,

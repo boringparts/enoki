@@ -72,7 +72,9 @@ function isRuleEntrypointFunction(
   return (
     name !== undefined &&
     ts.isIdentifier(name) &&
-    (name.text === "project" || name.text === "evaluate")
+    (name.text === "project" ||
+      name.text === "evaluate" ||
+      name.text === "route")
   );
 }
 

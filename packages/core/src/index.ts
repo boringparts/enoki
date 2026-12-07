@@ -23,6 +23,7 @@ export * from "./alerts.ts";
 export * from "./alert-runtime.ts";
 export * from "./probes.ts";
 export * from "./lenses.ts";
+export * from "./notifications.ts";
 export * from "./knowledge.ts";
 export * from "./series-surface.ts";
 export * from "./presentation.ts";
