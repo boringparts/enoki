@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
@@ -13,10 +16,14 @@ import {
   timelineSurfaceSchema,
   workspacePullSchema,
   workspacePushResultSchema,
+  type AlertTransitionEvent,
   type ObservationEnvelope,
 } from "@enoki/core";
+import { openDatabase } from "@enoki/db";
 import { createScenarioClient } from "@enoki/test-scenarios";
 
+import { createNotificationService } from "../src/notification-service.ts";
+import { createObservability } from "../src/observability.ts";
 import { centerRequest } from "./center.ts";
 import {
   createEphemeralLoopbackCert,
@@ -902,4 +909,615 @@ export default {
     assert.equal(payload.alertId, "high-load");
     assert.equal(payload.subjectTitle, "edge-backfill");
   });
+});
+
+void it("handles critical -> unknown -> critical and critical -> unknown -> ok without false recovery or duplicate open while pausing repeats", async (t) => {
+  const smtp = await createLoopbackSmtpServer({ mode: "none" });
+  t.after(() => smtp.close());
+
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+
+    assert.equal(
+      (
+        await request("/api/notification-sinks/ops-email", "PUT", {
+          kind: "smtp",
+          host: "127.0.0.1",
+          port: smtp.port,
+          security: "none",
+          from: "alerts@ops.test",
+          to: ["oncall@ops.test"],
+        })
+      ).status,
+      200,
+    );
+
+    const { edgeToken } = await client.issueEdgeToken("nas");
+    const t0 = world.clock.now();
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-init", t0, { leaseMs: 3_600_000, load: 10 }),
+    );
+
+    const pull = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "alerts/short-ttl.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Short TTL Load",
+  ttlSeconds: 40,
+  evaluate(ctx) {
+    const load = ctx.self.metric("sys.load");
+    if (load === undefined) return ctx.unknown();
+    if (load >= 90) return ctx.critical({ value: load, unit: ctx.units.percent });
+    return ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route() {
+    return { sinks: ["ops-email"], repeatMinutes: 5 };
+  },
+} satisfies NotificationPolicyDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // Open critical at tOpen.
+    const tOpen = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-crit-1", tOpen, { leaseMs: 3_600_000, load: 95 }),
+    );
+    await t.waitFor(() => assert.equal(smtp.messages.length, 1));
+    const msgOpen = smtp.messages[0]!;
+    assert.match(decodeRfc2047(msgOpen.headers.subject!), /\[CRITICAL\]/u);
+    assert.equal(msgOpen.headers["in-reply-to"], undefined);
+
+    // Metric TTL (40s) expires -> critical -> unknown MUST NOT emit false [RECOVERED].
+    world.clock.advance(60_000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(smtp.messages.length, 1);
+
+    const tlUnknown = timelineSurfaceSchema.parse(
+      await (
+        await request(`/api/timeline?at=${world.clock.now()}&alert=short-ttl`)
+      ).json(),
+    );
+    assert.ok(
+      tlUnknown.events.some(
+        (ev) =>
+          ev.kind === "transitionEvent" &&
+          "toState" in ev &&
+          ev.toState === "unknown",
+      ),
+    );
+
+    // Advance past repeatMinutes (5m) while still unknown -> skip reminder, keep repeat record.
+    world.clock.advance(5 * 60_000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(smtp.messages.length, 1);
+
+    // Same incident resumes unknown -> critical -> ZERO duplicate open email!
+    const tResumed = world.clock.now();
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-crit-2", tResumed, {
+        leaseMs: 3_600_000,
+        load: 96,
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(smtp.messages.length, 1);
+
+    // Next sweep within TTL (30s < 40s) sees active critical & due repeat -> reminder fires cleanly!
+    world.clock.advance(30_000);
+    await t.waitFor(() => assert.equal(smtp.messages.length, 2));
+    const msgRepeat = smtp.messages[1]!;
+    assert.match(
+      decodeRfc2047(msgRepeat.headers.subject!),
+      /\[REMINDER CRITICAL\]/u,
+    );
+    assert.equal(
+      msgRepeat.headers["in-reply-to"],
+      msgOpen.headers["message-id"],
+    );
+    assert.equal(msgRepeat.headers.references, msgOpen.headers["message-id"]);
+
+    // Let TTL expire again -> critical -> unknown -> still NO false recovery.
+    world.clock.advance(30_000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(smtp.messages.length, 2);
+
+    // Real recovery unknown -> ok MUST emit [RECOVERED] on the SAME email thread!
+    const tRecover = world.clock.now();
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-ok", tRecover, { leaseMs: 3_600_000, load: 10 }),
+    );
+    await t.waitFor(() => assert.equal(smtp.messages.length, 3));
+    const msgRecover = smtp.messages[2]!;
+    assert.match(decodeRfc2047(msgRecover.headers.subject!), /\[RECOVERED\]/u);
+    assert.equal(
+      msgRecover.headers["in-reply-to"],
+      msgRepeat.headers["message-id"],
+    );
+    assert.equal(
+      msgRecover.headers.references,
+      `${msgOpen.headers["message-id"]} ${msgRepeat.headers["message-id"]}`,
+    );
+  });
+});
+
+void it("delivers recovery for critical -> warning -> ok under default policy and treats catchup-reopened critical -> critical as a new open", async (t) => {
+  const smtp = await createLoopbackSmtpServer({ mode: "none" });
+  t.after(() => smtp.close());
+
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+
+    assert.equal(
+      (
+        await request("/api/notification-sinks/ops-email", "PUT", {
+          kind: "smtp",
+          host: "127.0.0.1",
+          port: smtp.port,
+          security: "none",
+          from: "alerts@ops.test",
+          to: ["oncall@ops.test"],
+        })
+      ).status,
+      200,
+    );
+
+    const { edgeToken } = await client.issueEdgeToken("router");
+    const t0 = world.clock.now();
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("router", "r-init", t0, { leaseMs: 3_600_000, load: 10 }),
+    );
+
+    const pull = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pull.state,
+      files: {
+        ...pull.files,
+        "alerts/high-load.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "High Load",
+  evaluate(ctx) {
+    const load = ctx.self.metric("sys.load");
+    if (load === undefined) return ctx.unknown();
+    if (load >= 90) return ctx.critical({ value: load, unit: ctx.units.percent });
+    if (load >= 60) return ctx.warning({ value: load, unit: ctx.units.percent });
+    return ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // 1. critical -> warning (silenced) -> ok (MUST recover under default policy because peak was critical).
+    const tCrit = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("router", "r-crit", tCrit, { leaseMs: 3_600_000, load: 95 }),
+    );
+    await t.waitFor(() => assert.equal(smtp.messages.length, 1));
+    const msgOpen1 = smtp.messages[0]!;
+    assert.match(decodeRfc2047(msgOpen1.headers.subject!), /\[CRITICAL\]/u);
+
+    const tWarn = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("router", "r-warn", tWarn, { leaseMs: 3_600_000, load: 70 }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(smtp.messages.length, 1);
+
+    const tOk = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("router", "r-ok", tOk, { leaseMs: 3_600_000, load: 10 }),
+    );
+    await t.waitFor(() => assert.equal(smtp.messages.length, 2));
+    const msgRecover1 = smtp.messages[1]!;
+    assert.match(decodeRfc2047(msgRecover1.headers.subject!), /\[RECOVERED\]/u);
+    assert.equal(
+      msgRecover1.headers["in-reply-to"],
+      msgOpen1.headers["message-id"],
+    );
+
+    // 2. Open incident T2 critical, then catchup backfill recovers and reopens critical at new activeSince T3.
+    const tCrit2 = world.clock.advance(10_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("router", "r-crit-2", tCrit2, {
+        leaseMs: 3_600_000,
+        load: 94,
+      }),
+    );
+    await t.waitFor(() => assert.equal(smtp.messages.length, 3));
+    const msgOpen2 = smtp.messages[2]!;
+
+    world.clock.advance(40_000);
+    const batchRes = await fetch(new URL("/api/ingest", world.url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${edgeToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        envelopes: [
+          hostEnvelope("router", "r-gap-1", tCrit2 + 10_000, {
+            leaseMs: 3_600_000,
+            load: 10,
+          }),
+          hostEnvelope("router", "r-gap-2", tCrit2 + 20_000, {
+            leaseMs: 3_600_000,
+            load: 10,
+          }),
+          hostEnvelope("router", "r-gap-3", tCrit2 + 30_000, {
+            leaseMs: 3_600_000,
+            load: 10,
+          }),
+          hostEnvelope("router", "r-gap-4", tCrit2 + 40_000, {
+            leaseMs: 3_600_000,
+            load: 98,
+          }),
+        ],
+      }),
+    });
+    assert.equal(batchRes.status, 202);
+    await world.waitForCatchupIdle();
+
+    await t.waitFor(() => assert.equal(smtp.messages.length, 4));
+    const msgReopened = smtp.messages[3]!;
+    assert.match(decodeRfc2047(msgReopened.headers.subject!), /\[CRITICAL\]/u);
+    assert.equal(msgReopened.headers["in-reply-to"], undefined);
+    assert.equal(msgReopened.headers.references, undefined);
+    assert.notEqual(
+      msgReopened.headers["message-id"],
+      msgOpen2.headers["message-id"],
+    );
+  });
+});
+
+void it("isolates notification_threads per SMTP sink across default broadcast and tiered escalation and clears repeats on policy delete", async (t) => {
+  const smtpOps = await createLoopbackSmtpServer({ mode: "none" });
+  const smtpNoc = await createLoopbackSmtpServer({ mode: "none" });
+  t.after(async () => {
+    await Promise.all([smtpOps.close(), smtpNoc.close()]);
+  });
+
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+
+    for (const [name, port, from, to] of [
+      ["ops-email", smtpOps.port, "alerts@ops.example", "oncall@ops.example"],
+      ["noc-email", smtpNoc.port, "alerts@noc.example", "noc@noc.example"],
+    ] as const) {
+      assert.equal(
+        (
+          await request(`/api/notification-sinks/${name}`, "PUT", {
+            kind: "smtp",
+            host: "127.0.0.1",
+            port,
+            security: "none",
+            from,
+            to: [to],
+          })
+        ).status,
+        200,
+      );
+    }
+
+    const { edgeToken } = await client.issueEdgeToken("nas");
+    const t0 = world.clock.now();
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-init", t0, { leaseMs: 3_600_000, load: 10 }),
+    );
+
+    const pull1 = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const alertSource = `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "High Load",
+  evaluate(ctx) {
+    const load = ctx.self.metric("sys.load");
+    if (load === undefined) return ctx.unknown();
+    if (load >= 90) return ctx.critical({ value: load, unit: ctx.units.percent });
+    if (load >= 60) return ctx.warning({ value: load, unit: ctx.units.percent });
+    return ctx.ok();
+  }
+} satisfies AlertDefinition;`;
+
+    assert.equal(
+      (
+        await request("/api/workspace/push", "POST", {
+          state: pull1.state,
+          files: { ...pull1.files, "alerts/high-load.ts": alertSource },
+        })
+      ).status,
+      200,
+    );
+
+    // 1. Default multi-SMTP broadcast: each sink's first email has NO In-Reply-To / References.
+    const tOpen1 = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-c1", tOpen1, { leaseMs: 3_600_000, load: 95 }),
+    );
+    await t.waitFor(() => {
+      assert.equal(smtpOps.messages.length, 1);
+      assert.equal(smtpNoc.messages.length, 1);
+    });
+    const ops1 = smtpOps.messages[0]!;
+    const noc1 = smtpNoc.messages[0]!;
+    assert.equal(ops1.headers["in-reply-to"], undefined);
+    assert.equal(ops1.headers.references, undefined);
+    assert.equal(noc1.headers["in-reply-to"], undefined);
+    assert.equal(noc1.headers.references, undefined);
+    assert.notEqual(ops1.headers["message-id"], noc1.headers["message-id"]);
+
+    const tRec1 = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-ok1", tRec1, { leaseMs: 3_600_000, load: 10 }),
+    );
+    await t.waitFor(() => {
+      assert.equal(smtpOps.messages.length, 2);
+      assert.equal(smtpNoc.messages.length, 2);
+    });
+    const ops2 = smtpOps.messages[1]!;
+    const noc2 = smtpNoc.messages[1]!;
+    assert.equal(ops2.headers["in-reply-to"], ops1.headers["message-id"]);
+    assert.equal(ops2.headers.references, ops1.headers["message-id"]);
+    assert.equal(noc2.headers["in-reply-to"], noc1.headers["message-id"]);
+    assert.equal(noc2.headers.references, noc1.headers["message-id"]);
+
+    // 2. Tiered escalation: warning -> [ops-email], critical/recover -> [ops-email, noc-email].
+    const pull2 = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const tieredPolicy = `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.severity === "warning" && ctx.event.action === "open") {
+      return { sinks: ["ops-email"] };
+    }
+    return { sinks: ["ops-email", "noc-email"], repeatMinutes: 5 };
+  },
+} satisfies NotificationPolicyDefinition;`;
+    assert.equal(
+      (
+        await request("/api/workspace/push", "POST", {
+          state: pull2.state,
+          files: { ...pull2.files, "notifications.ts": tieredPolicy },
+        })
+      ).status,
+      200,
+    );
+
+    const tWarn = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-w2", tWarn, { leaseMs: 3_600_000, load: 72 }),
+    );
+    await t.waitFor(() => assert.equal(smtpOps.messages.length, 3));
+    assert.equal(smtpNoc.messages.length, 2);
+    const opsWarn = smtpOps.messages[2]!;
+    assert.equal(opsWarn.headers["in-reply-to"], undefined);
+    assert.equal(opsWarn.headers.references, undefined);
+
+    const tEsc = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-c2", tEsc, { leaseMs: 3_600_000, load: 96 }),
+    );
+    await t.waitFor(() => {
+      assert.equal(smtpOps.messages.length, 4);
+      assert.equal(smtpNoc.messages.length, 3);
+    });
+    const opsCrit = smtpOps.messages[3]!;
+    const nocCrit = smtpNoc.messages[2]!;
+    assert.equal(opsCrit.headers["in-reply-to"], opsWarn.headers["message-id"]);
+    assert.equal(opsCrit.headers.references, opsWarn.headers["message-id"]);
+    // noc-email's FIRST email for this incident must have NO dangling ops-email references!
+    assert.equal(nocCrit.headers["in-reply-to"], undefined);
+    assert.equal(nocCrit.headers.references, undefined);
+
+    const tRec2 = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-ok2", tRec2, { leaseMs: 3_600_000, load: 10 }),
+    );
+    await t.waitFor(() => {
+      assert.equal(smtpOps.messages.length, 5);
+      assert.equal(smtpNoc.messages.length, 4);
+    });
+    const opsRec = smtpOps.messages[4]!;
+    const nocRec = smtpNoc.messages[3]!;
+    assert.equal(opsRec.headers["in-reply-to"], opsCrit.headers["message-id"]);
+    assert.equal(
+      opsRec.headers.references,
+      `${opsWarn.headers["message-id"]} ${opsCrit.headers["message-id"]}`,
+    );
+    assert.equal(nocRec.headers["in-reply-to"], nocCrit.headers["message-id"]);
+    assert.equal(nocRec.headers.references, nocCrit.headers["message-id"]);
+
+    const opsIds = new Set(
+      smtpOps.messages.map((m) => m.headers["message-id"]),
+    );
+    const nocIds = new Set(
+      smtpNoc.messages.map((m) => m.headers["message-id"]),
+    );
+    for (const msg of smtpOps.messages) {
+      if (msg.headers["in-reply-to"] !== undefined) {
+        assert.equal(nocIds.has(msg.headers["in-reply-to"]), false);
+      }
+    }
+    for (const msg of smtpNoc.messages) {
+      if (msg.headers["in-reply-to"] !== undefined) {
+        assert.equal(opsIds.has(msg.headers["in-reply-to"]), false);
+      }
+    }
+
+    // 3. Deleting notifications.ts clears active repeatMinutes schedules immediately.
+    const tCrit3 = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-c3", tCrit3, { leaseMs: 3_600_000, load: 95 }),
+    );
+    await t.waitFor(() => {
+      assert.equal(smtpOps.messages.length, 6);
+      assert.equal(smtpNoc.messages.length, 5);
+    });
+
+    const pull3 = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const { "notifications.ts": _deleted, ...withoutPolicy } = pull3.files;
+    assert.equal(
+      (
+        await request("/api/workspace/push", "POST", {
+          state: pull3.state,
+          files: withoutPolicy,
+        })
+      ).status,
+      200,
+    );
+
+    world.clock.advance(6 * 60_000);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(smtpOps.messages.length, 6);
+    assert.equal(smtpNoc.messages.length, 5);
+  });
+});
+
+void it("drains bursts exceeding 50 outbox items in a single flush and clears repeats on subject retirement without post-retirement reminders", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-notif-burst-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  let now = 1_000_000;
+  const clock = { now: () => now };
+  const db = openDatabase(join(dir, "center.db"), clock.now);
+  t.after(() => db.close());
+
+  db.upsertNotificationSink(
+    "ops-hook",
+    { kind: "webhook", url: "https://hooks.example.test/burst" },
+    now,
+  );
+  const deliveredKeys: string[] = [];
+  const telemetry = createObservability(clock, () => {});
+  const service = createNotificationService({
+    database: db,
+    telemetry,
+    clock,
+    deliverWebhook: async (delivery) => {
+      deliveredKeys.push(delivery.idempotencyKey);
+    },
+  });
+
+  // 1. Enqueue 65 critical open transitions in one batch and call flush() once.
+  const events: AlertTransitionEvent[] = [];
+  for (let index = 0; index < 65; index++) {
+    events.push({
+      eventId: `alert-transition-${index}`,
+      kind: "transitionEvent",
+      observedAt: now,
+      alertKey: `alerts/burst-${index}.ts`,
+      alertId: `burst-${index}`,
+      alertKind: "custom",
+      scope: "global",
+      title: `Burst ${index}`,
+      previousRevisionId: 1,
+      revisionId: 1,
+      fromState: "unknown",
+      toState: "critical",
+      cause: "realityChange",
+      activeSince: now,
+    });
+  }
+  service.handleTransitions(events);
+  assert.equal(db.readNotificationOutboxStats().pendingCount, 65);
+  service.flush();
+  await service.close();
+  assert.equal(deliveredKeys.length, 65);
+  assert.equal(db.readNotificationOutboxStats().pendingCount, 0);
+
+  // 2. Retire a subject node that still has a due repeat + active runtime -> sweep clears it without firing.
+  const retiredNodeId = "n-retire-repeat";
+  db.writeAlertRuntime({
+    alertKey: "alerts/retired-repeat.ts",
+    subjectNodeId: retiredNodeId,
+    alertId: "retired-repeat",
+    alertKind: "custom",
+    scope: "node",
+    title: "Retired Repeat",
+    revisionId: 1,
+    runtime: {
+      confirmed: {
+        revisionId: 1,
+        verdict: { state: "critical" },
+        confirmedAt: now,
+      },
+      latest: { state: "critical" },
+      pendingCount: 0,
+      activeSince: now,
+      lastEvaluatedAt: now,
+    },
+    updatedAt: now,
+  });
+  db.upsertNotificationRepeat({
+    alertKey: "alerts/retired-repeat.ts",
+    subjectNodeId: retiredNodeId,
+    activeSince: now,
+    sinks: ["ops-hook"],
+    repeatMinutes: 1,
+    nextRepeatAt: now + 60_000,
+    lastEventJson: JSON.stringify({
+      alertKey: "alerts/retired-repeat.ts",
+      alertId: "retired-repeat",
+      alertKind: "custom",
+      scope: "node",
+      title: "Retired Repeat",
+      cause: "realityChange",
+      subjectNodeId: retiredNodeId,
+    }),
+    updatedAt: now,
+  });
+  db.writeRetirement({
+    nodeId: retiredNodeId,
+    title: "retired",
+    retiredAt: now + 10_000,
+    snapshotAt: now,
+  });
+
+  now += 120_000;
+  service.sweep(now);
+  await service.close();
+  assert.equal(deliveredKeys.length, 65);
+  assert.equal(db.readDueNotificationRepeats(now).length, 0);
 });

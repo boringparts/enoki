@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   notificationPolicyPath,
   redactNotificationSink,
+  type AlertSeverity,
   type NotificationAction,
   type NotificationSinkConfig,
   type NotificationSinkName,
@@ -59,6 +60,16 @@ export type NotificationRepeatRecord = {
   readonly updatedAt: number;
 };
 
+export type NotificationIncidentRecord = {
+  readonly alertKey: string;
+  readonly subjectNodeId: string;
+  readonly activeSince: number;
+  readonly lastActiveSeverity: AlertSeverity;
+  readonly peakSeverity: AlertSeverity;
+  readonly closedAt?: number;
+  readonly updatedAt: number;
+};
+
 type SinkRow = {
   name: NotificationSinkName;
   kind: NotificationSinkConfig["kind"];
@@ -110,6 +121,16 @@ type PolicyRow = {
   hash: string;
   javascript: string;
   dependenciesJson: string;
+  updatedAt: number;
+};
+
+type IncidentRow = {
+  alertKey: string;
+  subjectNodeId: string;
+  activeSince: number;
+  lastActiveSeverity: AlertSeverity;
+  peakSeverity: AlertSeverity;
+  closedAt: number | null;
   updatedAt: number;
 };
 
@@ -185,6 +206,18 @@ function rowToRepeat(row: RepeatRow): NotificationRepeatRecord {
   };
 }
 
+function rowToIncident(row: IncidentRow): NotificationIncidentRecord {
+  return {
+    alertKey: row.alertKey,
+    subjectNodeId: row.subjectNodeId,
+    activeSince: row.activeSince,
+    lastActiveSeverity: row.lastActiveSeverity,
+    peakSeverity: row.peakSeverity,
+    ...(row.closedAt === null ? {} : { closedAt: row.closedAt }),
+    updatedAt: row.updatedAt,
+  };
+}
+
 /**
  * SQLite persistence for credential-isolated named notification sinks, incident
  * email threads, exponential-backoff alert outbox, repeat schedules, and the
@@ -204,10 +237,22 @@ export function createNotificationStore(sqlite: DatabaseSync) {
       alert_key TEXT NOT NULL,
       subject_node_id TEXT NOT NULL,
       active_since INTEGER NOT NULL,
+      sink_name TEXT NOT NULL,
       root_message_id TEXT NOT NULL,
       last_message_id TEXT NOT NULL,
       references_json TEXT NOT NULL,
       created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (alert_key, subject_node_id, active_since, sink_name)
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS notification_incidents (
+      alert_key TEXT NOT NULL,
+      subject_node_id TEXT NOT NULL,
+      active_since INTEGER NOT NULL,
+      last_active_severity TEXT NOT NULL CHECK (last_active_severity IN ('warning', 'critical')),
+      peak_severity TEXT NOT NULL CHECK (peak_severity IN ('warning', 'critical')),
+      closed_at INTEGER,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (alert_key, subject_node_id, active_since)
     ) STRICT;
@@ -284,22 +329,98 @@ export function createNotificationStore(sqlite: DatabaseSync) {
   const deletePendingOutboxForSinkStmt = sqlite.prepare(
     "DELETE FROM alert_notification_outbox WHERE sink_name = ? AND delivered_at IS NULL",
   );
+  const deleteThreadsForSinkStmt = sqlite.prepare(
+    "DELETE FROM notification_threads WHERE sink_name = ?",
+  );
 
   const readThreadStmt = sqlite.prepare(`
     SELECT root_message_id AS rootMessageId, last_message_id AS lastMessageId, references_json AS referencesJson
     FROM notification_threads
-    WHERE alert_key = ? AND subject_node_id = ? AND active_since = ?
+    WHERE alert_key = ? AND subject_node_id = ? AND active_since = ? AND sink_name = ?
   `);
   const insertThreadStmt = sqlite.prepare(`
     INSERT INTO notification_threads (
-      alert_key, subject_node_id, active_since, root_message_id, last_message_id, references_json, created_at, updated_at
+      alert_key, subject_node_id, active_since, sink_name, root_message_id, last_message_id, references_json, created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const updateThreadStmt = sqlite.prepare(`
     UPDATE notification_threads
     SET last_message_id = ?, references_json = ?, updated_at = ?
+    WHERE alert_key = ? AND subject_node_id = ? AND active_since = ? AND sink_name = ?
+  `);
+
+  const readIncidentStmt = sqlite.prepare(`
+    SELECT
+      alert_key AS alertKey,
+      subject_node_id AS subjectNodeId,
+      active_since AS activeSince,
+      last_active_severity AS lastActiveSeverity,
+      peak_severity AS peakSeverity,
+      closed_at AS closedAt,
+      updated_at AS updatedAt
+    FROM notification_incidents
     WHERE alert_key = ? AND subject_node_id = ? AND active_since = ?
+  `);
+  const closeOtherIncidentsStmt = sqlite.prepare(`
+    UPDATE notification_incidents
+    SET closed_at = ?, updated_at = ?
+    WHERE alert_key = ? AND subject_node_id = ? AND active_since <> ? AND closed_at IS NULL
+  `);
+  const openIncidentStmt = sqlite.prepare(`
+    INSERT INTO notification_incidents (
+      alert_key, subject_node_id, active_since, last_active_severity, peak_severity, closed_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, NULL, ?)
+    ON CONFLICT (alert_key, subject_node_id, active_since) DO UPDATE SET
+      last_active_severity = excluded.last_active_severity,
+      peak_severity = CASE
+        WHEN notification_incidents.peak_severity = 'critical' OR excluded.peak_severity = 'critical'
+          THEN 'critical'
+        ELSE 'warning'
+      END,
+      closed_at = NULL,
+      updated_at = excluded.updated_at
+    RETURNING
+      alert_key AS alertKey,
+      subject_node_id AS subjectNodeId,
+      active_since AS activeSince,
+      last_active_severity AS lastActiveSeverity,
+      peak_severity AS peakSeverity,
+      closed_at AS closedAt,
+      updated_at AS updatedAt
+  `);
+  const updateIncidentSeverityStmt = sqlite.prepare(`
+    UPDATE notification_incidents
+    SET
+      last_active_severity = ?,
+      peak_severity = CASE
+        WHEN peak_severity = 'critical' OR ? = 'critical' THEN 'critical'
+        ELSE 'warning'
+      END,
+      updated_at = ?
+    WHERE alert_key = ? AND subject_node_id = ? AND active_since = ? AND closed_at IS NULL
+    RETURNING
+      alert_key AS alertKey,
+      subject_node_id AS subjectNodeId,
+      active_since AS activeSince,
+      last_active_severity AS lastActiveSeverity,
+      peak_severity AS peakSeverity,
+      closed_at AS closedAt,
+      updated_at AS updatedAt
+  `);
+  const closeIncidentStmt = sqlite.prepare(`
+    UPDATE notification_incidents
+    SET closed_at = ?, updated_at = ?
+    WHERE alert_key = ? AND subject_node_id = ? AND active_since = ? AND closed_at IS NULL
+    RETURNING
+      alert_key AS alertKey,
+      subject_node_id AS subjectNodeId,
+      active_since AS activeSince,
+      last_active_severity AS lastActiveSeverity,
+      peak_severity AS peakSeverity,
+      closed_at AS closedAt,
+      updated_at AS updatedAt
   `);
 
   const enqueueOutboxStmt = sqlite.prepare(`
@@ -410,6 +531,9 @@ export function createNotificationStore(sqlite: DatabaseSync) {
   const clearRepeatStmt = sqlite.prepare(
     "DELETE FROM notification_repeats WHERE alert_key = ? AND subject_node_id = ?",
   );
+  const clearAllRepeatsStmt = sqlite.prepare(
+    "DELETE FROM notification_repeats",
+  );
 
   const readPolicyStmt = sqlite.prepare(`
     SELECT
@@ -485,6 +609,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
       const deleted = deleteSinkStmt.run(name).changes > 0;
       if (!deleted) return false;
       deletePendingOutboxForSinkStmt.run(name);
+      deleteThreadsForSinkStmt.run(name);
       for (const row of listAllRepeatsStmt.all() as RepeatRow[]) {
         const sinks = JSON.parse(row.sinksJson) as NotificationSinkName[];
         if (!sinks.includes(name as NotificationSinkName)) continue;
@@ -501,11 +626,12 @@ export function createNotificationStore(sqlite: DatabaseSync) {
       }
       return true;
     },
-    /** Allocates or extends RFC 5322 thread headers for an active `(alertKey, subjectNodeId, activeSince)` incident. */
+    /** Allocates or extends RFC 5322 thread headers isolated per `(alertKey, subjectNodeId, activeSince, sinkName)`. */
     allocateNotificationMessageHeaders({
       alertKey,
       subjectNodeId = "",
       activeSince,
+      sinkName,
       domainHint,
       now,
       advanceSmtpThread,
@@ -513,6 +639,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
       alertKey: string;
       subjectNodeId?: string | undefined;
       activeSince: number;
+      sinkName: NotificationSinkName;
       domainHint?: string | undefined;
       now: number;
       advanceSmtpThread: boolean;
@@ -526,6 +653,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
         alertKey,
         subjectNodeId,
         activeSince,
+        sinkName,
       ) as ThreadRow | undefined;
       if (existing === undefined) {
         const rootMessageId = createRfcMessageId(domainHint);
@@ -534,6 +662,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
             alertKey,
             subjectNodeId,
             activeSince,
+            sinkName,
             rootMessageId,
             "",
             "[]",
@@ -546,6 +675,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
           alertKey,
           subjectNodeId,
           activeSince,
+          sinkName,
           rootMessageId,
           rootMessageId,
           JSON.stringify([rootMessageId]),
@@ -570,6 +700,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
           alertKey,
           subjectNodeId,
           activeSince,
+          sinkName,
         );
         return {
           threadRootId: existing.rootMessageId,
@@ -587,6 +718,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
         alertKey,
         subjectNodeId,
         activeSince,
+        sinkName,
       );
       return {
         threadRootId: existing.rootMessageId,
@@ -594,6 +726,75 @@ export function createNotificationStore(sqlite: DatabaseSync) {
         inReplyTo: existing.lastMessageId,
         references: previousRefs,
       };
+    },
+    readNotificationIncident(
+      alertKey: string,
+      subjectNodeId: string | undefined,
+      activeSince: number,
+    ): NotificationIncidentRecord | undefined {
+      const row = readIncidentStmt.get(
+        alertKey,
+        subjectNodeId ?? "",
+        activeSince,
+      ) as IncidentRow | undefined;
+      return row === undefined ? undefined : rowToIncident(row);
+    },
+    openNotificationIncident(input: {
+      alertKey: string;
+      subjectNodeId?: string | undefined;
+      activeSince: number;
+      severity: AlertSeverity;
+      updatedAt: number;
+    }): NotificationIncidentRecord {
+      const subjectKey = input.subjectNodeId ?? "";
+      closeOtherIncidentsStmt.run(
+        input.updatedAt,
+        input.updatedAt,
+        input.alertKey,
+        subjectKey,
+        input.activeSince,
+      );
+      const row = openIncidentStmt.get(
+        input.alertKey,
+        subjectKey,
+        input.activeSince,
+        input.severity,
+        input.severity,
+        input.updatedAt,
+      ) as IncidentRow;
+      return rowToIncident(row);
+    },
+    updateNotificationIncidentSeverity(input: {
+      alertKey: string;
+      subjectNodeId?: string | undefined;
+      activeSince: number;
+      severity: AlertSeverity;
+      updatedAt: number;
+    }): NotificationIncidentRecord | undefined {
+      const row = updateIncidentSeverityStmt.get(
+        input.severity,
+        input.severity,
+        input.updatedAt,
+        input.alertKey,
+        input.subjectNodeId ?? "",
+        input.activeSince,
+      ) as IncidentRow | undefined;
+      return row === undefined ? undefined : rowToIncident(row);
+    },
+    closeNotificationIncident(input: {
+      alertKey: string;
+      subjectNodeId?: string | undefined;
+      activeSince: number;
+      closedAt: number;
+    }): NotificationIncidentRecord | undefined {
+      const row = closeIncidentStmt.get(
+        input.closedAt,
+        input.closedAt,
+        input.alertKey,
+        input.subjectNodeId ?? "",
+        input.activeSince,
+      ) as IncidentRow | undefined;
+      return row === undefined ? undefined : rowToIncident(row);
     },
     enqueueNotificationOutbox(input: {
       sinkName: NotificationSinkName;
@@ -726,6 +927,7 @@ export function createNotificationStore(sqlite: DatabaseSync) {
     ): void {
       if (entry === undefined) {
         deletePolicyStmt.run();
+        clearAllRepeatsStmt.run();
         return;
       }
       savePolicyStmt.run(

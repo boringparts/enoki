@@ -124,11 +124,12 @@ void it("persists incident threads, outbox exponential backoff, repeats, and cur
   const db = openDatabase(join(dir, "center.db"));
   t.after(() => db.close());
 
-  // Thread chaining for incident 1 (activeSince = 1_000).
+  // Thread chaining per (incident, sinkName) for incident 1 (activeSince = 1_000).
   const openHeaders = db.allocateNotificationMessageHeaders({
     alertKey: "alerts/cpu.ts",
     subjectNodeId: "n1",
     activeSince: 1_000,
+    sinkName: "ops-email",
     domainHint: "enoki.test",
     now: 1_000,
     advanceSmtpThread: true,
@@ -138,10 +139,26 @@ void it("persists incident threads, outbox exponential backoff, repeats, and cur
   assert.equal(openHeaders.inReplyTo, undefined);
   assert.deepEqual(openHeaders.references, []);
 
+  // Second SMTP sink starts its own clean independent thread without cross-referencing ops-email.
+  const nocOpenHeaders = db.allocateNotificationMessageHeaders({
+    alertKey: "alerts/cpu.ts",
+    subjectNodeId: "n1",
+    activeSince: 1_000,
+    sinkName: "noc-email",
+    domainHint: "noc.test",
+    now: 1_500,
+    advanceSmtpThread: true,
+  });
+  assert.ok(nocOpenHeaders.messageId);
+  assert.notEqual(nocOpenHeaders.threadRootId, openHeaders.threadRootId);
+  assert.equal(nocOpenHeaders.inReplyTo, undefined);
+  assert.deepEqual(nocOpenHeaders.references, []);
+
   const escalateHeaders = db.allocateNotificationMessageHeaders({
     alertKey: "alerts/cpu.ts",
     subjectNodeId: "n1",
     activeSince: 1_000,
+    sinkName: "ops-email",
     domainHint: "enoki.test",
     now: 2_000,
     advanceSmtpThread: true,
@@ -155,6 +172,7 @@ void it("persists incident threads, outbox exponential backoff, repeats, and cur
     alertKey: "alerts/cpu.ts",
     subjectNodeId: "n1",
     activeSince: 1_000,
+    sinkName: "ops-email",
     domainHint: "enoki.test",
     now: 3_000,
     advanceSmtpThread: true,
@@ -166,11 +184,25 @@ void it("persists incident threads, outbox exponential backoff, repeats, and cur
     escalateHeaders.messageId,
   ]);
 
+  const nocRecoverHeaders = db.allocateNotificationMessageHeaders({
+    alertKey: "alerts/cpu.ts",
+    subjectNodeId: "n1",
+    activeSince: 1_000,
+    sinkName: "noc-email",
+    domainHint: "noc.test",
+    now: 3_000,
+    advanceSmtpThread: true,
+  });
+  assert.equal(nocRecoverHeaders.threadRootId, nocOpenHeaders.threadRootId);
+  assert.equal(nocRecoverHeaders.inReplyTo, nocOpenHeaders.messageId);
+  assert.deepEqual(nocRecoverHeaders.references, [nocOpenHeaders.messageId]);
+
   // New incident at activeSince = 5_000 starts a fresh thread root.
   const nextIncident = db.allocateNotificationMessageHeaders({
     alertKey: "alerts/cpu.ts",
     subjectNodeId: "n1",
     activeSince: 5_000,
+    sinkName: "ops-email",
     domainHint: "enoki.test",
     now: 5_000,
     advanceSmtpThread: true,
@@ -260,6 +292,46 @@ void it("persists incident threads, outbox exponential backoff, repeats, and cur
     }
   ).count;
   assert.equal(revCount, 0);
+  // Deleting policy clears stale notification_repeats.
+  db.upsertNotificationRepeat({
+    alertKey: "alerts/cpu.ts",
+    subjectNodeId: "n1",
+    activeSince: 6_000,
+    sinks: ["ops-email"],
+    repeatMinutes: 5,
+    nextRepeatAt: 306_000,
+    lastEventJson: '{"action":"open"}',
+    updatedAt: 7_000,
+  });
+  assert.equal(db.readDueNotificationRepeats(400_000).length, 1);
   db.setNotificationPolicy(undefined, 8_000);
   assert.equal(db.readNotificationPolicy(), undefined);
+  assert.equal(db.readDueNotificationRepeats(400_000).length, 0);
+
+  // Incident severity lifecycle tracks peakSeverity across critical -> warning -> close.
+  const inc1 = db.openNotificationIncident({
+    alertKey: "alerts/cpu.ts",
+    subjectNodeId: "n1",
+    activeSince: 10_000,
+    severity: "critical",
+    updatedAt: 10_000,
+  });
+  assert.equal(inc1.peakSeverity, "critical");
+  const deesc = db.updateNotificationIncidentSeverity({
+    alertKey: "alerts/cpu.ts",
+    subjectNodeId: "n1",
+    activeSince: 10_000,
+    severity: "warning",
+    updatedAt: 11_000,
+  });
+  assert.equal(deesc?.lastActiveSeverity, "warning");
+  assert.equal(deesc?.peakSeverity, "critical");
+  const closed = db.closeNotificationIncident({
+    alertKey: "alerts/cpu.ts",
+    subjectNodeId: "n1",
+    activeSince: 10_000,
+    closedAt: 12_000,
+  });
+  assert.equal(closed?.peakSeverity, "critical");
+  assert.equal(closed?.closedAt, 12_000);
 });

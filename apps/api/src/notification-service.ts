@@ -84,37 +84,101 @@ function isActiveAlertState(
   return state === "warning" || state === "critical";
 }
 
-function classifyTransition(event: AlertTransitionEvent):
+function isRecoveryState(state: AlertState): state is "ok" | "not_applicable" {
+  return state === "ok" || state === "not_applicable";
+}
+
+function classifyAndTrackTransition(
+  database: CenterDatabase,
+  event: AlertTransitionEvent,
+  now: number,
+):
   | {
       readonly action: Exclude<NotificationAction, "repeat">;
       readonly severity: AlertSeverity;
     }
   | undefined {
-  if (
-    !isActiveAlertState(event.fromState) &&
-    isActiveAlertState(event.toState)
-  ) {
+  // Missing/stale input gaps are temporary non-recovery states; preserve incident & repeat tracking.
+  if (event.toState === "unknown") {
+    return undefined;
+  }
+
+  const subjectKey = event.subjectNodeId ?? "";
+  if (isActiveAlertState(event.toState)) {
+    if (event.activeSince !== undefined) {
+      const existing = database.readNotificationIncident(
+        event.alertKey,
+        subjectKey,
+        event.activeSince,
+      );
+      if (existing !== undefined && existing.closedAt === undefined) {
+        if (existing.lastActiveSeverity === event.toState) {
+          return undefined;
+        }
+        const action: Exclude<NotificationAction, "repeat"> =
+          existing.lastActiveSeverity === "warning" &&
+          event.toState === "critical"
+            ? "escalate"
+            : "deescalate";
+        database.updateNotificationIncidentSeverity({
+          alertKey: event.alertKey,
+          subjectNodeId: subjectKey,
+          activeSince: event.activeSince,
+          severity: event.toState,
+          updatedAt: now,
+        });
+        return { action, severity: event.toState };
+      }
+    }
+
+    database.openNotificationIncident({
+      alertKey: event.alertKey,
+      subjectNodeId: subjectKey,
+      activeSince: event.activeSince ?? event.observedAt,
+      severity: event.toState,
+      updatedAt: now,
+    });
     return { action: "open", severity: event.toState };
   }
-  if (
-    isActiveAlertState(event.fromState) &&
-    isActiveAlertState(event.toState)
-  ) {
-    if (event.fromState === "warning" && event.toState === "critical") {
-      return { action: "escalate", severity: "critical" };
-    }
-    if (event.fromState === "critical" && event.toState === "warning") {
-      return { action: "deescalate", severity: "warning" };
-    }
+
+  if (!isRecoveryState(event.toState)) {
     return undefined;
   }
   if (
-    isActiveAlertState(event.fromState) &&
-    !isActiveAlertState(event.toState)
+    event.fromState !== "warning" &&
+    event.fromState !== "critical" &&
+    !(event.fromState === "unknown" && event.activeSince !== undefined)
   ) {
-    return { action: "recover", severity: event.fromState };
+    return undefined;
   }
-  return undefined;
+
+  if (event.activeSince !== undefined) {
+    const existing = database.readNotificationIncident(
+      event.alertKey,
+      subjectKey,
+      event.activeSince,
+    );
+    if (existing !== undefined) {
+      if (existing.closedAt !== undefined) {
+        return undefined;
+      }
+      const closed = database.closeNotificationIncident({
+        alertKey: event.alertKey,
+        subjectNodeId: subjectKey,
+        activeSince: event.activeSince,
+        closedAt: now,
+      });
+      return {
+        action: "recover",
+        severity: closed?.peakSeverity ?? existing.peakSeverity,
+      };
+    }
+  }
+
+  return {
+    action: "recover",
+    severity: isActiveAlertState(event.fromState) ? event.fromState : "warning",
+  };
 }
 
 function formatReadingText(
@@ -472,6 +536,7 @@ export function createNotificationService({
         alertKey: input.alertKey,
         subjectNodeId: input.subjectNodeId,
         activeSince,
+        sinkName,
         domainHint: mailboxDomainHint(stored.config),
         now: input.now,
         advanceSmtpThread: isSmtp,
@@ -620,7 +685,7 @@ export function createNotificationService({
 
     database.transact(() => {
       for (const event of events) {
-        const classified = classifyTransition(event);
+        const classified = classifyAndTrackTransition(database, event, now);
         if (classified === undefined) continue;
         const { action, severity } = classified;
         const subjectTitle =
@@ -837,13 +902,18 @@ export function createNotificationService({
   }
 
   async function drainOutbox(): Promise<void> {
+    const attemptedIds = new Set<number>();
+    let due: NotificationOutboxEntry[];
     do {
       shouldFlush = false;
-      const due = database.readDueNotificationOutbox(clock.now(), 50);
-      for (const entry of due) {
+      due = database.readDueNotificationOutbox(clock.now(), 50);
+      const pending = due.filter((entry) => !attemptedIds.has(entry.id));
+      if (pending.length === 0 && !shouldFlush) break;
+      for (const entry of pending) {
+        attemptedIds.add(entry.id);
         await deliverSingle(entry);
       }
-    } while (shouldFlush);
+    } while (shouldFlush || due.length === 50);
   }
 
   function flush(): void {
@@ -868,6 +938,16 @@ export function createNotificationService({
     if (dueRepeats.length > 0) {
       database.transact(() => {
         for (const repeat of dueRepeats) {
+          if (
+            repeat.subjectNodeId !== "" &&
+            database.readRetirement(repeat.subjectNodeId, now) !== undefined
+          ) {
+            database.clearNotificationRepeat(
+              repeat.alertKey,
+              repeat.subjectNodeId,
+            );
+            continue;
+          }
           const runtime = database.readAlertRuntime(
             repeat.alertKey,
             repeat.subjectNodeId,
@@ -875,10 +955,20 @@ export function createNotificationService({
           const confirmedState = runtime?.confirmed?.verdict.state;
           if (
             runtime?.confirmed === undefined ||
-            !isActiveAlertState(confirmedState!) ||
             runtime.activeSince !== repeat.activeSince ||
             repeat.sinks.length === 0
           ) {
+            database.clearNotificationRepeat(
+              repeat.alertKey,
+              repeat.subjectNodeId,
+            );
+            continue;
+          }
+          if (confirmedState === "unknown") {
+            // Preserve active incident repeat schedule while inputs are temporarily unknown.
+            continue;
+          }
+          if (!isActiveAlertState(confirmedState!)) {
             database.clearNotificationRepeat(
               repeat.alertKey,
               repeat.subjectNodeId,

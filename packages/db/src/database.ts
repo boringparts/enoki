@@ -453,6 +453,28 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         >[0],
       ) =>
         transact(() => notifications.allocateNotificationMessageHeaders(args)),
+      readNotificationIncident: (
+        alertKey: string,
+        subjectNodeId: string | undefined,
+        activeSince: number,
+      ) =>
+        notifications.readNotificationIncident(
+          alertKey,
+          subjectNodeId,
+          activeSince,
+        ),
+      openNotificationIncident: (
+        args: Parameters<typeof notifications.openNotificationIncident>[0],
+      ) => transact(() => notifications.openNotificationIncident(args)),
+      updateNotificationIncidentSeverity: (
+        args: Parameters<
+          typeof notifications.updateNotificationIncidentSeverity
+        >[0],
+      ) =>
+        transact(() => notifications.updateNotificationIncidentSeverity(args)),
+      closeNotificationIncident: (
+        args: Parameters<typeof notifications.closeNotificationIncident>[0],
+      ) => transact(() => notifications.closeNotificationIncident(args)),
       enqueueNotificationOutbox: (
         args: Parameters<typeof notifications.enqueueNotificationOutbox>[0],
       ) => transact(() => notifications.enqueueNotificationOutbox(args)),
