@@ -5,6 +5,7 @@ import {
   provenanceSchema,
   topologyOutputSchema,
 } from "./observation-envelope.ts";
+import { probeLinkSchema } from "./probes.ts";
 import { claimAuthoritySchema, scopedAddressSchema } from "./surfaces.ts";
 
 export const addressScopeSchema = z.enum(["global", "lan", "host"]);
@@ -126,6 +127,7 @@ export const topologyLinkItemSchema = z.discriminatedUnion("kind", [
     targetId: z.string(),
   }),
   checkTopologyLinkItemSchema,
+  probeLinkSchema,
 ]);
 export type TopologyLinkItem = z.infer<typeof topologyLinkItemSchema>;
 

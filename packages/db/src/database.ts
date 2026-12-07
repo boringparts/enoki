@@ -35,6 +35,7 @@ import {
   createObservationStore,
   type NeighborCorrection,
 } from "./observation-store.ts";
+import { createProbeStore } from "./probe-store.ts";
 import { createRuleStore } from "./rule-store.ts";
 import { compareTimelineEvents } from "./timeline-cursor.ts";
 
@@ -149,6 +150,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     }
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
+    const probes = createProbeStore(sqlite);
     let writing = false;
     let writeGenerationCount = 0;
     let snapshotDepth = 0;
@@ -412,7 +414,20 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ...rules,
       ...lenses,
       ...checks,
+      ...probes,
       ...knowledge,
+      setProbeDependencies: (
+        ...args: Parameters<typeof probes.setProbeDependencies>
+      ) => transact(() => probes.setProbeDependencies(...args)),
+      removeProbeDependencies: (
+        ...args: Parameters<typeof probes.removeProbeDependencies>
+      ) => transact(() => probes.removeProbeDependencies(...args)),
+      recordProbeEvaluation: (
+        ...args: Parameters<typeof probes.recordProbeEvaluation>
+      ) => transact(() => probes.recordProbeEvaluation(...args)),
+      maintainProbeEvaluations: (
+        ...args: Parameters<typeof probes.maintainProbeEvaluations>
+      ) => transact(() => probes.maintainProbeEvaluations(...args)),
       activateRule: (...args: Parameters<typeof rules.activateRule>) =>
         transact(() => rules.activateRule(...args)),
       activateLens: (...args: Parameters<typeof lenses.activateLens>) =>

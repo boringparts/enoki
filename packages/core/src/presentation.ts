@@ -13,9 +13,13 @@ import {
   type NodeSurface,
   type TopologyGraph,
   type TopologySurface,
+  type TopologyWithAllLinks,
   type TopologyWithCheckLinks,
+  type TopologyWithProbeLinks,
   type TopologyWithStatus,
+  type TopologyWithStatusAndAllLinks,
   type TopologyWithStatusAndCheckLinks,
+  type TopologyWithStatusAndProbeLinks,
   type BriefSurface,
 } from "./surfaces.ts";
 import { unobservedAddressNode } from "./topology.ts";
@@ -145,15 +149,19 @@ export function projectTopologyGraph(topology: TopologySurface): TopologyGraph {
   };
 }
 
-/** Projects a topology graph with optional node status and cross-node check links. */
+/** Projects a topology graph with optional node status, cross-node check links, and probe links. */
 export function projectTopologyGraphWithIncludes(
   topology: TopologySurface,
-  includes: { status: boolean; checkLinks: boolean },
+  includes: { status: boolean; checkLinks: boolean; probeLinks?: boolean },
 ):
   | TopologyGraph
   | TopologyWithStatus
   | TopologyWithCheckLinks
-  | TopologyWithStatusAndCheckLinks {
+  | TopologyWithStatusAndCheckLinks
+  | TopologyWithProbeLinks
+  | TopologyWithStatusAndProbeLinks
+  | TopologyWithAllLinks
+  | TopologyWithStatusAndAllLinks {
   return {
     at: topology.at,
     nodes: topology.nodes.map((node) =>
@@ -164,6 +172,7 @@ export function projectTopologyGraphWithIncludes(
     links: topology.links,
     lanScopes: topology.lanScopes,
     ...(includes.checkLinks ? { checkLinks: topology.checkLinks } : {}),
+    ...(includes.probeLinks ? { probeLinks: topology.probeLinks ?? [] } : {}),
   };
 }
 
@@ -251,7 +260,7 @@ export function createBrief(
   caseIndex: readonly CaseIndex[],
   includeHost: boolean,
 ): BriefSurface {
-  const { at, lanScopes, checkLinks } = topology;
+  const { at, lanScopes, checkLinks, probeLinks } = topology;
   const witnessed = new Set(topology.links.map((link) => link.targetId));
   const open = caseIndex.filter(({ archivedAt }) => archivedAt === undefined);
   const recent = caseIndex
@@ -266,6 +275,7 @@ export function createBrief(
     at,
     lanScopes,
     checkLinks,
+    ...(probeLinks === undefined ? {} : { probeLinks }),
     guardrailScope: "current",
     verdictScope: "current",
     nodes: topology.nodes.map((node) => {

@@ -27,6 +27,7 @@ import {
   provenanceSchema,
   type Provenance,
 } from "./observation-envelope.ts";
+import { probeLinkSchema } from "./probes.ts";
 import {
   stringAttribute,
   type ObservationGraph,
@@ -148,6 +149,7 @@ export const topologySurfaceSchema = z.object({
   nodes: z.array(nodeSurfaceSchema),
   links: z.array(topologyLinkSchema),
   checkLinks: z.array(checkLinkSchema),
+  probeLinks: z.array(probeLinkSchema).optional(),
   lanScopes: z.array(lanScopeSchema),
 });
 export type TopologySurface = z.infer<typeof topologySurfaceSchema>;
@@ -227,6 +229,34 @@ export const topologyWithStatusAndCheckLinksSchema =
   });
 export type TopologyWithStatusAndCheckLinks = z.infer<
   typeof topologyWithStatusAndCheckLinksSchema
+>;
+
+export const topologyWithProbeLinksSchema = topologyGraphSchema.extend({
+  probeLinks: z.array(probeLinkSchema),
+});
+export type TopologyWithProbeLinks = z.infer<
+  typeof topologyWithProbeLinksSchema
+>;
+
+export const topologyWithStatusAndProbeLinksSchema =
+  topologyWithStatusSchema.extend({
+    probeLinks: z.array(probeLinkSchema),
+  });
+export type TopologyWithStatusAndProbeLinks = z.infer<
+  typeof topologyWithStatusAndProbeLinksSchema
+>;
+
+export const topologyWithAllLinksSchema = topologyWithCheckLinksSchema.extend({
+  probeLinks: z.array(probeLinkSchema),
+});
+export type TopologyWithAllLinks = z.infer<typeof topologyWithAllLinksSchema>;
+
+export const topologyWithStatusAndAllLinksSchema =
+  topologyWithStatusAndCheckLinksSchema.extend({
+    probeLinks: z.array(probeLinkSchema),
+  });
+export type TopologyWithStatusAndAllLinks = z.infer<
+  typeof topologyWithStatusAndAllLinksSchema
 >;
 
 export const nodeStatusPartSchema = z.enum([
@@ -513,7 +543,7 @@ export const briefNodeSchema = nodeSurfaceSchema
   });
 
 export const briefSurfaceSchema = topologySurfaceSchema
-  .pick({ at: true, lanScopes: true, checkLinks: true })
+  .pick({ at: true, lanScopes: true, checkLinks: true, probeLinks: true })
   .extend({
     guardrailScope: z.literal("current"),
     verdictScope: z.literal("current"),

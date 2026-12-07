@@ -12,6 +12,14 @@ export {
   type CheckReading,
 } from "./check-runner.ts";
 export {
+  createProbeRunner,
+  type ProbeEvaluationOptions,
+  type ProbeInvocation,
+  type ProbeNode,
+  type ProbeRead,
+  type ProbeReading,
+} from "./probe-runner.ts";
+export {
   createRuleScript,
   ruleStepBudget,
   ruleStepBudgetBase,

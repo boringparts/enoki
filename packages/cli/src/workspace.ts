@@ -265,8 +265,22 @@ function previewLines(
         at,
       ),
     ];
-  const state = (value: typeof before) =>
-    value !== null && "state" in value ? value.state : "—";
+  const state = (value: typeof before) => {
+    if (value === null || !("state" in value)) return "—";
+    if (!("reading" in value) || value.reading === undefined) {
+      return value.state;
+    }
+    const { reading } = value;
+    const formatted =
+      typeof reading.value === "number"
+        ? formatUnitValue(
+            reading.value,
+            "unit" in reading ? reading.unit : undefined,
+            { at },
+          )
+        : String(reading.value);
+    return `${value.state} (${formatted})`;
+  };
   return [`${path}  ${state(before)} → ${state(after)}  (${measured})`];
 }
 

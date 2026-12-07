@@ -28,9 +28,9 @@ import {
 import {
   checkRawRetentionMs,
   type CenterDatabase,
-  type NeighborCorrection,
+  type CheckRevision,
   type CheckSignal,
-  type RuleRevision,
+  type NeighborCorrection,
 } from "@enoki/db";
 import type { CheckRead } from "@enoki/engine";
 
@@ -77,7 +77,7 @@ export function createCheckService(
 ) {
   let lastSweep: number | undefined;
 
-  function runnerFor(rule: RuleRevision) {
+  function runnerFor(rule: CheckRevision) {
     return checkRunnerFor(rule);
   }
 
@@ -94,7 +94,7 @@ export function createCheckService(
       };
 
   function run(
-    rule: RuleRevision,
+    rule: CheckRevision,
     frame: ObservationFrame,
     now: number,
   ): RunResult {
@@ -132,7 +132,7 @@ export function createCheckService(
   }
 
   function advance(
-    rule: RuleRevision,
+    rule: CheckRevision,
     frame: ObservationFrame,
     now: number,
     result: RunResult,
@@ -152,7 +152,7 @@ export function createCheckService(
       ...(replay ? { replay: true } : {}),
       ...(targetId === undefined ? {} : { targetId }),
       evaluatePriorRevision: (priorRevisionId) => {
-        const old = database.readRuleRevision(priorRevisionId);
+        const old = database.readRuleRevision(priorRevisionId, "check");
         return old === undefined ? undefined : run(old, frame, now);
       },
     });
@@ -186,7 +186,7 @@ export function createCheckService(
   }
 
   function record(
-    rule: RuleRevision,
+    rule: CheckRevision,
     trigger: string,
     observedAt: number,
     result: RunResult,
@@ -261,7 +261,7 @@ export function createCheckService(
     reachesLiveFrontier = true,
   ) {
     type LiveTrigger = {
-      rule: RuleRevision;
+      rule: CheckRevision;
       at: number;
       trigger: string;
       recordedHistory: boolean;
@@ -288,7 +288,7 @@ export function createCheckService(
       };
       return {
         frame,
-        skipHistorical: (rule: RuleRevision, time: number): boolean =>
+        skipHistorical: (rule: CheckRevision, time: number): boolean =>
           checkIsRetired(
             rule,
             frame(time),
@@ -325,7 +325,7 @@ export function createCheckService(
       if (nextIndex >= changes.length) return 0;
       const { frame, skipHistorical, updateLive } = createSliceReaders();
       const liveRules = database
-        .readRules()
+        .readRules(undefined, "check")
         .filter((rule) => !checkIsRetired(rule, frame(now), database));
       const endIndex = Math.min(changes.length, nextIndex + Math.max(1, limit));
       const sliceStart = nextIndex;
@@ -356,7 +356,7 @@ export function createCheckService(
         ]);
         const historical = new Set<string>();
         if (at < now && at >= now - checkRawRetentionMs) {
-          for (const rule of database.readRules(at)) {
+          for (const rule of database.readRules(at, "check")) {
             if (skipHistorical(rule, at)) continue;
             const result = run(rule, frame(at), now);
             if (!matches(result.signals)) continue;
@@ -480,7 +480,7 @@ export function createCheckService(
 
   function evaluateSurfaceCheck(
     query: ReturnType<typeof createQueryContext>,
-    rule: RuleRevision,
+    rule: CheckRevision,
   ) {
     const outcome = query.evaluateCheckRule(rule, reportEvaluation, {
       getRunner: () => runnerFor(rule),
@@ -579,7 +579,7 @@ export function createCheckService(
       check: CheckSurface;
       targetAddress?: { address: string; scopeKey: string };
     }[] = [];
-    for (const rule of database.readRules(at)) {
+    for (const rule of database.readRules(at, "check")) {
       const summary = evaluateSurfaceCheck(query, rule);
       if (summary === undefined) continue;
       summaries.push(summary);
@@ -631,7 +631,7 @@ export function createCheckService(
       check: CheckSurface;
       targetAddress?: { address: string; scopeKey: string };
     }[] = [];
-    for (const rule of database.readRules(at)) {
+    for (const rule of database.readRules(at, "check")) {
       const sourceId = query.resolveEndpoint(rule.binding.sourceId);
       const { nodeId: targetId } = query.targetOf(rule);
       if (targetId === undefined || targetId === sourceId) continue;
@@ -729,7 +729,7 @@ export function createCheckService(
       check: CheckSurface;
       targetAddress?: { address: string; scopeKey: string };
     }[] = [];
-    for (const rule of database.readRules(at)) {
+    for (const rule of database.readRules(at, "check")) {
       const sourceId = query.resolveEndpoint(rule.binding.sourceId);
       const { nodeId: targetId } = query.targetOf(rule);
       if (!evaluateAllChecks && (targetId ?? sourceId) !== nodeId) continue;
@@ -956,7 +956,7 @@ export function createCheckService(
   }
 
   function buildCheckItem(
-    rule: RuleRevision,
+    rule: CheckRevision,
     outcome: Exclude<CheckEvaluationOutcome, { status: "inactive" }>,
     at: number,
   ): CheckResultCollectionItem {
@@ -978,7 +978,7 @@ export function createCheckService(
     query = createQueryContext(database, at, now, undefined, snapshots),
   ): CheckResultResponse | undefined {
     const path = `checks/${id}.ts`;
-    const rule = database.readRuleAt(path, at);
+    const rule = database.readRuleAt(path, at, "check");
     const lifespan = database.readRuleLifespan(path, at);
     if (lifespan === undefined) return undefined;
     if (rule === undefined) {
@@ -1031,7 +1031,7 @@ export function createCheckService(
       return { at, items: [] };
     }
     const items: CheckResultCollectionItem[] = [];
-    for (const rule of database.readRules(at)) {
+    for (const rule of database.readRules(at, "check")) {
       if (filterNodeId !== undefined) {
         const sourceId = query.resolveEndpoint(rule.binding.sourceId);
         const { nodeId: targetId } = query.targetOf(rule);
@@ -1083,7 +1083,7 @@ export function createCheckService(
 
   function evaluateCrossCheckRule(
     query: QueryContext,
-    rule: RuleRevision,
+    rule: CheckRevision,
   ): CheckTopologyLinkItem | undefined {
     const sourceId = query.resolveEndpoint(rule.binding.sourceId);
     const { nodeId: targetId } = query.targetOf(rule);
@@ -1117,7 +1117,7 @@ export function createCheckService(
     ),
   ): CheckTopologyLinkItem[] {
     const links: CheckTopologyLinkItem[] = [];
-    for (const rule of database.readRules(at)) {
+    for (const rule of database.readRules(at, "check")) {
       const sourceId = query.resolveEndpoint(rule.binding.sourceId);
       const { nodeId: targetId } = query.targetOf(rule);
       if (targetId === undefined || targetId === sourceId) continue;
@@ -1140,7 +1140,7 @@ export function createCheckService(
   ): CheckTopologyLinkItem | undefined {
     const path = `checks/${id}.ts`;
     if (!rulePathSchema.safeParse(path).success) return undefined;
-    const rule = database.readRuleAt(path, at);
+    const rule = database.readRuleAt(path, at, "check");
     if (rule === undefined) return undefined;
     return evaluateCrossCheckRule(
       createQueryContext(database, at, now, undefined, snapshots),
@@ -1155,7 +1155,7 @@ export function createCheckService(
     /** Called inside the same transaction that creates or ends this revision. */
     activate(
       path: string,
-      revision: RuleRevision | undefined,
+      revision: CheckRevision | undefined,
       now: number,
     ): void {
       if (revision === undefined) {
@@ -1170,7 +1170,7 @@ export function createCheckService(
     },
     sweep(now: number): void {
       if (lastSweep !== undefined && now - lastSweep < sweepInterval) return;
-      const rules = database.readRules();
+      const rules = database.readRules(undefined, "check");
       database.transact(() => {
         database.maintainEvaluations(now);
         if (rules.length === 0) return;

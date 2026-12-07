@@ -3,9 +3,20 @@ export type { MetricWindowSummary } from "./metric-store.ts";
 export { openDatabase, type CenterDatabase } from "./database.ts";
 export type {
   CheckBinding,
+  CheckRevision,
+  ProbeBinding,
+  ProbeRevision,
   RuleActivation,
+  RuleBinding,
   RuleRevision,
 } from "./rule-store.ts";
+export {
+  probeHourRetentionMs,
+  probeRawRetainedFrom,
+  probeRawRetentionMs,
+  type ProbeEvaluationInput,
+  type ProbeSignal,
+} from "./probe-store.ts";
 export {
   checkHourRetentionMs,
   checkRawRetainedFrom,
