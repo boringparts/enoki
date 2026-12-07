@@ -97,7 +97,7 @@ void it("supports local probes without topology links, cross-end node/address pr
     const pulled = workspacePullSchema.parse(
       await (await request("/api/workspace/pull")).json(),
     );
-    assert.match(pulled.tsconfig, /"probes\/\*\*\/\*\.ts"/u);
+    assert.match(pulled.tsconfig, /"probes\/\*\.ts"/u);
 
     const push = await request("/api/workspace/push", "POST", {
       state: pulled.state,
@@ -746,6 +746,523 @@ export default {
     assert.equal(snap.consecutiveFailures, 2);
     assert.equal(snap.availability.counts.up, 1);
     assert.equal(snap.availability.counts.down, 2);
+
+    // (a) Lease expiry without a DB write turns verdict to unknown and MUST reset consecutiveFailures to 0.
+    const tExpired = now + 150_000;
+    const expiredSnaps = probes.readProbesAt(tExpired, tExpired);
+    assert.equal(expiredSnaps[0]?.status, "evaluated");
+    assert.deepEqual(expiredSnaps[0]?.verdict, { state: "unknown" });
+    assert.equal(expiredSnaps[0]?.consecutiveFailures, 0);
+
+    // (b) Un-drained L1 catchup (observations committed in DB without running probes.accept yet):
+    // When live observation just turned down while latest DB evaluation is older (< at),
+    // consecutiveFailures includes the current live failure (previous tail 2 + 1 = 3).
+    const tUndrainedDown = now + 10_000;
+    database.appendObservations(
+      [
+        probeEnvelope("host-a", "h-3-undrained", tUndrainedDown, {
+          serviceUp: false,
+          rttMs: 99,
+        }),
+      ],
+      tUndrainedDown,
+      undefined,
+      () => {},
+    );
+    const pendingDown = probes.readProbesAt(tUndrainedDown, tUndrainedDown);
+    assert.equal(pendingDown[0]?.verdict?.state, "down");
+    assert.equal(pendingDown[0]?.consecutiveFailures, 3);
+
+    // When live observation recovered to up before catchup drains (DB tail still has 2 downs),
+    // readProbesAt reconciles verdict "up" -> consecutiveFailures MUST be 0.
+    const tUndrainedUp = tUndrainedDown + 10_000;
+    database.appendObservations(
+      [
+        probeEnvelope("host-a", "h-4-undrained", tUndrainedUp, {
+          serviceUp: true,
+          rttMs: 12,
+        }),
+      ],
+      tUndrainedUp,
+      undefined,
+      () => {},
+    );
+    const pendingUp = probes.readProbesAt(tUndrainedUp, tUndrainedUp);
+    assert.equal(pendingUp[0]?.verdict?.state, "up");
+    assert.equal(pendingUp[0]?.consecutiveFailures, 0);
+  } finally {
+    database.close();
+  }
+});
+
+void it("records live evaluations when observedAt < now on post-activation/blackbox-claim and replaces NeighborCorrection rows in-place", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+
+    const { edgeToken: srcToken } = await client.issueEdgeToken("src-node");
+    const { edgeToken: watcherToken } = await client.issueEdgeToken("watcher");
+
+    // 1. Live packet with observedAt < now after probe activated in (observedAt, now]:
+    // Watcher claims nothing yet; src-node ingests at t0.
+    await client.ingest(
+      srcToken,
+      probeEnvelope("src-node", "src-0", t0, {
+        leaseMs: 120_000,
+        serviceUp: true,
+      }),
+    );
+    world.clock.advance(20_000);
+    const t20 = world.clock.now();
+
+    const pulled1 = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push1 = await request("/api/workspace/push", "POST", {
+      state: pulled1.state,
+      files: {
+        ...pulled1.files,
+        "probes/post-act.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Post Activated",
+  source: "src-node",
+  evaluate(ctx) {
+    return ctx.self.attr("service.up") ? ctx.up() : ctx.down();
+  },
+} satisfies ProbeDefinition;`,
+        "probes/blackbox-claim.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Blackbox Claim",
+  source: "src-node",
+  target: { address: "203.0.113.55", scope: "global" },
+  evaluate(ctx) {
+    return ctx.target?.onlineState === "up" ? ctx.up() : ctx.down();
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(push1.status, 200, await push1.clone().text());
+
+    // Now at t20 (= now): ingest a delayed live batch whose observedAt = t0 + 5s (< activation time t20)
+    // and whose attributes flip post-act to down (not seen at historical t0+5s because probe activated at t20).
+    await client.ingest(
+      srcToken,
+      probeEnvelope("src-node", "src-delayed", t0 + 5_000, {
+        leaseMs: 120_000,
+        serviceUp: false,
+      }),
+    );
+    await world.waitForCatchupIdle();
+
+    const postActAvail = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/post-act/availability?at=${t20}`)
+      ).json(),
+    );
+    assert.equal(postActAvail.counts.up, 1);
+    assert.equal(postActAvail.counts.down, 1);
+
+    // Also ingest a topology envelope with observedAt < now claiming blackbox address 203.0.113.55
+    // (note: this probe only reads target?.onlineState, not watcher's attributes):
+    await client.ingest(watcherToken, {
+      observerId: "watcher",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "w-claim",
+      observedAt: t20 - 5_000,
+      leaseMs: 120_000,
+      output: {
+        topology: {
+          anchors: ["wg:watcher"],
+          globalAddresses: [{ address: "203.0.113.55", role: "owned" }],
+        },
+        attributes: { "sys.hostname": "watcher" },
+      },
+    });
+    await world.waitForCatchupIdle();
+
+    const bbAvail = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/blackbox-claim/availability?at=${t20}`)
+      ).json(),
+    );
+    // 1 down at activation + 1 up recorded by updateLive when topology claimed 203.0.113.55 at observedAt < now.
+    assert.equal(bbAvail.counts.down, 1);
+    assert.equal(bbAvail.counts.up, 1);
+  });
+});
+
+void it("replaces NeighborCorrection evaluations in-place and reverses probe_hours counts on late self-assertion", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+
+    const { edgeToken: obsToken } = await client.issueEdgeToken("obs-peer");
+    const { edgeToken: obsGoodToken } = await client.issueEdgeToken("obs-good");
+    const { edgeToken: nodeBToken } = await client.issueEdgeToken("node-b");
+    const { edgeToken: nodeCToken } = await client.issueEdgeToken("node-c");
+
+    // Baseline at t0: node-b, node-c, obs-peer exist; obs-good witnesses "egress.ai.ip": "ok" on node-b.
+    await client.ingest(obsToken, {
+      observerId: "obs-peer",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "obs-base",
+      observedAt: t0,
+      leaseMs: 120_000,
+      output: {
+        topology: { anchors: ["wg:obs-peer"] },
+        attributes: { "sys.hostname": "obs-peer" },
+      },
+    });
+    await client.ingest(nodeBToken, {
+      observerId: "node-b",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "b-0",
+      observedAt: t0,
+      leaseMs: 120_000,
+      output: {
+        topology: { anchors: ["wg:node-b"] },
+        attributes: { "sys.hostname": "node-b" },
+      },
+    });
+    await client.ingest(nodeCToken, {
+      observerId: "node-c",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "c-0",
+      observedAt: t0,
+      leaseMs: 120_000,
+      output: {
+        topology: { anchors: ["wg:node-c"] },
+        attributes: { "sys.hostname": "node-c" },
+      },
+    });
+    await client.ingest(obsGoodToken, {
+      observerId: "obs-good",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "good-0",
+      observedAt: t0,
+      leaseMs: 120_000,
+      output: {
+        topology: {
+          anchors: ["wg:obs-good"],
+          neighbors: [
+            {
+              anchors: ["wg:node-b"],
+              attributes: { "egress.ai.ip": "ok" },
+            },
+          ],
+        },
+        attributes: { "sys.hostname": "obs-good" },
+      },
+    });
+
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/peer-ip.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Peer IP",
+  source: "obs-peer",
+  target: { node: "node-b" },
+  evaluate(ctx) {
+    const ip = ctx.target?.attr("egress.ai.ip");
+    return ip === "ok" ? ctx.up({ value: ip }) : ctx.down({ value: String(ip) });
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // Advance 10s (before 30s sweep): obs-peer witnesses hw:migrated (currently unowned, falling back to wg:node-b) as "bad"!
+    world.clock.advance(10_000);
+    const t10 = world.clock.now();
+    await client.ingest(obsToken, {
+      observerId: "obs-peer",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "env-peer-1",
+      observedAt: t10,
+      leaseMs: 120_000,
+      output: {
+        topology: {
+          anchors: ["wg:obs-peer"],
+          neighbors: [
+            {
+              anchors: ["hw:migrated", "wg:node-b"],
+              attributes: { "egress.ai.ip": "bad" },
+            },
+          ],
+        },
+      },
+    });
+    await world.waitForCatchupIdle();
+
+    const availBefore = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/peer-ip/availability?at=${t10}`)
+      ).json(),
+    );
+    assert.equal(availBefore.counts.up, 1); // revision:1
+    assert.equal(availBefore.counts.down, 1); // env-peer-1
+
+    // 2. At t20, node-c sends a late self-assertion covering [t0, t20] claiming primary anchor "hw:migrated"!
+    // repairPeerSamples reassigns (obs-peer, env-peer-1) from node-b -> node-c and emits NeighborCorrection.
+    world.clock.advance(10_000);
+    const t20 = world.clock.now();
+    const selfRes = await fetch(new URL("/api/ingest", world.url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${nodeCToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        envelopes: [
+          {
+            observerId: "node-c",
+            collectorId: "builtin:system",
+            collectorVersion: "1",
+            envelopeId: "c-early",
+            observedAt: t0 + 1_000,
+            leaseMs: 120_000,
+            output: {
+              topology: { anchors: ["wg:node-c", "hw:migrated"] },
+              attributes: { "sys.hostname": "node-c" },
+            },
+          },
+          {
+            observerId: "node-c",
+            collectorId: "builtin:system",
+            collectorVersion: "1",
+            envelopeId: "c-late",
+            observedAt: t20,
+            leaseMs: 120_000,
+            output: {
+              topology: { anchors: ["wg:node-c", "hw:migrated"] },
+              attributes: { "sys.hostname": "node-c" },
+            },
+          },
+        ],
+      }),
+    });
+    assert.equal(selfRes.status, 202);
+    await world.waitForCatchupIdle();
+
+    // Must update existing env-peer-1 in-place with ZERO duplicate rows and reverse probe_hours counts!
+    const evalsAfter = probeEvaluationsResponseSchema.parse(
+      await (
+        await request(`/api/probes/peer-ip/evaluations?from=${t0}&at=${t20}`)
+      ).json(),
+    );
+    const envPeer1Id = Buffer.from(
+      JSON.stringify([
+        t10,
+        JSON.stringify(["envelope", "obs-peer", "env-peer-1"]),
+      ]),
+      "utf8",
+    ).toString("base64url");
+    const repaired = evalsAfter.evaluations.find(
+      (e) => e.evaluationId === `pe_${envPeer1Id}`,
+    );
+    assert.ok(repaired);
+    assert.deepEqual(repaired.outcome, {
+      status: "evaluated",
+      verdict: { state: "up", reading: { value: "ok" } },
+    });
+    assert.equal(
+      evalsAfter.evaluations.filter((e) => e.observedAt === t10).length,
+      1,
+    );
+
+    const availAfter = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/peer-ip/availability?at=${t20}`)
+      ).json(),
+    );
+    assert.equal(availAfter.counts.down, 0);
+    assert.equal(availAfter.counts.up, 2); // revision:1 + repaired env-peer-1
+  });
+});
+
+void it("memoizes probe evaluations, probeLinks, and HostProbeSnapshots in SnapshotCache by (writeGeneration, at)", async () => {
+  const { tokenHash } = await import("../src/auth.ts");
+  const { createCheckService } = await import("../src/check-service.ts");
+  const { createObservability } = await import("../src/observability.ts");
+  const { createApp } = await import("../src/runtime.ts");
+  const { pushWorkspace } = await import("../src/workspace.ts");
+  const { openDatabase } = await import("@enoki/db");
+
+  let now = Date.UTC(2025, 0, 1);
+  const telemetry = createObservability(
+    { now: () => now, subscribe: () => () => {} },
+    () => {},
+  );
+  const database = openDatabase(":memory:");
+  try {
+    const adminToken = "test-admin-secret";
+    const checks = createCheckService(
+      database,
+      telemetry.checkEvaluationFinished,
+      telemetry.snapshots,
+    );
+    const probes = createProbeService(
+      database,
+      telemetry.probeEvaluationFinished,
+      telemetry.snapshots,
+    );
+    const app = createApp(
+      database,
+      tokenHash(adminToken),
+      telemetry,
+      undefined,
+      checks,
+      undefined,
+      undefined,
+      probes,
+    );
+    const api = async (path: string) =>
+      app.request(path, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+
+    database.appendObservations(
+      [
+        probeEnvelope("forest", "f-1", now, {
+          ip: "174.137.58.162",
+          rttMs: 22,
+          serviceUp: true,
+        }),
+        probeEnvelope("band-1", "b-1", now, { serviceUp: true }),
+      ],
+      now,
+      undefined,
+      (obs, corr) => {
+        checks.accept(obs, now, false, corr, true);
+        probes.accept(obs, now, false, corr, true);
+      },
+    );
+
+    const push = pushWorkspace(
+      database,
+      {
+        state: { version: 1, hashes: {} },
+        files: {
+          "probes/local-svc.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Local Svc",
+  source: "forest",
+  evaluate(ctx) {
+    return ctx.self.attr("service.up") ? ctx.up() : ctx.down();
+  },
+} satisfies ProbeDefinition;`,
+          "probes/cross-egress.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Cross Egress",
+  source: "forest",
+  target: { node: "band-1" },
+  evaluate(ctx) {
+    const rtt = ctx.self.metric("egress.ai.rtt_ms");
+    return ctx.up({ value: rtt, unit: ctx.units.duration });
+  },
+} satisfies ProbeDefinition;`,
+        },
+      },
+      now,
+      telemetry,
+      (path, rev) => probes.activate(path, rev as never, now),
+    );
+    assert.ok("result" in push);
+
+    const diagBefore = diagnosticsSnapshotSchema.parse(
+      await (await api("/api/diagnostics")).json(),
+    );
+    const callsBefore = new Map(
+      diagBefore.entries
+        .filter((e) => e.category === "rule" && e.ruleKind === "probe")
+        .map((e) => [e.ruleId, e.stats.calls]),
+    );
+    const cacheBefore = diagBefore.entries.find(
+      (e) => e.category === "snapshot" && e.key === "snapshot-cache",
+    );
+    const hitsBefore = cacheBefore?.counters.hits ?? 0;
+
+    // Issue all four reads at the exact same (writeGeneration, at=now):
+    const topoRes = await api(`/api/topology?at=${now}&include=probeLinks`);
+    assert.equal(topoRes.status, 200);
+    const topoBody = topologyWithProbeLinksSchema.parse(await topoRes.json());
+    assert.equal(topoBody.probeLinks.length, 1);
+
+    const batchRes = await api(`/api/probe-results?at=${now}`);
+    assert.equal(batchRes.status, 200);
+    assert.equal(
+      probeResultsCollectionSchema.parse(await batchRes.json()).items.length,
+      2,
+    );
+
+    const singleRes = await api(`/api/probes/local-svc/result?at=${now}`);
+    assert.equal(singleRes.status, 200);
+
+    const hostSnapshots = probes.readProbesAt(now, now);
+    assert.equal(hostSnapshots.length, 2);
+
+    // Each probe's sandbox MUST have executed ONLY ONCE across all 4 queries!
+    const diagAfter = diagnosticsSnapshotSchema.parse(
+      await (await api("/api/diagnostics")).json(),
+    );
+    for (const ruleId of ["probes/local-svc.ts", "probes/cross-egress.ts"]) {
+      const entry = diagAfter.entries.find(
+        (e) =>
+          e.category === "rule" &&
+          e.ruleKind === "probe" &&
+          e.ruleId === ruleId,
+      );
+      assert.ok(entry);
+      assert.equal(
+        entry.stats.calls - (callsBefore.get(ruleId) ?? 0),
+        1,
+        `Expected 1 cached sandbox call for ${ruleId}, got ${entry.stats.calls - (callsBefore.get(ruleId) ?? 0)}`,
+      );
+    }
+    const cacheAfter = diagAfter.entries.find(
+      (e) => e.category === "snapshot" && e.key === "snapshot-cache",
+    );
+    assert.ok((cacheAfter?.counters.hits ?? 0) >= hitsBefore + 3);
+
+    // Subsequent write increments writeGeneration and invalidates cached probe results.
+    now += 1_000;
+    database.appendObservations(
+      [
+        probeEnvelope("forest", "f-2", now, {
+          ip: "174.137.58.162",
+          rttMs: 77,
+          serviceUp: false,
+        }),
+      ],
+      now,
+      undefined,
+      (obs, corr) => probes.accept(obs, now, false, corr, true),
+    );
+    const updatedHost = probes.readProbesAt(now, now);
+    const localAfter = updatedHost.find((p) => p.probeId === "local-svc");
+    const crossAfter = updatedHost.find((p) => p.probeId === "cross-egress");
+    assert.deepEqual(localAfter?.verdict, { state: "down" });
+    assert.deepEqual(crossAfter?.reading, {
+      value: 77,
+      unit: lensUnits.duration,
+    });
   } finally {
     database.close();
   }

@@ -21,6 +21,7 @@ import type { ProbeRead } from "@enoki/engine";
 import type { Observability } from "./observability.ts";
 import {
   checkIsRetired,
+  checkTarget,
   createQueryContext,
   envelopeSignals,
   evaluateProbe,
@@ -32,7 +33,11 @@ import {
   type QueryContext,
 } from "./rule-data.ts";
 import { probeRunnerFor } from "./rule-runners.ts";
-import type { SnapshotCache } from "./snapshot-cache.ts";
+import type {
+  SnapshotCache,
+  SnapshotProbeBundle,
+  SnapshotProbeItem,
+} from "./snapshot-cache.ts";
 
 const sweepInterval = 30_000;
 
@@ -129,12 +134,14 @@ export function createProbeService(
     trigger: string,
     observedAt: number,
     result: RunResult,
+    replace = false,
   ): boolean {
     return database.recordProbeEvaluation({
       probePath: rule.path,
       trigger,
       observedAt,
       revisionId: rule.revisionId,
+      replace,
       outcome:
         result.status === "failed"
           ? {
@@ -160,6 +167,8 @@ export function createProbeService(
       rule: ProbeRevision;
       at: number;
       trigger: string;
+      recordedHistory: boolean;
+      isCorrection: boolean;
     };
     const changes: readonly (ObservationEnvelope | NeighborCorrection)[] =
       corrections.length === 0
@@ -205,13 +214,19 @@ export function createProbeService(
             database,
             frame(Math.max(now, time)).retired,
           ),
-        updateLive: ({ rule, at, trigger }: LiveTrigger): void => {
+        updateLive: ({
+          rule,
+          at,
+          trigger,
+          recordedHistory,
+          isCorrection,
+        }: LiveTrigger): void => {
           const currentFrame = frame(now);
           const result = run(rule, currentFrame, now, queryAt(now));
-          // Historical packets (at < now) already recorded honestly under their own observedAt;
-          // live frontier evaluation records at now when the change reaches now and refreshes dependency tracking.
-          if (at === now) {
-            record(rule, trigger, now, result);
+          // Record when the envelope arrives at now OR when historical pass skipped recording
+          // (e.g., probe activated in (observedAt, now] or target claim without prior signal match).
+          if (at === now || !recordedHistory) {
+            record(rule, trigger, now, result, isCorrection);
           }
           database.setProbeDependencies(rule.path, result.signals);
         },
@@ -248,21 +263,19 @@ export function createProbeService(
               }),
             ),
           );
-        const trigger =
-          "signals" in change
-            ? JSON.stringify(["correction", change.observedAt, change.signals])
-            : JSON.stringify([
-                "envelope",
-                change.observerId,
-                change.envelopeId,
-              ]);
+        const isCorrection = "signals" in change;
+        const trigger = JSON.stringify([
+          "envelope",
+          change.observerId,
+          change.envelopeId,
+        ]);
         const historical = new Set<string>();
         if (at < now && at >= retainedFrom) {
           for (const rule of database.readRules(at, "probe")) {
             if (skipHistorical(rule, at)) continue;
             const result = run(rule, frame(at), now, queryAt(at));
             if (!matches(result.signals)) continue;
-            record(rule, trigger, at, result);
+            record(rule, trigger, at, result, isCorrection);
             historical.add(rule.path);
           }
         }
@@ -271,15 +284,32 @@ export function createProbeService(
         const topologyChanged =
           "output" in change && change.output.topology !== undefined;
         for (const rule of liveRules) {
-          const targetChanged =
-            topologyChanged && rule.binding.targetAddress !== undefined;
-          if (
-            !livePaths.has(rule.path) &&
-            !historical.has(rule.path) &&
-            !targetChanged
-          )
+          let targetChanged = false;
+          if (topologyChanged && rule.binding.targetAddress !== undefined) {
+            const sourceId = database.resolveNodeId(rule.binding.sourceId);
+            const nextTargetId = checkTarget(rule, frame(now), database).nodeId;
+            if (nextTargetId !== undefined) {
+              const previousTargetIds = database
+                .readProbeDependencies(rule.path)
+                .map((dep) => dep.nodeId)
+                .filter((id) => id !== sourceId);
+              targetChanged =
+                previousTargetIds.length > 0
+                  ? !previousTargetIds.includes(nextTargetId)
+                  : database.resolveNodeId(rule.binding.targetId ?? "") !==
+                    nextTargetId;
+            }
+          }
+          const recordedHistory = historical.has(rule.path);
+          if (!livePaths.has(rule.path) && !recordedHistory && !targetChanged)
             continue;
-          const live = { rule, at, trigger };
+          const live: LiveTrigger = {
+            rule,
+            at,
+            trigger,
+            recordedHistory,
+            isCorrection,
+          };
           if (replay && at < now) {
             pendingReplay.set(rule.path, live);
           } else {
@@ -377,18 +407,73 @@ export function createProbeService(
   }
 
   function buildProbeItem(
-    rule: ProbeRevision,
+    entry: SnapshotProbeItem,
     outcome: Exclude<ProbeEvaluationOutcome, { status: "inactive" }>,
   ): ProbeResultCollectionItem {
     return {
-      probeId: probeIdFromPath(rule.path),
-      revisionId: rule.revisionId,
-      name: rule.binding.header.name,
+      probeId: entry.probeId,
+      revisionId: entry.revisionId,
+      name: entry.name,
       sourceId: outcome.sourceId,
       ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
       ownerNodeId: outcome.ownerNodeId,
       ...outcomeFields(outcome),
     };
+  }
+
+  function buildProbeBundle(
+    at: number,
+    now: number,
+    query: QueryContext = createQueryContext(
+      database,
+      at,
+      now,
+      undefined,
+      snapshots,
+    ),
+  ): SnapshotProbeBundle {
+    const items: SnapshotProbeItem[] = [];
+    const links: ProbeLink[] = [];
+    for (const rule of database.readRules(at, "probe")) {
+      const id = probeIdFromPath(rule.path);
+      const outcome = query.evaluateProbeRule(rule, reportEvaluation, {
+        getRunner: () => probeRunnerFor(rule),
+      });
+      items.push({
+        probeId: id,
+        path: rule.path,
+        revisionId: rule.revisionId,
+        name: rule.binding.header.name,
+        outcome,
+      });
+      if (
+        outcome.status !== "inactive" &&
+        outcome.targetId !== undefined &&
+        outcome.targetId !== outcome.sourceId
+      ) {
+        links.push({
+          kind: "probe",
+          linkId: `probe:${id}`,
+          probeId: id,
+          name: rule.binding.header.name,
+          sourceId: outcome.sourceId,
+          targetId: outcome.targetId,
+          ...outcomeFields(outcome),
+        });
+      }
+    }
+    return { items, links, validUntilNow: query.validUntilNow() };
+  }
+
+  function getProbesBundle(
+    at: number,
+    now: number,
+    query?: QueryContext,
+  ): SnapshotProbeBundle {
+    if (snapshots === undefined) return buildProbeBundle(at, now, query);
+    return snapshots.getOrBuildProbes(database, at, now, () =>
+      buildProbeBundle(at, now, query),
+    );
   }
 
   function readProbe(
@@ -399,10 +484,9 @@ export function createProbeService(
       includeRecent?: boolean;
       includeAvailability?: boolean;
     } = {},
-    query = createQueryContext(database, at, now, undefined, snapshots),
+    query?: QueryContext,
   ): ProbeResultResponse | undefined {
     const path = `probes/${id}.ts`;
-    const rule = database.readRuleAt(path, at, "probe");
     const lifespan = database.readRuleLifespan(path, at);
     if (lifespan === undefined) return undefined;
     const extras = {
@@ -413,7 +497,9 @@ export function createProbeService(
         ? { availability: database.readProbeAvailability(path, at, now) }
         : {}),
     };
-    if (rule === undefined) {
+    const bundle = getProbesBundle(at, now, query);
+    const entry = bundle.items.find((candidate) => candidate.path === path);
+    if (entry === undefined) {
       return {
         at,
         probeId: id,
@@ -425,10 +511,7 @@ export function createProbeService(
         ...extras,
       };
     }
-    const outcome = query.evaluateProbeRule(rule, reportEvaluation, {
-      getRunner: () => probeRunnerFor(rule),
-    });
-    if (outcome.status === "inactive") {
+    if (entry.outcome.status === "inactive") {
       return {
         at,
         probeId: id,
@@ -437,13 +520,13 @@ export function createProbeService(
         ...(lifespan.latestEndedAt === undefined
           ? {}
           : { latestEndedAt: lifespan.latestEndedAt }),
-        retiredAt: outcome.retiredAt,
+        retiredAt: entry.outcome.retiredAt,
         ...extras,
       };
     }
     return {
       at,
-      ...buildProbeItem(rule, outcome),
+      ...buildProbeItem(entry, entry.outcome),
       ...extras,
     };
   }
@@ -456,37 +539,36 @@ export function createProbeService(
       includeRecent?: boolean;
       includeAvailability?: boolean;
     } = {},
-    query = createQueryContext(database, at, now, undefined, snapshots),
+    query?: QueryContext,
   ): ProbeResultsCollection {
-    const filterNodeId =
-      options.node === undefined
-        ? undefined
-        : query.resolveEndpoint(options.node);
-    if (
-      filterNodeId !== undefined &&
-      query.retiredAt(filterNodeId) !== undefined
-    ) {
-      return { at, items: [] };
-    }
-    const items: ProbeResultCollectionItem[] = [];
-    for (const rule of database.readRules(at, "probe")) {
-      if (filterNodeId !== undefined) {
-        const sourceId = query.resolveEndpoint(rule.binding.sourceId);
-        const { nodeId: targetId } = query.targetOf(rule);
-        if ((targetId ?? sourceId) !== filterNodeId) continue;
+    let filterNodeId: string | undefined;
+    if (options.node !== undefined) {
+      const ctx =
+        query ?? createQueryContext(database, at, now, undefined, snapshots);
+      filterNodeId = ctx.resolveEndpoint(options.node);
+      if (ctx.retiredAt(filterNodeId) !== undefined) {
+        return { at, items: [] };
       }
-      const outcome = query.evaluateProbeRule(rule, reportEvaluation, {
-        getRunner: () => probeRunnerFor(rule),
-      });
-      if (outcome.status === "inactive") continue;
+    }
+    const bundle = getProbesBundle(at, now, query);
+    const items: ProbeResultCollectionItem[] = [];
+    for (const entry of bundle.items) {
+      if (entry.outcome.status === "inactive") continue;
+      if (
+        filterNodeId !== undefined &&
+        entry.outcome.ownerNodeId !== filterNodeId
+      )
+        continue;
       items.push({
-        ...buildProbeItem(rule, outcome),
+        ...buildProbeItem(entry, entry.outcome),
         ...(options.includeRecent
-          ? { recent: database.readRecentProbeEvaluations(rule.path, at, now) }
+          ? {
+              recent: database.readRecentProbeEvaluations(entry.path, at, now),
+            }
           : {}),
         ...(options.includeAvailability
           ? {
-              availability: database.readProbeAvailability(rule.path, at, now),
+              availability: database.readProbeAvailability(entry.path, at, now),
             }
           : {}),
       });
@@ -494,66 +576,18 @@ export function createProbeService(
     return { at, items };
   }
 
-  function evaluateCrossProbeRule(
-    query: QueryContext,
-    rule: ProbeRevision,
-  ): ProbeLink | undefined {
-    const sourceId = query.resolveEndpoint(rule.binding.sourceId);
-    const { nodeId: targetId } = query.targetOf(rule);
-    if (targetId === undefined || targetId === sourceId) return undefined;
-    if (
-      query.retiredAt(sourceId) !== undefined ||
-      query.retiredAt(targetId) !== undefined
-    )
-      return undefined;
-    const outcome = query.evaluateProbeRule(rule, reportEvaluation, {
-      getRunner: () => probeRunnerFor(rule),
-    });
-    if (
-      outcome.status === "inactive" ||
-      outcome.targetId === undefined ||
-      outcome.targetId === outcome.sourceId
-    )
-      return undefined;
-    const id = probeIdFromPath(rule.path);
-    return {
-      kind: "probe",
-      linkId: `probe:${id}`,
-      probeId: id,
-      name: rule.binding.header.name,
-      sourceId: outcome.sourceId,
-      targetId: outcome.targetId,
-      ...outcomeFields(outcome),
-    };
-  }
-
   function readProbeLinks(
     at: number,
     now: number,
     filterNodeId?: string,
-    query: QueryContext = createQueryContext(
-      database,
-      at,
-      now,
-      undefined,
-      snapshots,
-    ),
+    query?: QueryContext,
   ): ProbeLink[] {
-    const links: ProbeLink[] = [];
-    for (const rule of database.readRules(at, "probe")) {
-      const sourceId = query.resolveEndpoint(rule.binding.sourceId);
-      const { nodeId: targetId } = query.targetOf(rule);
-      if (targetId === undefined || targetId === sourceId) continue;
-      if (
-        filterNodeId !== undefined &&
-        sourceId !== filterNodeId &&
-        targetId !== filterNodeId
-      )
-        continue;
-      const link = evaluateCrossProbeRule(query, rule);
-      if (link !== undefined) links.push(link);
-    }
-    return links;
+    const bundle = getProbesBundle(at, now, query);
+    if (filterNodeId === undefined) return [...bundle.links];
+    return bundle.links.filter(
+      (link) =>
+        link.sourceId === filterNodeId || link.targetId === filterNodeId,
+    );
   }
 
   function readProbeLink(
@@ -563,35 +597,39 @@ export function createProbeService(
   ): ProbeLink | undefined {
     const path = `probes/${id}.ts`;
     if (!rulePathSchema.safeParse(path).success) return undefined;
-    const rule = database.readRuleAt(path, at, "probe");
-    if (rule === undefined) return undefined;
-    return evaluateCrossProbeRule(
-      createQueryContext(database, at, now, undefined, snapshots),
-      rule,
-    );
+    if (database.readRuleAt(path, at, "probe") === undefined) return undefined;
+    return getProbesBundle(at, now).links.find((link) => link.probeId === id);
   }
 
-  /** Pre-reads active probe snapshots, consecutive failure counts, and 90-day availability for host orchestrators such as alerts. */
-  function readProbesAt(
+  function buildHostSnapshots(
+    bundle: SnapshotProbeBundle,
     at: number,
     now: number,
-    query = createQueryContext(database, at, now, undefined, snapshots),
-  ): HostProbeSnapshot[] {
+  ): readonly HostProbeSnapshot[] {
     const entries: HostProbeSnapshot[] = [];
-    for (const rule of database.readRules(at, "probe")) {
-      const outcome = query.evaluateProbeRule(rule, reportEvaluation, {
-        getRunner: () => probeRunnerFor(rule),
-      });
+    for (const entry of bundle.items) {
+      const { outcome } = entry;
       if (outcome.status === "inactive") continue;
       const reading =
         outcome.status === "evaluated" && "reading" in outcome.verdict
           ? outcome.verdict.reading
           : undefined;
+      let consecutiveFailures = 0;
+      if (outcome.status === "evaluated" && outcome.verdict.state === "down") {
+        const dbDown = database.readConsecutiveProbeFailures(entry.path, at);
+        const latest = database.readLatestProbeEvaluation(entry.path, at);
+        const alreadyRecordedDownAtAt =
+          latest !== undefined &&
+          latest.observedAt === at &&
+          latest.outcome.status === "evaluated" &&
+          latest.outcome.verdict.state === "down";
+        consecutiveFailures = alreadyRecordedDownAtAt ? dbDown : dbDown + 1;
+      }
       entries.push({
-        probeId: probeIdFromPath(rule.path),
-        path: rule.path,
-        revisionId: rule.revisionId,
-        name: rule.binding.header.name,
+        probeId: entry.probeId,
+        path: entry.path,
+        revisionId: entry.revisionId,
+        name: entry.name,
         sourceId: outcome.sourceId,
         ...(outcome.targetId === undefined
           ? {}
@@ -604,14 +642,32 @@ export function createProbeService(
         ...(outcome.status === "insufficient"
           ? { retainedFrom: outcome.retainedFrom }
           : {}),
-        consecutiveFailures: database.readConsecutiveProbeFailures(
-          rule.path,
-          at,
-        ),
-        availability: database.readProbeAvailability(rule.path, at, now),
+        consecutiveFailures,
+        availability: database.readProbeAvailability(entry.path, at, now),
       });
     }
     return entries;
+  }
+
+  /** Pre-reads active probe snapshots, consecutive failure counts, and 90-day availability for host orchestrators such as alerts. */
+  function readProbesAt(
+    at: number,
+    now: number,
+    query?: QueryContext,
+  ): readonly HostProbeSnapshot[] {
+    if (snapshots === undefined) {
+      return buildHostSnapshots(buildProbeBundle(at, now, query), at, now);
+    }
+    const dayStart = Math.floor(at / 86_400_000) * 86_400_000;
+    const rawRetainedFrom = probeRawRetainedFrom(now);
+    return snapshots.getOrBuildHostProbes(
+      database,
+      at,
+      now,
+      { dayStart, rawRetainedFrom },
+      () => buildProbeBundle(at, now, query),
+      (bundle) => buildHostSnapshots(bundle, at, now),
+    );
   }
 
   return {

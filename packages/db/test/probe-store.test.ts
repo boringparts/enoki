@@ -377,3 +377,98 @@ void it("supports recent-180 queries, cursor pagination, consecutive failures, a
   );
   assert.deepEqual(availBoundary.counts, { up: 0, down: 1, unknown: 0 });
 });
+
+void it("replaces existing evaluations in-place when replace is true and reverses probe_hours accurately", (t) => {
+  const db = openDatabase(":memory:");
+  t.after(() => db.close());
+
+  const t0 = Date.UTC(2025, 0, 1);
+  const path = "probes/repair.ts";
+  const rev = registerProbe(db, path, t0);
+  const trigger = JSON.stringify(["envelope", "obs-peer", "env-1"]);
+
+  assert.equal(
+    db.recordProbeEvaluation({
+      probePath: path,
+      trigger,
+      observedAt: t0 + 10_000,
+      revisionId: rev.revisionId,
+      outcome: {
+        status: "evaluated",
+        verdict: { state: "down", reading: { value: "bad" } },
+      },
+    }),
+    true,
+  );
+  assert.equal(db.readConsecutiveProbeFailures(path, t0 + 10_000), 1);
+
+  // Without replace, duplicate trigger is ignored.
+  assert.equal(
+    db.recordProbeEvaluation({
+      probePath: path,
+      trigger,
+      observedAt: t0 + 10_000,
+      revisionId: rev.revisionId,
+      outcome: {
+        status: "evaluated",
+        verdict: { state: "up", reading: { value: "ok" } },
+      },
+    }),
+    false,
+  );
+
+  // With replace: true, the evaluation updates in-place and reverses probe_hours counts.
+  const genBefore = db.writeGeneration();
+  assert.equal(
+    db.recordProbeEvaluation({
+      probePath: path,
+      trigger,
+      observedAt: t0 + 10_000,
+      revisionId: rev.revisionId,
+      outcome: {
+        status: "evaluated",
+        verdict: { state: "up", reading: { value: "ok" } },
+      },
+      replace: true,
+    }),
+    true,
+  );
+  assert.equal(db.writeGeneration(), genBefore + 1);
+
+  const count = db.sqlite
+    .prepare(
+      "SELECT count(*) AS count FROM probe_evaluations WHERE probe_path = ?",
+    )
+    .get(path) as { count: number };
+  assert.equal(count.count, 1);
+  assert.equal(db.readConsecutiveProbeFailures(path, t0 + 10_000), 0);
+
+  const hours = db.sqlite
+    .prepare(
+      "SELECT up_count AS up, down_count AS down, unknown_count AS unknown FROM probe_hours WHERE probe_path = ?",
+    )
+    .get(path) as { up: number; down: number; unknown: number };
+  assert.deepEqual({ ...hours }, { up: 1, down: 0, unknown: 0 });
+
+  // Evaluate two hours later so hourly bucket reversal across hours is also verified cleanly.
+  const avail = db.readProbeAvailability(path, t0 + 2 * 3_600_000);
+  assert.deepEqual(avail.counts, { up: 1, down: 0, unknown: 0 });
+  assert.equal(avail.availability, 1);
+
+  // Replacing up -> failed decrements up_count cleanly without adding failed to probe_hours.
+  db.recordProbeEvaluation({
+    probePath: path,
+    trigger,
+    observedAt: t0 + 10_000,
+    revisionId: rev.revisionId,
+    outcome: {
+      status: "failed",
+      errorCode: "probe_evaluation_failed",
+      error: "boom",
+    },
+    replace: true,
+  });
+  const afterFail = db.readProbeAvailability(path, t0 + 2 * 3_600_000);
+  assert.deepEqual(afterFail.counts, { up: 0, down: 0, unknown: 0 });
+  assert.equal(afterFail.availability, null);
+});

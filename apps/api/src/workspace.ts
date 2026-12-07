@@ -59,12 +59,7 @@ const tsconfig =
         strict: true,
         noEmit: true,
       },
-      include: [
-        "checks/*.ts",
-        "probes/**/*.ts",
-        "lenses/*.ts",
-        ".enoki/sdk.d.ts",
-      ],
+      include: ["checks/*.ts", "probes/*.ts", "lenses/*.ts", ".enoki/sdk.d.ts"],
     },
     null,
     2,

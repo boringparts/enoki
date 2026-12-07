@@ -51,6 +51,7 @@ export type ProbeEvaluationInput = {
   observedAt: number;
   revisionId: number;
   outcome: RecordedProbeEvaluationOutcome;
+  replace?: boolean;
 };
 
 type ProbeEvaluationRow = {
@@ -199,6 +200,22 @@ export function createProbeStore(sqlite: DatabaseSync) {
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(probe_path, trigger) DO NOTHING
   `);
+  const selectExistingEvaluation = sqlite.prepare(`
+    SELECT observed_at AS observedAt, state FROM probe_evaluations
+    WHERE probe_path = ? AND trigger = ?
+  `);
+  const upsertEvaluation = sqlite.prepare(`
+    INSERT INTO probe_evaluations(
+      probe_path, trigger, observed_at, revision_id, state, reading_json, error
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(probe_path, trigger) DO UPDATE SET
+      observed_at = excluded.observed_at,
+      revision_id = excluded.revision_id,
+      state = excluded.state,
+      reading_json = excluded.reading_json,
+      error = excluded.error
+  `);
   const upsertHour = sqlite.prepare(`
     INSERT INTO probe_hours(probe_path, hour_start, up_count, down_count, unknown_count)
     VALUES (?, ?, ?, ?, ?)
@@ -206,6 +223,13 @@ export function createProbeStore(sqlite: DatabaseSync) {
       up_count = up_count + excluded.up_count,
       down_count = down_count + excluded.down_count,
       unknown_count = unknown_count + excluded.unknown_count
+  `);
+  const decrementHour = sqlite.prepare(`
+    UPDATE probe_hours SET
+      up_count = max(0, up_count - ?),
+      down_count = max(0, down_count - ?),
+      unknown_count = max(0, unknown_count - ?)
+    WHERE probe_path = ? AND hour_start = ?
   `);
   const findEvaluation = sqlite.prepare(
     "SELECT 1 FROM probe_evaluations WHERE probe_path = ? AND trigger = ?",
@@ -389,41 +413,79 @@ export function createProbeStore(sqlite: DatabaseSync) {
       observedAt,
       revisionId,
       outcome,
+      replace = false,
     }: ProbeEvaluationInput): boolean {
-      if (outcome.status === "failed") {
+      const nextState: ProbeEvaluationRow["state"] =
+        outcome.status === "failed" ? "failed" : outcome.verdict.state;
+      const readingJson =
+        outcome.status === "evaluated" &&
+        outcome.verdict.state !== "unknown" &&
+        outcome.verdict.reading !== undefined
+          ? JSON.stringify(outcome.verdict.reading)
+          : null;
+      const error = outcome.status === "failed" ? outcome.error : null;
+
+      if (!replace) {
         const result = insertEvaluation.run(
           probePath,
           trigger,
           observedAt,
           revisionId,
-          "failed",
-          null,
-          outcome.error,
+          nextState,
+          readingJson,
+          error,
         );
-        return result.changes === 1;
+        if (result.changes !== 1) return false;
+        if (nextState !== "failed") {
+          upsertHour.run(
+            probePath,
+            floorHour(observedAt),
+            nextState === "up" ? 1 : 0,
+            nextState === "down" ? 1 : 0,
+            nextState === "unknown" ? 1 : 0,
+          );
+        }
+        return true;
       }
-      const { verdict } = outcome;
-      const readingJson =
-        verdict.state !== "unknown" && verdict.reading !== undefined
-          ? JSON.stringify(verdict.reading)
-          : null;
-      const result = insertEvaluation.run(
+
+      const existing = selectExistingEvaluation.get(probePath, trigger) as
+        | { observedAt: number; state: ProbeEvaluationRow["state"] }
+        | undefined;
+      upsertEvaluation.run(
         probePath,
         trigger,
         observedAt,
         revisionId,
-        verdict.state,
+        nextState,
         readingJson,
-        null,
+        error,
       );
-      if (result.changes !== 1) return false;
-      upsertHour.run(
-        probePath,
-        floorHour(observedAt),
-        verdict.state === "up" ? 1 : 0,
-        verdict.state === "down" ? 1 : 0,
-        verdict.state === "unknown" ? 1 : 0,
-      );
+      const nextHour = floorHour(observedAt);
+      if (
+        existing !== undefined &&
+        existing.state === nextState &&
+        floorHour(existing.observedAt) === nextHour
+      ) {
+        return true;
+      }
+      if (existing !== undefined && existing.state !== "failed") {
+        decrementHour.run(
+          existing.state === "up" ? 1 : 0,
+          existing.state === "down" ? 1 : 0,
+          existing.state === "unknown" ? 1 : 0,
+          probePath,
+          floorHour(existing.observedAt),
+        );
+      }
+      if (nextState !== "failed") {
+        upsertHour.run(
+          probePath,
+          nextHour,
+          nextState === "up" ? 1 : 0,
+          nextState === "down" ? 1 : 0,
+          nextState === "unknown" ? 1 : 0,
+        );
+      }
       return true;
     },
     readLatestProbeEvaluation(

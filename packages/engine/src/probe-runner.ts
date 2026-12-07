@@ -458,8 +458,14 @@ function probeProgram(
     },
   });
 
-  const result: unknown = Reflect.apply(evaluate, undefined, [ctx]);
-  active();
+  let result: unknown;
+  try {
+    result = Reflect.apply(evaluate, undefined, [ctx]);
+    active();
+  } catch (error) {
+    if (error === stop) return Object.freeze({ state: "unknown" as const });
+    throw error;
+  }
   if (!isPlainObject(result)) {
     throw new Error(
       "Return a ProbeVerdict ({ state: 'up' | 'down' | 'unknown', reading? }) from evaluate(ctx).",
@@ -497,7 +503,6 @@ export function createProbeRunner(javascript: string) {
       lookup: (request: ProbeRead) => ProbeReading | undefined,
       options: ProbeEvaluationOptions = {},
     ): RuleExecution<ProbeVerdict> {
-      let unavailable = false;
       let lookupError: Error | undefined;
       const invocation: InternalInvocation = {
         at,
@@ -517,12 +522,6 @@ export function createProbeRunner(javascript: string) {
           const request = JSON.parse(wire) as ProbeRead;
           try {
             const reading = lookup(request);
-            if (
-              request.kind !== "fresh" &&
-              (reading === undefined || reading.stale)
-            ) {
-              unavailable = true;
-            }
             return JSON.stringify({ reading });
           } catch (error) {
             lookupError =
@@ -542,13 +541,6 @@ export function createProbeRunner(javascript: string) {
         };
       }
       if (!execution.ok) {
-        if (unavailable) {
-          return {
-            ok: true,
-            value: { state: "unknown" },
-            measurement: execution.measurement,
-          };
-        }
         return execution;
       }
       const verdict = probeVerdictSchema.safeParse(execution.value);

@@ -385,4 +385,39 @@ export default {
     assert.equal(badRes.ok, false, badBody);
     if (!badRes.ok) assert.equal(badRes.errorCode, "rule_failed");
   }
+
+  // Caught missing/stale read must NOT swallow subsequent step budget exhaustion or thrown runtime errors.
+  const catchThenLoopRunner = createProbeRunner(`exports.default = {
+    name: "CatchThenLoop", source: "forest",
+    evaluate(ctx) {
+      try { ctx.self.attr("missing"); } catch {}
+      while (true) {}
+    }
+  };`);
+  const catchThenLoop = catchThenLoopRunner.evaluate(
+    probeInvocation({ at: baseNow }),
+    () => undefined,
+    { stepBudget: 2_000 },
+  );
+  assert.equal(catchThenLoop.ok, false);
+  if (!catchThenLoop.ok) {
+    assert.equal(catchThenLoop.errorCode, "step_budget_exceeded");
+  }
+
+  const catchThenThrowRunner = createProbeRunner(`exports.default = {
+    name: "CatchThenThrow", source: "forest",
+    evaluate(ctx) {
+      try { ctx.self.attr("missing"); } catch {}
+      throw new Error("boom");
+    }
+  };`);
+  const catchThenThrow = catchThenThrowRunner.evaluate(
+    probeInvocation({ at: baseNow }),
+    () => undefined,
+  );
+  assert.equal(catchThenThrow.ok, false);
+  if (!catchThenThrow.ok) {
+    assert.equal(catchThenThrow.errorCode, "rule_failed");
+    assert.match(catchThenThrow.error.message, /boom/u);
+  }
 });

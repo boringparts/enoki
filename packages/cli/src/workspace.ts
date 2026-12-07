@@ -276,6 +276,7 @@ function previewLines(
         ? formatUnitValue(
             reading.value,
             "unit" in reading ? reading.unit : undefined,
+            { at },
           )
         : String(reading.value);
     return `${value.state} (${formatted})`;
