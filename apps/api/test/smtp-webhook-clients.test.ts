@@ -193,7 +193,7 @@ void it("delivers SMTP mail over plaintext, STARTTLS, and implicit TLS with AUTH
     /timeout|timed out/iu,
   );
 
-  // 5. Refuse plaintext security: "none" on non-loopback hosts.
+  // 5. Refuse plaintext security: "none" on non-loopback hosts and malformed bracketed hosts.
   for (const remoteHost of ["10.77.0.3", "smtp.example.test"]) {
     await assert.rejects(
       sendSmtpMail({
@@ -211,6 +211,58 @@ void it("delivers SMTP mail over plaintext, STARTTLS, and implicit TLS with AUTH
       }),
       /loopback/iu,
     );
+  }
+  for (const malformedHost of ["[localhost]", "[127.0.0.1]"]) {
+    await assert.rejects(
+      sendSmtpMail({
+        config: {
+          kind: "smtp",
+          host: malformedHost,
+          port: 465,
+          security: "tls",
+          from: "alerts@enoki.test",
+          to: ["ops@enoki.test"],
+        },
+        messageId: "<bad-bracket@enoki.test>",
+        subject: "Rejected bracketed non-IPv6 host",
+        body: "Body",
+      }),
+      /valid hostname/iu,
+    );
+  }
+
+  // 6. Deliver over bracketed IPv6 loopback (`[::1]`) with plaintext and STARTTLS.
+  let ipv6Starttls:
+    | Awaited<ReturnType<typeof createLoopbackSmtpServer>>
+    | undefined;
+  try {
+    ipv6Starttls = await createLoopbackSmtpServer(
+      { mode: "starttls", host: "::1" },
+      cert,
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT") throw error;
+  }
+  if (ipv6Starttls !== undefined) {
+    const server = ipv6Starttls;
+    t.after(() => server.close());
+    await sendSmtpMail({
+      config: {
+        kind: "smtp",
+        host: "[::1]",
+        port: server.port,
+        security: "starttls",
+        from: "alerts@enoki.test",
+        to: ["ops@enoki.test"],
+        rejectUnauthorized: false,
+      },
+      messageId: "<ipv6-starttls@enoki.test>",
+      subject: "IPv6 STARTTLS",
+      body: "Delivered over [::1]",
+    });
+    assert.equal(server.messages.length, 1);
+    assert.equal(server.messages[0]?.starttlsUpgraded, true);
   }
 });
 

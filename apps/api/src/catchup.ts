@@ -113,6 +113,7 @@ export function createCatchupQueue({
       ) {
         head.remainingBytes = 0;
         queue.shift();
+        head.alertSession?.release?.();
         converged = head.reachesLiveFrontier;
       } else {
         const consumedBytes = Math.min(
@@ -126,6 +127,7 @@ export function createCatchupQueue({
     } catch {
       failed = true;
       queue.shift();
+      head.alertSession?.release?.();
       telemetry.internalError("catchup_slice_failed", startedAt);
     } finally {
       draining = false;
@@ -186,6 +188,7 @@ export function createCatchupQueue({
         totalItems === 0 &&
         (alertSession === undefined || alertSession.isDone())
       ) {
+        alertSession?.release?.();
         return;
       }
       queue.push({
@@ -215,6 +218,9 @@ export function createCatchupQueue({
       if (scheduled !== undefined) {
         clearImmediate(scheduled);
         scheduled = undefined;
+      }
+      for (const item of queue) {
+        item.alertSession?.release?.();
       }
       queue.length = 0;
       resolveIdleWaiters();

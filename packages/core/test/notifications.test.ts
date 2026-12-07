@@ -83,8 +83,34 @@ void it("validates notification sink names, SMTP/webhook configs, and header inj
   }
   assert.equal(isLoopbackSmtpHost("10.77.0.3"), false);
   assert.equal(isLoopbackSmtpHost("smtp.example.test"), false);
+  assert.equal(isLoopbackSmtpHost("[localhost]"), false);
+  assert.equal(isLoopbackSmtpHost("[127.0.0.1]"), false);
 
   for (const badConfig of [
+    {
+      kind: "smtp",
+      host: "[localhost]",
+      port: 2525,
+      security: "none",
+      from: "a@b.test",
+      to: ["c@d.test"],
+    },
+    {
+      kind: "smtp",
+      host: "[127.0.0.1]",
+      port: 2525,
+      security: "tls",
+      from: "a@b.test",
+      to: ["c@d.test"],
+    },
+    {
+      kind: "smtp",
+      host: "[localhost]",
+      port: 465,
+      security: "tls",
+      from: "a@b.test",
+      to: ["c@d.test"],
+    },
     {
       kind: "smtp",
       host: "10.77.0.3",

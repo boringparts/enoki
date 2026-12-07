@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
+  activeAlertsResponseSchema,
   diagnosticsSnapshotSchema,
   notificationWebhookPayloadSchema,
   probeEvaluationsResponseSchema,
@@ -812,13 +813,15 @@ export default {
     };
 
     const readTransitions = async (from = t0) =>
-      timelineSurfaceSchema.parse(
-        await (
-          await request(
-            `/api/timeline?kind=transitionEvent&from=${from}&limit=200`,
-          )
-        ).json(),
-      ).events;
+      timelineSurfaceSchema
+        .parse(
+          await (
+            await request(
+              `/api/timeline?kind=transitionEvent&from=${from}&limit=200`,
+            )
+          ).json(),
+        )
+        .events.flatMap((ev) => (ev.kind === "transitionEvent" ? [ev] : []));
 
     // 1. Live node sends heartbeats while backfill-node is disconnected (t0+60s).
     world.clock.advance(60_000);
@@ -981,5 +984,571 @@ export default {
       "open:global-node-b-wan:critical",
       "open:node-b-load:critical",
     ]);
+  });
+});
+
+void it("rewinds and converges cross-node/global alerts and pure-probe rules behind concurrent live heartbeats without duplicating existing transitions", async (t) => {
+  const webhook = await startWebhookRecorder(t);
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken: tokenA } = await client.issueEdgeToken("node-a");
+    const { edgeToken: tokenB } = await client.issueEdgeToken("node-b");
+
+    const t0 = world.clock.now();
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-0", t0, true, 120_000, { load: 10 }),
+    );
+    await client.ingest(
+      tokenB,
+      probeEnvelope("node-b", "b-0", t0, true, 60_000, { load: 10 }),
+    );
+
+    const sinkRes = await request("/api/notification-sinks/ops-hook", "PUT", {
+      kind: "webhook",
+      url: webhook.url,
+    });
+    assert.equal(sinkRes.status, 200);
+
+    const pulled = await (await request("/api/workspace/pull")).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/wan-b.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "WAN B",
+  source: "node-b",
+  ttlSeconds: 600,
+  evaluate(ctx) {
+    return ctx.self.metric("probe.ok") === 1 ? ctx.up() : ctx.down({ value: "down" });
+  }
+} satisfies ProbeDefinition;`,
+        "alerts/fleet-cpu.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Fleet Load",
+  ttlSeconds: 600,
+  debounce: 1,
+  evaluate(ctx) {
+    const hot = ctx.nodes().find((n) => (n.metric("sys.load") ?? 0) >= 90);
+    if (hot !== undefined) {
+      return ctx.critical({ value: hot.metric("sys.load") ?? 90 });
+    }
+    return ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "alerts/a-watches-b.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "A Watches B",
+  ttlSeconds: 600,
+  debounce: 1,
+  evaluate(ctx) {
+    if (ctx.self.title !== "node-a") return ctx.notApplicable();
+    const loadB = ctx.node("node-b").metric("sys.load");
+    if (loadB === undefined) return ctx.unknown();
+    return loadB >= 90 ? ctx.critical({ value: loadB }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "alerts/probe-fleet.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Probe Fleet",
+  ttlSeconds: 600,
+  debounce: 1,
+  evaluate(ctx) {
+    const p = ctx.probe("wan-b");
+    if (p.status !== "evaluated") return ctx.unknown();
+    return p.state === "down" ? ctx.critical({ value: "down" }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (
+      ctx.event.alertId === "fleet-cpu" ||
+      ctx.event.alertId === "a-watches-b" ||
+      ctx.event.alertId === "probe-fleet"
+    ) {
+      return { sinks: ["ops-hook"] };
+    }
+    return ctx.suppress("ignore-other");
+  }
+} satisfies NotificationPolicyDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const postCatchupBatch = async (
+      token: string,
+      payload: {
+        envelopes: readonly ObservationEnvelope[];
+        disconnectionRecord?: {
+          startedAt: number;
+          recoveredAt: number;
+          frozenSnapshot: Record<string, unknown>;
+        };
+      },
+    ) => {
+      const response = await fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(response.status, 202);
+      await world.waitForCatchupIdle();
+      await delay(20);
+    };
+
+    const readTransitions = async (from = t0) =>
+      timelineSurfaceSchema
+        .parse(
+          await (
+            await request(
+              `/api/timeline?kind=transitionEvent&from=${from}&limit=200`,
+            )
+          ).json(),
+        )
+        .events.flatMap((ev) => (ev.kind === "transitionEvent" ? [ev] : []));
+
+    // 1. Live heartbeat on node-a at t0+60s (+ brief live spike at t0+45s..t0+55s) advances lastObservationAt.
+    world.clock.advance(45_000);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-1", t0 + 45_000, true, 60_000, { load: 95 }),
+    );
+    world.clock.advance(10_000);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-2", t0 + 55_000, true, 60_000, { load: 10 }),
+    );
+    world.clock.advance(5_000);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-3", t0 + 60_000, true, 60_000, { load: 10 }),
+    );
+    await delay(20);
+    // Clear live open/recover deliveries from node-a's live spike before node-b backfills.
+    webhook.deliveries.length = 0;
+
+    // 2. node-b backfills recovered outage [t0+20s, t0+35s] wrapping before node-a's t0+45s/55s live transitions.
+    world.clock.advance(5_000);
+    await postCatchupBatch(tokenB, {
+      envelopes: [
+        probeEnvelope("node-b", "b-1", t0 + 20_000, false, 60_000, {
+          load: 99,
+        }),
+        probeEnvelope("node-b", "b-2", t0 + 35_000, true, 60_000, { load: 12 }),
+      ],
+      disconnectionRecord: {
+        startedAt: t0 + 20_000,
+        recoveredAt: t0 + 65_000,
+        frozenSnapshot: { phase: "recovered-overlap" },
+      },
+    });
+
+    assert.equal(
+      webhook.deliveries.length,
+      0,
+      "Recovered historical backfill behind online heartbeat must emit zero stale notifications",
+    );
+    assert.deepEqual(
+      activeAlertsResponseSchema.parse(
+        await (await request("/api/alerts")).json(),
+      ).alerts,
+      [],
+    );
+
+    const recoveredTransitions = await readTransitions(t0 + 1);
+    const fleetAt45 = recoveredTransitions.filter(
+      (ev) => ev.alertId === "fleet-cpu" && ev.observedAt === t0 + 45_000,
+    );
+    const fleetAt55 = recoveredTransitions.filter(
+      (ev) => ev.alertId === "fleet-cpu" && ev.observedAt === t0 + 55_000,
+    );
+    assert.equal(
+      fleetAt45.length,
+      1,
+      "Existing live transition at t0+45s must not be duplicated on rewind",
+    );
+    assert.equal(
+      fleetAt55.length,
+      1,
+      "Existing live recovery at t0+55s must not be duplicated on rewind",
+    );
+    for (const id of ["fleet-cpu", "a-watches-b", "probe-fleet"]) {
+      assert.ok(
+        recoveredTransitions.some(
+          (ev) =>
+            ev.alertId === id &&
+            ev.observedAt === t0 + 20_000 &&
+            ev.toState === "critical",
+        ),
+        `Expected historical critical transition for ${id} at t0+20s`,
+      );
+      assert.ok(
+        recoveredTransitions.some(
+          (ev) =>
+            ev.alertId === id &&
+            ev.observedAt === t0 + 35_000 &&
+            ev.toState === "ok",
+        ),
+        `Expected historical recovery transition for ${id} at t0+35s`,
+      );
+    }
+
+    // 3. Ongoing backfill outage: node-a advances lastObservationAt to t0+120s; node-b backfills [t0+90s, t0+110s] + live frontier at now=t0+125s.
+    world.clock.advance(55_000); // t0 + 120_000
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-4", t0 + 120_000, true, 60_000, { load: 10 }),
+    );
+    await delay(20);
+    webhook.deliveries.length = 0;
+
+    const nowStillCritical = world.clock.advance(5_000); // t0 + 125_000
+    await postCatchupBatch(tokenB, {
+      envelopes: [
+        probeEnvelope("node-b", "b-3", t0 + 90_000, false, 60_000, {
+          load: 99,
+        }),
+        probeEnvelope("node-b", "b-4", t0 + 110_000, false, 60_000, {
+          load: 99,
+        }),
+      ],
+      disconnectionRecord: {
+        startedAt: t0 + 90_000,
+        recoveredAt: nowStillCritical,
+        frozenSnapshot: { phase: "still-critical" },
+      },
+    });
+
+    const activeNow = activeAlertsResponseSchema.parse(
+      await (await request("/api/alerts")).json(),
+    ).alerts;
+    const activeIds = activeNow.map((a) => `${a.alertId}:${a.severity}`).sort();
+    assert.deepEqual(activeIds, [
+      "a-watches-b:critical",
+      "fleet-cpu:critical",
+      "probe-fleet:critical",
+    ]);
+
+    const deliveredNow = webhook.deliveries
+      .map((d) => {
+        const payload = notificationWebhookPayloadSchema.parse(d.parsed);
+        return `${payload.action}:${payload.alertId}:${payload.toState}`;
+      })
+      .sort();
+    assert.deepEqual(deliveredNow, [
+      "open:a-watches-b:critical",
+      "open:fleet-cpu:critical",
+      "open:probe-fleet:critical",
+    ]);
+  });
+});
+
+void it("evicts stalled mid-chunk catchup states after 60s and never leaks stale skipped instances into frontierOrigin", async (t) => {
+  const webhook = await startWebhookRecorder(t);
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken: tokenA } = await client.issueEdgeToken("node-a");
+    const { edgeToken: tokenB } = await client.issueEdgeToken("node-b");
+    const { edgeToken: tokenC } = await client.issueEdgeToken("node-c");
+
+    const t0 = world.clock.now();
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-0", t0, true, 300_000, {
+        load: 10,
+        attributes: { "sys.lifecycle": "alwaysOn" },
+      }),
+    );
+    await client.ingest(
+      tokenB,
+      probeEnvelope("node-b", "b-0", t0, true, 30_000, {
+        load: 10,
+        attributes: { "sys.lifecycle": "alwaysOn" },
+      }),
+    );
+
+    const sinkRes = await request("/api/notification-sinks/ops-hook", "PUT", {
+      kind: "webhook",
+      url: webhook.url,
+    });
+    assert.equal(sinkRes.status, 200);
+
+    const pulled = await (await request("/api/workspace/pull")).json();
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "alerts/fleet-load.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Fleet Load",
+  ttlSeconds: 600,
+  debounce: 1,
+  evaluate(ctx) {
+    const hot = ctx.nodes().find((n) => (n.metric("sys.load") ?? 0) >= 90);
+    return hot !== undefined ? ctx.critical({ value: hot.metric("sys.load") ?? 90 }) : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+        "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (
+      ctx.event.alertId === "fleet-load" ||
+      ctx.event.alertId === "builtin:node-offline"
+    ) {
+      return { sinks: ["ops-hook"] };
+    }
+    return ctx.suppress("ignore-other");
+  }
+} satisfies NotificationPolicyDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // 1. Advance node-a live heartbeat so node-b's Chunk 1 topology timestamp is strictly older than node-a's.
+    world.clock.advance(20_000);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-1", t0 + 20_000, true, 300_000, {
+        load: 10,
+        attributes: { "sys.lifecycle": "alwaysOn" },
+      }),
+    );
+
+    // 2. node-b sends Chunk 1 at t0+25s with historical t0+5s (no disconnectionRecord -> !reachesLiveFrontier) and stalls forever.
+    world.clock.advance(5_000);
+    const chunk1Res = await fetch(new URL("/api/ingest", world.url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${tokenB}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        envelopes: [
+          probeEnvelope("node-b", "b-1", t0 + 5_000, true, 10_000, {
+            load: 10,
+            attributes: { "sys.lifecycle": "alwaysOn" },
+          }),
+        ],
+      }),
+    });
+    assert.equal(chunk1Res.status, 202);
+    await world.waitForCatchupIdle();
+    await delay(20);
+
+    // 3. Stale skipped evaluation of builtin:topology-conflict on node-a during Chunk 1 must NOT block live conflict alerts on node-a!
+    const tConflict = world.clock.advance(1_000); // t0 + 26_000
+    await client.ingest(tokenC, {
+      observerId: "node-c",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: "c-0",
+      observedAt: tConflict,
+      leaseMs: 300_000,
+      output: {
+        topology: { anchors: ["wg:node-a"] },
+        attributes: { "sys.hostname": "node-c", "sys.lifecycle": "alwaysOn" },
+      },
+    });
+    const conflictAlerts = activeAlertsResponseSchema.parse(
+      await (await request("/api/alerts?node=node-a")).json(),
+    ).alerts;
+    assert.ok(
+      conflictAlerts.some((a) => a.alertId === "builtin:topology-conflict"),
+      "Online node-a builtin:topology-conflict must remain responsive while node-b is mid-chunk",
+    );
+
+    // 4. Online node-a sends high load; shared global fleet-load defers while Chunk 1 is still within 60s window.
+    const tHot = world.clock.advance(1_000); // t0 + 27_000
+    await client.ingest(
+      tokenA,
+      probeEnvelope("node-a", "a-hot", tHot, true, 300_000, { load: 95 }),
+    );
+    await delay(20);
+    assert.equal(webhook.deliveries.length, 0);
+
+    // 5. Advance +34s (now = t0+61s, only 36s since Chunk 1 <= 60s): still inside stalled grace timeout -> zero deliveries.
+    world.clock.advance(34_000);
+    await delay(20);
+    assert.equal(webhook.deliveries.length, 0);
+
+    // 6. Advance +26s (now = t0+87s, only 26s < sweepInterval since last sweep, BUT 62s > 60s since Chunk 1!):
+    // Cooldown bypass evicts stalled node-b catchup state -> builtin:node-offline fires on node-b & fleet-load unblocks!
+    world.clock.advance(26_000);
+    await delay(20);
+    const nodesAfter = (await (await request("/api/nodes")).json()) as {
+      nodes: Array<{ nodeId: string; title: string }>;
+    };
+    const nodeBId = nodesAfter.nodes.find((n) => n.title === "node-b")?.nodeId;
+    assert.ok(nodeBId);
+    const activeAfterEviction = activeAlertsResponseSchema.parse(
+      await (await request("/api/alerts")).json(),
+    ).alerts;
+    assert.ok(
+      activeAfterEviction.some((a) => a.alertId === "fleet-load"),
+      "Shared fleet-load must unblock once stalled catchup evicts after 60s",
+    );
+    assert.ok(
+      activeAfterEviction.some(
+        (a) =>
+          a.alertId === "builtin:node-offline" && a.subjectNodeId === nodeBId,
+      ),
+      "node-b must exit skipNodeIds on >60s eviction so builtin:node-offline fires",
+    );
+    const deliveredAfterEviction = webhook.deliveries
+      .map((d) => {
+        const payload = notificationWebhookPayloadSchema.parse(d.parsed);
+        return `${payload.action}:${payload.alertId}`;
+      })
+      .sort();
+    assert.deepEqual(deliveredAfterEviction, [
+      "open:builtin:node-offline",
+      "open:fleet-load",
+    ]);
+  });
+});
+
+void it("evaluates builtin:node-offline only at live convergence so cross-collector timestamp skew during backfill never causes false offline alarms", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken } = await client.issueEdgeToken("node-b");
+
+    const sysEnvelope = (
+      id: string,
+      observedAt: number,
+      leaseMs: number,
+    ): ObservationEnvelope => ({
+      observerId: "node-b",
+      collectorId: "builtin:system",
+      collectorVersion: "1",
+      envelopeId: id,
+      observedAt,
+      leaseMs,
+      output: {
+        attributes: { "sys.hostname": "node-b", "sys.lifecycle": "alwaysOn" },
+        metrics: [{ key: "sys.load", kind: "gauge", unit: "count", value: 10 }],
+      },
+    });
+    const netEnvelope = (
+      id: string,
+      observedAt: number,
+      leaseMs: number,
+    ): ObservationEnvelope => ({
+      observerId: "node-b",
+      collectorId: "builtin:network",
+      collectorVersion: "1",
+      envelopeId: id,
+      observedAt,
+      leaseMs,
+      output: {
+        topology: { anchors: ["wg:node-b"] },
+        metrics: [],
+      },
+    });
+
+    const t0 = world.clock.now();
+    // Advance 10s without any prior lease on node-b and backfill skewed collectors (sys @ t0+1_001, net @ t0+1_015).
+    // If builtin:node-offline ran on histAt=t0+1_001 before t0+1_015, alwaysOn sys-1 without topology would false-alarm!
+    const tRecover1 = world.clock.advance(10_000);
+    const res1 = await fetch(new URL("/api/ingest", world.url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${edgeToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        envelopes: [
+          sysEnvelope("sys-1", t0 + 1_001, 90_000),
+          netEnvelope("net-1", t0 + 1_015, 90_000),
+        ],
+        disconnectionRecord: {
+          startedAt: t0 + 1_000,
+          recoveredAt: tRecover1,
+          frozenSnapshot: { phase: "skewed-backfill" },
+        },
+      }),
+    });
+    assert.equal(res1.status, 202);
+    await world.waitForCatchupIdle();
+
+    const transitions = timelineSurfaceSchema
+      .parse(
+        await (
+          await request(
+            `/api/timeline?kind=transitionEvent&from=${t0}&limit=100`,
+          )
+        ).json(),
+      )
+      .events.flatMap((ev) => (ev.kind === "transitionEvent" ? [ev] : []));
+    assert.equal(
+      transitions.some((ev) => ev.alertId === "builtin:node-offline"),
+      false,
+      "Historical collector timestamp skew must produce zero builtin:node-offline transitions",
+    );
+    assert.deepEqual(
+      activeAlertsResponseSchema.parse(
+        await (await request("/api/alerts")).json(),
+      ).alerts,
+      [],
+    );
+
+    // Advance past 90s lease expiry and upload another stale backfill ending at t0+2_015 (expired at now=t0+120s):
+    // live convergence must still fire builtin:node-offline with current now timestamp rather than skipping as stale.
+    const tRecover2 = world.clock.advance(110_000); // t0 + 120_000
+    const res2 = await fetch(new URL("/api/ingest", world.url), {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${edgeToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        envelopes: [
+          sysEnvelope("sys-2", t0 + 2_001, 90_000),
+          netEnvelope("net-2", t0 + 2_015, 90_000),
+        ],
+        disconnectionRecord: {
+          startedAt: t0 + 2_000,
+          recoveredAt: tRecover2,
+          frozenSnapshot: { phase: "expired-backfill" },
+        },
+      }),
+    });
+    assert.equal(res2.status, 202);
+    await world.waitForCatchupIdle();
+
+    const nodes = (await (await request("/api/nodes")).json()) as {
+      nodes: Array<{ nodeId: string; title: string }>;
+    };
+    const nodeBId = nodes.nodes.find((n) => n.title === "node-b")?.nodeId;
+    assert.ok(nodeBId);
+    const activeAfterExpiry = activeAlertsResponseSchema.parse(
+      await (await request("/api/alerts")).json(),
+    ).alerts;
+    assert.ok(
+      activeAfterExpiry.some(
+        (a) =>
+          a.alertId === "builtin:node-offline" &&
+          a.severity === "critical" &&
+          a.subjectNodeId === nodeBId,
+      ),
+      "Genuinely expired lease at live convergence must activate builtin:node-offline",
+    );
   });
 });

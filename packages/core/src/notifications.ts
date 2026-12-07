@@ -90,12 +90,31 @@ export type SmtpAuth = z.infer<typeof smtpAuthSchema>;
 const ipv4LoopbackPattern =
   /^127\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/u;
 
+/**
+ * Unwraps bracketed IPv6 host literals (e.g. `[::1]` -> `::1`) and returns
+ * `undefined` for malformed bracketed forms such as `[localhost]` or `[127.0.0.1]`.
+ */
+export function normalizeSmtpHost(host: string): string | undefined {
+  const trimmed = host.trim();
+  if (trimmed.length === 0 || /\s|[\r\n\0]/u.test(trimmed)) return undefined;
+  if (trimmed.startsWith("[") || trimmed.endsWith("]")) {
+    if (!(trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      return undefined;
+    }
+    const inner = trimmed.slice(1, -1);
+    // Brackets are valid only for IPv6 literals containing colons (never hostnames or IPv4).
+    if (inner.split(":").length < 3 || !/^[0-9a-f:.]+$/iu.test(inner)) {
+      return undefined;
+    }
+    return inner;
+  }
+  return trimmed;
+}
+
 /** Returns whether an SMTP host targets a local loopback endpoint where plaintext delivery is permitted. */
 export function isLoopbackSmtpHost(host: string): boolean {
-  const normalized = host
-    .trim()
-    .replace(/^\[(.*)\]$/u, "$1")
-    .toLowerCase();
+  const normalized = normalizeSmtpHost(host)?.toLowerCase();
+  if (normalized === undefined) return false;
   if (
     normalized === "localhost" ||
     normalized.endsWith(".localhost") ||
@@ -125,6 +144,15 @@ export const smtpSinkConfigSchema = z
     rejectUnauthorized: z.boolean().optional(),
   })
   .superRefine((config, ctx) => {
+    if (normalizeSmtpHost(config.host) === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["host"],
+        message:
+          "SMTP host must be a valid hostname, IP address, or bracketed IPv6 literal.",
+      });
+      return;
+    }
     if (config.security === "none" && !isLoopbackSmtpHost(config.host)) {
       ctx.addIssue({
         code: "custom",

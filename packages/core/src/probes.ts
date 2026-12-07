@@ -307,7 +307,7 @@ export type RecordedProbeEvaluation = z.infer<
 export const probeEvaluationGapSchema = z.object({
   from: z.number(),
   to: z.number(),
-  reason: z.enum(["retention", "hourly_only"]),
+  reason: z.literal("retention"),
 });
 export type ProbeEvaluationGap = z.infer<typeof probeEvaluationGapSchema>;
 
