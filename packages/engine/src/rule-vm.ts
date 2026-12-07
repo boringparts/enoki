@@ -146,6 +146,7 @@ function freezeRealm(readNow: () => number): void {
       }
     | undefined;
   const intrinsics: unknown[] = [
+    Object.getPrototypeOf(globalThis),
     Object.getPrototypeOf([][Symbol.iterator]()),
     Object.getPrototypeOf(""[Symbol.iterator]()),
     Object.getPrototypeOf(new Map()[Symbol.iterator]()),

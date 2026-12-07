@@ -305,6 +305,7 @@ void it("eliminates globalThis.__enoki* bridges, strips host callback prototypes
 void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics across calls", () => {
   const runner = check(`
     const hidden = [
+      Object.getPrototypeOf(globalThis),
       Object.getPrototypeOf([][Symbol.iterator]()),
       Object.getPrototypeOf(""[Symbol.iterator]()),
       Object.getPrototypeOf(new Map()[Symbol.iterator]()),
@@ -320,6 +321,14 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
     const unfrozen = hidden.filter((proto) => !Object.isFrozen(proto)).length;
     const mutated = hidden.some((proto) => Reflect.set(proto, "__leak", 1));
     const leaked = hidden.some((proto) => "__leak" in proto);
+    let globalProtoFrozen = Object.isFrozen(Object.getPrototypeOf(globalThis));
+    let globalProtoThrow = false;
+    try {
+      Object.getPrototypeOf(globalThis).__leaked = 1;
+    } catch {
+      globalProtoThrow = true;
+    }
+    const globalProtoLeaked = "__leaked" in Object.getPrototypeOf(globalThis);
     const prevCapture = [
       RegExp.$1,
       RegExp.lastMatch,
@@ -332,7 +341,17 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
       .map((value) => String(value ?? ""))
       .join("|");
     /secret-([a-z]+)/.exec("secret-token");
-    return ctx.up(JSON.stringify({ unfrozen, mutated, leaked, prevCapture }));
+    return ctx.up(
+      JSON.stringify({
+        unfrozen,
+        mutated,
+        leaked,
+        globalProtoFrozen,
+        globalProtoThrow,
+        globalProtoLeaked,
+        prevCapture,
+      }),
+    );
   `);
   const first = runner.evaluate(invocation, () => undefined);
   assert.equal(first.ok, true);
@@ -341,6 +360,9 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
       unfrozen: 0,
       mutated: false,
       leaked: false,
+      globalProtoFrozen: true,
+      globalProtoThrow: true,
+      globalProtoLeaked: false,
       prevCapture: "||||||",
     });
   }
@@ -354,6 +376,9 @@ void it("freezes hidden intrinsic prototypes and clears legacy RegExp statics ac
       unfrozen: 0,
       mutated: false,
       leaked: false,
+      globalProtoFrozen: true,
+      globalProtoThrow: true,
+      globalProtoLeaked: false,
       prevCapture: "||||||",
     });
   }
