@@ -13,6 +13,10 @@ const MAX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SNAPSHOT_ENTRY_BYTES: usize = 16 * 1024;
 const MAX_RECENT: usize = 12;
 
+/// A drain request stays small enough for slow links while keeping per-request overhead low.
+pub const MAX_UPLOAD_ENVELOPES: usize = 64;
+pub const MAX_UPLOAD_BYTES: usize = 256 * 1024;
+
 pub fn lock_path(buffer: &Path) -> PathBuf {
     let mut lock = buffer.as_os_str().to_os_string();
     lock.push(".lock");
@@ -28,8 +32,8 @@ pub struct Envelope {
     pub collector_id: String,
     pub collector_version: String,
     pub observed_at: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lease_ms: Option<u64>,
+    /// Freshness window for this collector run. Required on every envelope, including pure attributes.
+    pub lease_ms: u64,
     pub output: Value,
 }
 
@@ -70,6 +74,13 @@ pub struct Upload {
     through: Option<u64>,
     outage_started_at: Option<i64>,
     includes_recovery: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct BufferStats {
+    pub count: usize,
+    pub bytes: usize,
+    pub capacity: usize,
 }
 
 impl Buffer {
@@ -184,39 +195,73 @@ impl Buffer {
         self.persist()
     }
 
+    /// Selects a bounded head chunk. The cursor advances only after the center acknowledges it.
     pub fn upload(&self) -> Option<Upload> {
-        let through = self.pending.back().map(|entry| entry.sequence);
+        let mut count: usize = 0;
+        let mut bytes: usize = 0;
+        for entry in &self.pending {
+            if count > 0
+                && (count >= MAX_UPLOAD_ENVELOPES
+                    || bytes.saturating_add(entry.bytes) > MAX_UPLOAD_BYTES)
+            {
+                break;
+            }
+            count += 1;
+            bytes = bytes.saturating_add(entry.bytes);
+        }
+        let through = count
+            .checked_sub(1)
+            .and_then(|index| self.pending.get(index))
+            .map(|entry| entry.sequence);
+        let drained = through == self.pending.back().map(|entry| entry.sequence);
+        // Report recovery only once its buffered history is fully acknowledged, so a chunked
+        // drain keeps the persisted outage (and its remaining envelopes) until the tail arrives.
         let recovery = self
             .outage
             .as_ref()
-            .filter(|report| report.recovered_at.is_some());
+            .filter(|report| report.recovered_at.is_some() && drained);
         if through.is_none() && recovery.is_none() {
             return None;
         }
-        let single = self
-            .pending
-            .front()
-            .filter(|_| self.pending.len() == 1 && self.outage.is_none());
-        let payload = single.map_or_else(
-            || {
-                let envelopes: Vec<_> = self
-                    .pending
-                    .iter()
-                    .map(|entry| &entry.observation)
-                    .collect();
-                recovery.map_or_else(
-                    || json!({ "envelopes": envelopes }),
-                    |report| json!({ "envelopes": envelopes, "disconnectionRecord": report }),
-                )
-            },
-            |entry| json!(entry.observation),
-        );
+        let single = self.pending.len() == 1 && self.outage.is_none();
+        let payload = if single {
+            let entry = self.pending.front()?;
+            json!(entry.observation)
+        } else {
+            let envelopes: Vec<_> = self
+                .pending
+                .iter()
+                .take(count)
+                .map(|entry| &entry.observation)
+                .collect();
+            recovery.map_or_else(
+                || json!({ "envelopes": envelopes }),
+                |report| json!({ "envelopes": envelopes, "disconnectionRecord": report }),
+            )
+        };
         Some(Upload {
             payload,
             through,
             includes_recovery: recovery.is_some(),
             outage_started_at: self.outage.as_ref().map(|report| report.started_at),
         })
+    }
+
+    /// Cheap readiness probe used before the micro-batch window without serializing a payload.
+    pub fn has_upload(&self) -> bool {
+        !self.pending.is_empty()
+            || self
+                .outage
+                .as_ref()
+                .is_some_and(|report| report.recovered_at.is_some())
+    }
+
+    pub fn stats(&self) -> BufferStats {
+        BufferStats {
+            count: self.pending.len(),
+            bytes: self.bytes,
+            capacity: self.capacity,
+        }
     }
 
     /// Removes only observations included in the acknowledged request.
@@ -327,7 +372,7 @@ mod tests {
                         collector_id: "builtin:system".to_owned(),
                         collector_version: "1".to_owned(),
                         observed_at,
-                        lease_ms: None,
+                        lease_ms: 1000,
                         output: json!({}),
                     })
                     .unwrap(),
@@ -349,5 +394,46 @@ mod tests {
             })
             .collect();
         assert_eq!(retained, [("b", 200), ("c", 300)]);
+    }
+
+    #[test]
+    fn upload_drains_bounded_head_chunks_only_after_confirmation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut buffer = Buffer::open(directory.path().join("buffer.json"), "device", 150).unwrap();
+        for id in 0..150 {
+            buffer
+                .push(Envelope {
+                    observer_id: "device".to_owned(),
+                    id: format!("envelope-{id}"),
+                    collector_id: "sample".to_owned(),
+                    collector_version: "1".to_owned(),
+                    observed_at: i64::from(id),
+                    lease_ms: 3000,
+                    output: json!({ "attributes": { "sample.body": "x".repeat(5000) } }),
+                })
+                .unwrap();
+        }
+
+        let mut confirmed = 0;
+        while let Some(upload) = buffer.upload() {
+            let envelopes = upload.payload["envelopes"].as_array().unwrap();
+            let bytes: usize = envelopes
+                .iter()
+                .map(|envelope| serde_json::to_vec(envelope).unwrap().len())
+                .sum();
+            assert!(envelopes.len() <= MAX_UPLOAD_ENVELOPES);
+            assert!(bytes <= MAX_UPLOAD_BYTES);
+            // Retrying before the center acknowledges the chunk must repeat the same head.
+            assert_eq!(
+                buffer.upload().unwrap().payload["envelopes"][0]["envelopeId"],
+                envelopes[0]["envelopeId"]
+            );
+            let remaining = buffer.stats().count;
+            confirmed += envelopes.len();
+            buffer.confirm(&upload).unwrap();
+            assert_eq!(buffer.stats().count, remaining - envelopes.len());
+        }
+        assert_eq!(confirmed, 150);
+        assert_eq!(buffer.stats().count, 0);
     }
 }

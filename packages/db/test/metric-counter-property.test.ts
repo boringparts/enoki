@@ -53,6 +53,7 @@ function envelope(point: Point, observedAt: number): ObservationEnvelope {
     collectorVersion: "1.0.0",
     envelopeId: point.envelopeId,
     observedAt,
+    leaseMs: 60_000,
     output: {
       metrics: [
         {

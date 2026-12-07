@@ -111,8 +111,11 @@ impl Config {
         Duration::from_millis(self.interval_ms)
     }
 
-    pub const fn lease_ms(&self) -> u64 {
-        self.interval_ms.saturating_mul(3)
+    /// Freshness window for an envelope: three effective collection intervals.
+    pub fn lease_ms(cadence: Duration) -> u64 {
+        u64::try_from(cadence.as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(3)
     }
 
     pub const fn request_timeout(&self) -> Duration {

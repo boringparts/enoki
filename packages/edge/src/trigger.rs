@@ -7,12 +7,18 @@ use std::time::Duration;
 
 use nix::sys::stat::{Mode, umask};
 use nix::unistd::geteuid;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
 const REQUEST_LIMIT: u64 = 128;
+/// The private local socket may carry one diagnostic row per configured collector.
+const STATUS_LIMIT: u64 = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Collector IDs cannot contain `@`, so this request cannot collide with a trigger.
+pub const STATUS_REQUEST: &str = "@status";
 
 pub struct TriggerSocket {
     pub listener: UnixListener,
@@ -108,6 +114,33 @@ pub async fn reply(stream: &mut UnixStream, accepted: bool) -> io::Result<()> {
         b"Unknown or unavailable collector\n"
     };
     timeout(REQUEST_TIMEOUT, stream.write_all(message)).await?
+}
+
+/// Replies with the complete status document on one line.
+pub async fn reply_status(stream: &mut UnixStream, status: &Value) -> io::Result<()> {
+    let mut message = serde_json::to_vec(status).map_err(io::Error::other)?;
+    message.push(b'\n');
+    timeout(REQUEST_TIMEOUT, stream.write_all(&message)).await?
+}
+
+/// Reads the daemon status document from the private local socket.
+pub async fn status(path: &Path) -> io::Result<Value> {
+    timeout(REQUEST_TIMEOUT + REQUEST_TIMEOUT, async {
+        let mut stream = UnixStream::connect(path).await?;
+        stream
+            .write_all(format!("{STATUS_REQUEST}\n").as_bytes())
+            .await?;
+        let mut response = String::new();
+        BufReader::new(stream.take(STATUS_LIMIT))
+            .read_line(&mut response)
+            .await?;
+        let document = response
+            .strip_suffix('\n')
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Truncated edge status"))?;
+        serde_json::from_str(document)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid edge status"))
+    })
+    .await?
 }
 
 pub async fn send(path: &Path, id: &str) -> io::Result<()> {

@@ -17,6 +17,7 @@ import { routePath } from "hono/route";
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
 import type { CheckService } from "./check-service.ts";
 import { failure, readJson, type Env } from "./http.ts";
+import { readIngestJson } from "./ingest-body.ts";
 import { knowledgeRouter } from "./knowledge-routes.ts";
 import type { NotificationSink } from "./notification-sink.ts";
 import type { Observability } from "./observability.ts";
@@ -193,11 +194,12 @@ export function createApp(
       const ingestStartedAt = performance.now();
       if (database === undefined)
         return failure(context, 503, "database_unavailable");
-      const body = await readJson(context.req.raw);
-      const single = observationEnvelopeSchema.safeParse(body);
+      const body = await readIngestJson(context.req.raw);
+      if (!body.ok) return failure(context, body.status, body.code);
+      const single = observationEnvelopeSchema.safeParse(body.value);
       const batch = single.success
         ? { envelopes: [single.data], disconnectionRecord: undefined }
-        : observationBatchSchema.safeParse(body).data;
+        : observationBatchSchema.safeParse(body.value).data;
       if (batch === undefined) return failure(context, 400, "invalid_envelope");
       const observerId = context.get("observerId");
       if (batch.envelopes.some((entry) => entry.observerId !== observerId))

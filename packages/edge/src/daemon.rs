@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tokio::task::{JoinHandle, LocalSet, spawn_local};
 use tokio::time::{Interval, MissedTickBehavior, interval, sleep, timeout};
 use uuid::Uuid;
@@ -23,9 +23,13 @@ use crate::collector::{CollectionContext, Collector, normalize};
 use crate::config::Config;
 use crate::local::runtime;
 use crate::observability::{record, record_detail};
-use crate::script::{Limits, Registration, Script};
+use crate::script::{Registration, Script};
+use crate::telemetry::TelemetrySink;
 use crate::trigger::{self, TriggerSocket};
 use crate::uplink::Uplink;
+
+/// Coalesces envelopes produced by collectors scheduled on the same tick.
+const MICRO_BATCH_WINDOW: Duration = Duration::from_millis(50);
 
 pub fn run(config_path: &Path, config: &Config) -> Result<(), String> {
     let runtime = runtime()?;
@@ -51,29 +55,18 @@ async fn run_async(config_path: &Path, config: &Config) -> Result<(), String> {
         config.buffer_capacity,
     )
     .map_err(|error| format!("Cannot open observation buffer: {error}"))?;
+    let telemetry = TelemetrySink::new();
     let observations = Rc::new(Observations {
         observer_id: config.observer_id.clone(),
-        lease_ms: config.lease_ms(),
+        telemetry: Rc::clone(&telemetry),
         buffer: RefCell::new(buffer),
         ready: Notify::new(),
     });
     let socket = TriggerSocket::bind(&config.socket_path())
         .map_err(|error| format!("Cannot bind the local trigger socket: {error}"))?;
-    let builtin_ids: Vec<_> = collectors
-        .iter()
-        .map(|collector| collector.id().to_owned())
-        .collect();
-    let (request, requests) = mpsc::channel(16);
-    let _builtins = spawn_local(collect_builtins(
-        config.interval(),
-        config.request_timeout().max(Duration::from_secs(2)),
-        collectors,
-        Rc::clone(&observations),
-        requests,
-    ));
+    let builtins = spawn_builtins(collectors, config, &observations);
     let mut scripts = Scripts {
         entries: BTreeMap::new(),
-        limits: Limits::default(),
         observations: Rc::clone(&observations),
         cadence: config.interval(),
     };
@@ -81,8 +74,8 @@ async fn run_async(config_path: &Path, config: &Config) -> Result<(), String> {
 
     record("daemon_started", "run", started, None);
     tokio::select! {
-        result = run_inputs(config_path, &socket, &request, &builtin_ids, &mut scripts, &mut reload) => result?,
-        () = upload_pending(&uplink, config.interval(), &observations.buffer, &observations.ready) => (),
+        result = run_inputs(config_path, &socket, &builtins, &mut scripts, &mut reload, &observations) => result?,
+        () = upload_pending(&uplink, config.interval(), &observations) => (),
         () = monitor_network(&observations.buffer, &observations.ready) => (),
         _ = terminate.recv() => (),
         _ = interrupt.recv() => (),
@@ -94,37 +87,55 @@ async fn run_async(config_path: &Path, config: &Config) -> Result<(), String> {
 async fn run_inputs(
     config_path: &Path,
     socket: &TriggerSocket,
-    builtins: &mpsc::Sender<Option<String>>,
-    builtin_ids: &[String],
+    builtins: &BTreeMap<String, Rc<Notify>>,
     scripts: &mut Scripts,
     reload: &mut tokio::signal::unix::Signal,
+    observations: &Observations,
 ) -> Result<(), String> {
     loop {
         tokio::select! {
             accepted = socket.listener.accept() => {
                 let (mut stream, _) = accepted
                     .map_err(|error| format!("Cannot accept a local trigger: {error}"))?;
-                let accepted = match trigger::request(&mut stream).await {
+                match trigger::request(&mut stream).await {
+                    Ok(request) if request == trigger::STATUS_REQUEST => {
+                        let status = observations.status();
+                        let _ = trigger::reply_status(&mut stream, &status).await;
+                    }
                     Ok(id) if id.is_empty() => {
+                        for builtin in builtins.values() {
+                            builtin.notify_one();
+                        }
                         for entry in scripts.entries.values() {
                             entry.trigger.notify_one();
                         }
-                        builtins.try_send(None).is_ok()
+                        let _ = trigger::reply(&mut stream, true).await;
                     }
-                    Ok(id) if builtin_ids.contains(&id) => builtins.try_send(Some(id)).is_ok(),
-                    Ok(id) => scripts.entries.get(&id).is_some_and(|entry| {
-                        entry.trigger.notify_one();
-                        true
-                    }),
-                    Err(_) => false,
-                };
-                let _ = trigger::reply(&mut stream, accepted).await;
+                    Ok(id) => {
+                        let accepted = builtins.get(&id).is_some_and(|builtin| {
+                            builtin.notify_one();
+                            true
+                        }) || scripts.entries.get(&id).is_some_and(|entry| {
+                            entry.trigger.notify_one();
+                            true
+                        });
+                        let _ = trigger::reply(&mut stream, accepted).await;
+                    }
+                    Err(_) => {
+                        let _ = trigger::reply(&mut stream, false).await;
+                    }
+                }
             }
             _ = reload.recv() => {
                 let started = Instant::now();
                 match Config::read(config_path) {
                     Ok(config) => {
                         scripts.reload(config.collectors);
+                        observations.retain_collectors(
+                            builtins
+                                .keys()
+                                .chain(scripts.entries.keys()),
+                        );
                         record("collector_reload", "run", started, None);
                     }
                     Err(error) => record_detail("collector_reload", "run", started, Some("invalid_config"), Some(&error)),
@@ -140,65 +151,93 @@ fn timer(cadence: Duration) -> Interval {
     timer
 }
 
-async fn collect_builtins(
+/// Spawns one independent cadence loop per built-in collector and returns its trigger channel.
+fn spawn_builtins(
+    collectors: Vec<Box<dyn Collector>>,
+    config: &Config,
+    observations: &Rc<Observations>,
+) -> BTreeMap<String, Rc<Notify>> {
+    let cadence = config.interval();
+    let limit = config.request_timeout().max(Duration::from_secs(2));
+    let mut triggers = BTreeMap::new();
+    for collector in collectors {
+        let trigger = Rc::new(Notify::new());
+        triggers.insert(collector.id().to_owned(), Rc::clone(&trigger));
+        // Detached on purpose: the daemon returns when its signal loop ends.
+        drop(spawn_local(collect_builtin(
+            collector,
+            cadence,
+            limit,
+            Config::lease_ms(cadence),
+            Rc::clone(observations),
+            trigger,
+        )));
+    }
+    triggers
+}
+
+async fn collect_builtin(
+    mut collector: Box<dyn Collector>,
     cadence: Duration,
     limit: Duration,
-    mut collectors: Vec<Box<dyn Collector>>,
+    lease_ms: u64,
     observations: Rc<Observations>,
-    mut requests: mpsc::Receiver<Option<String>>,
+    trigger: Rc<Notify>,
 ) {
     let mut timer = timer(cadence);
     loop {
-        let requested = tokio::select! {
-            _ = timer.tick() => None,
-            request = requests.recv() => {
-                let Some(request) = request else {
-                    return;
-                };
-                request
-            }
-        };
-        for collector in &mut collectors {
-            if requested.as_deref().is_some_and(|id| id != collector.id()) {
-                continue;
-            }
-            let started = Instant::now();
-            let context = CollectionContext { observed_at: now() };
-            let output = match timeout(limit, collector.collect(&context)).await {
-                Ok(Ok(Some(output))) => output,
-                Ok(Ok(None)) => continue,
-                Ok(Err(error)) => {
+        tokio::select! {
+            _ = timer.tick() => (),
+            () = trigger.notified() => (),
+        }
+        let started = Instant::now();
+        let context = CollectionContext { observed_at: now() };
+        match timeout(limit, collector.collect(&context)).await {
+            Ok(Ok(Some(output))) => match normalize(output) {
+                Ok(output) => observations.publish(
+                    collector.as_ref(),
+                    context.observed_at,
+                    output,
+                    started,
+                    CollectionSummary {
+                        lease_ms,
+                        steps: None,
+                        error: None,
+                    },
+                ),
+                Err(error) => {
+                    let detail = error.to_string();
+                    observations.record_failure(collector.id(), started, None, &detail);
                     record_detail(
                         "collection",
                         collector.id(),
                         started,
-                        Some("collection_failed"),
-                        Some(&error.to_string()),
+                        Some("invalid_collector_output"),
+                        Some(&detail),
                     );
-                    continue;
                 }
-                Err(_) => {
-                    record_detail(
-                        "collection",
-                        collector.id(),
-                        started,
-                        Some("collection_timeout"),
-                        None,
-                    );
-                    continue;
-                }
-            };
-            match normalize(output) {
-                Ok(output) => {
-                    observations.publish(collector.as_ref(), context.observed_at, output, started);
-                }
-                Err(error) => record_detail(
+            },
+            Ok(Ok(None)) => observations.record_empty(collector.id(), started),
+            Ok(Err(error)) => {
+                let detail = error.to_string();
+                observations.record_failure(collector.id(), started, None, &detail);
+                record_detail(
                     "collection",
                     collector.id(),
                     started,
-                    Some("invalid_collector_output"),
-                    Some(&error.to_string()),
-                ),
+                    Some("collection_failed"),
+                    Some(&detail),
+                );
+            }
+            Err(_) => {
+                observations.record_failure(collector.id(), started, None, "collection_timeout");
+                record_detail(
+                    "collection",
+                    collector.id(),
+                    started,
+                    Some("collection_timeout"),
+                    None,
+                );
             }
         }
     }
@@ -206,7 +245,6 @@ async fn collect_builtins(
 
 struct Scripts {
     entries: BTreeMap<String, Entry>,
-    limits: Limits,
     observations: Rc<Observations>,
     cadence: Duration,
 }
@@ -248,16 +286,13 @@ impl Scripts {
             // The old task can no longer publish under this registration after replacement.
             drop(old);
             let trigger = Rc::new(Notify::new());
+            let cadence = config.interval(self.cadence);
             let worker = spawn_local(collect_script(
-                Script::new(
-                    config.clone(),
-                    self.observations.observer_id.clone(),
-                    self.limits.clone(),
-                ),
+                Script::new(config.clone(), self.observations.observer_id.clone()),
                 Rc::clone(&trigger),
                 Rc::clone(&status),
                 Rc::clone(&self.observations),
-                self.cadence,
+                cadence,
             ));
             self.entries.insert(
                 config.id.clone(),
@@ -280,6 +315,7 @@ async fn collect_script(
     cadence: Duration,
 ) {
     let mut timer = timer(cadence);
+    let lease_ms = Config::lease_ms(cadence);
     let error_key = format!("edge.collector.{}.last_error", script.id());
     loop {
         tokio::select! {
@@ -292,10 +328,14 @@ async fn collect_script(
         script.last_run_at = previous.cursor;
         let collected = match script.collect(&context).await {
             Ok(Some(output)) => normalize(output).map_err(|error| error.to_string()),
-            Ok(None) => continue,
+            Ok(None) => {
+                observations.record_empty(script.id(), started);
+                continue;
+            }
             Err(error) => Err(error.to_string()),
         };
-        let output = match collected {
+        let steps = Some(script.last_steps());
+        let (output, error) = match collected {
             Ok(mut output) => {
                 if previous.failed {
                     if let Some(attributes) = output.get_mut("attributes") {
@@ -308,7 +348,7 @@ async fn collect_script(
                     cursor: Some(context.observed_at),
                     failed: false,
                 });
-                output
+                (output, None)
             }
             Err(error) => {
                 let detail: String = error.chars().take(1024).collect();
@@ -323,18 +363,39 @@ async fn collect_script(
                     failed: true,
                     ..previous
                 });
-                json!({ "attributes": { &error_key: detail } })
+                (
+                    json!({ "attributes": { &error_key: detail.as_str() } }),
+                    Some(detail),
+                )
             }
         };
-        observations.publish(&script, context.observed_at, output, started);
+        observations.publish(
+            &script,
+            context.observed_at,
+            output,
+            started,
+            CollectionSummary {
+                lease_ms,
+                steps,
+                error: error.as_deref(),
+            },
+        );
     }
 }
 
 struct Observations {
     observer_id: String,
-    lease_ms: u64,
+    telemetry: Rc<TelemetrySink>,
     buffer: RefCell<Buffer>,
     ready: Notify,
+}
+
+/// Facts attached to one envelope that are not part of the collector output itself.
+#[derive(Clone, Copy)]
+struct CollectionSummary<'a> {
+    lease_ms: u64,
+    steps: Option<u64>,
+    error: Option<&'a str>,
 }
 
 impl Observations {
@@ -342,19 +403,30 @@ impl Observations {
         &self,
         collector: &dyn Collector,
         observed_at: i64,
-        output: Value,
+        mut output: Value,
         started: Instant,
+        summary: CollectionSummary<'_>,
     ) {
+        let duration = started.elapsed();
+        self.telemetry
+            .record_collection(collector.id(), duration, summary.steps, summary.error);
+        let backlog = self.buffer.borrow().stats();
+        append_metrics(
+            &mut output,
+            self.telemetry.metrics(duration, summary.steps, backlog),
+        );
         let observation = Envelope {
             observer_id: self.observer_id.clone(),
             id: Uuid::new_v4().to_string(),
             collector_id: collector.id().to_owned(),
             collector_version: collector.version().to_owned(),
             observed_at,
-            lease_ms: output.get("topology").map(|_| self.lease_ms),
+            lease_ms: summary.lease_ms,
             output,
         };
-        match self.buffer.borrow_mut().push(observation) {
+        let result = self.buffer.borrow_mut().push(observation);
+        self.telemetry.record_buffer(self.buffer.borrow().stats());
+        match result {
             Ok(0) => record_detail("collection", collector.id(), started, None, None),
             Ok(_) => record_detail(
                 "collection",
@@ -373,31 +445,80 @@ impl Observations {
         }
         self.ready.notify_one();
     }
+
+    fn record_failure(
+        &self,
+        collector_id: &str,
+        started: Instant,
+        steps: Option<u64>,
+        detail: &str,
+    ) {
+        self.telemetry
+            .record_collection(collector_id, started.elapsed(), steps, Some(detail));
+    }
+
+    fn record_empty(&self, collector_id: &str, started: Instant) {
+        self.telemetry
+            .record_collection(collector_id, started.elapsed(), None, None);
+    }
+
+    fn status(&self) -> Value {
+        let stats = self.buffer.borrow().stats();
+        self.telemetry.snapshot(&self.observer_id, stats)
+    }
+
+    fn retain_collectors<'a>(&self, active: impl IntoIterator<Item = &'a String>) {
+        self.telemetry.retain_collectors(active);
+    }
 }
 
-async fn upload_pending(
-    uplink: &Uplink,
-    cadence: Duration,
-    buffer: &RefCell<Buffer>,
-    ready: &Notify,
-) {
+/// Appends edge self-observation gauges after collector normalization, which reserves `edge.*`.
+fn append_metrics(output: &mut Value, metrics: Vec<Value>) {
+    if let Some(existing) = output.get_mut("metrics").and_then(Value::as_array_mut) {
+        existing.extend(metrics);
+    } else {
+        output["metrics"] = Value::Array(metrics);
+    }
+}
+
+async fn upload_pending(uplink: &Uplink, cadence: Duration, observations: &Observations) {
     let mut delay = cadence.clamp(Duration::from_millis(100), Duration::from_secs(1));
+    let mut coalesce = true;
     loop {
-        let upload = buffer.borrow().upload();
-        let Some(upload) = upload else {
-            ready.notified().await;
+        if !observations.buffer.borrow().has_upload() {
+            coalesce = true;
+            observations.ready.notified().await;
+            continue;
+        }
+        if coalesce {
+            // Re-select after the window so every collector on this tick shares one request.
+            sleep(MICRO_BATCH_WINDOW).await;
+        }
+        let Some(upload) = observations.buffer.borrow().upload() else {
             continue;
         };
         let started = Instant::now();
         match uplink.upload(&upload.payload).await {
             Ok(()) => {
-                log_buffer_error(buffer.borrow_mut().confirm(&upload), started);
+                let rtt = started.elapsed();
+                log_buffer_error(observations.buffer.borrow_mut().confirm(&upload), started);
+                observations
+                    .telemetry
+                    .record_buffer(observations.buffer.borrow().stats());
+                observations.telemetry.record_upload_success(rtt);
                 record("upload", "ingest", started, None);
                 delay = cadence.clamp(Duration::from_millis(100), Duration::from_secs(1));
+                // Keep draining acknowledged backlog immediately; wait for a window otherwise.
+                coalesce = observations.buffer.borrow().stats().count == 0;
             }
             Err(reason) => {
-                log_buffer_error(buffer.borrow_mut().freeze(reason, None), started);
+                log_buffer_error(
+                    observations.buffer.borrow_mut().freeze(reason, None),
+                    started,
+                );
+                observations.telemetry.record_upload_failure(reason);
                 record("upload", "ingest", started, Some(reason));
+                coalesce = true;
                 sleep(delay).await;
                 delay = delay.saturating_mul(2).min(Duration::from_secs(30));
             }

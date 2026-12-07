@@ -32,6 +32,7 @@ function sample(
     collectorVersion: options.collectorVersion ?? "1.2.3",
     envelopeId: options.envelopeId ?? String(observedAt),
     observedAt,
+    leaseMs: 60_000,
     output: {
       ...(options.attributes === undefined
         ? {}
