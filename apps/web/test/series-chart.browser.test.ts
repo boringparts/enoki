@@ -1,7 +1,8 @@
 import {
   lensUnits,
-  type CheckResultsCollection,
+  type ActiveAlertsResponse,
   type LensResultsCollection,
+  type ProbeResultsCollection,
   type SeriesSurface,
   type ViewBlock,
 } from "@enoki/core";
@@ -60,10 +61,14 @@ it("draws compact countdown ticks and a single numeric limit, and hovers the det
     ],
   };
   await renderSurfaceView(GlobalView, `/?at=${at}`, {
-    [`/api/check-results?at=${at}&include=recent%2Cavailability`]: {
+    [`/api/alerts?at=${at}`]: {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
       at,
       items: [],
-    } satisfies CheckResultsCollection,
+    } satisfies ProbeResultsCollection,
     [`/api/lens-results?scope=global&at=${at}`]: {
       at,
       scope: "global",

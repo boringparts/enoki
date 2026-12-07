@@ -368,10 +368,10 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
 
   const colors = new Set<string>();
   for (const [index, label] of [
-    "故障",
-    "降级",
+    "严重",
+    "预警",
     "预期休眠",
-    "全部通过",
+    "正常",
     "未纳管",
   ].entries()) {
     const card = page.getByRole("link", {

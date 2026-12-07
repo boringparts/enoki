@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import {
-  checkAvailabilityTier,
-  recentCheckEvaluationLimit,
-  type CheckCounts,
-  type RecordedCheckEvaluation,
+  probeAvailabilityTier,
+  recentProbeEvaluationLimit,
+  type ProbeCounts,
+  type ProgrammaticReading,
+  type RecordedProbeEvaluation,
 } from "@enoki/core";
 import { X } from "@lucide/vue";
 import {
@@ -17,27 +18,31 @@ import {
 } from "reka-ui";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 
+import { formatProgrammaticReading } from "../blocks/unit-format.ts";
 import { displayObservationTime } from "../state/observation-time.ts";
 import BlockStateOverlay from "../ui/BlockStateOverlay.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
-import { checkLabels } from "../views/node-indicator.ts";
+import { probeStateLabels } from "../views/node-indicator.ts";
 import {
   availabilityToneClasses,
-  formatCheckAvailability,
-  resolveCheckAvailabilitySummary,
-  type CheckRowItem,
-} from "./check-row.ts";
-import CheckInspector from "./CheckInspector.vue";
+  formatProbeAvailability,
+  resolveProbeAvailabilitySummary,
+  type ProbeRowItem,
+} from "./probe-row.ts";
+import ProbeInspector from "./ProbeInspector.vue";
 
-const { check } = defineProps<{ check: CheckRowItem }>();
+const { probe, observationAt } = defineProps<{
+  probe: ProbeRowItem;
+  observationAt?: number | undefined;
+}>();
 
 const dotWidthPx = 6;
 const dotGapPx = 2;
 const dotsTrackStyle = {
-  "--check-dot-width": `${dotWidthPx}px`,
-  "--check-dot-gap": `${dotGapPx}px`,
+  "--probe-dot-width": `${dotWidthPx}px`,
+  "--probe-dot-gap": `${dotGapPx}px`,
 };
-const dotLayoutClass = "h-6 w-(--check-dot-width) shrink-0 rounded-xs";
+const dotLayoutClass = "h-6 w-(--probe-dot-width) shrink-0 rounded-xs";
 
 const dotsTrackRef = ref<HTMLElement>();
 const dotsGroupRef = ref<HTMLElement>();
@@ -82,15 +87,15 @@ onUnmounted(() => {
   cancelHoverClose();
 });
 
-const summary = computed(() => resolveCheckAvailabilitySummary(check));
+const summary = computed(() => resolveProbeAvailabilitySummary(probe));
 const recent = computed(
-  () => check.recent ?? { evaluations: [], hasLegacyGap: false },
+  () => probe.recent ?? { evaluations: [], hasLegacyGap: false },
 );
 const availabilityText = computed(() =>
-  formatCheckAvailability(summary.value.counts),
+  formatProbeAvailability(summary.value.counts),
 );
 const availabilityClass = computed(
-  () => availabilityToneClasses[checkAvailabilityTier(summary.value.counts)],
+  () => availabilityToneClasses[probeAvailabilityTier(summary.value.counts)],
 );
 const orderedDays = computed(() => [...summary.value.days].reverse());
 
@@ -99,11 +104,11 @@ const maxVisibleCount = computed(() =>
     ? Math.max(
         1,
         Math.min(
-          recentCheckEvaluationLimit,
+          recentProbeEvaluationLimit,
           Math.floor((stripWidth.value + dotGapPx) / (dotWidthPx + dotGapPx)),
         ),
       )
-    : recentCheckEvaluationLimit,
+    : recentProbeEvaluationLimit,
 );
 const visibleEvaluations = computed(() =>
   recent.value.evaluations.slice(-maxVisibleCount.value),
@@ -114,7 +119,7 @@ const isInsufficientStrip = computed(
     (Boolean(recent.value.outOfRetention) ||
       recent.value.hasLegacyGap ||
       summary.value.status === "insufficient" ||
-      check.status === "insufficient"),
+      probe.status === "insufficient"),
 );
 
 const hoveredId = ref<string>();
@@ -132,6 +137,19 @@ const activeDotElement = computed(() => {
   void dotRefsVersion.value;
   const id = activeEvaluation.value?.evaluationId;
   return id === undefined ? undefined : dotElements.get(id);
+});
+
+const activeDotReading = computed(() => {
+  const outcome = activeEvaluation.value?.outcome;
+  if (outcome?.status !== "evaluated") return undefined;
+  const reading =
+    "reading" in outcome.verdict
+      ? (outcome.verdict.reading as ProgrammaticReading | undefined)
+      : undefined;
+  return formatProgrammaticReading(
+    reading,
+    observationAt ?? activeEvaluation.value?.observedAt,
+  );
 });
 
 function enterDot(evaluationId: string): void {
@@ -178,21 +196,18 @@ function handleEvaluationOutsideInteraction(event: Event): void {
   }
 }
 
-function dayCellColor({ up, degraded, down, unknown }: CheckCounts): string {
+function dayCellColor({ up, down, unknown }: ProbeCounts): string {
   if (down > 0) return "bg-rose-700";
-  if (degraded > 0) return "bg-amber-500";
   if (up > 0) return "bg-emerald-600";
   if (unknown > 0) return "bg-slate-400";
   return "bg-line";
 }
 
-function dotClass(outcome: RecordedCheckEvaluation["outcome"]): string {
-  if (outcome.status === "failed") return "check-dot-failed";
+function dotClass(outcome: RecordedProbeEvaluation["outcome"]): string {
+  if (outcome.status === "failed") return "bg-rose-700";
   switch (outcome.verdict.state) {
     case "up":
       return "bg-emerald-600";
-    case "degraded":
-      return "bg-amber-500";
     case "down":
       return "bg-rose-700";
     case "unknown":
@@ -200,21 +215,19 @@ function dotClass(outcome: RecordedCheckEvaluation["outcome"]): string {
   }
 }
 
-function outcomeText(outcome: RecordedCheckEvaluation["outcome"]): string {
+function outcomeText(outcome: RecordedProbeEvaluation["outcome"]): string {
   return outcome.status === "failed"
-    ? "执行失败"
-    : checkLabels[outcome.verdict.state];
+    ? "故障"
+    : probeStateLabels[outcome.verdict.state];
 }
 
-function outcomePillClass(outcome: RecordedCheckEvaluation["outcome"]): string {
+function outcomePillClass(outcome: RecordedProbeEvaluation["outcome"]): string {
   if (outcome.status === "failed") {
-    return "border-purple-300 bg-purple-100 text-purple-900";
+    return "border-rose-200 bg-rose-50 text-rose-800";
   }
   switch (outcome.verdict.state) {
     case "up":
       return "border-emerald-200 bg-emerald-50 text-emerald-800";
-    case "degraded":
-      return "border-amber-200 bg-amber-50 text-amber-800";
     case "down":
       return "border-rose-200 bg-rose-50 text-rose-800";
     case "unknown":
@@ -222,7 +235,7 @@ function outcomePillClass(outcome: RecordedCheckEvaluation["outcome"]): string {
   }
 }
 
-function dotLabel(evaluation: RecordedCheckEvaluation): string {
+function dotLabel(evaluation: RecordedProbeEvaluation): string {
   return `${displayObservationTime(evaluation.observedAt)} · ${outcomeText(evaluation.outcome)}`;
 }
 
@@ -232,14 +245,16 @@ function utcDayLabel(from: number): string {
 </script>
 
 <template>
-  <li class="py-3 text-sm" @keydown.escape="clearActive">
-    <div class="flex flex-col gap-2">
-      <div class="flex min-w-0 items-baseline gap-2.5">
+  <li class="@container py-3 text-sm" @keydown.escape="clearActive">
+    <div
+      class="flex flex-col gap-2 @[44rem]:grid @[44rem]:grid-cols-[auto_minmax(11rem,17.5rem)_minmax(0,1fr)] @[44rem]:items-center @[44rem]:gap-3"
+    >
+      <div class="flex min-w-0 items-baseline gap-2.5 @[44rem]:contents">
         <PopoverRoot>
           <PopoverTrigger as-child>
             <button
               type="button"
-              class="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-action"
+              class="inline-flex min-w-14 shrink-0 items-center justify-center rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-action"
               :class="availabilityClass"
               :aria-label="`90 天通过率 ${availabilityText}`"
             >
@@ -256,7 +271,7 @@ function utcDayLabel(from: number): string {
             >
               <div
                 role="dialog"
-                :aria-label="`${check.name} 90 天统计`"
+                :aria-label="`${probe.name} 90 天统计`"
                 class="w-[min(25rem,calc(100vw-1.5rem))] rounded-xl border border-line bg-panel p-4 text-sm shadow-xl shadow-action/15 outline-none"
               >
                 <div class="flex items-start justify-between gap-3">
@@ -269,7 +284,7 @@ function utcDayLabel(from: number): string {
                         {{ availabilityText }}
                       </span>
                       <h3 class="font-semibold wrap-anywhere">
-                        {{ check.name }}
+                        {{ probe.name }}
                       </h3>
                     </div>
                   </div>
@@ -280,8 +295,7 @@ function utcDayLabel(from: number): string {
                   </IconTooltip>
                 </div>
                 <p class="mt-3 text-xs text-ink tabular-nums">
-                  通过 {{ summary.counts.up }} · 降级
-                  {{ summary.counts.degraded }} · 故障
+                  通过 {{ summary.counts.up }} · 故障
                   {{ summary.counts.down }} · 未知 {{ summary.counts.unknown }}
                 </p>
                 <div
@@ -341,12 +355,6 @@ function utcDayLabel(from: number): string {
                           scope="col"
                           class="px-2 py-1.5 text-right font-medium"
                         >
-                          降级
-                        </th>
-                        <th
-                          scope="col"
-                          class="px-2 py-1.5 text-right font-medium"
-                        >
                           故障
                         </th>
                         <th
@@ -366,9 +374,6 @@ function utcDayLabel(from: number): string {
                           {{ day.counts.up }}
                         </td>
                         <td class="px-2 py-1 text-right">
-                          {{ day.counts.degraded }}
-                        </td>
-                        <td class="px-2 py-1 text-right">
                           {{ day.counts.down }}
                         </td>
                         <td class="px-2 py-1 text-right">
@@ -382,17 +387,17 @@ function utcDayLabel(from: number): string {
             </PopoverContent>
           </PopoverPortal>
         </PopoverRoot>
-        <CheckInspector
-          :check-id="check.checkId"
-          :name="check.name"
-          :revision-id="check.revisionId"
+        <ProbeInspector
+          :probe-id="probe.probeId"
+          :name="probe.name"
+          :revision-id="probe.revisionId"
         />
       </div>
 
       <div class="w-full min-w-0">
         <div
           ref="dotsTrackRef"
-          class="flex w-full items-center justify-start"
+          class="flex w-full items-center justify-start @[44rem]:justify-end"
           :style="dotsTrackStyle"
         >
           <span
@@ -425,7 +430,7 @@ function utcDayLabel(from: number): string {
                 ref="dotsGroupRef"
                 :role="isInsufficientStrip ? undefined : 'group'"
                 :aria-label="isInsufficientStrip ? undefined : '近期求值记录'"
-                class="relative flex items-center gap-(--check-dot-gap)"
+                class="relative flex items-center gap-(--probe-dot-gap)"
                 :class="{ 'overflow-hidden rounded-sm': isInsufficientStrip }"
               >
                 <template v-if="isInsufficientStrip">
@@ -433,7 +438,7 @@ function utcDayLabel(from: number): string {
                     v-for="slot in maxVisibleCount"
                     :key="slot"
                     aria-hidden="true"
-                    data-check-underlay-slot
+                    data-probe-underlay-slot
                     class="bg-line/70"
                     :class="dotLayoutClass"
                   />
@@ -508,7 +513,7 @@ function utcDayLabel(from: number): string {
               >
                 <div
                   role="region"
-                  :aria-label="`${check.name} 求值详情`"
+                  :aria-label="`${probe.name} 求值详情`"
                   class="w-[min(22rem,calc(100vw-1.5rem))] rounded-xl border border-line bg-panel p-3 text-xs shadow-xl shadow-action/15"
                 >
                   <div class="flex items-start justify-between gap-2">
@@ -517,18 +522,13 @@ function utcDayLabel(from: number): string {
                         class="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-semibold"
                         :class="outcomePillClass(activeEvaluation.outcome)"
                       >
-                        <span
-                          v-if="activeEvaluation.outcome.status === 'failed'"
-                          class="check-dot-failed size-2.5 rounded-xs"
-                          aria-hidden="true"
-                        />
                         {{ outcomeText(activeEvaluation.outcome) }}
                       </span>
                       <time
                         :datetime="
                           new Date(activeEvaluation.observedAt).toISOString()
                         "
-                        class="font-mono tabular-nums text-muted"
+                        class="font-mono text-muted tabular-nums"
                       >
                         {{
                           displayObservationTime(activeEvaluation.observedAt)
@@ -550,43 +550,18 @@ function utcDayLabel(from: number): string {
                     </IconTooltip>
                   </div>
                   <p
-                    v-if="activeEvaluation.outcome.status === 'evaluated'"
-                    class="mt-1.5 text-sm text-ink wrap-anywhere"
+                    v-if="activeDotReading !== undefined"
+                    class="mt-1.5 text-sm font-medium text-ink tabular-nums wrap-anywhere"
+                    :title="activeDotReading.title"
                   >
-                    {{
-                      activeEvaluation.outcome.verdict.detail || "无补充输出"
-                    }}
+                    {{ activeDotReading.text }}
                   </p>
-                  <div v-else class="mt-1.5 space-y-1">
-                    <p class="text-sm text-purple-950 wrap-anywhere">
-                      {{ activeEvaluation.outcome.error }}
-                    </p>
-                    <p
-                      v-if="activeEvaluation.outcome.lastConfirmed"
-                      class="text-xs text-muted wrap-anywhere"
-                    >
-                      上次确认：{{
-                        checkLabels[
-                          activeEvaluation.outcome.lastConfirmed.verdict.state
-                        ]
-                      }}
-                      ·
-                      {{
-                        displayObservationTime(
-                          activeEvaluation.outcome.lastConfirmed.confirmedAt,
-                        )
-                      }}<template
-                        v-if="
-                          activeEvaluation.outcome.lastConfirmed.verdict.detail
-                        "
-                      >
-                        ·
-                        {{
-                          activeEvaluation.outcome.lastConfirmed.verdict.detail
-                        }}</template
-                      >
-                    </p>
-                  </div>
+                  <p
+                    v-else-if="activeEvaluation.outcome.status === 'failed'"
+                    class="mt-1.5 text-sm text-rose-900 wrap-anywhere"
+                  >
+                    {{ activeEvaluation.outcome.error }}
+                  </p>
                 </div>
                 <PopoverArrow
                   :width="10"
@@ -597,13 +572,6 @@ function utcDayLabel(from: number): string {
             </PopoverPortal>
           </PopoverRoot>
         </div>
-        <p v-if="recent.hasLegacyGap" class="mt-1 text-xs text-muted">
-          {{
-            visibleEvaluations.length > 0
-              ? "更早区间为早期汇总，缺少逐次记录"
-              : "早期汇总缺少逐次记录"
-          }}
-        </p>
       </div>
     </div>
   </li>

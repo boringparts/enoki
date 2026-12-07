@@ -26,39 +26,68 @@ export function displayObservationTime(at: number): string {
 const liveRoundAt = ref(currentCenterNow());
 const refreshRound = ref(0);
 
-let activeSubscribers = 0;
+export type ScreenRefreshState = {
+  inFlight: boolean;
+  liveMode: boolean;
+  routePath?: string;
+};
+
+export type ScreenRefreshRegistration = {
+  update: (state: ScreenRefreshState) => void;
+  dispose: () => void;
+};
+
+type RegisteredSubscriber = {
+  inFlight: boolean;
+  liveMode: boolean;
+};
+
+const subscribers = new Map<symbol, RegisteredSubscriber>();
 let lastRoutePath: string | undefined;
-let intervalId: ReturnType<typeof setInterval> | undefined;
+let timerId: ReturnType<typeof setTimeout> | undefined;
 let listeningVisibility = false;
 
-function stopForegroundTimer(): void {
-  if (intervalId !== undefined) {
-    clearInterval(intervalId);
-    intervalId = undefined;
+/** Cancels any armed single-shot live refresh timer without bumping the round. */
+export function clearScreenRefreshTimer(): void {
+  if (timerId !== undefined) {
+    clearTimeout(timerId);
+    timerId = undefined;
   }
 }
 
-function startForegroundTimer(): void {
+function canScheduleForegroundTimer(): boolean {
+  if (subscribers.size === 0) return false;
   if (
-    activeSubscribers === 0 ||
-    intervalId !== undefined ||
     typeof document === "undefined" ||
-    document.visibilityState === "hidden"
+    document.visibilityState !== "visible"
   ) {
+    return false;
+  }
+  for (const state of subscribers.values()) {
+    if (state.inFlight || !state.liveMode) return false;
+  }
+  return true;
+}
+
+function syncForegroundTimer(): void {
+  if (!canScheduleForegroundTimer()) {
+    clearScreenRefreshTimer();
     return;
   }
-  intervalId = setInterval(() => {
+  if (timerId !== undefined) return;
+  // Arm the next 30s live poll only once all mounted views on the screen have settled.
+  timerId = setTimeout(() => {
+    timerId = undefined;
     refreshObservationRound();
   }, screenRefreshIntervalMs);
 }
 
 function handleVisibilityChange(): void {
   if (document.visibilityState === "visible") {
-    stopForegroundTimer();
-    startForegroundTimer();
+    clearScreenRefreshTimer();
     refreshObservationRound();
   } else {
-    stopForegroundTimer();
+    clearScreenRefreshTimer();
   }
 }
 
@@ -68,6 +97,7 @@ function handleVisibilityChange(): void {
  * their URL `at` fixed and re-read to absorb late backfills.
  */
 export function refreshObservationRound(): void {
+  clearScreenRefreshTimer();
   liveRoundAt.value = currentCenterNow();
   refreshRound.value += 1;
 }
@@ -78,43 +108,66 @@ export function syncLiveObservationTime(): void {
 }
 
 /**
- * Registers an active screen query with the 30-second foreground polling loop
- * and `visibilitychange` refresh listener, cleaning up when none remain.
+ * Registers an active screen query group with the settle-based live refresh coordinator.
+ * A single-shot 30s timer is armed only when every registered group is settled, live, and visible.
  */
-export function subscribeScreenRefresh(routePath?: string): () => void {
+export function subscribeScreenRefresh(
+  routePath?: string,
+): ScreenRefreshRegistration {
   if (
-    activeSubscribers === 0 ||
+    subscribers.size === 0 ||
     (routePath !== undefined &&
       lastRoutePath !== undefined &&
       routePath !== lastRoutePath)
   ) {
+    clearScreenRefreshTimer();
     liveRoundAt.value = currentCenterNow();
   }
   if (routePath !== undefined) lastRoutePath = routePath;
-  activeSubscribers += 1;
+
+  const token = Symbol("screen-refresh");
+  subscribers.set(token, { inFlight: false, liveMode: false });
+
   if (!listeningVisibility && typeof document !== "undefined") {
     document.addEventListener("visibilitychange", handleVisibilityChange);
     listeningVisibility = true;
   }
-  startForegroundTimer();
 
   let disposed = false;
-  return () => {
-    if (disposed) return;
-    disposed = true;
-    activeSubscribers = Math.max(0, activeSubscribers - 1);
-    if (activeSubscribers === 0) {
-      stopForegroundTimer();
-      if (listeningVisibility && typeof document !== "undefined") {
-        document.removeEventListener(
-          "visibilitychange",
-          handleVisibilityChange,
-        );
-        listeningVisibility = false;
+  return {
+    update: ({ inFlight, liveMode, routePath: nextRoutePath }) => {
+      if (disposed) return;
+      if (
+        nextRoutePath !== undefined &&
+        lastRoutePath !== undefined &&
+        nextRoutePath !== lastRoutePath
+      ) {
+        clearScreenRefreshTimer();
+        if (liveMode) liveRoundAt.value = currentCenterNow();
       }
-      refreshRound.value = 0;
-      lastRoutePath = undefined;
-    }
+      if (nextRoutePath !== undefined) lastRoutePath = nextRoutePath;
+      subscribers.set(token, { inFlight, liveMode });
+      syncForegroundTimer();
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      subscribers.delete(token);
+      if (subscribers.size === 0) {
+        clearScreenRefreshTimer();
+        if (listeningVisibility && typeof document !== "undefined") {
+          document.removeEventListener(
+            "visibilitychange",
+            handleVisibilityChange,
+          );
+          listeningVisibility = false;
+        }
+        refreshRound.value = 0;
+        lastRoutePath = undefined;
+      } else {
+        syncForegroundTimer();
+      }
+    },
   };
 }
 

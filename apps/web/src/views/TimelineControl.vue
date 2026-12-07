@@ -27,13 +27,19 @@ import AsyncRegion from "../ui/AsyncRegion.vue";
 import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import TimelineSkeleton from "../ui/skeletons/TimelineSkeleton.vue";
-import { alertStateLabels, checkLabels } from "./node-indicator.ts";
+import { alertStateLabels } from "./node-indicator.ts";
 
 const causeLabels = {
   realityChange: "现实变化",
-  standardChange: "检查修订",
-  both: "现实与检查均变化",
+  standardChange: "告警修订",
+  both: "现实与告警均变化",
 };
+const legacyCheckLabels = {
+  up: "通过",
+  degraded: "降级",
+  down: "故障",
+  unknown: "未知",
+} as const;
 const pageSize = 20;
 const pageButtonClass =
   "h-9 rounded-md px-2 text-sm outline-none enabled:hover:bg-paper focus-visible:ring-2 focus-visible:ring-action/50 disabled:text-muted/60";
@@ -273,12 +279,12 @@ function apply(): void {
                       <span class="block text-sm"
                         >{{ alertStateLabels[event.fromState] }} →
                         {{ alertStateLabels[event.toState] }} ·
-                        {{ causeLabels[event.cause]
-                        }}{{
-                          event.suppressedReason
-                            ? ` · ${event.suppressedReason}`
-                            : ""
-                        }}</span
+                        {{ causeLabels[event.cause] }}</span
+                      >
+                      <span
+                        v-if="event.suppressedReason"
+                        class="mt-1 inline-block rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800"
+                        >通知已抑制：{{ event.suppressedReason }}</span
                       >
                     </template>
                     <template v-else>
@@ -287,8 +293,8 @@ function apply(): void {
                         >{{ event.name }}</span
                       >
                       <span class="block text-sm"
-                        >{{ checkLabels[event.before.state] }} →
-                        {{ checkLabels[event.after.state] }} ·
+                        >{{ legacyCheckLabels[event.before.state] }} →
+                        {{ legacyCheckLabels[event.after.state] }} ·
                         {{ causeLabels[event.transitionCause] }}</span
                       >
                     </template>

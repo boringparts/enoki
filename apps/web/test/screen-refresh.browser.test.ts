@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page, userEvent } from "vitest/browser";
 import { defineComponent, h, nextTick, ref } from "vue";
-import { createMemoryHistory, createRouter } from "vue-router";
+import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
 import { lockSession } from "../src/state/api.ts";
 import {
@@ -23,7 +23,7 @@ it("coordinates parallel screen reads, atomic commit, foreground polling, visibi
   onTestFinished,
 }) => {
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const baseTime = Date.UTC(2025, 0, 1, 10, 0, 0);
@@ -95,7 +95,9 @@ it("coordinates parallel screen reads, atomic commit, foreground polling, visibi
     routes: [{ path: "/", component: Harness }],
   });
   await router.push("/");
-  await render(Harness, { global: { plugins: [router] } });
+  await render(defineComponent({ render: () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
 
   // Same round explicit `at` for both requests, out-of-order arrival waits for all.
   expect(primaryCalls).toEqual([baseTime]);
@@ -188,7 +190,7 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
   onTestFinished,
 }) => {
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const start = Date.UTC(2025, 0, 1, 8, 0, 0);
@@ -203,7 +205,11 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
         input instanceof Request ? input.url : input,
         location.href,
       );
-      if (url.pathname === "/api/check-results") {
+      if (url.pathname === "/api/alerts") {
+        const at = Number(url.searchParams.get("at"));
+        return Promise.resolve(Response.json({ at, alerts: [] }));
+      }
+      if (url.pathname === "/api/probe-results") {
         const at = Number(url.searchParams.get("at"));
         return Promise.resolve(Response.json({ at, items: [] }));
       }
@@ -258,7 +264,9 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
     routes: [{ path: "/", component: Harness }],
   });
   await router.push("/");
-  await render(Harness, { global: { plugins: [router] } });
+  await render(defineComponent({ render: () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
   await expect.element(page.getByText("24", { exact: true })).toBeVisible();
 
   mode = "fail";
@@ -422,7 +430,7 @@ it("isolates initially failed detail slots from 30s round refresh and clears res
   onTestFinished,
 }) => {
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const baseTime = Date.UTC(2025, 0, 1, 12, 0, 0);
@@ -491,7 +499,9 @@ it("isolates initially failed detail slots from 30s round refresh and clears res
     routes: [{ path: "/", component: Harness }],
   });
   await router.push("/");
-  await render(Harness, { global: { plugins: [router] } });
+  await render(defineComponent({ render: () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
 
   await expect
     .element(page.getByTestId("primary"))
@@ -596,7 +606,7 @@ it("clears stale round and primary failure immediately when switching away from 
   onTestFinished,
 }) => {
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const baseTime = Date.UTC(2025, 0, 1, 13, 0, 0);
@@ -672,7 +682,9 @@ it("clears stale round and primary failure immediately when switching away from 
     routes: [{ path: "/", component: Harness }],
   });
   await router.push("/");
-  await render(Harness, { global: { plugins: [router] } });
+  await render(defineComponent({ render: () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
 
   await expect
     .element(page.getByTestId("primary"))
@@ -760,7 +772,9 @@ it("keeps failed state on an initially failing primary slot with no loaded data 
     routes: [{ path: "/", component: Harness }],
   });
   await router.push("/");
-  await render(Harness, { global: { plugins: [router] } });
+  await render(defineComponent({ render: () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
 
   await expect
     .element(page.getByTestId("primary-failed"))
@@ -776,4 +790,195 @@ it("keeps failed state on an initially failing primary slot with no loaded data 
   await expect
     .element(page.getByTestId("primary-failed"))
     .toHaveTextContent("yes");
+});
+
+it("waits for all slow active queries to settle before arming a single-shot 30s live timer", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout"],
+    shouldAdvanceTime: false,
+  });
+  const baseTime = Date.UTC(2025, 0, 1, 12, 0, 0);
+  vi.setSystemTime(baseTime);
+  const visibility = setVisibility("visible");
+  onTestFinished(() => {
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const roundDeferreds: Array<{
+    a: ReturnType<typeof Promise.withResolvers<string>>;
+    b: ReturnType<typeof Promise.withResolvers<string>>;
+  }> = [];
+
+  const Harness = defineComponent({
+    setup() {
+      const screen = useScreenGroup({ syncLiveClock: true });
+      const first = screen.query(
+        () => "a",
+        () => {
+          const pair = {
+            a: Promise.withResolvers<string>(),
+            b: Promise.withResolvers<string>(),
+          };
+          roundDeferreds.push(pair);
+          return pair.a.promise;
+        },
+      );
+      const second = screen.query(
+        () => "b",
+        () => roundDeferreds.at(-1)!.b.promise,
+      );
+      return () =>
+        h("div", [
+          h("span", { "data-testid": "val-a" }, first.data.value ?? "none"),
+          h("span", { "data-testid": "val-b" }, second.data.value ?? "none"),
+        ]);
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: Harness }],
+  });
+  await router.push("/");
+  await render(defineComponent({ render: () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
+  expect(roundDeferreds).toHaveLength(1);
+
+  // Even past 30s while slow round 1 is still in-flight, no second request starts.
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(roundDeferreds).toHaveLength(1);
+
+  // Query A settles at 40s, but B is still pending past +30s more: still no round 2.
+  roundDeferreds[0]!.a.resolve("a1");
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(35_000);
+  expect(roundDeferreds).toHaveLength(1);
+
+  // B fails at 75s -> the whole round settles (failed) -> 30s countdown starts now.
+  roundDeferreds[0]!.b.reject(new Error("boom"));
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(roundDeferreds).toHaveLength(1);
+
+  // At 30,000ms post-settle, round 2 fires cleanly once.
+  await vi.advanceTimersByTimeAsync(1);
+  await nextTick();
+  expect(roundDeferreds).toHaveLength(2);
+  roundDeferreds[1]!.a.resolve("a2");
+  roundDeferreds[1]!.b.resolve("b2");
+  await expect.element(page.getByTestId("val-a")).toHaveTextContent("a2");
+  await expect.element(page.getByTestId("val-b")).toHaveTextContent("b2");
+});
+
+it("cancels pending timer and aborts in-flight live work on ?at= navigation, visibility hidden, and manual reload", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout"],
+    shouldAdvanceTime: false,
+  });
+  const baseTime = Date.UTC(2025, 0, 1, 13, 0, 0);
+  vi.setSystemTime(baseTime);
+  const visibility = setVisibility("visible");
+  onTestFinished(() => {
+    visibility.mockRestore();
+    lockSession();
+    vi.useRealTimers();
+  });
+
+  const requests: Array<{
+    at: number;
+    signal: AbortSignal;
+    resolve: (v: string) => void;
+  }> = [];
+  let manualReload!: () => void;
+
+  const Harness = defineComponent({
+    setup() {
+      const screen = useScreenGroup({ syncLiveClock: true });
+      manualReload = () => screen.reload();
+      const q = screen.query(
+        () => "primary",
+        (_sel, at, signal) => {
+          const deferred = Promise.withResolvers<string>();
+          requests.push({ at, signal, resolve: deferred.resolve });
+          return deferred.promise;
+        },
+      );
+      return () =>
+        h("span", { "data-testid": "settled" }, q.data.value ?? "empty");
+    },
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/", component: Harness },
+      {
+        path: "/other",
+        component: defineComponent({ render: () => h("div", "other") }),
+      },
+    ],
+  });
+  await router.push("/");
+  await render(defineComponent({ render: () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
+  expect(requests).toHaveLength(1);
+  requests[0]!.resolve("v1");
+  await expect.element(page.getByTestId("settled")).toHaveTextContent("v1");
+
+  // 20s later, manual reload resets the 30s countdown and settles cleanly.
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(requests).toHaveLength(1);
+  manualReload();
+  await Promise.resolve();
+  expect(requests).toHaveLength(2);
+  // Previous 30s deadline at +10s must NOT trigger an overlapping round 3 while round 2 is pending.
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(requests).toHaveLength(2);
+
+  // Switch to historical ?at= while round 2 is STILL in flight -> aborts round 2, starts historical request.
+  const histAt = baseTime - 600_000;
+  await router.push(`/?at=${histAt}`);
+  expect(requests).toHaveLength(3);
+  expect(requests[1]!.signal.aborted).toBe(true);
+  expect(requests[2]!.at).toBe(histAt);
+  requests[2]!.resolve("hist");
+  await expect.element(page.getByTestId("settled")).toHaveTextContent("hist");
+
+  // Historical mode never schedules automatic 30s timers.
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(requests).toHaveLength(3);
+
+  // Return to live mode -> runs a fresh live round and starts 30s timer once settled.
+  await router.push("/");
+  expect(requests).toHaveLength(4);
+  requests[3]!.resolve("live2");
+  await expect.element(page.getByTestId("settled")).toHaveTextContent("live2");
+
+  // Advance 25s, then hide tab -> pending timer is cancelled before 30s.
+  await vi.advanceTimersByTimeAsync(25_000);
+  visibility.mockReturnValue("hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersByTimeAsync(35_000);
+  expect(requests).toHaveLength(4);
+
+  // Returning to visible triggers one fresh round without duplicate timers; route leave cleans up.
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await Promise.resolve();
+  expect(requests).toHaveLength(5);
+  requests[4]!.resolve("visible-resumed");
+  await expect
+    .element(page.getByTestId("settled"))
+    .toHaveTextContent("visible-resumed");
+
+  await router.push("/other");
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(requests).toHaveLength(5);
 });

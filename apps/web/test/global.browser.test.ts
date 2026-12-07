@@ -1,11 +1,12 @@
 import {
-  encodeCheckEvaluationId,
+  encodeProbeEvaluationId,
   lensUnits,
-  type CheckResultCollectionItem,
-  type CheckResultsCollection,
+  type ActiveAlertsResponse,
   type LensBlockOutcome,
   type LensResultResponse,
   type LensResultsCollection,
+  type ProbeResultCollectionItem,
+  type ProbeResultsCollection,
   type ViewBlock,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
@@ -25,37 +26,51 @@ import "../src/style.css";
 
 const dayMs = 86_400_000;
 
-function makeCheckItem(
+function makeProbeItem(
   at: number,
-  checkId: string,
+  probeId: string,
   name: string,
   up: number,
   down: number,
-  detail: string,
-): CheckResultCollectionItem {
+  readingValue?: string,
+): ProbeResultCollectionItem {
   const from = (Math.floor(at / dayMs) - 89) * dayMs;
   const known = up + down;
-  const counts = { up, degraded: 0, down, unknown: 0 };
-  const evaluationId = encodeCheckEvaluationId(at, `sweep:${at}`);
+  const counts = { up, down, unknown: 0 };
+  const evaluationId = encodeProbeEvaluationId(at, `sweep:${at}`);
+  const verdict =
+    down > 0
+      ? {
+          state: "down" as const,
+          ...(readingValue !== undefined
+            ? { reading: { value: readingValue } }
+            : {}),
+        }
+      : {
+          state: "up" as const,
+          ...(readingValue !== undefined
+            ? { reading: { value: readingValue } }
+            : {}),
+        };
   return {
-    checkId,
+    probeId,
     revisionId: 1,
     name,
     sourceId: "n00000001",
     ownerNodeId: "n00000001",
     status: "evaluated",
-    verdict: { state: down > 0 ? "down" : "up", detail },
+    verdict,
     recent: {
       hasLegacyGap: false,
       evaluations: [
         {
           evaluationId,
-          checkId,
+          probeId,
           observedAt: at,
           revisionId: 1,
           outcome: {
             status: "evaluated",
-            verdict: { state: down > 0 ? "down" : "up", detail },
+            verdict,
           },
         },
       ],
@@ -68,8 +83,7 @@ function makeCheckItem(
       counts,
       days: Array.from({ length: 90 }, (_entry, idx) => ({
         from: from + idx * dayMs,
-        counts:
-          idx === 89 ? counts : { up: 0, degraded: 0, down: 0, unknown: 0 },
+        counts: idx === 89 ? counts : { up: 0, down: 0, unknown: 0 },
       })),
       gaps: [],
     },
@@ -116,10 +130,14 @@ it("renders a countdown against each settled replay time and exposes the full mi
   ];
   const responses: Record<string, unknown> = {};
   for (const { at } of times) {
-    responses[`/api/check-results?at=${at}&include=recent%2Cavailability`] = {
+    responses[`/api/alerts?at=${at}`] = {
+      at,
+      alerts: [],
+    } satisfies ActiveAlertsResponse;
+    responses[`/api/probe-results?at=${at}&include=recent%2Cavailability`] = {
       at,
       items: [],
-    } satisfies CheckResultsCollection;
+    } satisfies ProbeResultsCollection;
     responses[`/api/lens-results?scope=global&at=${at}`] = {
       at,
       scope: "global",
@@ -206,15 +224,23 @@ it("retries truncated check or lens collections and renders explicitly empty glo
       );
       if (!url.pathname.startsWith("/api/")) return originalFetch(input, init);
 
-      if (url.pathname === "/api/check-results") {
+      if (url.pathname === "/api/alerts") {
+        return Promise.resolve(
+          Response.json({
+            at: 0,
+            alerts: [],
+          } satisfies ActiveAlertsResponse),
+        );
+      }
+      if (url.pathname === "/api/probe-results") {
         if (attempt === 0) return Promise.resolve(Response.json({ at: 0 }));
         if (attempt === 2) {
-          const item = makeCheckItem(0, "c1", "Switch HTTP", 1, 0, "HTTP 200");
+          const item = makeProbeItem(0, "p1", "Switch HTTP", 1, 0, "HTTP 200");
           const { availability: _omitted, ...incomplete } = item;
           return Promise.resolve(Response.json({ at: 0, items: [incomplete] }));
         }
         return Promise.resolve(
-          Response.json({ at: 0, items: [] } satisfies CheckResultsCollection),
+          Response.json({ at: 0, items: [] } satisfies ProbeResultsCollection),
         );
       }
       if (url.pathname === "/api/lens-results") {
@@ -250,7 +276,7 @@ it("retries truncated check or lens collections and renders explicitly empty glo
   await router.push("/?at=0");
   await render(GlobalView, { global: { plugins: [router] } });
 
-  // Attempt 0: check-results missing `items` -> enters retry state.
+  // Attempt 0: probe-results missing `items` -> enters retry state.
   const retry = page.getByRole("button", { name: "重试" });
   await expect.element(retry).toBeVisible();
 
@@ -259,24 +285,26 @@ it("retries truncated check or lens collections and renders explicitly empty glo
   await retry.click();
   await expect.element(retry).toBeVisible();
 
-  // Attempt 2: check-results item missing requested `availability` -> stays in retry state.
+  // Attempt 2: probe-results item missing requested `availability` -> stays in retry state.
   attempt = 2;
   await retry.click();
   await expect.element(retry).toBeVisible();
 
-  // Attempt 3: both return explicit empty collections -> renders cleanly with zero fallback charts and no status banner.
+  // Attempt 3: all collections return explicit empty results -> renders cleanly with zero fallback DOM, no empty banner, and zero status banner.
   attempt = 3;
   await retry.click();
   await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  expect(page.getByRole("region", { name: "活跃告警" }).query()).toBeNull();
+  expect(page.getByRole("region", { name: "探针" }).query()).toBeNull();
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
   expect(document.querySelectorAll("figure")).toHaveLength(0);
 });
 
-it("passes the same observation time to both collections, commits out-of-order arrivals atomically, and retains the previous screen on refresh failure", async ({
+it("passes the same observation time to alerts, probes and lenses, commits out-of-order arrivals atomically, and retains the previous screen on refresh failure", async ({
   onTestFinished,
 }) => {
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const t1 = Date.UTC(2025, 0, 1, 8, 0, 0);
@@ -285,9 +313,11 @@ it("passes the same observation time to both collections, commits out-of-order a
     .spyOn(document, "visibilityState", "get")
     .mockReturnValue("visible");
 
-  let checkDeferred = Promise.withResolvers<Response>();
+  let alertDeferred = Promise.withResolvers<Response>();
+  let probeDeferred = Promise.withResolvers<Response>();
   let lensDeferred = Promise.withResolvers<Response>();
-  const checkQueries: URLSearchParams[] = [];
+  const alertQueries: URLSearchParams[] = [];
+  const probeQueries: URLSearchParams[] = [];
   const lensQueries: URLSearchParams[] = [];
   const originalFetch = window.fetch.bind(window);
   const transport = vi
@@ -298,9 +328,13 @@ it("passes the same observation time to both collections, commits out-of-order a
         location.href,
       );
       if (!url.pathname.startsWith("/api/")) return originalFetch(input, init);
-      if (url.pathname === "/api/check-results") {
-        checkQueries.push(url.searchParams);
-        return checkDeferred.promise;
+      if (url.pathname === "/api/alerts") {
+        alertQueries.push(url.searchParams);
+        return alertDeferred.promise;
+      }
+      if (url.pathname === "/api/probe-results") {
+        probeQueries.push(url.searchParams);
+        return probeDeferred.promise;
       }
       if (url.pathname === "/api/lens-results") {
         lensQueries.push(url.searchParams);
@@ -328,25 +362,30 @@ it("passes the same observation time to both collections, commits out-of-order a
   await router.push("/");
   await render(Harness, { global: { plugins: [router] } });
 
-  // Round 1: both collections receive identical `at=t1` and required parameters.
-  expect(checkQueries).toHaveLength(1);
+  // Round 1: all three collections receive identical `at=t1` and required parameters.
+  expect(alertQueries).toHaveLength(1);
+  expect(probeQueries).toHaveLength(1);
   expect(lensQueries).toHaveLength(1);
-  expect(checkQueries[0]!.get("at")).toBe(String(t1));
-  expect(checkQueries[0]!.get("include")).toBe("recent,availability");
-  expect(checkQueries[0]!.get("node")).toBeNull();
+  expect(alertQueries[0]!.get("at")).toBe(String(t1));
+  expect(probeQueries[0]!.get("at")).toBe(String(t1));
+  expect(probeQueries[0]!.get("include")).toBe("recent,availability");
+  expect(probeQueries[0]!.get("node")).toBeNull();
   expect(lensQueries[0]!.get("at")).toBe(String(t1));
   expect(lensQueries[0]!.get("scope")).toBe("global");
   expect(lensQueries[0]!.get("include")).toBeNull();
   expect(lensQueries[0]!.get("node")).toBeNull();
 
-  // Check results arrive first -> screen waits in loading state until lenses also arrive.
-  checkDeferred.resolve(
+  // Alerts and probes arrive first -> screen waits in loading state until lenses also arrive.
+  alertDeferred.resolve(
+    Response.json({ at: t1, alerts: [] } satisfies ActiveAlertsResponse),
+  );
+  probeDeferred.resolve(
     Response.json({
       at: t1,
       items: [
-        makeCheckItem(t1, "switch-http", "交换机管理页", 10, 0, "HTTP 200"),
+        makeProbeItem(t1, "switch-http", "交换机管理页", 10, 0, "HTTP 200"),
       ],
-    } satisfies CheckResultsCollection),
+    } satisfies ProbeResultsCollection),
   );
   await Promise.resolve();
   await expect
@@ -372,14 +411,19 @@ it("passes the same observation time to both collections, commits out-of-order a
     .element(page.getByRole("button", { name: "90 天通过率 100%" }))
     .toBeVisible();
 
-  // Round 2 (30s foreground tick): lens results arrive BEFORE check results -> round 1 remains intact.
-  checkDeferred = Promise.withResolvers<Response>();
+  // Round 2 (30s foreground tick): lens results arrive BEFORE probe results -> round 1 remains intact.
+  alertDeferred = Promise.withResolvers<Response>();
+  probeDeferred = Promise.withResolvers<Response>();
   lensDeferred = Promise.withResolvers<Response>();
   await vi.advanceTimersByTimeAsync(30_000);
   const t2 = t1 + 30_000;
-  expect(checkQueries[1]!.get("at")).toBe(String(t2));
+  expect(alertQueries[1]!.get("at")).toBe(String(t2));
+  expect(probeQueries[1]!.get("at")).toBe(String(t2));
   expect(lensQueries[1]!.get("at")).toBe(String(t2));
 
+  alertDeferred.resolve(
+    Response.json({ at: t2, alerts: [] } satisfies ActiveAlertsResponse),
+  );
   lensDeferred.resolve(
     Response.json({
       at: t2,
@@ -399,13 +443,13 @@ it("passes the same observation time to both collections, commits out-of-order a
     .element(page.getByRole("button", { name: "90 天通过率 100%" }))
     .toBeVisible();
 
-  checkDeferred.resolve(
+  probeDeferred.resolve(
     Response.json({
       at: t2,
       items: [
-        makeCheckItem(t2, "switch-http", "交换机管理页", 9, 1, "HTTP 502"),
+        makeProbeItem(t2, "switch-http", "交换机管理页", 9, 1, "HTTP 502"),
       ],
-    } satisfies CheckResultsCollection),
+    } satisfies ProbeResultsCollection),
   );
   await expect
     .element(page.getByText("剩余 43 天", { exact: true }))
@@ -415,23 +459,29 @@ it("passes the same observation time to both collections, commits out-of-order a
     .toBeVisible();
 
   // Round 3 (visibility return): one collection fails -> retains round 2 screen with last success UTC time.
-  checkDeferred = Promise.withResolvers<Response>();
+  alertDeferred = Promise.withResolvers<Response>();
+  probeDeferred = Promise.withResolvers<Response>();
   lensDeferred = Promise.withResolvers<Response>();
   visibility.mockReturnValue("hidden");
   document.dispatchEvent(new Event("visibilitychange"));
   visibility.mockReturnValue("visible");
   document.dispatchEvent(new Event("visibilitychange"));
-  await vi.waitFor(() => expect(checkQueries).toHaveLength(3));
+  await vi.waitFor(() => expect(probeQueries).toHaveLength(3));
+  expect(alertQueries).toHaveLength(3);
   expect(lensQueries).toHaveLength(3);
-  expect(checkQueries[2]!.get("at")).toBe(lensQueries[2]!.get("at"));
+  expect(probeQueries[2]!.get("at")).toBe(lensQueries[2]!.get("at"));
+  expect(alertQueries[2]!.get("at")).toBe(lensQueries[2]!.get("at"));
 
-  checkDeferred.resolve(
+  alertDeferred.resolve(
+    Response.json({ at: t2, alerts: [] } satisfies ActiveAlertsResponse),
+  );
+  probeDeferred.resolve(
     Response.json({
       at: t2,
       items: [
-        makeCheckItem(t2, "switch-http", "交换机管理页", 1, 0, "HTTP 200"),
+        makeProbeItem(t2, "switch-http", "交换机管理页", 1, 0, "HTTP 200"),
       ],
-    } satisfies CheckResultsCollection),
+    } satisfies ProbeResultsCollection),
   );
   lensDeferred.resolve(new Response(null, { status: 500 }));
   const toastRegion = page.getByRole("region", { name: "通知" });
@@ -446,17 +496,21 @@ it("passes the same observation time to both collections, commits out-of-order a
     .toBeVisible();
 
   // Retry succeeds with round 4 data and closes the failure toast.
-  checkDeferred = Promise.withResolvers<Response>();
+  alertDeferred = Promise.withResolvers<Response>();
+  probeDeferred = Promise.withResolvers<Response>();
   lensDeferred = Promise.withResolvers<Response>();
   await toastRegion.getByRole("button", { name: "重试" }).click();
-  expect(checkQueries[3]!.get("at")).toBe(lensQueries[3]!.get("at"));
-  checkDeferred.resolve(
+  expect(probeQueries[3]!.get("at")).toBe(lensQueries[3]!.get("at"));
+  alertDeferred.resolve(
+    Response.json({ at: t2, alerts: [] } satisfies ActiveAlertsResponse),
+  );
+  probeDeferred.resolve(
     Response.json({
       at: t2,
       items: [
-        makeCheckItem(t2, "switch-http", "交换机管理页", 1, 0, "HTTP 200"),
+        makeProbeItem(t2, "switch-http", "交换机管理页", 1, 0, "HTTP 200"),
       ],
-    } satisfies CheckResultsCollection),
+    } satisfies ProbeResultsCollection),
   );
   lensDeferred.resolve(
     Response.json({
@@ -477,7 +531,7 @@ it("passes the same observation time to both collections, commits out-of-order a
     .not.toBeInTheDocument();
 });
 
-it("isolates a single failed global card and recovers it in place while keeping sibling cards and check rows visible", async ({
+it("isolates a single failed global card and recovers it in place while keeping alerts and probe rows visible", async ({
   onTestFinished,
 }) => {
   await page.viewport(1280, 900);
@@ -495,9 +549,31 @@ it("isolates a single failed global card and recovers it in place while keeping 
     metricKey: "net.lan0.tx_bytes",
     transform: "cumulative_delta" as const,
   };
-  const checkCollection: CheckResultsCollection = {
+  const alertsCollection: ActiveAlertsResponse = {
     at,
-    items: [makeCheckItem(at, "switch-http", "交换机管理页", 1, 0, "HTTP 200")],
+    alerts: [
+      {
+        alertKey: "alerts/billing-expiry.ts",
+        alertId: "billing-expiry",
+        kind: "custom",
+        scope: "node",
+        title: "实例到期",
+        revisionId: 1,
+        severity: "warning",
+        subjectNodeId: "aws-1",
+        subjectTitle: "aws-1",
+        reading: {
+          value: at + 28 * dayMs,
+          unit: lensUnits.countdown,
+        },
+        activeSince: at - 3_600_000,
+        lastEvaluatedAt: at,
+      },
+    ],
+  };
+  const probeCollection: ProbeResultsCollection = {
+    at,
+    items: [makeProbeItem(at, "switch-http", "交换机管理页", 1, 0, "HTTP 200")],
   };
   const lensCollection: LensResultsCollection = {
     at,
@@ -580,8 +656,11 @@ it("isolates a single failed global card and recovers it in place while keeping 
       );
       if (!url.pathname.startsWith("/api/")) return originalFetch(input, init);
       const key = url.pathname + url.search;
-      if (key === `/api/check-results?at=${at}&include=recent%2Cavailability`) {
-        return Promise.resolve(Response.json(checkCollection));
+      if (key === `/api/alerts?at=${at}`) {
+        return Promise.resolve(Response.json(alertsCollection));
+      }
+      if (key === `/api/probe-results?at=${at}&include=recent%2Cavailability`) {
+        return Promise.resolve(Response.json(probeCollection));
       }
       if (key === `/api/lens-results?scope=global&at=${at}`) {
         return Promise.resolve(Response.json(lensCollection));
@@ -607,12 +686,29 @@ it("isolates a single failed global card and recovers it in place while keeping 
     .element(page.getByText("剩余 42 天", { exact: true }))
     .toBeVisible();
   await expect.element(page.getByText("数据不足")).toBeVisible();
-  const checksRegion = page.getByRole("region", { name: "检查" });
+  const alertsRegion = page.getByRole("region", { name: "活跃告警" });
+  await expect.element(alertsRegion.getByText("预警")).toBeVisible();
   await expect
-    .element(checksRegion.getByRole("button", { name: "交换机管理页" }))
+    .element(alertsRegion.getByRole("link", { name: "aws-1" }))
+    .toBeVisible();
+  await expect
+    .element(alertsRegion.getByRole("button", { name: "实例到期" }))
+    .toBeVisible();
+  await expect
+    .element(alertsRegion.getByText("剩余 28 天", { exact: true }))
+    .toHaveAttribute("title", "2025-01-29 00:01:00 UTC");
+  await expect
+    .element(alertsRegion.getByText("1 小时", { exact: true }))
+    .toBeVisible();
+  const probesRegion = page.getByRole("region", { name: "探针" });
+  await expect
+    .element(probesRegion.getByRole("button", { name: "交换机管理页" }))
     .toBeVisible();
   const statTitle = page.getByRole("button", { name: "中继证书到期" });
-  expect(checksRegion.element().getBoundingClientRect().bottom).toBeLessThan(
+  expect(alertsRegion.element().getBoundingClientRect().bottom).toBeLessThan(
+    probesRegion.element().getBoundingClientRect().top,
+  );
+  expect(probesRegion.element().getBoundingClientRect().bottom).toBeLessThan(
     statTitle.element().getBoundingClientRect().top,
   );
 

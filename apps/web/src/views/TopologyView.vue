@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type {
-  CheckLink,
   NodeSurface,
+  ProbeLink,
   TopologyNodeWithStatus,
 } from "@enoki/core";
 import { Maximize2, X } from "@lucide/vue";
@@ -16,8 +16,8 @@ import {
 } from "vue";
 import { RouterLink } from "vue-router";
 
-import CheckInspector from "../checks/CheckInspector.vue";
-import { readNode, readTopology } from "../state/api.ts";
+import ProbeInspector from "../probes/ProbeInspector.vue";
+import { readNode, readProbeResults, readTopology } from "../state/api.ts";
 import { useObservationTime } from "../state/observation-time.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
@@ -43,30 +43,31 @@ const { data: topology } = screen.query(
 );
 const nodeQuery = screen.query(
   () => selectedNodeId.value,
-  (nodeId, at, signal) => readNode(nodeId, at, signal),
+  async (nodeId, at, signal) => {
+    const [surface, probes] = await Promise.all([
+      readNode(nodeId, at, signal),
+      readProbeResults(
+        { node: nodeId, include: ["recent", "availability"] },
+        at,
+        signal,
+      ),
+    ]);
+    return { surface, probes };
+  },
   { role: "detail", sourceKey: "topology:node-drawer" },
 );
-const node = nodeQuery.data;
-// Keep the clicked check's identity stable while deriving its outcome from the
-// latest topology surface, so live refreshes and ?at= changes update the pill.
-const inspectedCheck = shallowRef<Pick<CheckLink, "checkId" | "name">>();
-const inspectedOutcome = computed(() => {
-  const inspected = inspectedCheck.value;
-  if (inspected === undefined) return undefined;
-  return topology.value?.checkLinks.find(
-    ({ checkId }) => checkId === inspected.checkId,
-  );
-});
+const detail = nodeQuery.data;
+const inspectedProbe = shallowRef<Pick<ProbeLink, "probeId" | "name">>();
 const inspectorOpen = computed({
-  get: () => inspectedCheck.value !== undefined,
+  get: () => inspectedProbe.value !== undefined,
   set: (open) => {
-    if (!open) inspectedCheck.value = undefined;
+    if (!open) inspectedProbe.value = undefined;
   },
 });
 
-function inspectCheck(link: CheckLink): void {
-  inspectedCheck.value = {
-    checkId: link.checkId,
+function inspectProbe(link: ProbeLink): void {
+  inspectedProbe.value = {
+    probeId: link.probeId,
     name: link.name,
   };
 }
@@ -77,7 +78,7 @@ const selection = computed(() => {
     topology.value?.nodes.find(
       ({ nodeId }) => nodeId === selectedNodeId.value,
     ) ??
-    node.value ??
+    detail.value?.surface ??
     fallbackSelection.value
   );
 });
@@ -178,7 +179,7 @@ onUnmounted(() => layoutObserver?.disconnect());
         :selected="selection?.nodeId"
         :exposed-inset="exposedInset"
         @select="selectNode"
-        @inspect-check="inspectCheck"
+        @inspect-probe="inspectProbe"
         @retry-network="screen.reload()"
       />
       <!-- Leave the upper canvas available for touch selection. -->
@@ -216,18 +217,21 @@ onUnmounted(() => layoutObserver?.disconnect());
             <template #skeleton>
               <NodeSkeleton compact />
             </template>
-            <NodeOverview v-if="node" :node="node" />
+            <NodeOverview
+              v-if="detail"
+              :node="detail.surface"
+              :probes="detail.probes.items"
+            />
           </AsyncRegion>
         </div>
       </DialogContent>
     </DialogRoot>
-    <CheckInspector
-      v-if="inspectedCheck"
-      :key="inspectedCheck.checkId"
+    <ProbeInspector
+      v-if="inspectedProbe"
+      :key="inspectedProbe.probeId"
       v-model:open="inspectorOpen"
-      :check-id="inspectedCheck.checkId"
-      :name="inspectedCheck.name"
-      :outcome="inspectedOutcome"
+      :probe-id="inspectedProbe.probeId"
+      :name="inspectedProbe.name"
       hide-trigger
     />
   </div>

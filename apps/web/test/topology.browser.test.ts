@@ -1,4 +1,4 @@
-import type { CheckLink } from "@enoki/core";
+import type { ProbeDefinitionResponse, ProbeLink } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page, userEvent } from "vitest/browser";
@@ -55,7 +55,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("button", { name: "显示检查连线" });
+  const toggle = page.getByRole("button", { name: "显示探针连线" });
   await expect.element(toggle).toBeVisible();
   await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   const tiles = canvas.getByRole("link");
@@ -124,7 +124,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
       ]),
   );
   let roundedTurn = false;
-  for (const link of [...topology.links, ...topology.checkLinks]) {
+  for (const link of [...topology.links, ...(topology.probeLinks ?? [])]) {
     const label = `${link.sourceId} → ${link.targetId}${"name" in link ? ` · ${link.name}` : ""}`;
     const route = canvas
       .getByRole("img", { name: label, exact: true })
@@ -256,7 +256,7 @@ it("renders an equal-size fit and check-link icon toolbar with shared tooltips",
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const fit = page.getByRole("button", { name: "适应画布" });
-  const toggle = page.getByRole("button", { name: "显示检查连线" });
+  const toggle = page.getByRole("button", { name: "显示探针连线" });
   await expect.element(fit).toBeVisible();
   await expect.element(toggle).toBeVisible();
   const fitBox = fit.element().getBoundingClientRect();
@@ -272,7 +272,7 @@ it("renders an equal-size fit and check-link icon toolbar with shared tooltips",
   expect(document.activeElement).toBe(toggle.element());
   await expect
     .element(page.getByRole("tooltip"))
-    .toHaveTextContent("显示检查连线");
+    .toHaveTextContent("显示探针连线");
   await userEvent.keyboard("{Enter}");
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 
@@ -298,7 +298,11 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
   await page.viewport(1100, 820);
   const topology = topologyWithStatus(networkSurface());
   await renderSurfaceView(TopologyView, "/topology", {
-    "/api/topology?include=status%2CcheckLinks": topology,
+    "/api/topology?include=status%2CprobeLinks": topology,
+    "/api/probe-results?node=west-0&include=recent%2Cavailability": {
+      at: topology.at,
+      items: [],
+    },
     "/api/nodes/west-0": {
       ...networkSurface().nodes.find(({ nodeId }) => nodeId === "west-0")!,
       role: "Site gateway",
@@ -388,7 +392,7 @@ it("labels skeleton links as gateway or neighbor tooltips and spotlights them on
     kind: "neighbor",
   });
   await renderSurfaceView(TopologyView, "/topology", {
-    "/api/topology?include=status%2CcheckLinks": topologyWithStatus(surface),
+    "/api/topology?include=status%2CprobeLinks": topologyWithStatus(surface),
   });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
@@ -444,7 +448,7 @@ it("retries a replay with missing check links or node fields and accepts empty l
     lanScopes: [],
     nodes: [node],
   };
-  const path = `/api/topology?at=${topology.at}&include=status%2CcheckLinks`;
+  const path = `/api/topology?at=${topology.at}&include=status%2CprobeLinks`;
   const responses: Record<string, unknown> = {
     [path]: minimal,
   };
@@ -458,12 +462,12 @@ it("retries a replay with missing check links or node fields and accepts empty l
   await expect.element(retry).toBeVisible();
   responses[path] = {
     ...minimal,
-    checkLinks: [],
+    probeLinks: [],
     nodes: [{ ...node, topologyConflicts: undefined }],
   };
   await retry.click();
   await expect.element(retry).toBeVisible();
-  responses[path] = { ...minimal, checkLinks: [] };
+  responses[path] = { ...minimal, probeLinks: [] };
   await retry.click();
   await expect
     .element(page.getByRole("link", { name: node.title, exact: true }))
@@ -491,10 +495,13 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
         location.href,
       );
       switch (url.pathname + url.search) {
-        case "/api/topology?at=0&include=status%2CcheckLinks":
+        case "/api/topology?at=0&include=status%2CprobeLinks":
           return Promise.resolve(
             Response.json({ ...topologyWithStatus(topology), at: 0 }),
           );
+        case "/api/probe-results?at=0&node=west-0&include=recent%2Cavailability":
+        case "/api/probe-results?at=0&node=west-1&include=recent%2Cavailability":
+          return Promise.resolve(Response.json({ at: 0, items: [] }));
         case "/api/nodes/west-0?at=0": {
           const { promise, resolve } = Promise.withResolvers<Response>();
           pending.push({ signal: init?.signal, resolve });
@@ -645,7 +652,7 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
 }) => {
   await page.viewport(1100, 820);
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const t0 = Date.UTC(2025, 0, 1, 10, 0, 0);
@@ -726,6 +733,14 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
           }),
         );
       }
+      if (url.pathname === "/api/probe-results") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at") ?? t0),
+            items: [],
+          }),
+        );
+      }
       if (url.pathname === "/api/nodes/west-0") {
         requests.push({ path: url.pathname, at: url.searchParams.get("at") });
         if (failNextRefresh) {
@@ -763,7 +778,7 @@ it("preserves zoom/pan, selection, check toggle, drawer scroll and canvas while 
   await render(Harness, { global: { plugins: [router] } });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("button", { name: "显示检查连线" });
+  const toggle = page.getByRole("button", { name: "显示探针连线" });
   const tile = canvas.getByRole("link", { name: "west-0", exact: true });
   await expect.element(tile).toBeVisible();
   await toggle.click();
@@ -889,6 +904,14 @@ it("centers layout progress and error retry in the exposed canvas area and updat
           Response.json({
             ...topologyWithStatus(topology),
             at: Number(url.searchParams.get("at") ?? 1000),
+          }),
+        );
+      }
+      if (url.pathname === "/api/probe-results") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at") ?? 1000),
+            items: [],
           }),
         );
       }
@@ -1020,6 +1043,14 @@ it("centers layout error retry in the upper exposed canvas on narrow viewports w
           }),
         );
       }
+      if (url.pathname === "/api/probe-results") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at") ?? 1000),
+            items: [],
+          }),
+        );
+      }
       if (url.pathname === "/api/nodes/west-0") {
         return Promise.resolve(Response.json(west0));
       }
@@ -1078,28 +1109,25 @@ it("centers layout error retry in the upper exposed canvas on narrow viewports w
   await expect.element(tile).toBeVisible();
 });
 
-it("renders failed and insufficient check link tooltips with Chinese status without leaking fallback English", async () => {
+it("renders failed and insufficient probe link tooltips with Chinese status without leaking fallback English", async () => {
   await page.viewport(1100, 820);
   const surface = networkSurface();
-  surface.checkLinks = [
+  surface.probeLinks = [
     {
-      linkId: "check:failed-link",
-      checkId: "failed-link",
+      kind: "probe",
+      linkId: "probe:failed-link",
+      probeId: "failed-link",
       name: "Failed cross probe",
       sourceId: "north-0",
       targetId: "south-0",
       status: "failed",
-      errorCode: "check_evaluation_failed",
+      errorCode: "probe_evaluation_failed",
       error: "timeout 50ms",
-      lastConfirmed: {
-        verdict: { state: "up", detail: "healthy before timeout" },
-        revisionId: 1,
-        confirmedAt: surface.at - 60_000,
-      },
     },
     {
-      linkId: "check:insuff-link",
-      checkId: "insuff-link",
+      kind: "probe",
+      linkId: "probe:insuff-link",
+      probeId: "insuff-link",
       name: "Insufficient cross probe",
       sourceId: "north-1",
       targetId: "south-1",
@@ -1108,10 +1136,10 @@ it("renders failed and insufficient check link tooltips with Chinese status with
     },
   ];
   await renderSurfaceView(TopologyView, "/topology", {
-    "/api/topology?include=status%2CcheckLinks": topologyWithStatus(surface),
+    "/api/topology?include=status%2CprobeLinks": topologyWithStatus(surface),
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("button", { name: "显示检查连线" });
+  const toggle = page.getByRole("button", { name: "显示探针连线" });
   await expect.element(toggle).toBeVisible();
   await toggle.click();
 
@@ -1122,14 +1150,10 @@ it("renders failed and insufficient check link tooltips with Chinese status with
   const tooltip = page.getByRole("tooltip");
   await expect
     .element(tooltip)
-    .toHaveTextContent(
-      `Failed cross probe · 检查执行失败 · timeout 50ms（上次确认：通过 · ${displayObservationTime(surface.at - 60_000)}）`,
-    );
+    .toHaveTextContent("Failed cross probe · 探针执行失败 · timeout 50ms");
   const failedText = tooltip.element().textContent ?? "";
-  expect(failedText).toContain("检查执行失败");
+  expect(failedText).toContain("探针执行失败");
   expect(failedText).toContain("timeout 50ms");
-  expect(failedText).toContain("上次确认：通过");
-  expect(failedText).not.toContain("The check could not be evaluated.");
   expect(failedText).not.toContain("· 未知 ·");
 
   hideLinkTooltip(failedRoute);
@@ -1151,54 +1175,65 @@ it("renders failed and insufficient check link tooltips with Chinese status with
   expect(insuffText).toContain("保留起点");
 });
 
-it("opens the check inspector from a check link with the current verdict or execution failure", async () => {
+it("opens the pure-code probe inspector from a probe link without outcome banners", async () => {
   await page.viewport(1100, 820);
   const surface = networkSurface();
-  surface.checkLinks = [
+  surface.probeLinks = [
     {
-      linkId: "check:south-check",
-      checkId: "south-check",
+      kind: "probe",
+      linkId: "probe:south-probe",
+      probeId: "south-probe",
       name: "South reachability",
       sourceId: "north-0",
       targetId: "south-0",
       status: "evaluated",
-      verdict: { state: "down", detail: "IPv4 unreachable" },
+      verdict: { state: "down", reading: { value: "443/tcp" } },
     },
     {
-      linkId: "check:failed-link",
-      checkId: "failed-link",
+      kind: "probe",
+      linkId: "probe:failed-link",
+      probeId: "failed-link",
       name: "Failed cross probe",
       sourceId: "north-1",
       targetId: "south-1",
       status: "failed",
-      errorCode: "check_evaluation_failed",
+      errorCode: "probe_evaluation_failed",
       error: "timeout 50ms",
-      lastConfirmed: {
-        verdict: { state: "up", detail: "healthy before timeout" },
-        revisionId: 1,
-        confirmedAt: surface.at - 60_000,
-      },
     },
   ];
-  const history = (checkId: string, source: string) => ({
-    checkId,
+  const def = (
+    probeId: string,
+    name: string,
+    source: string,
+  ): ProbeDefinitionResponse => ({
+    at: surface.at,
+    probeId,
+    status: "active",
+    revisionId: 1,
+    activatedAt: surface.at - 1_000,
+    header: { name, source: "north-0", target: { node: "south-0" } },
+    sourceId: "north-0",
+    targetId: "south-0",
+    source,
     revisions: [{ revisionId: 1, activatedAt: surface.at - 1_000, source }],
   });
   await renderSurfaceView(TopologyView, `/topology?at=${surface.at}`, {
-    [`/api/topology?at=${surface.at}&include=status%2CcheckLinks`]:
+    [`/api/topology?at=${surface.at}&include=status%2CprobeLinks`]:
       topologyWithStatus(surface),
-    [`/api/checks/south-check?at=${surface.at}`]: history(
-      "south-check",
-      "export default check((ctx) => ctx.down('IPv4 unreachable'));",
+    [`/api/probes/south-probe/definition?at=${surface.at}`]: def(
+      "south-probe",
+      "South reachability",
+      "export default probe((ctx) => ctx.down({ value: '443/tcp' }));",
     ),
-    [`/api/checks/failed-link?at=${surface.at}`]: history(
+    [`/api/probes/failed-link/definition?at=${surface.at}`]: def(
       "failed-link",
-      "export default check(() => { throw new Error('timeout'); });",
+      "Failed cross probe",
+      "export default probe(() => { throw new Error('timeout'); });",
     ),
   });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  await page.getByRole("button", { name: "显示检查连线" }).click();
+  await page.getByRole("button", { name: "显示探针连线" }).click();
   const route = (name: string) =>
     canvas.getByRole("img", { name, exact: true });
   const tooltip = page.getByRole("tooltip");
@@ -1207,10 +1242,7 @@ it("opens the check inspector from a check link with the current verdict or exec
   showLinkTooltip(evaluatedRoute.element());
   await expect
     .element(tooltip)
-    .toHaveTextContent("South reachability · 故障 · IPv4 unreachable");
-  const evaluatedText = tooltip.element().textContent ?? "";
-  expect(evaluatedText).toContain("故障");
-  expect(evaluatedText).toContain("IPv4 unreachable");
+    .toHaveTextContent("South reachability · 故障 · 443/tcp");
   hideLinkTooltip(evaluatedRoute.element());
   await expect.element(tooltip).not.toBeInTheDocument();
 
@@ -1222,14 +1254,13 @@ it("opens the check inspector from a check link with the current verdict or exec
   });
   await expect.element(evaluatedDialog).toBeVisible();
   await expect
-    .element(evaluatedDialog.getByText("故障", { exact: true }))
+    .element(evaluatedDialog.getByText("probes/south-probe.ts"))
     .toBeVisible();
   await expect
-    .element(evaluatedDialog.getByText("IPv4 unreachable"))
+    .element(evaluatedDialog.getByText(/export default probe/u))
     .toBeVisible();
-  await expect
-    .element(evaluatedDialog.getByText(/export default check/u))
-    .toBeVisible();
+  expect(evaluatedDialog.getByText("故障", { exact: true }).query()).toBeNull();
+  expect(evaluatedDialog.getByText("上次确认").query()).toBeNull();
   await evaluatedDialog.getByRole("button", { name: "关闭" }).click();
   await expect.element(evaluatedDialog).not.toBeInTheDocument();
 
@@ -1242,68 +1273,70 @@ it("opens the check inspector from a check link with the current verdict or exec
   });
   await expect.element(failedDialog).toBeVisible();
   await expect
-    .element(failedDialog.getByText("检查执行失败", { exact: true }))
+    .element(failedDialog.getByText("probes/failed-link.ts"))
     .toBeVisible();
-  await expect.element(failedDialog.getByText("timeout 50ms")).toBeVisible();
-  await expect.element(failedDialog.getByText(/上次确认：通过/u)).toBeVisible();
   await expect
     .element(failedDialog.getByText(/throw new Error/u))
     .toBeVisible();
+  expect(failedDialog.getByText("探针执行失败").query()).toBeNull();
 });
 
-it("updates an open check inspector outcome when the observation time changes", async () => {
+it("updates an open probe inspector definition when the observation time changes", async () => {
   await page.viewport(1100, 820);
   const surface = networkSurface();
-  surface.checkLinks = [
-    {
-      linkId: "check:current",
-      checkId: "current",
-      name: "Current probe",
-      sourceId: "north-0",
-      targetId: "south-0",
-      status: "evaluated",
-      verdict: { state: "down", detail: "old failure" },
-    },
-  ];
-  const firstAt = surface.at;
-  const secondAt = firstAt + 60_000;
-  const recovered: CheckLink = {
-    linkId: "check:current",
-    checkId: "current",
+  const link: ProbeLink = {
+    kind: "probe",
+    linkId: "probe:current",
+    probeId: "current",
     name: "Current probe",
     sourceId: "north-0",
     targetId: "south-0",
     status: "evaluated",
-    verdict: { state: "up", detail: "recovered" },
+    verdict: { state: "down", reading: { value: "timeout" } },
   };
-  const history = (at: number, source: string) => ({
-    checkId: "current",
+  surface.probeLinks = [link];
+  const firstAt = surface.at;
+  const secondAt = firstAt + 60_000;
+  const def = (at: number, source: string): ProbeDefinitionResponse => ({
+    at,
+    probeId: "current",
+    status: "active",
+    revisionId: 1,
+    activatedAt: at - 1_000,
+    header: {
+      name: "Current probe",
+      source: "north-0",
+      target: { node: "south-0" },
+    },
+    sourceId: "north-0",
+    targetId: "south-0",
+    source,
     revisions: [{ revisionId: 1, activatedAt: at - 1_000, source }],
   });
   const router = await renderSurfaceView(
     TopologyView,
     `/topology?at=${firstAt}`,
     {
-      [`/api/topology?at=${firstAt}&include=status%2CcheckLinks`]:
+      [`/api/topology?at=${firstAt}&include=status%2CprobeLinks`]:
         topologyWithStatus(surface),
-      [`/api/topology?at=${secondAt}&include=status%2CcheckLinks`]:
+      [`/api/topology?at=${secondAt}&include=status%2CprobeLinks`]:
         topologyWithStatus({
           ...surface,
           at: secondAt,
-          checkLinks: [recovered],
+          probeLinks: [link],
         }),
-      [`/api/checks/current?at=${firstAt}`]: history(
+      [`/api/probes/current/definition?at=${firstAt}`]: def(
         firstAt,
-        "export default check((ctx) => ctx.down('old failure'));",
+        "export default probe((ctx) => ctx.down({ value: 'timeout' }));",
       ),
-      [`/api/checks/current?at=${secondAt}`]: history(
+      [`/api/probes/current/definition?at=${secondAt}`]: def(
         secondAt,
-        "export default check((ctx) => ctx.up('recovered'));",
+        "export default probe((ctx) => ctx.up());",
       ),
     },
   );
 
-  await page.getByRole("button", { name: "显示检查连线" }).click();
+  await page.getByRole("button", { name: "显示探针连线" }).click();
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const route = canvas.getByRole("img", {
     name: "north-0 → south-0 · Current probe",
@@ -1311,48 +1344,56 @@ it("updates an open check inspector outcome when the observation time changes", 
   route.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
   const dialog = page.getByRole("dialog", { name: "Current probe" });
   await expect.element(dialog).toBeVisible();
-  await expect.element(dialog.getByText("故障", { exact: true })).toBeVisible();
-  await expect.element(dialog.getByText("old failure")).toBeVisible();
+  await expect.element(dialog.getByText(/ctx\.down/u)).toBeVisible();
 
   await router.push(`/topology?at=${secondAt}`);
-  await expect.element(dialog.getByText("通过", { exact: true })).toBeVisible();
-  await expect.element(dialog.getByText("recovered")).toBeVisible();
-  await expect
-    .element(dialog.getByText("故障", { exact: true }))
-    .not.toBeInTheDocument();
-  await expect.element(dialog.getByText("old failure")).not.toBeInTheDocument();
+  await expect.element(dialog.getByText(/ctx\.up/u)).toBeVisible();
+  expect(dialog.getByText(/ctx\.down/u).query()).toBeNull();
 });
 
-it("clears the check link tooltip when opening the check inspector from the canvas", async () => {
+it("clears the probe link tooltip when opening the probe inspector from the canvas", async () => {
   await page.viewport(1100, 820);
   const surface = networkSurface();
-  surface.checkLinks = [
+  surface.probeLinks = [
     {
-      linkId: "check:current",
-      checkId: "current",
+      kind: "probe",
+      linkId: "probe:current",
+      probeId: "current",
       name: "Current probe",
       sourceId: "north-0",
       targetId: "south-0",
       status: "evaluated",
-      verdict: { state: "up", detail: "healthy" },
+      verdict: { state: "up" },
     },
   ];
   await renderSurfaceView(TopologyView, `/topology?at=${surface.at}`, {
-    [`/api/topology?at=${surface.at}&include=status%2CcheckLinks`]:
+    [`/api/topology?at=${surface.at}&include=status%2CprobeLinks`]:
       topologyWithStatus(surface),
-    [`/api/checks/current?at=${surface.at}`]: {
-      checkId: "current",
+    [`/api/probes/current/definition?at=${surface.at}`]: {
+      at: surface.at,
+      probeId: "current",
+      status: "active",
+      revisionId: 1,
+      activatedAt: surface.at - 1_000,
+      header: {
+        name: "Current probe",
+        source: "north-0",
+        target: { node: "south-0" },
+      },
+      sourceId: "north-0",
+      targetId: "south-0",
+      source: "export default probe((ctx) => ctx.up());",
       revisions: [
         {
           revisionId: 1,
           activatedAt: surface.at - 1_000,
-          source: "export default check((ctx) => ctx.up('healthy'));",
+          source: "export default probe((ctx) => ctx.up());",
         },
       ],
-    },
+    } satisfies ProbeDefinitionResponse,
   });
 
-  await page.getByRole("button", { name: "显示检查连线" }).click();
+  await page.getByRole("button", { name: "显示探针连线" }).click();
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const route = canvas.getByRole("img", {
     name: "north-0 → south-0 · Current probe",
@@ -1374,10 +1415,14 @@ it("does not overflow the viewport or redraw the topology when opening, switchin
   const surface = networkSurface();
   const [first, second] = surface.nodes;
   await renderSurfaceView(TopologyView, `/topology?at=${surface.at}`, {
-    [`/api/topology?at=${surface.at}&include=status%2CcheckLinks`]:
+    [`/api/topology?at=${surface.at}&include=status%2CprobeLinks`]:
       topologyWithStatus(surface),
     [`/api${first!.href}?at=${surface.at}`]: first,
+    [`/api/probe-results?at=${surface.at}&node=${first!.nodeId}&include=recent%2Cavailability`]:
+      { at: surface.at, items: [] },
     [`/api${second!.href}?at=${surface.at}`]: second,
+    [`/api/probe-results?at=${surface.at}&node=${second!.nodeId}&include=recent%2Cavailability`]:
+      { at: surface.at, items: [] },
   });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });

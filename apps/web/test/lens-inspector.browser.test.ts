@@ -1,6 +1,5 @@
 import {
   lensUnits,
-  type CheckResultsCollection,
   type LensBlockOutcome,
   type LensDefinitionResponse,
   type LensResultsCollection,
@@ -251,10 +250,14 @@ it("opens source from all five surface blocks and reflows scalar blocks with the
   };
 
   await renderSurfaceView(GlobalView, "/?at=1000", {
-    "/api/check-results?at=1000&include=recent%2Cavailability": {
+    "/api/alerts?at=1000": {
+      at: 1000,
+      alerts: [],
+    },
+    "/api/probe-results?at=1000&include=recent%2Cavailability": {
       at: 1000,
       items: [],
-    } satisfies CheckResultsCollection,
+    },
     "/api/lens-results?scope=global&at=1000": {
       at: 1000,
       scope: "global",
@@ -339,6 +342,8 @@ it("shows the renamed current title with historical readings and opens current s
     `${node.href}?at=${at}`,
     {
       [`/api${node.href}?at=${at}`]: node,
+      [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability`]:
+        { at, items: [] },
       "/api/lenses/relay-certificate": lensDefinition(
         "relay-certificate",
         "中继 TLS 证书到期（新标题）",
@@ -382,8 +387,10 @@ it("opens current lens source from a block title inside the topology drawer with
   };
   const at = topology.at;
   await renderSurfaceView(TopologyView, `/topology?at=${at}`, {
-    [`/api/topology?at=${at}&include=status%2CcheckLinks`]:
+    [`/api/topology?at=${at}&include=status%2CprobeLinks`]:
       topologyWithStatus(topology),
+    [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability`]:
+      { at, items: [] },
     [`/api${node.href}?at=${at}`]: node,
     "/api/lenses/proxy-regions": lensDefinition(
       "proxy-regions",

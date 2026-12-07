@@ -1,4 +1,4 @@
-import { topologyWithStatusAndCheckLinksSchema } from "@enoki/core";
+import { topologyWithStatusAndProbeLinksSchema } from "@enoki/core";
 import { expect, it } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page } from "vitest/browser";
@@ -9,9 +9,9 @@ import { largeNetworkSurface, topologyWithStatus } from "./network-surface.ts";
 
 import "../src/style.css";
 
-it("lays out every dense LAN, guest, node and check route in Chromium", async () => {
+it("lays out every dense LAN, guest, node and probe route in Chromium", async () => {
   const started = performance.now();
-  const surface = topologyWithStatusAndCheckLinksSchema.parse(
+  const surface = topologyWithStatusAndProbeLinksSchema.parse(
     topologyWithStatus(largeNetworkSurface()),
   );
   const router = createRouter({
@@ -25,7 +25,7 @@ it("lays out every dense LAN, guest, node and check route in Chromium", async ()
     global: { plugins: [router] },
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const toggle = page.getByRole("button", { name: "显示检查连线" });
+  const toggle = page.getByRole("button", { name: "显示探针连线" });
   await expect.element(toggle).toBeVisible();
   await toggle.click();
 
@@ -99,7 +99,7 @@ it("lays out every dense LAN, guest, node and check route in Chromium", async ()
     ).toBe(true);
   }
   const routes = canvas.getByRole("img", { name: / → /u }).elements();
-  const links = [...surface.links, ...surface.checkLinks];
+  const links = [...surface.links, ...surface.probeLinks];
   expect(routes).toHaveLength(links.length);
   const labeled = links.map((link) => {
     const label =
@@ -153,6 +153,6 @@ it("lays out every dense LAN, guest, node and check route in Chromium", async ()
   }
   expect(performance.now() - started).toBeLessThan(10000);
   console.info(
-    `Rendered ${visibleLANs.length} LANs, ${parents.size} host frames, ${tileLinks.length} tiles and ${routes.length} routes (${surface.checkLinks.length} check links)`,
+    `Rendered ${visibleLANs.length} LANs, ${parents.size} host frames, ${tileLinks.length} tiles and ${routes.length} routes (${surface.probeLinks.length} probe links)`,
   );
 });

@@ -7,7 +7,7 @@ import {
 import { computed } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 
-import CheckInspector from "../checks/CheckInspector.vue";
+import ProbeInspector from "../probes/ProbeInspector.vue";
 import { readCases } from "../state/api.ts";
 import {
   displayObservationTime,
@@ -128,12 +128,12 @@ const entryLabels = {
               v-if="file.resolution && 'checkIds' in file.resolution"
               class="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm"
             >
-              <span class="text-muted">守护检查</span>
-              <CheckInspector
-                v-for="checkId in file.resolution.checkIds"
-                :key="checkId"
-                :check-id="checkId"
-                :name="checkId"
+              <span class="text-muted">守护规则</span>
+              <ProbeInspector
+                v-for="probeId in file.resolution.checkIds"
+                :key="probeId"
+                :probe-id="probeId"
+                :name="probeId"
               />
             </div>
             <CollapsibleRoot

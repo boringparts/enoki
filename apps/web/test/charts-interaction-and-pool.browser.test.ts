@@ -1,8 +1,9 @@
 import { lensUnits } from "@enoki/core";
 import type {
-  CheckResultsCollection,
+  ActiveAlertsResponse,
   LensBlockOutcome,
   LensResultsCollection,
+  ProbeResultsCollection,
 } from "@enoki/core";
 import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
@@ -600,7 +601,7 @@ it("reuses mounted viewport-pool canvases in place while keeping offscreen buffe
 }) => {
   await page.viewport(1280, 800);
   vi.useFakeTimers({
-    toFake: ["Date", "setInterval", "clearInterval"],
+    toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
   });
   const baseAt = Date.UTC(2025, 0, 1, 14, 0, 0);
@@ -618,12 +619,20 @@ it("reuses mounted viewport-pool canvases in place while keeping offscreen buffe
         input instanceof Request ? input.url : input,
         location.href,
       );
-      if (url.pathname === "/api/check-results") {
+      if (url.pathname === "/api/alerts") {
+        return Promise.resolve(
+          Response.json({
+            at: Number(url.searchParams.get("at")),
+            alerts: [],
+          } satisfies ActiveAlertsResponse),
+        );
+      }
+      if (url.pathname === "/api/probe-results") {
         return Promise.resolve(
           Response.json({
             at: Number(url.searchParams.get("at")),
             items: [],
-          } satisfies CheckResultsCollection),
+          } satisfies ProbeResultsCollection),
         );
       }
       if (url.pathname === "/api/lens-results") {
