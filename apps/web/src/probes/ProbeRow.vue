@@ -242,16 +242,14 @@ function utcDayLabel(from: number): string {
 </script>
 
 <template>
-  <li class="@container py-3 text-sm" @keydown.escape="clearActive">
-    <div
-      class="flex flex-col gap-2 @[44rem]:grid @[44rem]:grid-cols-[auto_minmax(11rem,17.5rem)_minmax(0,1fr)] @[44rem]:items-center @[44rem]:gap-3"
-    >
-      <div class="flex min-w-0 items-baseline gap-2.5 @[44rem]:contents">
+  <li class="py-3 text-sm" @keydown.escape="clearActive">
+    <div class="flex flex-col gap-2">
+      <div class="flex min-w-0 items-baseline gap-2.5">
         <PopoverRoot>
           <PopoverTrigger as-child>
             <button
               type="button"
-              class="inline-flex min-w-14 shrink-0 items-center justify-center rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-action"
+              class="inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 text-xs font-semibold tabular-nums outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-action"
               :class="availabilityClass"
               :aria-label="`90 天可用率 ${availabilityText}`"
             >
@@ -391,7 +389,7 @@ function utcDayLabel(from: number): string {
       <div class="w-full min-w-0">
         <div
           ref="dotsTrackRef"
-          class="flex w-full items-center justify-start @[44rem]:justify-end"
+          class="flex w-full items-center justify-start"
           :style="dotsTrackStyle"
         >
           <span

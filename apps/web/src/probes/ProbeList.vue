@@ -12,7 +12,7 @@ defineProps<{
   <section
     v-if="probes.length > 0"
     aria-label="探针"
-    class="@container rounded-xl border border-line bg-panel px-4 sm:px-5"
+    class="rounded-xl border border-line bg-panel px-4 py-1 sm:px-5"
   >
     <ul class="divide-y divide-line">
       <ProbeRow

@@ -136,6 +136,14 @@ it("hides ProbeList when empty and renders 3-state dots, formatted readings, and
 
   // Check dot states & click-to-pin popover with formatted reading vs plain verdict without reading.
   const group = region.getByRole("group", { name: "近期求值记录" });
+  const pillRect = region
+    .getByRole("button", { name: "90 天可用率 90%" })
+    .element()
+    .getBoundingClientRect();
+  const groupRect = group.element().getBoundingClientRect();
+  // Unified top-bottom layout: evaluation strip sits below the header row and left-aligned even on wide viewports.
+  expect(groupRect.top).toBeGreaterThanOrEqual(pillRect.bottom);
+  expect(Math.abs(groupRect.left - pillRect.left)).toBeLessThanOrEqual(2);
   const dots = group.getByRole("button").elements();
   expect(dots).toHaveLength(3);
   expect(dots[0]!.className).toContain("bg-slate-400");
