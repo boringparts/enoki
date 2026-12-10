@@ -153,3 +153,206 @@ void it("converges with missing keys, same-millisecond winners, and late collect
     db.close();
   }
 });
+
+void it("coalesces topology and collector leases and rematerializes a late topology split", () => {
+  const directory = mkdtempSync(join(tmpdir(), "enoki-topology-"));
+  const path = join(directory, "center.db");
+  try {
+    const db = openDatabase(path);
+    const add = (observedAt: number, leaseMs: number, name = "a") => {
+      db.appendObservation(
+        {
+          observerId: "router",
+          collectorId: "network",
+          collectorVersion: "1",
+          envelopeId: String(observedAt),
+          observedAt,
+          leaseMs,
+          output: {
+            topology: {
+              anchors: ["wg:router"],
+              neighbors: [
+                { anchors: ["wg:peer"], name, contact: { active: true } },
+              ],
+            },
+          },
+        },
+        30,
+      );
+    };
+    try {
+      add(0, 100);
+      for (const time of [10, 20, 30]) add(time, 1);
+      const sqlite = new DatabaseSync(path);
+      try {
+        for (const table of ["topology_intervals", "collector_leases"]) {
+          assert.equal(
+            sqlite.prepare(`SELECT count(*) AS count FROM ${table}`).get()
+              ?.count,
+            1,
+          );
+        }
+      } finally {
+        sqlite.close();
+      }
+      for (const [at, confirmed] of [
+        [7, 0],
+        [15, 10],
+        [29, 20],
+        [30, 30],
+      ] as const)
+        assert.equal(
+          db.readTopologyClaims({ at })[0]?.provenance.observedAt,
+          confirmed,
+        );
+      add(5, 1, "b");
+      for (const at of [4, 5, 6, 10, 11, 20, 21, 30, 31]) {
+        const expected = [6, 11, 21, 31].includes(at)
+          ? undefined
+          : at === 5
+            ? "b"
+            : "a";
+        assert.equal(
+          db.readTopologyClaims({ at })[0]?.topology.neighbors?.[0]?.name,
+          expected,
+        );
+        assert.equal(
+          db.readActiveCollectorLeases(at).length,
+          expected === undefined ? 0 : 1,
+        );
+      }
+      assert.equal(
+        db.readTopologyClaims({ at: 30, envelopeId: "20" })[0]?.provenance
+          .observedAt,
+        20,
+      );
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+void it("matches ordered topology and lease coverage with out-of-order envelopes", () => {
+  const db = openDatabase(":memory:");
+  try {
+    const random = (seed: number) => {
+      let state = seed;
+      return (limit: number) => {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        return (state >>> 12) % limit;
+      };
+    };
+    for (const seed of [19, 371, 8181]) {
+      const choose = random(seed);
+      const observerId = String(seed);
+      const points = Array.from({ length: 180 }, (_, index) => {
+        const content = choose(4);
+        const observedAt = choose(250);
+        return {
+          observerId,
+          envelopeId: String(index).padStart(3, "0"),
+          collectorId: "network",
+          collectorVersion: "1",
+          observedAt,
+          leaseMs: 1 + choose(70),
+          output:
+            content === 0
+              ? {}
+              : {
+                  topology: {
+                    anchors: [`wg:${seed}`],
+                    neighbors: [
+                      {
+                        anchors: ["wg:peer"],
+                        name: String(content),
+                        contact: { active: true },
+                      },
+                    ],
+                  },
+                },
+        };
+      });
+      for (let index = 0; index < points.length; index += 7)
+        db.appendObservations(points.slice(index, index + 7), 400);
+
+      for (const topologyOnly of [true, false]) {
+        const ordered = points
+          .filter(
+            (point) => !topologyOnly || point.output.topology !== undefined,
+          )
+          .sort(
+            (left, right) =>
+              left.observedAt - right.observedAt ||
+              left.envelopeId.localeCompare(right.envelopeId),
+          );
+        const expected: {
+          from: number;
+          to: number;
+          content: string | undefined;
+          reports: typeof ordered;
+        }[] = [];
+        for (const [index, point] of ordered.entries()) {
+          if (ordered[index + 1]?.observedAt === point.observedAt) continue;
+          const content = point.output.topology?.neighbors[0]?.name;
+          const latest = expected.at(-1);
+          const deadline = point.observedAt + point.leaseMs;
+          if (
+            latest !== undefined &&
+            latest.content === content &&
+            latest.to >= point.observedAt
+          ) {
+            latest.to = Math.max(latest.to, deadline);
+            latest.reports.push(point);
+          } else {
+            if (latest !== undefined && latest.to > point.observedAt)
+              latest.to = point.observedAt;
+            expected.push({
+              from: point.observedAt,
+              to: deadline,
+              content,
+              reports: [point],
+            });
+          }
+        }
+        for (let at = 0; at < 330; at++) {
+          const interval = expected.find(
+            ({ from, to }) => from <= at && at < to,
+          );
+          if (topologyOnly) {
+            const claim = db.readTopologyClaims({ at, observerId })[0];
+            const report = interval?.reports.findLast(
+              ({ observedAt }) => observedAt <= at,
+            );
+            assert.equal(
+              claim?.envelopeId,
+              report?.envelopeId,
+              `topology seed ${seed} at ${at}`,
+            );
+            assert.equal(
+              claim?.topology.neighbors?.[0]?.name,
+              interval?.content,
+            );
+          } else {
+            const lease = db
+              .readActiveCollectorLeases(at)
+              .find((candidate) => candidate.observerId === observerId);
+            assert.equal(
+              lease?.validFrom,
+              interval?.from,
+              `lease seed ${seed} at ${at}`,
+            );
+            assert.equal(
+              lease?.validTo,
+              interval?.to,
+              `lease seed ${seed} at ${at}`,
+            );
+          }
+        }
+      }
+    }
+  } finally {
+    db.close();
+  }
+});

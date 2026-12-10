@@ -82,6 +82,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         collector_id TEXT,
         collector_version TEXT,
         lease_ms INTEGER,
+        topology_id INTEGER,
         PRIMARY KEY (observer_id, envelope_id)
       ) STRICT;
       COMMIT;
@@ -96,7 +97,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const missingObservationMeta =
       !observationColumns.has("collector_id") ||
       !observationColumns.has("collector_version") ||
-      !observationColumns.has("lease_ms");
+      !observationColumns.has("lease_ms") ||
+      !observationColumns.has("topology_id");
     if (missingObservationMeta) {
       sqlite.exec("BEGIN IMMEDIATE");
       try {
@@ -108,6 +110,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           );
         if (!observationColumns.has("lease_ms"))
           sqlite.exec("ALTER TABLE observations ADD COLUMN lease_ms INTEGER");
+        if (!observationColumns.has("topology_id"))
+          sqlite.exec(
+            "ALTER TABLE observations ADD COLUMN topology_id INTEGER",
+          );
         sqlite.exec("COMMIT");
       } catch (error) {
         sqlite.exec("ROLLBACK");

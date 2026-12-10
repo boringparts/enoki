@@ -166,18 +166,16 @@ void it("handles successor closure, gaps, out-of-order backfill, and same-ms tie
     t0 + 200_000,
   );
 
-  // e-0 was trimmed at t0 + 50s when e-50 was inserted.
-  // An old reading from e-0 at effectiveAt = t0 is covered at t0 + 49_999,
-  // NOT covered once e-50 starts at t0 + 50s.
+  // The shorter confirmation at t0 + 50s preserves the original lease deadline.
   assert.equal(
     db.hasCollectorLeaseCovering("router", "builtin:system", t0, t0 + 49_999),
     true,
   );
   assert.equal(
     db.hasCollectorLeaseCovering("router", "builtin:system", t0, t0 + 50_000),
-    false,
+    true,
   );
-  // A reading confirmed at t0 + 50s is covered during [t0 + 50s, t0 + 80s).
+  // A reading confirmed at t0 + 50s shares the original deadline at t0 + 100s.
   assert.equal(
     db.hasCollectorLeaseCovering(
       "router",
@@ -187,13 +185,13 @@ void it("handles successor closure, gaps, out-of-order backfill, and same-ms tie
     ),
     true,
   );
-  // Gap [t0 + 80s, t0 + 200s) is uncovered.
+  // Gap [t0 + 100s, t0 + 200s) is uncovered.
   assert.equal(
     db.hasCollectorLeaseCovering(
       "router",
       "builtin:system",
       t0 + 50_000,
-      t0 + 80_000,
+      t0 + 100_000,
     ),
     false,
   );

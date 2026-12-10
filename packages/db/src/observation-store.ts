@@ -6,7 +6,6 @@ import {
   encodeDisconnectionRecordRef,
   encodeTimelineEventRef,
   hasTopology,
-  planTopologyLease,
   planIdentityPromotion,
   resolveNeighborId,
   type AttributeRevision,
@@ -32,6 +31,7 @@ import {
   latestAttributeConfirmation,
 } from "./attribute-intervals.ts";
 import { collectTimelineSlice } from "./timeline-cursor.ts";
+import { createTopologyIntervals } from "./topology-intervals.ts";
 
 export type StoredTopologyClaim = {
   observerId: string;
@@ -136,23 +136,21 @@ export function createObservationStore(
     CREATE TABLE IF NOT EXISTS topology_intervals (
       observer_id TEXT NOT NULL,
       collector_id TEXT NOT NULL,
-      envelope_id TEXT NOT NULL,
       valid_from INTEGER NOT NULL,
       valid_to INTEGER NOT NULL,
       output TEXT NOT NULL,
-      collector_version TEXT,
-      PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)
+      content_id INTEGER NOT NULL,
+      PRIMARY KEY (observer_id, collector_id, valid_from)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS topology_by_start ON topology_intervals(valid_from);
     CREATE INDEX IF NOT EXISTS topology_by_interval ON topology_intervals(valid_to, valid_from);
-    CREATE INDEX IF NOT EXISTS topology_by_envelope ON topology_intervals(envelope_id, observer_id);
     CREATE TABLE IF NOT EXISTS collector_leases (
       observer_id TEXT NOT NULL,
       collector_id TEXT NOT NULL,
       valid_from INTEGER NOT NULL,
-      envelope_id TEXT NOT NULL,
       valid_to INTEGER NOT NULL,
-      PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)
+      content_id INTEGER NOT NULL,
+      PRIMARY KEY (observer_id, collector_id, valid_from)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS collector_leases_by_interval ON collector_leases(observer_id, collector_id, valid_to);
     CREATE TABLE IF NOT EXISTS self_observations (
@@ -250,105 +248,39 @@ export function createObservationStore(
   const addSelfObservation = sqlite.prepare(
     "INSERT INTO self_observations VALUES (?, ?) ON CONFLICT DO NOTHING",
   );
-  const nextInterval = sqlite.prepare(`
-    SELECT valid_from FROM topology_intervals
-    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) > (?, ?)
-    ORDER BY valid_from, envelope_id LIMIT 1
-  `);
-  const previousInterval = sqlite.prepare(`
-    SELECT valid_from, valid_to, envelope_id FROM topology_intervals
-    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) < (?, ?)
-    ORDER BY valid_from DESC, envelope_id DESC LIMIT 1
-  `);
-  const closeInterval = sqlite.prepare(`
-    UPDATE topology_intervals SET valid_to = ?
-    WHERE observer_id = ? AND collector_id = ? AND valid_from = ? AND envelope_id = ?
-  `);
-  const addInterval = sqlite.prepare(
-    "INSERT INTO topology_intervals VALUES (?, ?, ?, ?, ?, ?, ?)",
-  );
-  const nextCollectorLease = sqlite.prepare(`
-    SELECT valid_from FROM collector_leases
-    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) > (?, ?)
-    ORDER BY valid_from, envelope_id LIMIT 1
-  `);
-  const previousCollectorLease = sqlite.prepare(`
-    SELECT valid_from, valid_to, envelope_id FROM collector_leases
-    WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) < (?, ?)
-    ORDER BY valid_from DESC, envelope_id DESC LIMIT 1
-  `);
-  const closeCollectorLease = sqlite.prepare(`
-    UPDATE collector_leases SET valid_to = ?
-    WHERE observer_id = ? AND collector_id = ? AND valid_from = ? AND envelope_id = ?
-  `);
-  const addCollectorLease = sqlite.prepare(
-    "INSERT INTO collector_leases (observer_id, collector_id, valid_from, envelope_id, valid_to) VALUES (?, ?, ?, ?, ?)",
-  );
   const activeCollectorLeasesAt = sqlite.prepare(`
     SELECT observer_id AS observerId, collector_id AS collectorId,
       valid_from AS validFrom, valid_to AS validTo
     FROM collector_leases
     WHERE valid_from <= ? AND valid_to > ?
-    ORDER BY observer_id, collector_id, valid_from DESC, envelope_id DESC
+    ORDER BY observer_id, collector_id, valid_from DESC
   `);
   const coveringCollectorLease = sqlite.prepare(`
     SELECT observer_id AS observerId, collector_id AS collectorId,
       valid_from AS validFrom, valid_to AS validTo
     FROM collector_leases
     WHERE observer_id = ? AND collector_id = ? AND valid_from <= ? AND valid_to > ?
-    ORDER BY valid_from DESC, envelope_id DESC
+    ORDER BY valid_from DESC
     LIMIT 1
   `);
 
-  function recordCollectorLease(
-    observerId: string,
-    collectorId: string,
-    observedAt: number,
-    envelopeId: string,
-    leaseMs: number,
-  ): void {
-    const next = nextCollectorLease.get(
-      observerId,
-      collectorId,
-      observedAt,
-      envelopeId,
-    ) as { valid_from: number } | undefined;
-    const previous = previousCollectorLease.get(
-      observerId,
-      collectorId,
-      observedAt,
-      envelopeId,
-    ) as
-      | { valid_from: number; valid_to: number; envelope_id: string }
-      | undefined;
-    const lease = planTopologyLease(
-      observedAt,
-      leaseMs,
-      previous?.valid_to,
-      next?.valid_from,
-    );
-    if (lease.closePreviousAt !== undefined && previous !== undefined) {
-      closeCollectorLease.run(
-        lease.closePreviousAt,
-        observerId,
-        collectorId,
-        previous.valid_from,
-        previous.envelope_id,
-      );
-    }
-    addCollectorLease.run(
-      observerId,
-      collectorId,
-      observedAt,
-      envelopeId,
-      lease.validTo,
-    );
+  const recordTopologyIntervals = createTopologyIntervals(sqlite);
+  function topologyReportAt(at: string) {
+    return `
+      SELECT o.rowid FROM observations o
+      WHERE o.observer_id = t.observer_id AND o.collector_id = t.collector_id
+        AND o.topology_id IS NOT NULL
+        AND o.observed_at BETWEEN t.valid_from AND min(${at}, t.valid_to - 1)
+      ORDER BY o.observed_at DESC, o.envelope_id DESC LIMIT 1
+    `;
   }
-
   const readIntervals = sqlite.prepare(`
-    SELECT observer_id AS observerId, valid_from AS observedAt, valid_to AS validTo, output
-    FROM topology_intervals WHERE valid_to > ? AND valid_from <= ?
-    ORDER BY observer_id, collector_id
+    WITH cutoff AS (SELECT ? AS at, ? AS snapshot_at)
+    SELECT t.observer_id AS observerId, o.observed_at AS observedAt, t.valid_to AS validTo, t.output
+    FROM topology_intervals t CROSS JOIN cutoff
+    JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.at")})
+    WHERE t.valid_to > cutoff.at AND t.valid_from <= cutoff.snapshot_at
+    ORDER BY t.observer_id, t.collector_id
   `);
   const readIdentities = sqlite.prepare(`
     SELECT identity, printf('n%08d', node_id) AS nodeId FROM topology_identities ORDER BY identity
@@ -530,20 +462,20 @@ export function createObservationStore(
     sqlite,
   );
   const lastSeen = sqlite.prepare(`
+    WITH lookup AS (SELECT ? AS node_id, ? AS at, ? AS peer_id, ? AS peer_at)
     SELECT max(at) AS observedAt FROM (
-      SELECT s.observed_at AS at FROM self_observations s
+      SELECT s.observed_at AS at FROM self_observations s CROSS JOIN lookup
       JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
-      WHERE i.node_id = ? AND s.observed_at <= ?
+      WHERE i.node_id = lookup.node_id AND s.observed_at <= lookup.at
       UNION ALL
-      SELECT t.valid_from AS at FROM topology_intervals t
+      SELECT o.observed_at AS at FROM topology_intervals t CROSS JOIN lookup
       JOIN json_each(t.output, '$.neighbors') peer
       JOIN json_each(peer.value, '$.anchors') anchor
       JOIN topology_identities i ON i.identity = 'anchor:' || anchor.value
       JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
-      LEFT JOIN retirements r
-        ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= t.valid_from
-      WHERE i.node_id = ? AND t.valid_from <= ? AND t.valid_to > t.valid_from
-        AND r.node_id IS NULL
+      LEFT JOIN retirements r ON r.node_id = printf('n%08d', reporter.node_id)
+      JOIN observations o ON o.rowid = (${topologyReportAt("min(lookup.peer_at, coalesce(r.retired_at - 1, lookup.peer_at))")})
+      WHERE i.node_id = lookup.peer_id AND t.valid_from <= lookup.peer_at AND t.valid_to > t.valid_from
     )
   `);
   const gatewayChanges = sqlite.prepare(`
@@ -589,13 +521,15 @@ export function createObservationStore(
     WHERE i.node_id = ? AND s.observed_at <= ?
   `);
   const activeNeighborObservation = sqlite.prepare(`
-    WITH active_intervals AS (
-      SELECT reporter.node_id AS reporter_id, t.observer_id, t.valid_from, t.output
-      FROM topology_intervals t
+    WITH cutoff AS (SELECT ? AS retired_at, ? AS active_from, ? AS active_to),
+    active_intervals AS (
+      SELECT reporter.node_id AS reporter_id, t.observer_id, o.observed_at AS valid_from, t.output
+      FROM topology_intervals t CROSS JOIN cutoff
+      JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.active_from")})
       JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
       LEFT JOIN retirements r
-        ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= ?
-      WHERE t.valid_from <= ? AND t.valid_to > ? AND r.node_id IS NULL
+        ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= cutoff.retired_at
+      WHERE t.valid_from <= cutoff.active_from AND t.valid_to > cutoff.active_to AND r.node_id IS NULL
     ),
     live_owners AS (
       SELECT DISTINCT a.value AS anchor, ai.reporter_id AS owner_id
@@ -655,42 +589,43 @@ export function createObservationStore(
     LIMIT 1
   `);
   const claimSelect = `
-    SELECT
-      t.observer_id AS observerId,
+    SELECT o.observer_id AS observerId, o.collector_id AS collectorId,
+      o.collector_version AS collectorVersion, o.envelope_id AS envelopeId,
+      o.observed_at AS validFrom,
       (
         SELECT printf('n%08d', coalesce(n.alias_of, i.node_id))
-        FROM topology_identities i
-        JOIN topology_nodes n ON n.id = i.node_id
-        WHERE i.identity = 'observer:' || t.observer_id
+        FROM topology_identities i JOIN topology_nodes n ON n.id = i.node_id
+        WHERE i.identity = 'observer:' || o.observer_id
         LIMIT 1
       ) AS nodeId,
-      t.collector_id AS collectorId,
-      coalesce(
-        t.collector_version,
-        o.collector_version,
-        ''
-      ) AS collectorVersion,
-      t.envelope_id AS envelopeId,
-      t.valid_from AS validFrom,
-      t.valid_to AS validTo,
-      t.output AS output
-    FROM topology_intervals t
-    LEFT JOIN observations o
-      ON o.observer_id = t.observer_id AND o.envelope_id = t.envelope_id
+      min(coalesce((
+        SELECT successor.observed_at FROM observations successor
+        WHERE successor.observer_id = o.observer_id AND successor.collector_id = o.collector_id
+          AND successor.topology_id IS NOT NULL
+          AND (successor.observed_at, successor.envelope_id) > (o.observed_at, o.envelope_id)
+        ORDER BY successor.observed_at, successor.envelope_id LIMIT 1
+      ), t.valid_to, o.observed_at + o.lease_ms), coalesce(t.valid_to, o.observed_at + o.lease_ms)) AS validTo
   `;
   const readClaimsAt = sqlite.prepare(`
-    ${claimSelect}
-    WHERE t.valid_from <= ? AND t.valid_to > ?
+    WITH cutoff AS (SELECT ? AS at, ? AS active_to)
+    ${claimSelect}, t.output
+    FROM topology_intervals t CROSS JOIN cutoff
+    JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.at")})
+    WHERE t.valid_from <= cutoff.at AND t.valid_to > cutoff.active_to
       AND (? IS NULL OR t.observer_id = ?)
       AND (? IS NULL OR t.collector_id = ?)
-    ORDER BY t.observer_id ASC, t.collector_id ASC, t.valid_from DESC, t.envelope_id ASC
+    ORDER BY t.observer_id, t.collector_id
   `);
   const readClaimsByEnvelope = sqlite.prepare(`
-    ${claimSelect}
-    WHERE t.envelope_id = ?
-      AND (? IS NULL OR t.observer_id = ?)
-      AND (? IS NULL OR t.collector_id = ?)
-    ORDER BY t.valid_from DESC, t.observer_id ASC, t.collector_id ASC, t.envelope_id ASC
+    ${claimSelect}, p.output
+    FROM observations o
+    JOIN topology_payloads p ON p.id = o.topology_id
+    LEFT JOIN topology_intervals t ON t.observer_id = o.observer_id AND t.collector_id = o.collector_id
+      AND t.valid_from <= o.observed_at AND t.valid_to > o.observed_at
+    WHERE o.envelope_id = ? AND o.topology_id IS NOT NULL
+      AND (? IS NULL OR o.observer_id = ?)
+      AND (? IS NULL OR o.collector_id = ?)
+    ORDER BY o.observed_at DESC, o.observer_id, o.collector_id
   `);
   const latestSelfObserver = sqlite.prepare(`
     SELECT s.observer_id AS observerId
@@ -701,32 +636,38 @@ export function createObservationStore(
     LIMIT 1
   `);
   const activeSelfAnchor = sqlite.prepare(`
+    WITH lookup AS (SELECT ? AS node_id, ? AS at, ? AS until)
     SELECT json_extract(t.output, '$.anchors[0]') AS anchor
-    FROM topology_intervals t
+    FROM topology_intervals t CROSS JOIN lookup
+    JOIN observations o ON o.rowid = (${topologyReportAt("lookup.at")})
     JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
-    WHERE i.node_id = ? AND t.valid_from <= ? AND t.valid_to > ?
+    WHERE i.node_id = lookup.node_id AND t.valid_from <= lookup.at AND t.valid_to > lookup.until
       AND json_array_length(t.output, '$.anchors') > 0
-    ORDER BY t.valid_from DESC, t.collector_id ASC, t.envelope_id DESC
+    ORDER BY o.observed_at DESC, t.collector_id ASC
     LIMIT 1
   `);
   const latestSelfAnchor = sqlite.prepare(`
+    WITH lookup AS (SELECT ? AS node_id, ? AS at)
     SELECT json_extract(t.output, '$.anchors[0]') AS anchor
-    FROM topology_intervals t
+    FROM topology_intervals t CROSS JOIN lookup
+    JOIN observations o ON o.rowid = (${topologyReportAt("lookup.at")})
     JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
-    WHERE i.node_id = ? AND t.valid_from <= ?
+    WHERE i.node_id = lookup.node_id AND t.valid_from <= lookup.at
       AND json_array_length(t.output, '$.anchors') > 0
-    ORDER BY t.valid_from DESC, t.collector_id ASC, t.envelope_id DESC
+    ORDER BY o.observed_at DESC, t.collector_id ASC
     LIMIT 1
   `);
   const latestNeighborAnchor = sqlite.prepare(`
+    WITH lookup AS (SELECT ? AS node_id, ? AS at)
     SELECT json_extract(peer.value, '$.anchors[0]') AS anchor
-    FROM topology_intervals t
+    FROM topology_intervals t CROSS JOIN lookup
+    JOIN observations o ON o.rowid = (${topologyReportAt("lookup.at")})
     JOIN json_each(t.output, '$.neighbors') peer
     JOIN json_each(peer.value, '$.anchors') a
     JOIN topology_identities i ON i.identity = 'anchor:' || a.value
-    WHERE i.node_id = ? AND t.valid_from <= ?
+    WHERE i.node_id = lookup.node_id AND t.valid_from <= lookup.at
       AND json_array_length(peer.value, '$.anchors') > 0
-    ORDER BY t.valid_from DESC, t.observer_id ASC, t.envelope_id DESC
+    ORDER BY o.observed_at DESC, t.observer_id ASC
     LIMIT 1
   `);
   const boundAnchorIdentity = sqlite.prepare(`
@@ -737,10 +678,12 @@ export function createObservationStore(
     LIMIT 1
   `);
   const lanPortIntervals = sqlite.prepare(`
-    SELECT t.valid_from AS validFrom, t.valid_to AS validTo
-    FROM topology_intervals t
+    WITH cutoff AS (SELECT ? AS node_id, ? AS at)
+    SELECT t.valid_from AS validFrom, t.valid_to AS validTo, o.observed_at AS observedAt
+    FROM topology_intervals t CROSS JOIN cutoff
+    JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.at")})
     JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
-    WHERE i.node_id = ? AND t.valid_from <= ?
+    WHERE i.node_id = cutoff.node_id AND t.valid_from <= cutoff.at
       AND EXISTS (
         SELECT 1 FROM json_each(t.output, '$.lanInterfaces') p
         WHERE json_extract(p.value, '$.interface') = ?
@@ -859,67 +802,14 @@ export function createObservationStore(
     record(envelope: ObservationEnvelope): void {
       const {
         observerId,
-        collectorId,
-        envelopeId,
-        collectorVersion,
         observedAt,
         leaseMs,
-        output,
+        output: { topology, attributes },
       } = envelope;
-      const { topology, attributes } = output;
       const nodeId = bind(topology?.anchors ?? [], observerId);
       addSelfObservation.run(observerId, observedAt);
-      if (leaseMs !== undefined) {
-        recordCollectorLease(
-          observerId,
-          collectorId,
-          observedAt,
-          envelopeId,
-          leaseMs,
-        );
-      }
+      if (leaseMs !== undefined) recordTopologyIntervals(envelope);
       if (topology !== undefined && leaseMs !== undefined) {
-        const next = nextInterval.get(
-          observerId,
-          collectorId,
-          observedAt,
-          envelopeId,
-        ) as { valid_from: number } | undefined;
-        const previous = previousInterval.get(
-          observerId,
-          collectorId,
-          observedAt,
-          envelopeId,
-        ) as
-          | {
-              valid_from: number;
-              valid_to: number;
-              envelope_id: string;
-            }
-          | undefined;
-        const lease = planTopologyLease(
-          observedAt,
-          leaseMs,
-          previous?.valid_to,
-          next?.valid_from,
-        );
-        if (lease.closePreviousAt !== undefined && previous !== undefined)
-          closeInterval.run(
-            lease.closePreviousAt,
-            observerId,
-            collectorId,
-            previous.valid_from,
-            previous.envelope_id,
-          );
-        addInterval.run(
-          observerId,
-          collectorId,
-          envelopeId,
-          observedAt,
-          lease.validTo,
-          JSON.stringify(topology),
-          collectorVersion,
-        );
         if (topology.neighbors?.length) {
           const owners = anchorOwnersAt(observedAt);
           for (const peer of topology.neighbors) {
@@ -1388,12 +1278,13 @@ export function createObservationStore(
       const id = canonicalNodeNumericId(nodeId);
       if (id === undefined) return [];
       const times = new Set<number>();
-      for (const { validFrom, validTo } of lanPortIntervals.all(
+      for (const { validFrom, validTo, observedAt } of lanPortIntervals.all(
         id,
         at,
         iface,
         cidr,
-      ) as { validFrom: number; validTo: number }[]) {
+      ) as { validFrom: number; validTo: number; observedAt: number }[]) {
+        times.add(observedAt);
         const end = Math.min(validTo - 1, at);
         if (end >= validFrom) times.add(end);
         for (const { observedAt } of overlapStarts.all(validFrom, end) as {
