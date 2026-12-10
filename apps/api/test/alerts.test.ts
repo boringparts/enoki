@@ -422,7 +422,7 @@ export default {
 void it("triggers and clears all 4 platform builtin anomalies accurately without false alarms on ephemeral asleep or unknown missing inputs", async () => {
   const t0 = Date.UTC(2025, 4, 1);
   await (
-    await createTestWorld({ now: t0 })
+    await createTestWorld({ leaseExpiryGraceMs: 0, now: t0 })
   ).run(async (world) => {
     const client = createScenarioClient(world);
     const request = centerRequest(world);
@@ -1588,7 +1588,7 @@ export default {
   // 4b + 4c + 5a + 5b via full HTTP world & timeline.
   const t0 = 1_000_000;
   await (
-    await createTestWorld({ now: t0 })
+    await createTestWorld({ leaseExpiryGraceMs: 0, now: t0 })
   ).run(async (world) => {
     const client = createScenarioClient(world);
     const request = centerRequest(world);

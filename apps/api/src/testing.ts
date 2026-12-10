@@ -7,7 +7,15 @@ import { join } from "node:path";
 import { startCenter, type CenterOptions } from "./center.ts";
 import type { CenterLogEvent, CenterLogWriter } from "./observability.ts";
 
-export type TestWorldOptions = Pick<CenterOptions, "webRoot" | "log"> & {
+export type TestWorldOptions = Pick<
+  CenterOptions,
+  | "webRoot"
+  | "log"
+  | "catchupMaxBytes"
+  | "catchupMaxItems"
+  | "scheduleCatchupSlice"
+  | "leaseExpiryGraceMs"
+> & {
   /** Starting time in epoch milliseconds. */
   readonly now?: number;
   readonly writeFailureLog?: CenterLogWriter;
@@ -49,11 +57,11 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
   try {
     const start = () =>
       startCenter({
+        ...options,
         adminToken,
         clock,
         databasePath: join(directory, "enoki.db"),
         port: 0,
-        ...(options.webRoot === undefined ? {} : { webRoot: options.webRoot }),
         log(event) {
           logs.push(event);
           if (logs.length > 100) logs.shift();
@@ -79,10 +87,11 @@ export async function createTestWorld(options: TestWorldOptions = {}) {
         return center.url;
       },
       /** Restarts the production service on the same database with a newly assigned loopback URL. */
-      async restart(): Promise<void> {
+      async restart(downtimeMs = 0): Promise<void> {
         if (closing !== undefined)
           throw new Error("Cannot restart a closed test world");
         await center.close();
+        clock.advance(downtimeMs);
         center = await start();
       },
       adminToken,

@@ -19,7 +19,7 @@ import { routePath } from "hono/route";
 
 import type { AlertService } from "./alert-service.ts";
 import { bearerToken, matchesToken, tokenHash } from "./auth.ts";
-import type { CatchupQueue } from "./catchup.ts";
+import { CatchupOverCapacity, type CatchupQueue } from "./catchup.ts";
 import { emptyQuery, failure, readJson, type Env } from "./http.ts";
 import { readIngestJson } from "./ingest-body.ts";
 import { knowledgeRouter } from "./knowledge-routes.ts";
@@ -366,61 +366,76 @@ export function createApp(
       if (batch.envelopes.some((entry) => entry.observerId !== observerId))
         return failure(context, 403, "observer_mismatch");
       const now = telemetry.clock.now();
-      let deferred:
-        | {
-            readonly observations: readonly ObservationEnvelope[];
-            readonly reachesLiveFrontier: boolean;
-          }
-        | undefined;
-      let flushedSync = false;
-      const accepted = database.appendObservations(
-        batch.envelopes,
-        now,
-        batch.disconnectionRecord === undefined
-          ? undefined
-          : { observerId, report: batch.disconnectionRecord },
-        (observations) => {
-          const reachesLiveFrontier =
-            batch.disconnectionRecord !== undefined ||
-            observations.some(
-              ({ observedAt, leaseMs }) =>
-                leaseMs !== undefined &&
-                observedAt <= now &&
-                now < observedAt + leaseMs,
+      let deferred: Parameters<CatchupQueue["enqueue"]>[0] | undefined;
+      let isLiveRealTimeBatch = false;
+      let reachesLiveFrontier = false;
+      let accepted: ObservationEnvelope[];
+      try {
+        accepted = database.appendObservations(
+          batch.envelopes,
+          now,
+          batch.disconnectionRecord === undefined
+            ? undefined
+            : { observerId, report: batch.disconnectionRecord },
+          (observations) => {
+            if (deferred !== undefined) return;
+            probes?.accept(
+              observations,
+              now,
+              !isLiveRealTimeBatch,
+              reachesLiveFrontier,
             );
-          const isLiveRealTimeBatch =
-            batch.disconnectionRecord === undefined &&
-            hasDistinctCollectorStreams(observations) &&
-            allLeasesCover(observations, now);
-          if (!isLiveRealTimeBatch && catchup !== undefined) {
-            deferred = { observations, reachesLiveFrontier };
-            return;
-          }
-          probes?.accept(
-            observations,
-            now,
-            !isLiveRealTimeBatch,
-            reachesLiveFrontier,
-          );
-          alerts?.accept(
-            observations,
-            now,
-            !isLiveRealTimeBatch,
-            reachesLiveFrontier,
-            observerId,
-          );
-          flushedSync = true;
-        },
-      );
+            alerts?.accept(
+              observations,
+              now,
+              !isLiveRealTimeBatch,
+              reachesLiveFrontier,
+              observerId,
+            );
+          },
+          (observations, recoveryInserted) => {
+            isLiveRealTimeBatch =
+              !recoveryInserted &&
+              hasDistinctCollectorStreams(observations) &&
+              allLeasesCover(observations, now);
+            reachesLiveFrontier =
+              recoveryInserted ||
+              observations.some(
+                ({ observedAt, leaseMs }) =>
+                  leaseMs !== undefined &&
+                  observedAt <= now &&
+                  now < observedAt + leaseMs,
+              );
+            if (isLiveRealTimeBatch || catchup === undefined) return;
+            const bytes =
+              observations.length === batch.envelopes.length
+                ? body.bytes
+                : Buffer.byteLength(
+                    JSON.stringify({
+                      envelopes: observations,
+                      disconnectionRecord: batch.disconnectionRecord,
+                    }),
+                  );
+            const job = {
+              envelopes: observations,
+              acceptedAt: now,
+              bytes,
+              reachesLiveFrontier,
+              observerId,
+            };
+            if (catchup.admit(job)) deferred = job;
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof CatchupOverCapacity)) throw error;
+        catchup?.reject();
+        context.header("Retry-After", "5");
+        return failure(context, 503, "catchup_over_capacity");
+      }
+      // Admission, commit, and enqueue run synchronously on the same event loop.
       if (deferred !== undefined) {
-        catchup?.enqueue({
-          envelopes: deferred.observations,
-          acceptedAt: now,
-          bytes: body.bytes,
-          reachesLiveFrontier: deferred.reachesLiveFrontier,
-          observerId,
-        });
-      } else if (flushedSync && accepted.length > 0) {
+        catchup?.enqueue(deferred);
+      } else if (accepted.length > 0) {
         alertNotifications?.flush();
       }
       telemetry.ingestFinished({

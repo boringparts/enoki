@@ -69,6 +69,8 @@ export function createProbeService(
   database: CenterDatabase,
   reportEvaluation: Observability["probeEvaluationFinished"],
   snapshots?: SnapshotCache,
+  leaseExpiryGraceUntil = () => Number.NEGATIVE_INFINITY,
+  wallNow?: () => number,
 ) {
   let lastSweep: number | undefined;
 
@@ -178,8 +180,10 @@ export function createProbeService(
     result: RunResult,
     now: number,
   ): RunResult {
+    const graceUntil = leaseExpiryGraceUntil();
+    if (now < graceUntil) return result;
     while (result.status === "evaluated" && result.nextExpiryAt <= now) {
-      const boundary = result.nextExpiryAt;
+      const boundary = Math.max(result.nextExpiryAt, graceUntil);
       const frame = observationFrame(database, boundary);
       if (ruleTargetsRetired(rule, frame, database)) {
         return { ...result, nextExpiryAt: Infinity };
@@ -264,17 +268,30 @@ export function createProbeService(
         }: LiveTrigger): void => {
           const previous = scheduled.get(rule.path);
           if (previous !== undefined && previous.evaluatedAt > now) return;
-          const currentFrame = frame(now);
-          const result = run(rule, currentFrame, now, queryAt(now));
+          const frontierAt = replay ? Math.max(now, wallNow?.() ?? now) : now;
+          const currentFrame = frame(frontierAt);
+          if (ruleTargetsRetired(rule, currentFrame, database)) return;
+          const result = run(
+            rule,
+            currentFrame,
+            frontierAt,
+            queryAt(frontierAt),
+          );
+          if (
+            frontierAt < leaseExpiryGraceUntil() &&
+            result.status === "evaluated" &&
+            result.staleInput
+          )
+            return;
           // Record when the envelope arrives at now OR when historical pass skipped recording
           // (e.g., probe activated in (observedAt, now] or target claim without prior signal match).
           if (at === now || !recordedHistory) {
-            record(rule, trigger, now, result);
+            record(rule, trigger, frontierAt, result);
           }
           setDependencies(rule, currentFrame, result.signals);
           scheduled.set(rule.path, {
             revisionId: rule.revisionId,
-            evaluatedAt: now,
+            evaluatedAt: frontierAt,
             result,
           });
         },
@@ -757,7 +774,12 @@ export function createProbeService(
         return;
       }
       const result = run(revision, frame, now);
-      record(revision, `revision:${revision.revisionId}`, now, result);
+      if (
+        now >= leaseExpiryGraceUntil() ||
+        result.status !== "evaluated" ||
+        !result.staleInput
+      )
+        record(revision, `revision:${revision.revisionId}`, now, result);
       setDependencies(revision, frame, result.signals);
       scheduled.set(path, {
         revisionId: revision.revisionId,

@@ -20,7 +20,7 @@ void it(
   { timeout: 120000 },
   async (t) => {
     await (
-      await createTestWorld()
+      await createTestWorld({ leaseExpiryGraceMs: 0 })
     ).run(async (world) => {
       const setupStarted = performance.now();
       const at = await loadHighCardinalityNetwork(world);

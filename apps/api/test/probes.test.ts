@@ -373,7 +373,7 @@ export default {
 
 void it("backfills probe_evaluations & probe_hours asynchronously via catchup, enforces 90-day up/(up+down) availability and recent-180 limit", async () => {
   await (
-    await createTestWorld()
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
   ).run(async (world) => {
     const client = createScenarioClient(world);
     const request = centerRequest(world);
@@ -589,7 +589,7 @@ export default {
 
 void it("records one evaluation at lease expiry and records failed probe outcomes without corrupting availability", async () => {
   await (
-    await createTestWorld()
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
   ).run(async (world) => {
     const client = createScenarioClient(world);
     const request = centerRequest(world);

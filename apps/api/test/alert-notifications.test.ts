@@ -246,7 +246,7 @@ void it("delivers default critical open/recovery (including builtin anomalies) w
   t.after(() => webhook.close());
 
   await (
-    await createTestWorld()
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
   ).run(async (world) => {
     const request = centerRequest(world);
     const client = createScenarioClient(world);
@@ -919,7 +919,7 @@ void it("preserves the incident and pauses repeats through input expiry without 
   t.after(() => smtp.close());
 
   await (
-    await createTestWorld()
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
   ).run(async (world) => {
     const client = createScenarioClient(world);
     const request = centerRequest(world);

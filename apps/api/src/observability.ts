@@ -9,7 +9,7 @@ export type Clock = {
   readonly subscribe?: (listener: () => void) => () => void;
 };
 
-const sweepIntervalMs = 30_000;
+export const sweepIntervalMs = 30_000;
 
 export function scheduleCenterSweep(
   clock: Clock,
