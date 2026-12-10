@@ -21,12 +21,7 @@ import {
   deriveNodeIndicator,
   withAlertIndicators,
 } from "@enoki/core";
-import type {
-  AlertRevision,
-  AlertSignal,
-  CenterDatabase,
-  ProbeSignal,
-} from "@enoki/db";
+import type { AlertRevision, AlertSignal, CenterDatabase } from "@enoki/db";
 import type { AlertProbeSnapshot, LensAlertSnapshot } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
@@ -34,6 +29,7 @@ import type { HostProbeSnapshot, ProbeService } from "./probe-service.ts";
 import {
   createQueryContext,
   envelopeSignals,
+  probeEnvelopeTrigger,
   evaluateAlert,
   observationFrame,
   resolveNodeAt,
@@ -208,6 +204,13 @@ export function createAlertService({
     readonly probeIds: readonly string[];
     readonly allProbes: boolean;
   };
+  type InputEvents = {
+    signalMaxAt: Map<string, number>;
+    probeMaxAt: Map<string, number | undefined>;
+  };
+  // Keep the real input event when a live evaluation is deferred behind catchup.
+  const deferredInputs = new Map<string, InputEvents>();
+
   type BatchScopeContext = {
     readonly hostMaxAt: ReadonlyMap<string, number>;
     readonly signalMaxAt: ReadonlyMap<string, number>;
@@ -377,6 +380,9 @@ export function createAlertService({
     now: number;
     observedAt?: number | undefined;
     replay: boolean;
+    inputProgress?: AlertRuntime["inputProgress"];
+    advanceDebounce?: boolean | undefined;
+    staleInput?: boolean | undefined;
     allowStaleFrontier?: boolean | undefined;
     catchupStates?: readonly ObserverCatchupState[];
     findExistingTransition?:
@@ -415,10 +421,16 @@ export function createAlertService({
       now: input.now,
       observedAt: input.observedAt,
       replay: input.replay,
+      advanceDebounce: input.advanceDebounce,
+      staleInput: input.staleInput,
       ...(input.evaluatePriorRevision === undefined
         ? {}
         : { evaluatePriorRevision: input.evaluatePriorRevision }),
     });
+    if (input.inputProgress !== undefined) {
+      runtime.inputProgress = input.inputProgress;
+      if (input.staleInput === true) runtime.inputsStale = true;
+    }
     const eventObservedAt = input.observedAt ?? input.now;
     const existingEvent =
       transition === undefined || input.findExistingTransition === undefined
@@ -445,7 +457,10 @@ export function createAlertService({
       previous.pendingState === runtime.pendingState &&
       previous.pendingCount === runtime.pendingCount &&
       previous.activeSince === runtime.activeSince &&
-      previous.lastObservationAt === runtime.lastObservationAt;
+      previous.lastObservationAt === runtime.lastObservationAt &&
+      previous.inputsStale === runtime.inputsStale &&
+      JSON.stringify(previous.inputProgress) ===
+        JSON.stringify(runtime.inputProgress);
     if (!unchanged) {
       database.writeAlertRuntime({
         alertKey: input.alertKey,
@@ -825,6 +840,12 @@ export function createAlertService({
     now: number;
     observedAt: number | undefined;
     replay: boolean;
+    batchScope?: BatchScopeContext | undefined;
+    lifecycle?: boolean;
+    historicalRewind?: boolean;
+    deferred?: InputEvents | undefined;
+    probeEvents?: ReadonlyMap<string, number> | undefined;
+    staleProbeIds?: ReadonlySet<string>;
     allowStaleFrontier?: boolean | undefined;
     catchupStates?: readonly ObserverCatchupState[] | undefined;
     findExistingTransition?:
@@ -859,7 +880,66 @@ export function createAlertService({
         params.addSignal(rule.path, signal);
       }
     }
+    const previous = database.readAlertRuntime(rule.path, subjectNodeId ?? "");
+    const progress = { ...previous?.inputProgress };
+    const { batchScope } = params;
+    let advanceDebounce = false;
+    const consider = (
+      key: string,
+      inputAt: number,
+      eventAt: number | undefined,
+    ) => {
+      if (eventAt !== inputAt || (progress[key] ?? -Infinity) >= inputAt)
+        return;
+      progress[key] = inputAt;
+      advanceDebounce = true;
+    };
+    for (const [key, inputAt] of evaluation.inputTimes) {
+      const eventAt = params.historicalRewind
+        ? at
+        : batchScope?.isHistoricalPass
+          ? batchScope.historicalSignals?.has(key)
+            ? at
+            : undefined
+          : Math.max(
+              batchScope?.signalMaxAt.get(key) ?? -Infinity,
+              params.deferred?.signalMaxAt.get(key) ?? -Infinity,
+            );
+      consider(key, inputAt, eventAt);
+    }
+    let staleProbeInput = false;
+    for (const probe of engineProbes) {
+      if (
+        !evaluation.readAllProbes &&
+        !evaluation.readProbeIds.includes(probe.id)
+      )
+        continue;
+      staleProbeInput ||= params.staleProbeIds?.has(probe.id) === true;
+      const path = `probes/${probe.id}.ts`;
+      const inputAt = params.historicalRewind
+        ? database.readLatestProbeEvaluation(path, at)?.observedAt
+        : batchScope?.isHistoricalPass
+          ? batchScope.historicalProbePaths?.has(path)
+            ? at
+            : undefined
+          : Math.max(
+              batchScope?.probeMaxAt.get(path) ?? -Infinity,
+              params.deferred?.probeMaxAt.get(path) ?? -Infinity,
+              params.probeEvents?.get(path) ?? -Infinity,
+            );
+      if (inputAt !== undefined && Number.isFinite(inputAt)) {
+        consider(
+          signalKey({ nodeId: "*", kind: "probe", key: probe.id }),
+          inputAt,
+          params.historicalRewind ? at : inputAt,
+        );
+      }
+    }
     const { header } = rule.binding;
+    const staleInput =
+      evaluation.result.status === "evaluated" &&
+      evaluation.result.verdict.state === "unknown" &&
+      (evaluation.staleInput || staleProbeInput);
     const transition = applyAlertEvaluation({
       alertKey: rule.path,
       alertId: alertIdFromKey(rule.path),
@@ -873,6 +953,11 @@ export function createAlertService({
       revisionId: rule.revisionId,
       debounce: header.debounce ?? 1,
       result: evaluation.result,
+      inputProgress: progress,
+      advanceDebounce:
+        advanceDebounce ||
+        (params.lifecycle === true && (header.debounce ?? 1) === 1),
+      staleInput,
       now,
       observedAt: params.observedAt,
       replay: params.replay,
@@ -912,6 +997,7 @@ export function createAlertService({
     {
       observedAt,
       replay = false,
+      lifecycle = false,
       suppressNotifications = false,
       ruleFilter,
       cleanRetired = true,
@@ -921,6 +1007,7 @@ export function createAlertService({
       skipInstanceKeys = new Set<string>(),
       catchupStates = [],
       batchScope,
+      probeEvents,
       query = createQueryContext(
         database,
         frame.topology.at,
@@ -931,6 +1018,7 @@ export function createAlertService({
     }: {
       observedAt?: number | undefined;
       replay?: boolean;
+      lifecycle?: boolean;
       suppressNotifications?: boolean;
       ruleFilter?: (rule: AlertRevision) => boolean;
       cleanRetired?: boolean;
@@ -940,6 +1028,7 @@ export function createAlertService({
       skipInstanceKeys?: ReadonlySet<string>;
       catchupStates?: readonly ObserverCatchupState[];
       batchScope?: BatchScopeContext | undefined;
+      probeEvents?: ReadonlyMap<string, number> | undefined;
       query?: QueryContext;
     } = {},
   ): number {
@@ -955,6 +1044,7 @@ export function createAlertService({
           record.subjectNodeId !== "" &&
           frame.retired.has(record.subjectNodeId)
         ) {
+          deferredInputs.delete(`${record.alertKey}\0${record.subjectNodeId}`);
           database.removeAlertRuntimesForSubject(record.subjectNodeId);
         }
       }
@@ -972,6 +1062,14 @@ export function createAlertService({
       ? (probes?.readProbesAt(at, now, query) ?? [])
       : [];
     const engineProbes = toEngineProbeSnapshots(hostProbes);
+    const staleProbeIds = new Set(
+      hostProbes
+        .filter(
+          (probe) =>
+            probe.verdict?.state === "unknown" && probe.staleInput === true,
+        )
+        .map((probe) => probe.probeId),
+    );
 
     const activePaths = new Set(activeRules.map((rule) => rule.path));
     if (cleanRetired) {
@@ -980,6 +1078,7 @@ export function createAlertService({
           record.alertKind === "custom" &&
           !activePaths.has(record.alertKey)
         ) {
+          deferredInputs.delete(`${record.alertKey}\0${record.subjectNodeId}`);
           purgeRuleInstanceCache(record.alertKey);
           database.removeAlertRuntimesForKey(record.alertKey);
           database.removeAlertDependencies(record.alertKey);
@@ -1052,8 +1151,46 @@ export function createAlertService({
           (subjectNodeId !== undefined && skipNodeIds.has(subjectNodeId)) ||
           skipInstanceKeys.has(dedupKey)
         ) {
+          if (batchScope !== undefined && !batchScope.isHistoricalPass) {
+            const deps = resolveRuleInstanceDeps(rule, subjectNodeId);
+            if (deps !== undefined) {
+              const deferred = deferredInputs.get(dedupKey) ?? {
+                signalMaxAt: new Map<string, number>(),
+                probeMaxAt: new Map<string, number>(),
+              };
+              for (const sig of deps.signals) {
+                const key = signalKey(sig);
+                const inputAt = batchScope.signalMaxAt.get(key);
+                if (
+                  inputAt !== undefined &&
+                  inputAt > (deferred.signalMaxAt.get(key) ?? -Infinity)
+                ) {
+                  deferred.signalMaxAt.set(key, inputAt);
+                }
+              }
+              for (const [path, inputAt] of batchScope.probeMaxAt) {
+                if (
+                  (deps.allProbes ||
+                    deps.probeIds.includes(probeIdFromPath(path))) &&
+                  inputAt !== undefined &&
+                  inputAt > (deferred.probeMaxAt.get(path) ?? -Infinity)
+                ) {
+                  deferred.probeMaxAt.set(path, inputAt);
+                }
+              }
+              if (
+                deferred.signalMaxAt.size > 0 ||
+                deferred.probeMaxAt.size > 0
+              ) {
+                deferredInputs.set(dedupKey, deferred);
+              }
+            }
+          }
           continue;
         }
+        const deferred = batchScope?.isHistoricalPass
+          ? undefined
+          : deferredInputs.get(dedupKey);
         const previous = database.readAlertRuntime(rule.path, subjectKey);
         const target = resolveCustomTarget(
           rule,
@@ -1062,7 +1199,7 @@ export function createAlertService({
           previous,
           observedAt,
         );
-        if (!target.run) continue;
+        if (!target.run && deferred === undefined) continue;
         if (evaluatedKeys.has(dedupKey)) continue;
         evaluatedKeys.add(dedupKey);
         if (subjectNodeId !== undefined) evaluatedSubjects.add(subjectNodeId);
@@ -1077,10 +1214,16 @@ export function createAlertService({
           now,
           observedAt: target.observedAt,
           replay,
+          batchScope,
+          lifecycle,
+          staleProbeIds,
+          deferred,
+          probeEvents,
           allowStaleFrontier,
           catchupStates,
           addSignal,
         });
+        if (deferred !== undefined) deferredInputs.delete(dedupKey);
         passNextExpiryAt = Math.min(passNextExpiryAt, evaluated.nextExpiryAt);
         if (evaluated.transition !== undefined) {
           transitions.push(evaluated.transition);
@@ -1317,23 +1460,12 @@ export function createAlertService({
       hostNodes: string[];
       signalNodes: string[];
       alertSignals: AlertSignal[];
-      probeSignals: ProbeSignal[];
       hasTopologyChange: boolean;
     } {
-      const probeSignals = envelopeSignals(database, entry);
       const obsNodeId = database.nodeIdForObserver(entry.observerId);
       const hostNodes = obsNodeId === undefined ? [] : [obsNodeId];
       const signalNodesSet = new Set<string>(hostNodes);
-      const alertSignals: AlertSignal[] = [];
-      if (obsNodeId !== undefined) {
-        alertSignals.push({ nodeId: obsNodeId, kind: "health", key: "" });
-        for (const key of Object.keys(entry.output.attributes ?? {})) {
-          alertSignals.push({ nodeId: obsNodeId, kind: "attr", key });
-        }
-        for (const { key } of entry.output.metrics ?? []) {
-          alertSignals.push({ nodeId: obsNodeId, kind: "metric", key });
-        }
-      }
+      const alertSignals = envelopeSignals(database, entry);
       for (const neighbor of entry.output.topology?.neighbors ?? []) {
         const neighborNodeId = frame.nodeIdForNeighbor(neighbor.anchors);
         if (neighborNodeId === undefined) continue;
@@ -1343,7 +1475,6 @@ export function createAlertService({
         hostNodes,
         signalNodes: [...signalNodesSet],
         alertSignals,
-        probeSignals,
         hasTopologyChange: entry.output.topology !== undefined,
       };
     }
@@ -1399,8 +1530,6 @@ export function createAlertService({
       const catchupStates: ObserverCatchupState[] = acquireCatchupStates();
       const { nodeIds: skipNodeIds, instanceKeys: skipInstanceKeys } =
         collectOtherPendingScope(batchObserverIds);
-
-      const activeProbeRulesAtNow = database.readRules(now, "probe");
 
       function replayTimesForInstance(params: {
         alertKey: string;
@@ -1458,6 +1587,7 @@ export function createAlertService({
             now: t,
             observedAt: t,
             replay: true,
+            historicalRewind: true,
             allowStaleFrontier: false,
             catchupStates,
             findExistingTransition,
@@ -1606,6 +1736,9 @@ export function createAlertService({
           }
           const f = frame(at);
           const collected = collectEntrySignals(entry, f);
+          const probeRecords = database.readProbeEvaluationsForTrigger(
+            probeEnvelopeTrigger(entry),
+          );
           if (collected.hasTopologyChange) batchHasTopologyChange = true;
           if (at <= now) {
             for (const hostNode of collected.hostNodes) {
@@ -1624,14 +1757,11 @@ export function createAlertService({
                 prev === undefined ? at : Math.max(prev, at),
               );
             }
-            const touchedProbes = database.probesForSignals(
-              collected.probeSignals,
-            );
-            for (const path of touchedProbes) {
+            for (const { path, observedAt } of probeRecords) {
               const prev = batchProbeMaxAt.get(path);
               batchProbeMaxAt.set(
                 path,
-                prev === undefined ? at : Math.max(prev, at),
+                prev === undefined ? observedAt : Math.max(prev, observedAt),
               );
               const probeSig: AlertSignal = {
                 nodeId: "*",
@@ -1639,28 +1769,6 @@ export function createAlertService({
                 key: probeIdFromPath(path),
               };
               batchTouchedSignals.set(signalKey(probeSig), probeSig);
-            }
-            if ("output" in entry && entry.output.topology !== undefined) {
-              for (const rule of activeProbeRulesAtNow) {
-                if (rule.binding.targetAddress === undefined) continue;
-                const ownerResolved = database.resolveNodeId(
-                  rule.binding.sourceId,
-                );
-                if (!batchProbeMaxAt.has(rule.path)) {
-                  batchProbeMaxAt.set(
-                    rule.path,
-                    collected.hostNodes.includes(ownerResolved)
-                      ? at
-                      : undefined,
-                  );
-                }
-                const probeSig: AlertSignal = {
-                  nodeId: "*",
-                  kind: "probe",
-                  key: probeIdFromPath(rule.path),
-                };
-                batchTouchedSignals.set(signalKey(probeSig), probeSig);
-              }
             }
           }
           if (!reachesLiveFrontier || (at < now && replay)) {
@@ -1686,17 +1794,8 @@ export function createAlertService({
             histSignalListByAt.set(at, hSigList);
 
             const hProbes = histProbePathsByAt.get(at) ?? new Set<string>();
-            for (const pPath of database.probesForSignals(
-              collected.probeSignals,
-            )) {
-              hProbes.add(pPath);
-            }
-            if ("output" in entry && entry.output.topology !== undefined) {
-              for (const rule of database.readRules(at, "probe")) {
-                if (rule.binding.targetAddress !== undefined) {
-                  hProbes.add(rule.path);
-                }
-              }
+            for (const { path, observedAt } of probeRecords) {
+              if (observedAt === at) hProbes.add(path);
             }
             histProbePathsByAt.set(at, hProbes);
             if (collected.hasTopologyChange) histTopologyByAt.add(at);
@@ -1727,7 +1826,7 @@ export function createAlertService({
             }
           }
           const probeOwnerByPath = new Map<string, string>();
-          for (const pRule of activeProbeRulesAtNow) {
+          for (const pRule of database.readRules(now, "probe")) {
             probeOwnerByPath.set(
               pRule.path,
               database.resolveNodeId(pRule.binding.sourceId),
@@ -2657,6 +2756,7 @@ export function createAlertService({
       }
       const passExpiry = evaluatePass(frame, now, {
         observedAt: undefined,
+        lifecycle: true,
         ruleFilter: (rule) => rule.path === path,
         skipNodeIds: pendingScope.nodeIds,
         skipInstanceKeys: pendingScope.instanceKeys,
@@ -2673,8 +2773,21 @@ export function createAlertService({
       const probeDeps = database.alertsForSignals([
         { nodeId: "*", kind: "probe", key: "*" },
       ]);
+      const probeEvents = new Map<string, number>();
+      for (const path of excludePaths ?? []) {
+        if (!path.startsWith("probes/")) continue;
+        const rule = database.readRuleAt(path, now, "probe");
+        if (
+          rule !== undefined &&
+          database.hasProbeEvaluation(path, `revision:${rule.revisionId}`)
+        ) {
+          probeEvents.set(path, now);
+        }
+      }
       const passExpiry = evaluatePass(frame, now, {
         observedAt: undefined,
+        lifecycle: true,
+        probeEvents,
         ruleFilter: (rule) =>
           (rule.binding.dependencies?.probes === true ||
             probeDeps.has(rule.path)) &&

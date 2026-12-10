@@ -219,6 +219,41 @@ export default {
       0,
     );
 
+    await client.ingest(
+      edgeToken,
+      hostEnvelope(
+        "router",
+        "r-1-duplicate-time",
+        t1,
+        { "sys.load": 70, "probe.latency": 15 },
+        { leaseMs: 120_000 },
+      ),
+    );
+    for (const advance of [30_000, 30_000]) {
+      world.clock.advance(advance);
+    }
+    await client.ingest(edgeToken, {
+      ...hostEnvelope(
+        "router",
+        "unrelated",
+        world.clock.now(),
+        { "sys.unrelated": 1 },
+        { leaseMs: 120_000 },
+      ),
+      collectorId: "auxiliary",
+      output: {
+        metrics: [
+          { key: "sys.unrelated", kind: "gauge", unit: "count", value: 1 },
+        ],
+      },
+    });
+    assert.equal(
+      activeAlertsResponseSchema.parse(
+        await (await request("/api/alerts")).json(),
+      ).alerts.length,
+      0,
+    );
+
     // Sample 2 with load=75 -> confirms warning (`activeSince = t2`, cause = "realityChange").
     const t2 = world.clock.advance(10_000);
     await client.ingest(
@@ -291,13 +326,30 @@ export default {
     });
     assert.equal(push2.status, 200, await push2.clone().text());
 
-    // Debounce=2 standard change: push evaluated once, sample 5 completes debounce recovery -> active alerts cleared!
+    // Two new samples confirm recovery after the threshold changes.
     await client.ingest(
       edgeToken,
       hostEnvelope(
         "router",
         "r-5",
         t5,
+        { "sys.load": 98, "probe.latency": 20 },
+        { leaseMs: 120_000 },
+      ),
+    );
+    assert.equal(
+      activeAlertsResponseSchema.parse(
+        await (await request("/api/alerts")).json(),
+      ).alerts.length,
+      1,
+    );
+    const tRecovery = world.clock.advance(10_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope(
+        "router",
+        "r-recovery",
+        tRecovery,
         { "sys.load": 98, "probe.latency": 20 },
         { leaseMs: 120_000 },
       ),
@@ -1511,7 +1563,7 @@ export default {
       now = 14_001;
       alerts.sweep(now);
       assert.ok(
-        notifs
+        !notifs
           .flat()
           .some((e) => e.alertId === "short-ttl" && e.toState === "unknown"),
       );

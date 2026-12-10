@@ -914,7 +914,7 @@ export default {
   });
 });
 
-void it("handles critical -> unknown -> critical and critical -> unknown -> ok without false recovery or duplicate open while pausing repeats", async (t) => {
+void it("preserves the incident and pauses repeats through input expiry without false recovery", async (t) => {
   const smtp = await createLoopbackSmtpServer({ mode: "none" });
   t.after(() => smtp.close());
 
@@ -957,9 +957,10 @@ export default {
   scope: "node",
   title: "Short TTL Load",
   ttlSeconds: 40,
+  debounce: 2,
   evaluate(ctx) {
     const load = ctx.self.metric("sys.load");
-    if (load === undefined) return ctx.unknown();
+    if (load === undefined || load === 42) return ctx.unknown();
     if (load >= 90) return ctx.critical({ value: load, unit: ctx.units.percent });
     return ctx.ok();
   }
@@ -980,12 +981,20 @@ export default {
       edgeToken,
       hostEnvelope("nas", "n-crit-1", tOpen, { leaseMs: 3_600_000, load: 95 }),
     );
+    const tConfirm = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-crit-confirm", tConfirm, {
+        leaseMs: 3_600_000,
+        load: 95,
+      }),
+    );
     await t.waitFor(() => assert.equal(smtp.messages.length, 1));
     const msgOpen = smtp.messages[0]!;
     assert.match(decodeRfc2047(msgOpen.headers.subject!), /\[CRITICAL\]/u);
     assert.equal(msgOpen.headers["in-reply-to"], undefined);
 
-    // Metric TTL (40s) expires -> critical -> unknown MUST NOT emit false [RECOVERED].
+    // Expired input leaves the active incident and its timeline intact.
     world.clock.advance(60_000);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(smtp.messages.length, 1);
@@ -996,7 +1005,7 @@ export default {
       ).json(),
     );
     assert.ok(
-      tlUnknown.events.some(
+      !tlUnknown.events.some(
         (ev) =>
           ev.kind === "transitionEvent" &&
           "toState" in ev &&
@@ -1009,7 +1018,7 @@ export default {
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(smtp.messages.length, 1);
 
-    // Same incident resumes unknown -> critical -> ZERO duplicate open email!
+    // Returning critical input resumes the same incident.
     const tResumed = world.clock.now();
     await client.ingest(
       edgeToken,
@@ -1035,16 +1044,25 @@ export default {
     );
     assert.equal(msgRepeat.headers.references, msgOpen.headers["message-id"]);
 
-    // Let TTL expire again -> critical -> unknown -> still NO false recovery.
+    // Repeat delivery remains paused after the next expiry.
     world.clock.advance(30_000);
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(smtp.messages.length, 2);
 
-    // Real recovery unknown -> ok MUST emit [RECOVERED] on the SAME email thread!
+    // A second healthy input closes the incident in the existing email thread.
     const tRecover = world.clock.now();
     await client.ingest(
       edgeToken,
       hostEnvelope("nas", "n-ok", tRecover, { leaseMs: 3_600_000, load: 10 }),
+    );
+    assert.equal(smtp.messages.length, 2);
+    const tConfirmRecovery = world.clock.advance(5_000);
+    await client.ingest(
+      edgeToken,
+      hostEnvelope("nas", "n-ok-confirm", tConfirmRecovery, {
+        leaseMs: 3_600_000,
+        load: 10,
+      }),
     );
     await t.waitFor(() => assert.equal(smtp.messages.length, 3));
     const msgRecover = smtp.messages[2]!;
@@ -1056,6 +1074,31 @@ export default {
     assert.equal(
       msgRecover.headers.references,
       `${msgOpen.headers["message-id"]} ${msgRepeat.headers["message-id"]}`,
+    );
+    // A rule can still confirm an explicit unknown on fresh inputs.
+    for (const [sample, load] of [95, 96, 42, 42].entries()) {
+      const at = world.clock.advance(5_000);
+      await client.ingest(
+        edgeToken,
+        hostEnvelope("nas", `explicit-${sample}`, at, {
+          leaseMs: 3_600_000,
+          load,
+        }),
+      );
+    }
+    const explicit = timelineSurfaceSchema.parse(
+      await (
+        await request(`/api/timeline?at=${world.clock.now()}&alert=short-ttl`)
+      ).json(),
+    );
+    assert.equal(
+      explicit.events.filter(
+        (event) =>
+          event.kind === "transitionEvent" &&
+          "toState" in event &&
+          event.toState === "unknown",
+      ).length,
+      1,
     );
   });
 });

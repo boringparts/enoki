@@ -136,6 +136,8 @@ export function createProbeStore(sqlite: DatabaseSync) {
       error TEXT,
       PRIMARY KEY (probe_path, trigger)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS probe_evaluations_by_trigger
+      ON probe_evaluations(trigger);
     CREATE INDEX IF NOT EXISTS probe_evaluations_by_age
       ON probe_evaluations(observed_at);
     CREATE INDEX IF NOT EXISTS probe_evaluations_by_path_order
@@ -209,6 +211,10 @@ export function createProbeStore(sqlite: DatabaseSync) {
   const findEvaluation = sqlite.prepare(
     "SELECT 1 FROM probe_evaluations WHERE probe_path = ? AND trigger = ?",
   );
+  const evaluationsForTrigger = sqlite.prepare(`
+    SELECT probe_path AS path, observed_at AS observedAt FROM probe_evaluations
+    WHERE trigger = ?
+  `);
   const latestEvaluationAt = sqlite.prepare(`
     SELECT ${evaluationColumns} FROM probe_evaluations
     WHERE probe_path = ? AND observed_at <= ?
@@ -419,6 +425,14 @@ export function createProbeStore(sqlite: DatabaseSync) {
         );
       }
       return true;
+    },
+    readProbeEvaluationsForTrigger(
+      trigger: string,
+    ): { path: string; observedAt: number }[] {
+      return evaluationsForTrigger.all(trigger) as {
+        path: string;
+        observedAt: number;
+      }[];
     },
     readLatestProbeEvaluation(
       probePath: string,

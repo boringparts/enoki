@@ -17,6 +17,8 @@ export type AlertRuntime = {
   pendingCount: number;
   activeSince?: number;
   lastObservationAt?: number;
+  inputProgress?: Record<string, number>;
+  inputsStale?: boolean;
   lastEvaluatedAt: number;
 };
 
@@ -48,6 +50,9 @@ export type AdvanceAlertRuntimeInput = {
   now: number;
   observedAt?: number | undefined;
   replay?: boolean | undefined;
+  /** Custom alerts explicitly qualify the input before advancing their streak. */
+  advanceDebounce?: boolean | undefined;
+  staleInput?: boolean | undefined;
   /** Evaluates the prior confirmed revision against the same input frame for cause attribution. */
   evaluatePriorRevision?: (
     revisionId: number,
@@ -105,6 +110,8 @@ export function advanceAlertRuntime({
   now,
   observedAt,
   replay = false,
+  advanceDebounce,
+  staleInput = false,
   evaluatePriorRevision,
 }: AdvanceAlertRuntimeInput): {
   runtime: AlertRuntime;
@@ -142,7 +149,7 @@ export function advanceAlertRuntime({
 
   if (previous === undefined || previous.confirmed === undefined) {
     if (isActiveAlertState(verdict.state)) {
-      if (effectiveDebounce <= 1) {
+      if (effectiveDebounce <= 1 && advanceDebounce !== false) {
         const baseline: AlertVerdict = { state: "unknown" };
         const reading = verdictReading(verdict);
         const runtime: AlertRuntime = {
@@ -175,8 +182,8 @@ export function advanceAlertRuntime({
           confirmedAt: now,
         },
         latest: verdict,
-        pendingState: verdict.state,
-        pendingCount: 1,
+        ...(advanceDebounce === false ? {} : { pendingState: verdict.state }),
+        pendingCount: advanceDebounce === false ? 0 : 1,
         ...(previous?.activeSince === undefined
           ? {}
           : { activeSince: previous.activeSince }),
@@ -221,7 +228,16 @@ export function advanceAlertRuntime({
       observedAt > previous.lastObservationAt);
   const allowAdvance = !late && (!replay || strictlyNewerObservation);
 
-  if (allowAdvance || verdict.state !== previous.latest.state) {
+  if (verdict.state === "unknown" && staleInput) {
+    delete runtime.pendingState;
+    runtime.pendingCount = 0;
+    return { runtime };
+  }
+
+  if (
+    advanceDebounce ??
+    (allowAdvance || verdict.state !== previous.latest.state)
+  ) {
     if (prior.verdict.state === verdict.state) {
       runtime.confirmed = nextConfirmed;
       delete runtime.pendingState;
