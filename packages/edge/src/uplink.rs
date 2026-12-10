@@ -2,10 +2,13 @@ use std::io;
 use std::io::Write as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use reqwest::StatusCode;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::header::RETRY_AFTER;
 use serde_json::Value;
 use url::{Host, Url};
 
@@ -18,6 +21,23 @@ pub struct Uplink {
     client: reqwest::Client,
     url: Url,
     authorization: reqwest::header::HeaderValue,
+}
+
+pub enum UploadError {
+    Serialization,
+    Request {
+        reason: &'static str,
+        retry_after: Option<Duration>,
+    },
+}
+
+impl UploadError {
+    const fn request(reason: &'static str) -> Self {
+        Self::Request {
+            reason,
+            retry_after: None,
+        }
+    }
 }
 
 impl Uplink {
@@ -57,16 +77,14 @@ impl Uplink {
         })
     }
 
-    pub async fn upload(&self, payload: &Value) -> Result<(), &'static str> {
-        let body = serde_json::to_vec(payload).map_err(|_| "upload_serialization_failed")?;
+    pub async fn upload(&self, payload: &Value) -> Result<(), UploadError> {
+        let body = serde_json::to_vec(payload).map_err(|_| UploadError::Serialization)?;
         let (body, compressed) = if body.len() >= COMPRESSION_THRESHOLD {
             let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
             encoder
                 .write_all(&body)
-                .map_err(|_| "upload_serialization_failed")?;
-            let gzip = encoder
-                .finish()
-                .map_err(|_| "upload_serialization_failed")?;
+                .map_err(|_| UploadError::Serialization)?;
+            let gzip = encoder.finish().map_err(|_| UploadError::Serialization)?;
             if gzip.len() < body.len() {
                 (gzip, true)
             } else {
@@ -85,36 +103,51 @@ impl Uplink {
             request = request.header(reqwest::header::CONTENT_ENCODING, "gzip");
         }
         let response = request.send().await.map_err(|error| {
-            if error.is_timeout() {
+            UploadError::request(if error.is_timeout() {
                 "upload_timeout"
             } else {
                 "upload_unreachable"
-            }
+            })
         })?;
         // Requiring the center's acknowledgement also catches a disconnect mid-response.
-        if response.status() != reqwest::StatusCode::ACCEPTED {
-            return Err("upload_rejected");
+        let status = response.status();
+        if status != StatusCode::ACCEPTED {
+            let retry_after = match status {
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::trim)
+                    .filter(|seconds| seconds.bytes().all(|byte| byte.is_ascii_digit()))
+                    .and_then(|seconds| seconds.parse::<u64>().ok())
+                    .map(Duration::from_secs),
+                _ => None,
+            };
+            return Err(UploadError::Request {
+                reason: "upload_rejected",
+                retry_after,
+            });
         }
         let mut body = response;
         let mut acknowledgement = Vec::new();
         while let Some(chunk) = body.chunk().await.map_err(|error| {
-            if error.is_timeout() {
+            UploadError::request(if error.is_timeout() {
                 "upload_timeout"
             } else {
                 "upload_acknowledgement_lost"
-            }
+            })
         })? {
             if acknowledgement.len().saturating_add(chunk.len()) > 1024 {
-                return Err("upload_invalid_acknowledgement");
+                return Err(UploadError::request("upload_invalid_acknowledgement"));
             }
             acknowledgement.extend_from_slice(&chunk);
         }
         let response = serde_json::from_slice::<Value>(&acknowledgement)
-            .map_err(|_| "upload_invalid_acknowledgement")?;
+            .map_err(|_| UploadError::request("upload_invalid_acknowledgement"))?;
         if response.get("ok").and_then(Value::as_bool) == Some(true) {
             Ok(())
         } else {
-            Err("upload_invalid_acknowledgement")
+            Err(UploadError::request("upload_invalid_acknowledgement"))
         }
     }
 }
