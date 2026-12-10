@@ -2,7 +2,7 @@ import {
   addressOfGatewayNode,
   BUILTIN_ALERTS_BY_ID,
   guardrailSchema,
-  type AttributeValue,
+  selfReportedNodeName,
   type CaseEntryAppendResponse,
   type CaseEntryInput,
   type CaseRecord,
@@ -22,10 +22,6 @@ type CaseChange =
   | CaseEntryInput
   | { verdict: string }
   | (CaseResolution & { verdict: string });
-
-function nonEmptyString(value: AttributeValue | undefined): string | undefined {
-  return typeof value === "string" && value.trim() !== "" ? value : undefined;
-}
 
 /** Resolves a node identifier or merged alias via lightweight DB queries without running rule sandboxes. */
 export function resolveKnownKnowledgeNode(
@@ -76,23 +72,18 @@ export function resolveCaseNodeTitle(
 ): string {
   const retirement = database.readRetirement(nodeId, at);
   if (retirement !== undefined) return retirement.title;
-  const guardrail = database.readGuardrail(nodeId);
   const selfClaim = database.hasSelfObservationAt(nodeId, at);
   if (selfClaim) {
     return (
-      nonEmptyString(
-        database.readNodeAttributeAt(nodeId, "sys.name", at)?.value,
+      selfReportedNodeName(
+        (key) => database.readNodeAttributeAt(nodeId, key, at)?.value,
       ) ??
-      nonEmptyString(
-        database.readNodeAttributeAt(nodeId, "sys.hostname", at)?.value,
-      ) ??
-      guardrail?.name ??
       database.readNodeIdentityMetadata(nodeId, at).observerId ??
       nodeId
     );
   }
   return (
-    guardrail?.name ??
+    database.readGuardrail(nodeId)?.name ??
     database.readNeighborDiscoveryAt(nodeId, at)?.name ??
     addressOfGatewayNode(nodeId)?.address ??
     (nodeId.startsWith("address-")

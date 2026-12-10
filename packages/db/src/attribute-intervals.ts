@@ -248,16 +248,12 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
   `);
   let lastRevisionId = 0;
 
-  function maintain(cutoff: number, limit: number): void {
-    for (const {
-      node_id: nodeId,
-      key,
-      first_ms: first,
-      stamps,
-    } of expiredPages.all(cutoff, limit) as (Page & {
+  function maintain(cutoff: number, limit: number): boolean {
+    const pages = expiredPages.all(cutoff, limit) as (Page & {
       node_id: number;
       key: string;
-    })[]) {
+    })[];
+    for (const { node_id: nodeId, key, first_ms: first, stamps } of pages) {
       const baselinePage = beforePage.get(nodeId, key, cutoff - 1) as Page;
       erasePage.run(nodeId, key, first);
       if (first !== baselinePage.first_ms) continue;
@@ -278,12 +274,16 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
     const revisions = revisionRange.all(lastRevisionId, limit) as {
       rowid: number;
     }[];
+    let removedRevisions = 0;
     for (const { rowid } of revisions)
-      eraseExpiredRevision.run(rowid, cutoff, cutoff);
+      removedRevisions += Number(
+        eraseExpiredRevision.run(rowid, cutoff, cutoff).changes,
+      );
     lastRevisionId =
       revisions.length < limit
         ? 0
         : (revisions.at(-1) as { rowid: number }).rowid;
+    return pages.length === limit || removedRevisions === limit;
   }
 
   const movePages = sqlite.prepare(

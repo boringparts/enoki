@@ -36,38 +36,6 @@ async function execCli(
 }
 
 void describe("CLI sink and diag commands", () => {
-  void it("reports historical ingest rejections in diagnostics", async () => {
-    await (
-      await createTestWorld({ catchupMaxBytes: 1 })
-    ).run(async (world) => {
-      const observerId = "edge-diagnostics";
-      const { edgeToken } =
-        await createScenarioClient(world).issueEdgeToken(observerId);
-      const response = await fetch(new URL("/api/ingest", world.url), {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${edgeToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          observerId,
-          collectorId: "builtin:system",
-          collectorVersion: "1",
-          envelopeId: "historical",
-          observedAt: world.clock.now() - 120_000,
-          leaseMs: 60_000,
-          output: {},
-        }),
-      });
-      assert.equal(response.status, 503);
-      const diagnostics = await execCli(world, ["diag"]);
-      assert.equal(diagnostics.exitCode, 0, diagnostics.stderr);
-      const catchup = diagnostics.stdout.split("Async backfill catchup:")[1];
-      assert.match(catchup ?? "", /Queue depth.*Queued bytes.*Rejected/u);
-      assert.match(catchup ?? "", /0\s+0 B\s+—\s+0\s+0\s+1\s/u);
-    });
-  });
-
   void it("manages SMTP and webhook sinks cleanly without exposing secrets and surfaces delivery errors", async () => {
     await (
       await createTestWorld()
@@ -305,9 +273,9 @@ void describe("CLI sink and diag commands", () => {
     });
   });
 
-  void it("renders diagnostics summary including online edge agents and timeline alert filter with suppression", async () => {
+  void it("renders rule costs, catchup rejections, and online edge agents alongside the filtered alert timeline", async () => {
     await (
-      await createTestWorld()
+      await createTestWorld({ catchupMaxBytes: 1 })
     ).run(async (world) => {
       const client = createScenarioClient(world);
       const t0 = world.clock.now();
@@ -449,10 +417,65 @@ export default {
         const brief = await execCli(world, ["brief"]);
         assert.equal(brief.exitCode, 0, brief.stderr);
 
+        const response = await fetch(new URL("/api/ingest", world.url), {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${routerToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            observerId: "router",
+            collectorId: "builtin:system",
+            collectorVersion: "1",
+            envelopeId: "historical",
+            observedAt: t0 - 120_000,
+            leaseMs: 60_000,
+            output: {},
+          }),
+        });
+        assert.equal(response.status, 503);
+
         const diagText = await execCli(world, ["diag"]);
         assert.equal(diagText.exitCode, 0, diagText.stderr);
-        assert.match(diagText.stdout, /Rule evaluations \(sorted by cost\):/u);
-        assert.match(diagText.stdout, /alerts\/router-hot\.ts/u);
+        const lines = diagText.stdout.split("\n");
+        const rules = lines.indexOf("Rule evaluations (sorted by cost):");
+        assert.notEqual(rules, -1);
+        assert.deepEqual(lines[rules + 1]?.trim().split(/ {2,}/u), [
+          "Kind",
+          "Rule",
+          "Calls",
+          "Errors",
+          "Duration (last/p95/max)",
+          "Steps (last/p95/max)",
+          "DB reads",
+        ]);
+        const routerRule = lines
+          .find((line) => line.includes("alerts/router-hot.ts"))
+          ?.trim()
+          .split(/ {2,}/u);
+        assert.equal(routerRule?.length, 7);
+        assert.match(
+          routerRule[4] ?? "",
+          /^\d+\.\d ms \/ \d+\.\d ms \/ \d+\.\d ms$/u,
+        );
+        assert.match(routerRule[5] ?? "", /^\d+ \/ \d+ \/ \d+$/u);
+        assert.match(routerRule[6] ?? "", /^\d+$/u);
+
+        const catchup = lines.indexOf("Async backfill catchup:");
+        assert.notEqual(catchup, -1);
+        assert.deepEqual(lines[catchup + 1]?.trim().split(/ {2,}/u), [
+          "Queue depth",
+          "Queued bytes",
+          "Oldest pending",
+          "Slices",
+          "Errors",
+          "Rejected",
+          "Duration (last/p95/max)",
+        ]);
+        assert.deepEqual(
+          lines[catchup + 2]?.trim().split(/ {2,}/u).slice(0, 6),
+          ["0", "0 B", "—", "0", "0", "1"],
+        );
         assert.match(diagText.stdout, /Snapshot cache:/u);
         assert.match(diagText.stdout, /Online edge self-observation:/u);
         assert.match(diagText.stdout, /router .* 44\.5 ms/u);

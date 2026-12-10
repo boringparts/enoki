@@ -185,13 +185,14 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       if (!writing && metrics.needsMaintenance(at))
         transact(() => metrics.maintain(at));
     };
-    const maintainHistory = (at = now()): void => {
+    /** Prunes one bounded batch at a shared history watermark and reports whether a table filled its batch. */
+    const maintainHistory = (at = now()): boolean =>
       transact(() => {
-        const watermark = history.maintain(at);
-        metrics.maintain(watermark);
-        probes.maintainProbeEvaluations(watermark);
+        const { watermark, saturated } = history.maintain(at);
+        const metricsSaturated = metrics.maintain(watermark);
+        const probesSaturated = probes.maintainProbeEvaluations(watermark);
+        return saturated || metricsSaturated || probesSaturated;
       });
-    };
     if (observationColumns.has("payload")) {
       const updateEnvelopeMeta = sqlite.prepare(
         "UPDATE observations SET collector_id = ?, collector_version = ?, lease_ms = ? WHERE observer_id = ? AND envelope_id = ?",

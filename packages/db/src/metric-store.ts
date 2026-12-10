@@ -16,6 +16,7 @@ import {
   type SeriesTransform,
 } from "@enoki/core";
 
+import { retentionBatchSize } from "./history-retention.ts";
 import {
   ceilHour,
   compareSamples,
@@ -304,12 +305,12 @@ export function createMetricStore(sqlite: DatabaseSync) {
   const removeExpiredSamples = sqlite.prepare(`
     DELETE FROM metric_samples WHERE (series_id, observed_at, envelope_id, sample_index) IN (
       SELECT series_id, observed_at, envelope_id, sample_index FROM metric_samples
-      WHERE observed_at < ? ORDER BY observed_at LIMIT 256
+      WHERE observed_at < ? ORDER BY observed_at LIMIT ${retentionBatchSize}
     )
   `);
   const removeExpiredHours = sqlite.prepare(`
     DELETE FROM metric_hours WHERE rowid IN (
-      SELECT rowid FROM metric_hours WHERE hour_at < ? ORDER BY hour_at LIMIT 256
+      SELECT rowid FROM metric_hours WHERE hour_at < ? ORDER BY hour_at LIMIT ${retentionBatchSize}
     )
   `);
   const previousHour = sqlite.prepare(`
@@ -472,9 +473,17 @@ export function createMetricStore(sqlite: DatabaseSync) {
         anyExpiredHour.get(hourCutoff(now)) !== undefined
       );
     },
-    maintain(now: number): void {
-      removeExpiredSamples.run(rawCutoff(now));
-      removeExpiredHours.run(hourCutoff(now));
+    maintain(now: number): boolean {
+      const removeExpiredSamplesCount = Number(
+        removeExpiredSamples.run(rawCutoff(now)).changes,
+      );
+      const removeExpiredHoursCount = Number(
+        removeExpiredHours.run(hourCutoff(now)).changes,
+      );
+      return (
+        removeExpiredSamplesCount === retentionBatchSize ||
+        removeExpiredHoursCount === retentionBatchSize
+      );
     },
     readLatestMetric(
       nodeId: string,

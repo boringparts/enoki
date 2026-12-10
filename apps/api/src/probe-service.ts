@@ -93,11 +93,21 @@ export function createProbeService(
         signals: ProbeSignal[];
       };
 
+  type IsInputEvent = (signal: ProbeSignal, at: number) => boolean;
+
   function run(
     rule: ProbeRevision,
     frame: ObservationFrame,
     now: number,
-    query?: QueryContext,
+    {
+      query,
+      isInputEvent,
+      revisionActivation = false,
+    }: {
+      query?: QueryContext;
+      isInputEvent?: IsInputEvent | undefined;
+      revisionActivation?: boolean;
+    } = {},
   ): RunResult {
     const at = frame.topology.at;
     const evalNow = Math.max(now, at);
@@ -116,6 +126,8 @@ export function createProbeService(
         reportEvaluation,
         {
           onRead: recordRead,
+          ...(isInputEvent === undefined ? {} : { isInputEvent }),
+          revisionActivation,
           getRunner: () => probeRunnerFor(rule),
           query:
             query ??
@@ -223,6 +235,7 @@ export function createProbeService(
       rule: ProbeRevision;
       trigger: string;
       recordedHistory: boolean;
+      isInputEvent?: IsInputEvent;
     };
     const pendingLive = new Map<string, LiveTrigger>();
     const historicalDependencies = new Map<
@@ -269,18 +282,21 @@ export function createProbeService(
             database,
             frame(Math.max(now, time)).retired,
           ),
-        updateLive: ({ rule, trigger, recordedHistory }: LiveTrigger): void => {
+        updateLive: ({
+          rule,
+          trigger,
+          recordedHistory,
+          isInputEvent,
+        }: LiveTrigger): void => {
           const previous = scheduled.get(rule.path);
           if (previous !== undefined && previous.evaluatedAt > now) return;
           const frontierAt = replay ? Math.max(now, wallNow?.() ?? now) : now;
           const currentFrame = frame(frontierAt);
           if (ruleTargetsRetired(rule, currentFrame, database)) return;
-          const result = run(
-            rule,
-            currentFrame,
-            frontierAt,
-            queryAt(frontierAt),
-          );
+          const result = run(rule, currentFrame, frontierAt, {
+            query: queryAt(frontierAt),
+            isInputEvent,
+          });
           // Expiry belongs to the sweep even if the queued trigger was fresh
           // at admission. Leave the prior schedule available for that sweep.
           if (
@@ -334,6 +350,10 @@ export function createProbeService(
               }),
             ),
           );
+        const isInputEvent = replay
+          ? undefined
+          : (signal: ProbeSignal, inputAt: number) =>
+              at === inputAt && touched.has(signalKey(signal));
         const trigger = probeEnvelopeTrigger(change);
         const livePaths = database.probesForSignals(signals);
         const liveTargetChanged = (rule: ProbeRevision): boolean => {
@@ -393,7 +413,10 @@ export function createProbeService(
                 -Infinity) <= previous.at
             )
               continue;
-            const result = run(rule, currentFrame, now, queryAt(at));
+            const result = run(rule, currentFrame, now, {
+              query: queryAt(at),
+              isInputEvent,
+            });
             historicalDependencies.set(rule.revisionId, {
               at,
               result,
@@ -439,6 +462,7 @@ export function createProbeService(
             rule,
             trigger,
             recordedHistory,
+            ...(isInputEvent === undefined ? {} : { isInputEvent }),
           });
         }
       }
@@ -848,7 +872,9 @@ export function createProbeService(
         database.removeProbeDependencies(path);
         return;
       }
-      const result = run(revision, frame, now);
+      const result = run(revision, frame, now, {
+        revisionActivation: true,
+      });
       if (
         now >= leaseExpiryGraceUntil() ||
         result.status !== "evaluated" ||

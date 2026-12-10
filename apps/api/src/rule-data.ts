@@ -1427,11 +1427,26 @@ export function createQueryContext(
     const dependencies = new Map<string, ProbeSignal>();
     let incompleteFrom: number | undefined;
     let latestInputAt: number | undefined;
-    let staleInput = false;
-    let staleFreshnessCheck = false;
+    const read = (
+      request: ProbeRead,
+      onIncompleteHistory?: (retainedFrom: number) => void,
+    ) => {
+      const headerTtl = rule.binding.header.ttlSeconds;
+      const ttlSeconds =
+        request.ttlSeconds === undefined
+          ? headerTtl
+          : headerTtl === undefined
+            ? request.ttlSeconds
+            : Math.min(request.ttlSeconds, headerTtl);
+      return readProvenanceReading(request, {
+        trustedEndpoints,
+        ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+        ...(onIncompleteHistory === undefined ? {} : { onIncompleteHistory }),
+      });
+    };
     diagnostics.ruleRuns++;
     try {
-      const { verdict, measurement } = executeProbe(
+      const { verdict, measurement, staleInput } = executeProbe(
         rule,
         at,
         targetId,
@@ -1442,45 +1457,29 @@ export function createQueryContext(
             title: node.title,
             onlineState: node.onlineState,
           })),
-        (request) => {
-          onRead?.(request);
-          for (const signal of readSignals(request)) {
-            dependencies.set(JSON.stringify(signal), signal);
-          }
-          const headerTtl = rule.binding.header.ttlSeconds;
-          const ttlSeconds =
-            request.ttlSeconds === undefined
-              ? headerTtl
-              : headerTtl === undefined
-                ? request.ttlSeconds
-                : Math.min(request.ttlSeconds, headerTtl);
-          const reading = readProvenanceReading(request, {
-            trustedEndpoints,
-            ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
-            onIncompleteHistory: (retainedFrom) => {
-              incompleteFrom = retainedFrom;
-            },
-          });
-          if (reading === undefined) return undefined;
-          if (reading.leaseExpired === true) {
-            if (request.kind === "fresh") staleFreshnessCheck = true;
-            else staleInput = true;
-          }
-          if (request.kind !== "health") {
-            const inputAt =
-              reading.observedAt ?? reading.provenance?.observedAt;
-            if (
-              inputAt !== undefined &&
-              (latestInputAt === undefined || inputAt > latestInputAt)
-            ) {
-              latestInputAt = inputAt;
+        {
+          read(request) {
+            onRead?.(request);
+            for (const signal of readSignals(request)) {
+              dependencies.set(JSON.stringify(signal), signal);
             }
-          }
-          return {
-            value: reading.value,
-            observedAt: reading.observedAt,
-            stale: reading.stale,
-          };
+            const reading = read(request, (retainedFrom) => {
+              incompleteFrom = retainedFrom;
+            });
+            if (reading !== undefined && request.kind !== "health") {
+              const inputAt =
+                reading.observedAt ?? reading.provenance?.observedAt;
+              if (
+                inputAt !== undefined &&
+                (latestInputAt === undefined || inputAt > latestInputAt)
+              ) {
+                latestInputAt = inputAt;
+              }
+            }
+            return reading;
+          },
+          readForComparison: read,
+          shouldCompareUnknown: () => incompleteFrom === undefined,
         },
         report,
         getRunner,
@@ -1507,8 +1506,7 @@ export function createQueryContext(
         ownerNodeId,
         ...(targetAddress === undefined ? {} : { targetAddress }),
         verdict,
-        staleInput:
-          staleInput || (staleFreshnessCheck && verdict.state === "unknown"),
+        staleInput,
         signals,
         measurement,
         ...(latestInputAt === undefined ? {} : { latestInputAt }),
@@ -1604,55 +1602,97 @@ export type ProbeEvaluationOutcome =
       retiredAt: number;
     };
 
+/** Runs a probe in one observation frame and attributes unknown when needed. */
 function executeProbe(
   rule: RuleActivation<ProbeBinding>,
   at: number,
   target: string | undefined,
   resolveNode: (id: string) => ProbeNode,
   allNodes: () => ProbeNode[],
-  read: (request: ProbeRead) => ProbeReading | undefined,
+  {
+    read,
+    readForComparison,
+    shouldCompareUnknown,
+  }: {
+    read: ReadRuleInput;
+    readForComparison: ReadRuleInput;
+    shouldCompareUnknown: () => boolean;
+  },
   report: Observability["probeEvaluationFinished"],
   getRunner: () => ReturnType<typeof probeRunnerFor>,
   stepBudget: number,
-): { verdict: ProbeVerdict; measurement: RuleMeasurement } {
+): {
+  verdict: ProbeVerdict;
+  measurement: RuleMeasurement;
+  staleInput: boolean;
+} {
   const startedAt = performance.now();
   let errorCode: "probe_evaluation_failed" | null = null;
   let measurement: RuleMeasurement | undefined;
   let dbReads = 0;
+  let directExpiry = false;
+  const expiredChecks = new Set<string>();
   try {
     const runner = getRunner();
     const { binding } = rule;
-    const execution = runner.evaluate(
-      {
-        at,
-        self: resolveNode(binding.sourceId),
-        target: target === undefined ? null : resolveNode(target),
-        nodes: Object.fromEntries(
-          Object.entries(binding.refs).map(([ref, id]) => [
-            ref,
-            resolveNode(id),
-          ]),
-        ),
-        allNodes: allNodes(),
-        ...(binding.header.ttlSeconds === undefined
-          ? {}
-          : { ttlSeconds: binding.header.ttlSeconds }),
-      },
-      (request) => {
-        if (
-          request.kind === "metric" ||
-          request.kind === "counter" ||
-          request.kind === "fresh"
-        ) {
-          dbReads++;
-        }
-        return read(request);
-      },
-      { stepBudget },
-    );
+    const invocation = {
+      at,
+      self: resolveNode(binding.sourceId),
+      target: target === undefined ? null : resolveNode(target),
+      nodes: Object.fromEntries(
+        Object.entries(binding.refs).map(([ref, id]) => [ref, resolveNode(id)]),
+      ),
+      allNodes: allNodes(),
+      ...(binding.header.ttlSeconds === undefined
+        ? {}
+        : { ttlSeconds: binding.header.ttlSeconds }),
+    };
+    const evaluate = (lookup: ReadRuleInput) =>
+      runner.evaluate(
+        invocation,
+        (request) => {
+          const reading = lookup(request);
+          if (reading === undefined) return undefined;
+          const { value, observedAt, stale } = reading;
+          return { value, observedAt, stale };
+        },
+        { stepBudget },
+      );
+    const execution = evaluate((request) => {
+      if (
+        request.kind === "metric" ||
+        request.kind === "counter" ||
+        request.kind === "fresh"
+      ) {
+        dbReads++;
+      }
+      const reading = read(request);
+      if (reading?.leaseExpired === true) {
+        if (request.kind === "fresh")
+          addExpiredFreshnessCheck(expiredChecks, request, reading);
+        else directExpiry = true;
+      }
+      return reading;
+    });
     measurement = execution.measurement;
     if (!execution.ok) throw execution.error;
-    return { verdict: execution.value, measurement };
+    const verdict = execution.value;
+    // The comparison uses the same invocation and leaves the observed reads,
+    // verdict and measurement from the actual evaluation intact.
+    const staleInput =
+      directExpiry ||
+      (verdict.state === "unknown" &&
+        expiredChecks.size > 0 &&
+        (!shouldCompareUnknown() ||
+          !unknownWithoutLeaseExpiry(
+            expiredChecks,
+            readForComparison,
+            (lookup) => {
+              const comparison = evaluate(lookup);
+              return comparison.ok ? comparison.value.state : undefined;
+            },
+          )));
+    return { verdict, measurement, staleInput };
   } catch (error) {
     errorCode = "probe_evaluation_failed";
     throw error;
@@ -1675,6 +1715,63 @@ type RuleInputReading = ProbeReading & {
   leaseExpired?: boolean;
 };
 
+function freshnessReadKey({
+  nodeId,
+  kind,
+  key,
+  ttlSeconds,
+}: ProbeRead): string {
+  return JSON.stringify([nodeId, kind, key, ttlSeconds]);
+}
+
+function addExpiredFreshnessCheck(
+  expiredChecks: Set<string>,
+  request: ProbeRead,
+  { signalKind }: RuleInputReading,
+): void {
+  expiredChecks.add(freshnessReadKey(request));
+  if (signalKind !== undefined) {
+    // A passing check also makes the same stored value available to its branch.
+    expiredChecks.add(
+      freshnessReadKey({
+        nodeId: request.nodeId,
+        kind: signalKind,
+        key: request.key,
+      }),
+    );
+  }
+}
+
+type ReadRuleInput = (request: ProbeRead) => RuleInputReading | undefined;
+
+/** Tests whether unknown persists when the freshness checks that read expired leases pass. */
+function unknownWithoutLeaseExpiry(
+  expiredChecks: ReadonlySet<string>,
+  read: ReadRuleInput,
+  evaluate: (read: ReadRuleInput) => string | undefined,
+): boolean {
+  let unavailableInput = false;
+  try {
+    const state = evaluate((request) => {
+      const reading = read(request);
+      if (reading === undefined) {
+        unavailableInput ||= request.kind !== "fresh";
+        return undefined;
+      }
+      if (
+        reading.leaseExpired === true &&
+        expiredChecks.has(freshnessReadKey(request))
+      )
+        return { ...reading, stale: false };
+      unavailableInput ||= reading.stale || reading.leaseExpired === true;
+      return reading;
+    });
+    return state === "unknown" && !unavailableInput;
+  } catch {
+    return false;
+  }
+}
+
 export function evaluateProbe(
   database: CenterDatabase,
   frame: ObservationFrame,
@@ -1683,10 +1780,14 @@ export function evaluateProbe(
   report: Observability["probeEvaluationFinished"],
   {
     onRead,
+    isInputEvent,
+    revisionActivation = false,
     getRunner = () => probeRunnerFor(rule),
     query = createQueryContext(database, frame.topology.at, now, frame),
   }: {
     onRead?: (request: ProbeRead) => void;
+    isInputEvent?: (signal: ProbeSignal, at: number) => boolean;
+    revisionActivation?: boolean;
     getRunner?: () => ReturnType<typeof probeRunnerFor>;
     query?: QueryContext;
   } = {},
@@ -1714,9 +1815,21 @@ export function evaluateProbe(
   ]);
   const dependencies = new Map<string, ProbeSignal>();
   let nextExpiryAt = Infinity;
-  let staleInput = false;
-  let staleFreshnessCheck = false;
-  const { verdict, measurement } = executeProbe(
+  let hasFreshInputEvent = false;
+  const read: ReadRuleInput = (request) => {
+    const headerTtl = rule.binding.header.ttlSeconds;
+    const ttlSeconds =
+      request.ttlSeconds === undefined
+        ? headerTtl
+        : headerTtl === undefined
+          ? request.ttlSeconds
+          : Math.min(request.ttlSeconds, headerTtl);
+    return query.readProvenanceReading(request, {
+      trustedEndpoints,
+      ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+    });
+  };
+  const { verdict, measurement, staleInput } = executeProbe(
     rule,
     frame.topology.at,
     target,
@@ -1735,35 +1848,38 @@ export function evaluateProbe(
         title: node.title,
         onlineState: node.onlineState,
       })),
-    (request) => {
-      onRead?.(request);
-      for (const signal of readSignals(request)) {
-        dependencies.set(JSON.stringify(signal), signal);
-      }
-      const headerTtl = rule.binding.header.ttlSeconds;
-      const ttlSeconds =
-        request.ttlSeconds === undefined
-          ? headerTtl
-          : headerTtl === undefined
-            ? request.ttlSeconds
-            : Math.min(request.ttlSeconds, headerTtl);
-      const reading = query.readProvenanceReading(request, {
-        trustedEndpoints,
-        ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
-      });
-      if (reading === undefined) return undefined;
-      if (reading.leaseExpired === true) {
-        if (request.kind === "fresh") staleFreshnessCheck = true;
-        else staleInput = true;
-      }
-      if (!reading.stale && reading.expiryAt !== undefined) {
-        nextExpiryAt = Math.min(nextExpiryAt, reading.expiryAt);
-      }
-      return {
-        value: reading.value,
-        observedAt: reading.observedAt,
-        stale: reading.stale,
-      };
+    {
+      read(request) {
+        onRead?.(request);
+        for (const signal of readSignals(request)) {
+          dependencies.set(JSON.stringify(signal), signal);
+        }
+        const reading = read(request);
+        if (reading === undefined) return undefined;
+        const inputAt = reading.observedAt ?? reading.provenance?.observedAt;
+        if (
+          isInputEvent !== undefined &&
+          !hasFreshInputEvent &&
+          !reading.stale &&
+          reading.leaseExpired !== true &&
+          inputAt !== undefined
+        ) {
+          hasFreshInputEvent = isInputEvent(
+            {
+              nodeId: database.resolveNodeId(request.nodeId),
+              key: request.key,
+              kind: reading.signalKind ?? "health",
+            },
+            inputAt,
+          );
+        }
+        if (!reading.stale && reading.expiryAt !== undefined) {
+          nextExpiryAt = Math.min(nextExpiryAt, reading.expiryAt);
+        }
+        return reading;
+      },
+      readForComparison: read,
+      shouldCompareUnknown: () => revisionActivation || hasFreshInputEvent,
     },
     report,
     getRunner,
@@ -1774,8 +1890,7 @@ export function evaluateProbe(
     measurement,
     signals: [...dependencies.values()],
     nextExpiryAt,
-    staleInput:
-      staleInput || (staleFreshnessCheck && verdict.state === "unknown"),
+    staleInput,
   };
 }
 
@@ -1806,6 +1921,7 @@ export function evaluateAlert(
   inputTimes: ReadonlyMap<string, number>;
   staleInput: boolean;
   staleFreshnessCheck: boolean;
+  unknownWithoutExpiredChecks?: () => boolean;
   readProbeIds: readonly string[];
   readAllProbes: boolean;
   nextExpiryAt: number;
@@ -1842,7 +1958,7 @@ export function evaluateAlert(
   const dependencies = new Map<string, AlertSignal>();
   const inputTimes = new Map<string, number>();
   let staleInput = false;
-  let staleFreshnessCheck = false;
+  const expiredChecks = new Set<string>();
   const concreteDependencies = new Map<string, AlertSignal>();
   let probeReads: {
     readonly probeIds: readonly string[];
@@ -1860,19 +1976,37 @@ export function evaluateAlert(
     durationMs: 0,
     stepBudget: ruleStepBudget(allNodes.length),
   };
+  const read: ReadRuleInput = (request) => {
+    const headerTtl = binding.header.ttlSeconds;
+    const ttlSeconds =
+      request.ttlSeconds === undefined
+        ? headerTtl
+        : headerTtl === undefined
+          ? request.ttlSeconds
+          : Math.min(request.ttlSeconds, headerTtl);
+    return query.readProvenanceReading(request, {
+      trustedEndpoints,
+      ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+    });
+  };
   try {
     const runner = getRunner();
+    const invocation = {
+      at: frame.topology.at,
+      self: selfNode,
+      nodes: nodesByRef,
+      allNodes,
+      probes,
+      ...(binding.header.ttlSeconds === undefined
+        ? {}
+        : { ttlSeconds: binding.header.ttlSeconds }),
+    };
+    const probeSnapshots = new Map<
+      string | undefined,
+      readonly AlertProbeSnapshot[]
+    >();
     const execution = runner.evaluate(
-      {
-        at: frame.topology.at,
-        self: selfNode,
-        nodes: nodesByRef,
-        allNodes,
-        probes,
-        ...(binding.header.ttlSeconds === undefined
-          ? {}
-          : { ttlSeconds: binding.header.ttlSeconds }),
-      },
+      invocation,
       (request) => {
         onRead?.(request);
         if (
@@ -1903,20 +2037,11 @@ export function evaluateAlert(
             storedSignal,
           );
         }
-        const headerTtl = binding.header.ttlSeconds;
-        const ttlSeconds =
-          request.ttlSeconds === undefined
-            ? headerTtl
-            : headerTtl === undefined
-              ? request.ttlSeconds
-              : Math.min(request.ttlSeconds, headerTtl);
-        const reading = query.readProvenanceReading(request, {
-          trustedEndpoints,
-          ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
-        });
+        const reading = read(request);
         if (reading === undefined) return undefined;
         if (reading.leaseExpired === true) {
-          if (request.kind === "fresh") staleFreshnessCheck = true;
+          if (request.kind === "fresh")
+            addExpiredFreshnessCheck(expiredChecks, request, reading);
           else staleInput = true;
         }
         const inputAt =
@@ -1944,7 +2069,15 @@ export function evaluateAlert(
       },
       {
         stepBudget: ruleStepBudget(allNodes.length),
-        ...(readProbes === undefined ? {} : { readProbes }),
+        ...(readProbes === undefined
+          ? {}
+          : {
+              readProbes(id) {
+                const snapshots = readProbes(id);
+                probeSnapshots.set(id, snapshots);
+                return snapshots;
+              },
+            }),
         onProbeReads(reads) {
           probeReads = reads;
         },
@@ -1979,7 +2112,7 @@ export function evaluateAlert(
         concreteSignals: [...concreteDependencies.values()],
         inputTimes,
         staleInput,
-        staleFreshnessCheck,
+        staleFreshnessCheck: expiredChecks.size > 0,
         readProbeIds: probeReads.probeIds,
         readAllProbes:
           probeReads.allProbes || binding.dependencies?.probes === true,
@@ -1993,7 +2126,32 @@ export function evaluateAlert(
       concreteSignals: [...concreteDependencies.values()],
       inputTimes,
       staleInput,
-      staleFreshnessCheck,
+      staleFreshnessCheck: expiredChecks.size > 0,
+      ...(execution.value.state !== "unknown" ||
+      staleInput ||
+      expiredChecks.size === 0
+        ? {}
+        : {
+            unknownWithoutExpiredChecks: () =>
+              unknownWithoutLeaseExpiry(expiredChecks, read, (lookup) => {
+                const comparison = runner.evaluate(invocation, lookup, {
+                  stepBudget: ruleStepBudget(allNodes.length),
+                  ...(readProbes === undefined
+                    ? {}
+                    : {
+                        readProbes(id) {
+                          const snapshots = probeSnapshots.get(id);
+                          if (snapshots === undefined)
+                            throw new Error(
+                              "Probe was not read in the original evaluation.",
+                            );
+                          return snapshots;
+                        },
+                      }),
+                });
+                return comparison.ok ? comparison.value.state : undefined;
+              }),
+          }),
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,
@@ -2012,7 +2170,7 @@ export function evaluateAlert(
       concreteSignals: [...concreteDependencies.values()],
       inputTimes,
       staleInput,
-      staleFreshnessCheck,
+      staleFreshnessCheck: expiredChecks.size > 0,
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,

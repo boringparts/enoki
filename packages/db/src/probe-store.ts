@@ -20,6 +20,7 @@ import {
   type RecordedProbeEvaluationOutcome,
 } from "@enoki/core";
 
+import { retentionBatchSize } from "./history-retention.ts";
 import { ceilHour, floorHour, hourMs } from "./metric-hours.ts";
 
 const dayMs = 86_400_000;
@@ -290,12 +291,12 @@ export function createProbeStore(sqlite: DatabaseSync) {
   `);
   const removeRaw = sqlite.prepare(
     `DELETE FROM probe_evaluations WHERE rowid IN (
-      SELECT rowid FROM probe_evaluations WHERE observed_at < ? ORDER BY observed_at LIMIT 256
+      SELECT rowid FROM probe_evaluations WHERE observed_at < ? ORDER BY observed_at LIMIT ${retentionBatchSize}
     )`,
   );
   const removeHours = sqlite.prepare(
     `DELETE FROM probe_hours WHERE rowid IN (
-      SELECT rowid FROM probe_hours WHERE hour_start < ? ORDER BY hour_start LIMIT 256
+      SELECT rowid FROM probe_hours WHERE hour_start < ? ORDER BY hour_start LIMIT ${retentionBatchSize}
     )`,
   );
 
@@ -673,9 +674,17 @@ export function createProbeStore(sqlite: DatabaseSync) {
         gaps,
       };
     },
-    maintainProbeEvaluations(now: number): void {
-      removeRaw.run(probeRawRetainedFrom(now));
-      removeHours.run(firstRetainedHour(now));
+    maintainProbeEvaluations(now: number): boolean {
+      const removeRawCount = Number(
+        removeRaw.run(probeRawRetainedFrom(now)).changes,
+      );
+      const removeHoursCount = Number(
+        removeHours.run(firstRetainedHour(now)).changes,
+      );
+      return (
+        removeRawCount === retentionBatchSize ||
+        removeHoursCount === retentionBatchSize
+      );
     },
   };
 }

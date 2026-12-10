@@ -1220,17 +1220,18 @@ export function createAlertService({
         consider(key, inputAt, params.historicalRewind ? at : inputAt);
       }
     }
-    // A freshness check can report an expired auxiliary input while the rule
-    // makes an explicit decision from newly arrived input.
     const convergingReplay = params.replay && batchScope !== undefined;
+    const unknown =
+      evaluation.result.status === "evaluated" &&
+      evaluation.result.verdict.state === "unknown";
     const hasExpiredInput =
       evaluation.staleInput ||
       staleProbeInput ||
       (evaluation.staleFreshnessCheck &&
-        !hasFreshInputEvent &&
-        (convergingReplay ||
-          (evaluation.result.status === "evaluated" &&
-            evaluation.result.verdict.state === "unknown")));
+        ((!hasFreshInputEvent && (convergingReplay || unknown)) ||
+          (hasFreshInputEvent &&
+            unknown &&
+            evaluation.unknownWithoutExpiredChecks?.() !== true)));
     if (
       !params.historicalRewind &&
       batchScope?.isHistoricalPass !== true &&

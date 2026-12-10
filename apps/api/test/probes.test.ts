@@ -1546,6 +1546,217 @@ export default {
   });
 });
 
+void it("distinguishes explicit unknown from lease-driven unknown on fresh input during startup grace", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const node = "grace-node";
+    const { edgeToken } = await client.issueEdgeToken(node);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope(node, "base", t0, { rttMs: 0 }),
+    );
+    await client.ingest(
+      edgeToken,
+      probeEnvelope(node, "aux", t0, {
+        collectorId: "auxiliary",
+        leaseMs: 5_000,
+        ip: "auxiliary",
+      }),
+    );
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const files = { ...pulled.files };
+    for (const [id, condition] of [
+      ["explicit", "rtt === 7"],
+      ["guarded", "!auxiliaryFresh"],
+    ]) {
+      files[`probes/${id}.ts`] =
+        `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "${id}",
+  source: "${node}",
+  evaluate(ctx) {
+    const auxiliaryFresh = ctx.self.isFresh("egress.ai.ip");
+    const auxiliary = auxiliaryFresh ? ctx.self.attr("egress.ai.ip") : null;
+    const rtt = ctx.self.metric("egress.ai.rtt_ms");
+    if (${condition}) return ctx.unknown();
+    return ctx.up({ value: auxiliary ? rtt : 0 });
+  },
+} satisfies ProbeDefinition;`;
+      files[`alerts/${id}.ts`] =
+        `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "${id}",
+  debounce: 2,
+  evaluate(ctx) {
+    const node = ctx.node("${node}");
+    const auxiliaryFresh = node.isFresh("egress.ai.ip");
+    const auxiliary = auxiliaryFresh ? node.attr("egress.ai.ip") : null;
+    const rtt = node.metric("egress.ai.rtt_ms");
+    if (${condition}) return ctx.unknown();
+    return rtt > 0 ? ctx.critical({ value: auxiliary ? rtt : 0 }) : ctx.ok();
+  },
+} satisfies AlertDefinition;`;
+      files[`alerts/via-${id}.ts`] =
+        `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Via ${id}",
+  debounce: 2,
+  evaluate(ctx) {
+    const probe = ctx.probe("${id}");
+    if (probe.state === "unknown") return ctx.unknown();
+    return Number(probe.reading?.value) > 0 ? ctx.critical() : ctx.ok();
+  },
+} satisfies AlertDefinition;`;
+    }
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files,
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+    for (const [index, delta, rttMs] of [
+      [1, 1_000, 1],
+      [2, 1_000, 2],
+      [3, 9_000, 7],
+      [4, 1_000, 7],
+    ] as const) {
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(node, `sample-${index}`, world.clock.advance(delta), {
+          rttMs,
+        }),
+      );
+    }
+    world.clock.advance(18_000);
+    world.clock.advance(30_000);
+    for (const id of ["after-grace-1", "after-grace-2"]) {
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(node, id, world.clock.advance(1_000), { rttMs: 7 }),
+      );
+    }
+    for (const id of ["explicit", "guarded"]) {
+      const { evaluations } = probeEvaluationsResponseSchema.parse(
+        await (await request(`/api/probes/${id}/evaluations`)).json(),
+      );
+      const expectedProbes = [
+        [t0, "up"],
+        [t0 + 1_000, "up"],
+        [t0 + 2_000, "up"],
+      ];
+      const expectedAlerts = [[t0 + 2_000, "ok", "critical"]];
+      if (id === "explicit") {
+        expectedProbes.push([t0 + 11_000, "unknown"], [t0 + 12_000, "unknown"]);
+        expectedAlerts.unshift([t0 + 12_000, "critical", "unknown"]);
+      } else {
+        expectedProbes.push([t0 + 60_000, "unknown"]);
+      }
+      expectedProbes.push([t0 + 61_000, "unknown"], [t0 + 62_000, "unknown"]);
+      assert.deepEqual(
+        evaluations
+          .toSorted((a, b) => a.observedAt - b.observedAt)
+          .map(({ observedAt, outcome }) => [
+            observedAt,
+            outcome.status === "evaluated"
+              ? outcome.verdict.state
+              : outcome.status,
+          ]),
+        expectedProbes,
+        id,
+      );
+      for (const alert of [id, `via-${id}`]) {
+        const { events } = timelineSurfaceSchema.parse(
+          await (await request(`/api/timeline?alert=${alert}`)).json(),
+        );
+        assert.deepEqual(
+          events.flatMap((event) =>
+            event.kind === "transitionEvent"
+              ? [[event.observedAt, event.fromState, event.toState]]
+              : [],
+          ),
+          expectedAlerts,
+          alert,
+        );
+      }
+    }
+  });
+});
+
+void it("records a probe revision that returns explicit unknown during startup grace", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const node = "grace-node";
+    const { edgeToken } = await client.issueEdgeToken(node);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope(node, "base", t0, { rttMs: 7 }),
+    );
+    await client.ingest(
+      edgeToken,
+      probeEnvelope(node, "aux", t0, {
+        collectorId: "auxiliary",
+        leaseMs: 5_000,
+        ip: "auxiliary",
+      }),
+    );
+    const activatedAt = world.clock.advance(10_000);
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const files = { ...pulled.files };
+    for (const [id, condition] of [
+      ["explicit", "rtt === 7"],
+      ["guarded", "!auxiliaryFresh"],
+    ]) {
+      files[`probes/${id}.ts`] =
+        `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "${id}",
+  source: "${node}",
+  evaluate(ctx) {
+    const auxiliaryFresh = ctx.self.isFresh("egress.ai.ip");
+    const rtt = ctx.self.metric("egress.ai.rtt_ms");
+    if (${condition}) return ctx.unknown();
+    return ctx.up({ value: auxiliaryFresh ? rtt : 0 });
+  },
+} satisfies ProbeDefinition;`;
+    }
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files,
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+    for (const id of ["guarded", "explicit"]) {
+      const { evaluations } = probeEvaluationsResponseSchema.parse(
+        await (await request(`/api/probes/${id}/evaluations`)).json(),
+      );
+      assert.deepEqual(
+        evaluations.map(({ observedAt, outcome }) => [observedAt, outcome]),
+        id === "guarded"
+          ? []
+          : [
+              [
+                activatedAt,
+                { status: "evaluated", verdict: { state: "unknown" } },
+              ],
+            ],
+        id,
+      );
+    }
+  });
+});
+
 void it("only evaluates probe snapshots an alert reads during sweeps and ingestion", async () => {
   await (
     await createTestWorld({ leaseExpiryGraceMs: 0 })
