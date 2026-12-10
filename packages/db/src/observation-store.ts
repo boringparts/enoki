@@ -853,8 +853,8 @@ export function createObservationStore(
   }
 
   return {
-    /** Updates derived data only after the surrounding transaction accepts a new envelope ID. */
     maintainAttributes: attributeIntervals.maintain,
+    /** Updates derived data only after the surrounding transaction accepts a new envelope ID. */
     record(envelope: ObservationEnvelope): void {
       const {
         observerId,
