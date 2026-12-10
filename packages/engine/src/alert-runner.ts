@@ -729,9 +729,11 @@ export function createAlertRunner(javascript: string) {
             wallClockLimitMs: remainingMs,
           },
           read,
+          (pureJsMs) => {
+            remainingMs -= pureJsMs;
+          },
         );
         steps += execution.measurement.steps;
-        remainingMs -= execution.measurement.durationMs;
         const probeRead = pendingProbeRead();
         if (
           !execution.ok ||

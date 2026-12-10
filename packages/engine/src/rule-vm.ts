@@ -363,7 +363,8 @@ function artifactFor(
  * Each call re-enters with fresh module scope, a private host-callback bridge,
  * and the simulated observation clock set to `at`. Built-in and hidden
  * intrinsic prototypes are frozen once per context, legacy RegExp statics are
- * removed, and the global object shape is closed.
+ * removed, and the global object shape is closed. A caller resuming a rule
+ * can carry the reported sandbox time across calls without charging host reads.
  */
 export function createRuleScript(
   javascript: string,
@@ -376,6 +377,7 @@ export function createRuleScript(
       wallClockLimitMs?: number;
     } & Record<string, unknown>,
     read?: WireRead,
+    onPureJsTime?: (durationMs: number) => void,
   ): RuleExecution<unknown> => {
     if (sandboxRunning)
       throw new Error("Nested rule sandbox execution is not permitted.");
@@ -474,11 +476,18 @@ export function createRuleScript(
         const remainingJsMs = Math.max(1, Math.ceil(limitMs - totalPureJsMs));
         const attemptStartedAt = performance.now();
         let timedOut = false;
+        let vmReturned = false;
         try {
           const output = artifact.call.runInContext(artifact.context, {
             timeout: remainingJsMs,
           });
-          const durationMs = performance.now() - totalStartedAt;
+          const finishedAt = performance.now();
+          vmReturned = true;
+          totalPureJsMs += Math.max(
+            0,
+            finishedAt - attemptStartedAt - attemptHostMs,
+          );
+          const durationMs = finishedAt - totalStartedAt;
           if (typeof output !== "string")
             return {
               ok: false,
@@ -529,10 +538,11 @@ export function createRuleScript(
           // A terminated script may leave its context unusable; discard it and
           // replay pure computation from the memoized read cache when host I/O
           // consumed the wall clock rather than JS execution.
+          if (!vmReturned) {
+            totalPureJsMs += Math.max(0, attemptElapsed - attemptHostMs);
+          }
           if (timedOut) {
             artifacts.delete(artifact.cacheKey);
-            const attemptPureJsMs = Math.max(0, attemptElapsed - attemptHostMs);
-            totalPureJsMs += attemptPureJsMs;
             if (totalPureJsMs < limitMs && replays < maxWallClockReplays) {
               if (interruptedWire !== undefined && read !== undefined) {
                 invokeAndCacheHostRead(interruptedWire);
@@ -578,6 +588,7 @@ export function createRuleScript(
       }
     } finally {
       sandboxRunning = false;
+      onPureJsTime?.(totalPureJsMs);
     }
   };
 }
