@@ -48,6 +48,8 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
     ) WITHOUT ROWID, STRICT;
     CREATE INDEX IF NOT EXISTS attribute_stamp_pages_by_age ON attribute_stamp_pages(first_ms)
     WHERE retained = 0;
+    CREATE UNIQUE INDEX IF NOT EXISTS attribute_stamp_baseline_by_key
+      ON attribute_stamp_pages(node_id, key) WHERE retained = 1;
   `);
   const beforePage = sqlite.prepare(`
     SELECT first_ms, stamps, retained FROM attribute_stamp_pages
