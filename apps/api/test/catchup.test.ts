@@ -1425,6 +1425,196 @@ export default {
   });
 });
 
+const deferredDebounceCases: readonly {
+  label: string;
+  batches: readonly (readonly [number, number])[];
+  confirmedAt?: number;
+  completes?: boolean;
+}[] = [
+  {
+    label: "counts consecutive batches on timeout",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+    ],
+    confirmedAt: 28_000,
+  },
+  {
+    label: "counts consecutive batches when catchup reaches the live frontier",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+    ],
+    confirmedAt: 28_000,
+    completes: true,
+  },
+  {
+    label: "resets the streak when a recovery separates abnormal batches",
+    batches: [
+      [27_000, 95],
+      [28_000, 10],
+      [29_000, 95],
+    ],
+  },
+  {
+    label: "counts observations at the same millisecond once",
+    batches: [
+      [27_000, 95],
+      [27_000, 95],
+    ],
+  },
+];
+for (const {
+  label,
+  batches,
+  confirmedAt,
+  completes,
+} of deferredDebounceCases) {
+  void it(`defers a live alert during catchup and ${label}`, async (t) => {
+    const webhook = await startWebhookRecorder(t);
+    await (
+      await createTestWorld({ leaseExpiryGraceMs: 0 })
+    ).run(async (world) => {
+      const client = createScenarioClient(world);
+      const request = centerRequest(world);
+      const { edgeToken: tokenA } = await client.issueEdgeToken("node-a");
+      const { edgeToken: tokenB } = await client.issueEdgeToken("node-b");
+      const t0 = world.clock.now();
+      await client.ingest(
+        tokenA,
+        probeEnvelope("node-a", "a-0", t0, true, 300_000, { load: 10 }),
+      );
+      await client.ingest(
+        tokenB,
+        probeEnvelope("node-b", "b-0", t0, true, 30_000, { load: 10 }),
+      );
+      const sink = await request("/api/notification-sinks/ops-hook", "PUT", {
+        kind: "webhook",
+        url: webhook.url,
+      });
+      assert.equal(sink.status, 200);
+      const pulled = workspacePullSchema.parse(
+        await (await request("/api/workspace/pull")).json(),
+      );
+      const pushed = await request("/api/workspace/push", "POST", {
+        state: pulled.state,
+        files: {
+          ...pulled.files,
+          "alerts/fleet-load.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Fleet Load",
+  ttlSeconds: 600,
+  debounce: 2,
+  evaluate(ctx) {
+    const hot = ctx.nodes().some((n) => n.isFresh("sys.load") && n.metric("sys.load") >= 90);
+    return hot ? ctx.critical() : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+          "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "fleet-load") return { sinks: ["ops-hook"] };
+    return ctx.suppress("Unrelated alert");
+  }
+} satisfies NotificationPolicyDefinition;`,
+        },
+      });
+      assert.equal(pushed.status, 200, await pushed.clone().text());
+
+      world.clock.advance(20_000);
+      await client.ingest(
+        tokenA,
+        probeEnvelope("node-a", "a-1", t0 + 20_000, true, 300_000, {
+          load: 10,
+        }),
+      );
+      world.clock.advance(5_000);
+      await client.ingest(
+        tokenB,
+        probeEnvelope("node-b", "b-1", t0 + 5_000, true, 10_000, { load: 10 }),
+      );
+      await world.waitForCatchupIdle();
+
+      for (const [index, [at, load]] of batches.entries()) {
+        world.clock.advance(t0 + at - world.clock.now());
+        await client.ingest(
+          tokenA,
+          probeEnvelope("node-a", `live-${index}`, t0 + at, true, 300_000, {
+            load,
+          }),
+        );
+      }
+      await delay(20);
+      assert.equal(webhook.deliveries.length, 0);
+      const beforeTimeout = timelineSurfaceSchema.parse(
+        await (await request("/api/timeline?alert=fleet-load")).json(),
+      );
+      assert.deepEqual(beforeTimeout.events, []);
+
+      if (completes) {
+        const now = world.clock.advance(1_000);
+        const tail = await fetch(new URL("/api/ingest", world.url), {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${tokenB}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            envelopes: [],
+            disconnectionRecord: {
+              startedAt: t0 + 5_000,
+              recoveredAt: now,
+              frozenSnapshot: {},
+            },
+          }),
+        });
+        assert.equal(tail.status, 202);
+        await world.waitForCatchupIdle();
+      } else {
+        world.clock.advance(t0 + 87_000 - world.clock.now());
+      }
+
+      const expectedAt = t0 + (confirmedAt ?? 88_000);
+      if (confirmedAt === undefined) {
+        const afterTimeout = timelineSurfaceSchema.parse(
+          await (await request("/api/timeline?alert=fleet-load")).json(),
+        );
+        assert.deepEqual(afterTimeout.events, []);
+        assert.equal(webhook.deliveries.length, 0);
+        world.clock.advance(1_000);
+        await client.ingest(
+          tokenA,
+          probeEnvelope("node-a", "next", expectedAt, true, 300_000, {
+            load: 95,
+          }),
+        );
+      }
+      const timeline = timelineSurfaceSchema.parse(
+        await (await request("/api/timeline?alert=fleet-load")).json(),
+      );
+      assert.deepEqual(
+        timeline.events.flatMap((event) =>
+          event.kind === "transitionEvent"
+            ? [[event.toState, event.observedAt]]
+            : [],
+        ),
+        [["critical", expectedAt]],
+      );
+      world.clock.advance(30_000);
+      await delay(20);
+      assert.deepEqual(
+        webhook.deliveries.map(({ parsed }) => {
+          const { action, alertId } =
+            notificationWebhookPayloadSchema.parse(parsed);
+          return [action, alertId];
+        }),
+        [["open", "fleet-load"]],
+      );
+    });
+  });
+}
+
 void it("evaluates builtin:node-offline only at live convergence so cross-collector timestamp skew during backfill never causes false offline alarms", async () => {
   await (
     await createTestWorld({ leaseExpiryGraceMs: 0 })
