@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 
+import { timelineSurfaceSchema } from "@enoki/core";
 import { loadScenarioContent } from "@enoki/test-scenarios";
 
-import { until } from "./command.ts";
+import { docker, until } from "./command.ts";
 import { bridge, connect, guestLink } from "./network.ts";
 import type { LabRun } from "./run.ts";
 import { createScenario } from "./scenario.ts";
@@ -183,7 +184,88 @@ export async function allInOne(run: LabRun) {
     "all-in-one",
   );
   return {
-    capture: () => lab.archive("sampled"),
+    capture: async () => {
+      const { nodes } = await lab.topology();
+      const hypervisor = nodes.find((n) => n.title === "Virtualization host")!;
+      const baseline = await lab.edgeStatus("hypervisor");
+      const start = Date.now();
+      const port = "vethchurn0";
+      await host(
+        "ip",
+        "link",
+        "add",
+        port,
+        "type",
+        "veth",
+        "peer",
+        "name",
+        "vethchurn1",
+      );
+      try {
+        const switchPid = await docker(
+          "inspect",
+          "-f",
+          "{{.State.Pid}}",
+          run.container("switch"),
+        );
+        await host("ip", "link", "set", "vethchurn1", "netns", switchPid);
+        await run.ns("switch", "ip", "link", "set", "vethchurn1", "up");
+        for (const state of ["up", "down", "up"]) {
+          await host("ip", "link", "set", port, state);
+        }
+        const raised = Date.now();
+        const samples = await until(
+          "host network sample while the subordinate veth is present",
+          lab.accepted,
+          (entries) =>
+            entries.some(
+              (e) =>
+                e.observerId === "hypervisor" &&
+                e.collectorId === "builtin:network" &&
+                e.observedAt > raised,
+            ),
+        );
+        const sample = samples.find(
+          (e) =>
+            e.observerId === "hypervisor" &&
+            e.collectorId === "builtin:network" &&
+            e.observedAt > raised,
+        )!;
+        assert.ok(
+          sample.output.metrics?.some((m) => m.key === "net.br-lan.rx_bytes"),
+        );
+        assert.ok(
+          !sample.output.metrics?.some((m) => m.key.startsWith(`net.${port}.`)),
+        );
+      } finally {
+        await host("ip", "link", "del", port);
+      }
+      const removed = Date.now();
+      await until("host uploads after veth deletion", lab.accepted, (entries) =>
+        entries.some(
+          (e) =>
+            e.observerId === "hypervisor" &&
+            e.collectorId === "builtin:network" &&
+            e.observedAt > removed,
+        ),
+      );
+      const status = await until(
+        "host upload buffer drains after veth deletion",
+        () => lab.edgeStatus("hypervisor"),
+        (edge) => edge.buffer.count === 0,
+      );
+      assert.equal(status.upload.failures, baseline.upload.failures);
+      const response = await fetch(
+        `${lab.center.url}/api/timeline?kind=disconnectionRecord&node=${encodeURIComponent(hypervisor.nodeId)}&from=${start}`,
+        { headers: { authorization: `Bearer ${lab.adminToken}` } },
+      );
+      assert.equal(response.status, 200);
+      assert.deepEqual(
+        timelineSurfaceSchema.parse(await response.json()).events,
+        [],
+      );
+      return lab.archive("sampled");
+    },
     center: lab.center,
     adminToken: lab.adminToken,
     acceptedBatches: lab.acceptedBatches,
