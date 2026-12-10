@@ -212,7 +212,6 @@ it("uses full available width, cancels stale node switches and preserves tab, de
         value: "val-0",
         firstMs: t0 - 60_000,
         lastConfirmedMs: t0,
-        claimAuthority: "self" as const,
         provenance: {
           observerId: "alpha",
           collectorId: "builtin:system",
@@ -228,7 +227,6 @@ it("uses full available width, cancels stale node switches and preserves tab, de
           value: "val-0",
           firstMs: t0 - 60_000,
           lastConfirmedMs: t0,
-          claimAuthority: "self" as const,
           provenance: {
             observerId: "alpha",
             collectorId: "builtin:system",

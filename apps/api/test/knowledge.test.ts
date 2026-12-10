@@ -368,7 +368,6 @@ export default {
       nodeId: peer.nodeId,
       href: peer.href,
       title: "laptop",
-      claimAuthority: "self",
       guardrail: note,
       openCaseCount: 1,
     });
@@ -861,56 +860,17 @@ void it("retains knowledge on a shared gateway when both observers' routes expir
   });
 });
 
-void it("reports offline Tailnet peers with and without a previous online contact", async () => {
-  const polls = homeSamples("nas", "builtin:tailscale");
-  const online = polls.find(
-    (s) => laptopPeer(s)?.attributes?.["overlay.tailnet.online"] === true,
-  );
-  const offline = polls.find((s) => {
-    const attrs = laptopPeer(s)?.attributes;
-    return (
-      attrs?.["overlay.tailnet.online"] === false &&
-      attrs["overlay.tailnet.last_seen_at"] === null
-    );
-  });
-  assert.ok(online && offline && offline.observedAt > online.observedAt);
-  for (const sawOnline of [false, true]) {
-    await (
-      await createTestWorld({ now: online.observedAt })
-    ).run(async (world) => {
-      const send = archivedObserver(world);
-      if (sawOnline) await send(online);
-      await send(offline);
-      const request = centerRequest(world);
-      for (const elapsed of [0, 1000]) {
-        world.clock.advance(elapsed);
-        const { nodes } = await (await request("/api/brief")).json();
-        const peer = nodes.find((n: { title: string }) => n.title === "laptop");
-        assert.ok(peer);
-        assert.equal(
-          peer.lastSeenAt,
-          sawOnline ? online.observedAt : undefined,
-        );
-        assert.equal(
-          peer.offlineForMs,
-          sawOnline ? world.clock.now() - online.observedAt : undefined,
-        );
-      }
-    });
-  }
-});
-
 void it("honors an explicit last contact timestamp from an offline Tailnet peer", async () => {
   const offline = homeSamples("nas", "builtin:tailscale").find(
-    (s) => laptopPeer(s)?.attributes?.["overlay.tailnet.online"] === false,
+    (s) => laptopPeer(s)?.contact?.active === false,
   );
   assert.ok(offline);
   const lastSeen = offline.observedAt - 2 * 86_400_000;
   // Older LocalAPI peers can supply LastSeen. Vary that field on the recorded offline peer.
   const sample = structuredClone(offline);
   const peer = laptopPeer(sample);
-  assert.ok(peer?.attributes);
-  peer.attributes["overlay.tailnet.last_seen_at"] = lastSeen;
+  assert.ok(peer?.contact);
+  peer.contact.lastSeenAt = lastSeen;
   await (
     await createTestWorld({ now: sample.observedAt })
   ).run(async (world) => {

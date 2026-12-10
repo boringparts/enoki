@@ -480,7 +480,7 @@ export async function exerciseHybridHome(
     90000,
   );
   await until(
-    "NAS reports the laptop via relay",
+    "NAS observes the active laptop without a LAN endpoint",
     async () => {
       await ping();
       await trigger(run, "nas", "builtin:tailscale");
@@ -494,7 +494,7 @@ export async function exerciseHybridHome(
           e.output.topology?.neighbors?.some(
             (n) =>
               n.anchors.includes(ids.anchor) &&
-              n.attributes?.["overlay.tailnet.transport"] === "relay" &&
+              n.contact?.active === true &&
               !n.lanAddresses?.length,
           ),
       ),
@@ -513,8 +513,7 @@ export async function exerciseHybridHome(
           e.observerId === "nas" &&
           e.output.topology?.neighbors?.some(
             (n) =>
-              n.anchors.includes(ids.anchor) &&
-              n.attributes?.["overlay.tailnet.online"] === false,
+              n.anchors.includes(ids.anchor) && n.contact?.active === false,
           ),
       ),
     90000,

@@ -11,7 +11,7 @@ import {
   workspacePushSchema,
   type ObservationEnvelope,
 } from "@enoki/core";
-import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
+import type { CenterDatabase } from "@enoki/db";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { compress } from "hono/compress";
@@ -369,7 +369,6 @@ export function createApp(
       let deferred:
         | {
             readonly observations: readonly ObservationEnvelope[];
-            readonly corrections: readonly NeighborCorrection[];
             readonly reachesLiveFrontier: boolean;
           }
         | undefined;
@@ -380,7 +379,7 @@ export function createApp(
         batch.disconnectionRecord === undefined
           ? undefined
           : { observerId, report: batch.disconnectionRecord },
-        (observations, corrections) => {
+        (observations) => {
           const reachesLiveFrontier =
             batch.disconnectionRecord !== undefined ||
             observations.some(
@@ -391,25 +390,22 @@ export function createApp(
             );
           const isLiveRealTimeBatch =
             batch.disconnectionRecord === undefined &&
-            corrections.length === 0 &&
             hasDistinctCollectorStreams(observations) &&
             allLeasesCover(observations, now);
           if (!isLiveRealTimeBatch && catchup !== undefined) {
-            deferred = { observations, corrections, reachesLiveFrontier };
+            deferred = { observations, reachesLiveFrontier };
             return;
           }
           probes?.accept(
             observations,
             now,
             !isLiveRealTimeBatch,
-            corrections,
             reachesLiveFrontier,
           );
           alerts?.accept(
             observations,
             now,
             !isLiveRealTimeBatch,
-            corrections,
             reachesLiveFrontier,
             observerId,
           );
@@ -419,7 +415,6 @@ export function createApp(
       if (deferred !== undefined) {
         catchup?.enqueue({
           envelopes: deferred.observations,
-          corrections: deferred.corrections,
           acceptedAt: now,
           bytes: body.bytes,
           reachesLiveFrontier: deferred.reachesLiveFrontier,

@@ -4,9 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import {
   encodeTimelineCursor,
-  type AttributeObservationCursor,
   type AttributeRevisionCursor,
-  type DecodedAttributeObservationRef,
   type DecodedAttributeRevisionRef,
   type DecodedTimelineEventRef,
   type DisconnectionReport,
@@ -32,10 +30,7 @@ import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
 import { createNotificationStore } from "./notification-store.ts";
-import {
-  createObservationStore,
-  type NeighborCorrection,
-} from "./observation-store.ts";
+import { createObservationStore } from "./observation-store.ts";
 import { createProbeStore } from "./probe-store.ts";
 import { createRuleStore } from "./rule-store.ts";
 import { compareTimelineEvents } from "./timeline-cursor.ts";
@@ -231,10 +226,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       envelopes: readonly ObservationEnvelope[],
       at = now(),
       recovery?: { observerId: string; report: DisconnectionReport },
-      onAccepted?: (
-        observations: readonly ObservationEnvelope[],
-        corrections: readonly NeighborCorrection[],
-      ) => void,
+      onAccepted?: (observations: readonly ObservationEnvelope[]) => void,
     ): ObservationEnvelope[] {
       return transact(() => {
         if (metrics.needsMaintenance(at)) metrics.maintain(at);
@@ -269,9 +261,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
                 Buffer.from(right.envelopeId),
               ),
           );
-        const corrections: NeighborCorrection[] = [];
         for (const observation of accepted) {
-          corrections.push(...observationsStore.record(observation));
+          observationsStore.record(observation);
           metrics.record(observation, at);
         }
         if (recovery !== undefined)
@@ -279,7 +270,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
             recovery.observerId,
             recovery.report,
           );
-        if (accepted.length > 0) onAccepted?.(accepted, corrections);
+        if (accepted.length > 0) onAccepted?.(accepted);
         return accepted;
       });
     }
@@ -574,14 +565,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       hasSelfObservationAt: observationsStore.hasSelfObservationAt,
       lastSelfObservationAt: observationsStore.lastSelfObservationAt,
       activeNeighborObservedAt: observationsStore.activeNeighborObservedAt,
+      readNeighborDiscoveryAt: observationsStore.readNeighborDiscoveryAt,
       readNodeAttributeAt: observationsStore.readNodeAttributeAt,
       readNodeAttributesAt: observationsStore.readNodeAttributesAt,
       readNodeOnlineStateAt: observationsStore.readNodeOnlineStateAt,
       lastObservedAt: observationsStore.lastObservedAt,
       sharedGatewayObservationTimes:
         observationsStore.sharedGatewayObservationTimes,
-      lastAttributeConfirmationAt:
-        observationsStore.lastAttributeConfirmationAt,
       transact,
       withReadSnapshot,
       /** True while inside an uncommitted top-level write transaction. */
@@ -696,21 +686,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         at: number,
       ) =>
         observationsStore.readNodeAttributeRevisionWithRefAt(nodeId, key, at),
-      readAttributeObservations: (
-        nodeId: string,
-        key: string,
-        options: {
-          from: number;
-          at: number;
-          limit: number;
-          cursor?: AttributeObservationCursor | undefined;
-        },
-      ) => observationsStore.readAttributeObservations(nodeId, key, options),
-      readAttributeObservationByRef: (
-        nodeId: string,
-        key: string,
-        ref: DecodedAttributeObservationRef,
-      ) => observationsStore.readAttributeObservationByRef(nodeId, key, ref),
       readAttributeRevisions: (
         nodeId: string,
         key: string,

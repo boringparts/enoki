@@ -6,7 +6,6 @@ import {
   probeEvaluationsResponseSchema,
   probeResultsCollectionSchema,
   type NodeSurface,
-  type ObservationEnvelope,
   type TopologyWithStatusAndProbeLinks,
 } from "@enoki/core";
 import {
@@ -155,6 +154,35 @@ void it("rejects malformed observations and mixed-observer batches atomically", 
                   interface: "lan0",
                   address: "192.0.2.1",
                   cidr: "192.0.2.0/33",
+                },
+              ],
+            },
+          },
+        },
+        400,
+      ],
+      [
+        {
+          ...sample,
+          output: {
+            topology: {
+              neighbors: [
+                { anchors: ["hw:target"], attributes: { "sys.name": "spoof" } },
+              ],
+            },
+          },
+        },
+        400,
+      ],
+      [
+        {
+          ...sample,
+          output: {
+            topology: {
+              neighbors: [
+                {
+                  anchors: ["hw:target"],
+                  contact: { active: false, lastSeenAt: sample.observedAt + 1 },
                 },
               ],
             },
@@ -390,225 +418,4 @@ void it("preserves promoted neighbor identity and node knowledge through a share
     );
     for (const node of resolved) assert.deepEqual(node.topologyConflicts, []);
   });
-});
-
-void it("attributes peer observations and probe/alert signals to the unique live anchor owner at observation time", async () => {
-  const [nas] = readScenarioSamples("hybrid-home", {
-    observerId: "nas",
-    collectorId: "builtin:network",
-  });
-  const [laptop] = readScenarioSamples("hybrid-home", {
-    observerId: "laptop",
-    collectorId: "builtin:network",
-  });
-  const router = readScenarioSamples("hybrid-home", {
-    observerId: "router",
-    collectorId: "builtin:tailscale",
-  }).find((report) =>
-    report.output.topology?.neighbors?.some(
-      (peer) => peer.attributes?.["overlay.dns_name"] === "nas.home.enoki.test",
-    ),
-  );
-  assert.ok(nas && laptop && router);
-  const nasPeer = router.output.topology!.neighbors!.find(
-    (peer) => peer.attributes?.["overlay.dns_name"] === "nas.home.enoki.test",
-  )!;
-  const anchor = nasPeer.anchors[0]!;
-  const transport = "overlay.tailnet.transport";
-  const t = nas.observedAt;
-  for (const end of ["correction", "expiry", "late correction"]) {
-    await (
-      await createTestWorld({ now: t })
-    ).run(async (world) => {
-      const ingest = archivedObserver(world);
-      const request = centerRequest(world);
-      function report(sample: ObservationEnvelope, step: number) {
-        const copy = structuredClone(sample);
-        copy.observedAt = t + step;
-        copy.envelopeId = crypto.randomUUID();
-        return copy;
-      }
-      function peerReport(step: number, path: string) {
-        const copy = report(router!, step);
-        const peer = copy.output.topology!.neighbors!.find((peer) =>
-          peer.anchors.includes(anchor),
-        )!;
-        peer.attributes![transport] = path;
-        return copy;
-      }
-      const graph = async (step: number) =>
-        (await (
-          await request(`/api/topology?at=${t + step}&include=status`)
-        ).json()) as TopologyWithStatusAndProbeLinks;
-      const detail = async (nodeId: string, step: number) =>
-        (await (
-          await request(
-            `/api/nodes/${encodeURIComponent(nodeId)}?at=${t + step}`,
-          )
-        ).json()) as NodeSurface;
-      const owner = report(nas, 0);
-      owner.output.topology!.anchors = [anchor];
-      if (end === "expiry") owner.leaseMs = 4;
-      await ingest(owner);
-      await ingest(report(router, 1));
-      const initial = await graph(1);
-      const initialDetails = await Promise.all(
-        initial.nodes.map((n) => detail(n.nodeId, 1)),
-      );
-      const host = initialDetails.find((n) =>
-        n.addresses.some((a) => a.address === "192.168.10.20"),
-      )!;
-      const third = initial.nodes.find((n) => n.title === "router")!;
-      const witnessed = (
-        topology: TopologyWithStatusAndProbeLinks,
-        targetId: string,
-      ) =>
-        topology.links.some(
-          (link) =>
-            link.kind === "neighbor" &&
-            link.sourceId === third.nodeId &&
-            link.targetId === targetId,
-        );
-      assert.ok(witnessed(initial, host.nodeId));
-      assert.equal(host.attributes[transport], "unknown");
-      const clone = report(laptop, 2);
-      const guestMac = clone.output.topology!.lanInterfaces!.find(
-        (port) => port.address === "192.168.10.50",
-      )!.mac!;
-      const guestAnchor = "mac:" + guestMac;
-      clone.output.topology!.anchors = [anchor, guestAnchor];
-      await ingest(clone);
-      const initialLaptop = report(router, 2);
-      const laptopPeer = initialLaptop.output.topology!.neighbors!.find(
-        (peer) =>
-          peer.attributes?.["overlay.dns_name"] === "laptop.home.enoki.test",
-      )!;
-      laptopPeer.anchors.push(guestAnchor);
-      await ingest(initialLaptop);
-      const at2 = await graph(2);
-      const guest = (
-        await Promise.all(at2.nodes.map((n) => detail(n.nodeId, 2)))
-      ).find(
-        (n) =>
-          n.claimAuthority === "self" &&
-          n.addresses.some((a) => a.address === "192.168.10.50"),
-      )!;
-      const { state, files } = await (
-        await request("/api/workspace/pull")
-      ).json();
-      const push = await request("/api/workspace/push", "POST", {
-        state,
-        files: {
-          ...files,
-          "probes/peer.ts": `import type { ProbeDefinition } from "@enoki/sdk";
-export default {
-  name: "Peer transport", source: "${guest.nodeId}", ttlSeconds: 60,
-  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "relay" ? ctx.up() : ctx.down({ value: "no_relay" }); },
-} satisfies ProbeDefinition;`,
-        },
-      });
-      assert.equal(push.status, 200, await push.clone().text());
-      await ingest(peerReport(3, "direct"));
-      if (end === "correction") await ingest(report(nas, 4));
-      await ingest(peerReport(5, "relay"));
-      if (end === "late correction") await ingest(report(nas, 4));
-      const result = await graph(5);
-      assert.ok(witnessed(result, guest.nodeId));
-      assert.equal(witnessed(result, host.nodeId), false);
-      assert.equal(
-        (await detail(guest.nodeId, 5)).attributes[transport],
-        "relay",
-      );
-      assert.equal(
-        (await detail(host.nodeId, 5)).attributes[transport],
-        "unknown",
-      );
-      const probeCollection = probeResultsCollectionSchema.parse(
-        await (await request("/api/probe-results?include=availability")).json(),
-      );
-      const peerProbe = probeCollection.items[0];
-      assert.ok(peerProbe?.status === "evaluated");
-      assert.equal(peerProbe.verdict.state, "up");
-      assert.equal(peerProbe.availability?.counts.up, 1);
-      const ambiguous = await graph(3);
-      for (const id of [host.nodeId, guest.nodeId]) {
-        assert.equal(witnessed(ambiguous, id), false);
-        const node = ambiguous.nodes.find((n) => n.nodeId === id)!;
-        assert.ok(
-          node.topologyConflicts.some(
-            (c) => c.kind === "anchor" && c.anchor === anchor,
-          ),
-        );
-        assert.notEqual((await detail(id, 3)).attributes[transport], "direct");
-      }
-      assert.deepEqual((await graph(1)).links, initial.links);
-    });
-  }
-});
-
-void it("preserves compacted probe counts when a late anchor claim changes a recorded peer's owner", async () => {
-  const overlay = (observerId: string) =>
-    readScenarioSamples("hybrid-home", {
-      observerId,
-      collectorId: "builtin:tailscale",
-    }).find((sample) => sample.output.topology?.anchors?.length)!;
-  const nas = overlay("nas");
-  const router = overlay("router");
-  const laptop = overlay("laptop");
-  const day = 86_400_000;
-  const start = Date.UTC(2025, 0, 2);
-  const t = start + day / 2;
-  for (const late of [false, true]) {
-    await (
-      await createTestWorld({ now: t })
-    ).run(async (world) => {
-      const request = centerRequest(world);
-      const send = archivedObserver(world);
-      await send({ ...nas, observedAt: t });
-      await send({ ...laptop, observedAt: t + 1 });
-      await send({ ...router, observedAt: t + 2 });
-      const { state, files } = await (
-        await request("/api/workspace/pull")
-      ).json();
-      const push = await request("/api/workspace/push", "POST", {
-        state,
-        files: {
-          ...files,
-          "probes/transport.ts": `import type { ProbeDefinition } from "@enoki/sdk";
-export default {
-  name: "NAS transport", source: "nas", ttlSeconds: 86400,
-  evaluate(ctx) { return ctx.self.attr("overlay.tailnet.transport") === "unknown" ? ctx.up() : ctx.down({ value: "missing_transport" }); },
-} satisfies ProbeDefinition;`,
-        },
-      });
-      assert.equal(push.status, 200, await push.clone().text());
-      const collision = structuredClone(laptop);
-      collision.output.topology!.anchors!.push(
-        nas.output.topology!.anchors![0]!,
-      );
-      collision.envelopeId = crypto.randomUUID();
-      collision.observedAt = t + 4;
-      if (!late) await send(collision);
-      await send({
-        ...router,
-        envelopeId: crypto.randomUUID(),
-        observedAt: t + 5,
-      });
-      const oldDay = async () => {
-        const { items } = probeResultsCollectionSchema.parse(
-          await (
-            await request("/api/probe-results?include=availability")
-          ).json(),
-        );
-        return items[0]!.availability!.days.find((day) => day.from === start)!
-          .counts;
-      };
-      const expected = { up: late ? 2 : 1, down: 0, unknown: 0 };
-      assert.deepEqual(await oldDay(), expected);
-      world.clock.advance(8 * day);
-      assert.deepEqual(await oldDay(), expected);
-      if (late) await send(collision);
-      assert.deepEqual(await oldDay(), expected);
-    });
-  }
 });

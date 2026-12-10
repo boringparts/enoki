@@ -12,7 +12,6 @@ import {
 import {
   probeRawRetainedFrom,
   type CenterDatabase,
-  type NeighborCorrection,
   type ProbeRevision,
   type ProbeSignal,
 } from "@enoki/db";
@@ -143,14 +142,12 @@ export function createProbeService(
     trigger: string,
     observedAt: number,
     result: RunResult,
-    replace = false,
   ): boolean {
     return database.recordProbeEvaluation({
       probePath: rule.path,
       trigger,
       observedAt,
       revisionId: rule.revisionId,
-      replace,
       outcome:
         result.status === "failed"
           ? {
@@ -169,7 +166,6 @@ export function createProbeService(
     envelopes: readonly ObservationEnvelope[],
     now: number,
     replay: boolean,
-    corrections: readonly NeighborCorrection[],
     reachesLiveFrontier = true,
   ) {
     type LiveTrigger = {
@@ -177,14 +173,7 @@ export function createProbeService(
       at: number;
       trigger: string;
       recordedHistory: boolean;
-      isCorrection: boolean;
     };
-    const changes: readonly (ObservationEnvelope | NeighborCorrection)[] =
-      corrections.length === 0
-        ? envelopes
-        : [...envelopes, ...corrections].sort(
-            (a, b) => a.observedAt - b.observedAt,
-          );
     const pendingReplay = new Map<string, LiveTrigger>();
     const pendingLive = new Map<string, LiveTrigger>();
     let nextIndex = 0;
@@ -228,14 +217,13 @@ export function createProbeService(
           at,
           trigger,
           recordedHistory,
-          isCorrection,
         }: LiveTrigger): void => {
           const currentFrame = frame(now);
           const result = run(rule, currentFrame, now, queryAt(now));
           // Record when the envelope arrives at now OR when historical pass skipped recording
           // (e.g., probe activated in (observedAt, now] or target claim without prior signal match).
           if (at === now || !recordedHistory) {
-            record(rule, trigger, now, result, isCorrection);
+            record(rule, trigger, now, result);
           }
           setDependencies(rule, currentFrame, result.signals);
         },
@@ -243,25 +231,25 @@ export function createProbeService(
     }
 
     function runSliceRange(limit: number): number {
-      if (nextIndex >= changes.length) return 0;
+      if (nextIndex >= envelopes.length) return 0;
       const { frame, queryAt, skipHistorical, updateLive } =
         createSliceReaders();
       const liveRules = database
         .readRules(undefined, "probe")
         .filter((rule) => !ruleTargetsRetired(rule, frame(now), database));
-      const endIndex = Math.min(changes.length, nextIndex + Math.max(1, limit));
+      const endIndex = Math.min(
+        envelopes.length,
+        nextIndex + Math.max(1, limit),
+      );
       const sliceStart = nextIndex;
       const retainedFrom = probeRawRetainedFrom(now);
       while (nextIndex < endIndex) {
-        const change = changes[nextIndex]!;
+        const change = envelopes[nextIndex]!;
         nextIndex++;
         const at = change.observedAt;
         if (at > now) continue;
         if (liveRules.length === 0 && at === now) continue;
-        const signals =
-          "signals" in change
-            ? change.signals
-            : envelopeSignals(database, change, frame(at));
+        const signals = envelopeSignals(database, change);
         const touched = new Set(signals.map(signalKey));
         const matches = (entries: readonly ProbeSignal[]) =>
           entries.some((entry) =>
@@ -272,7 +260,6 @@ export function createProbeService(
               }),
             ),
           );
-        const isCorrection = "signals" in change;
         const trigger = JSON.stringify([
           "envelope",
           change.observerId,
@@ -284,14 +271,13 @@ export function createProbeService(
             if (skipHistorical(rule, at)) continue;
             const result = run(rule, frame(at), now, queryAt(at));
             if (!matches(result.signals)) continue;
-            record(rule, trigger, at, result, isCorrection);
+            record(rule, trigger, at, result);
             historical.add(rule.path);
           }
         }
 
         const livePaths = database.probesForSignals(signals);
-        const topologyChanged =
-          "output" in change && change.output.topology !== undefined;
+        const topologyChanged = change.output.topology !== undefined;
         for (const rule of liveRules) {
           let targetChanged = false;
           if (topologyChanged && rule.binding.targetAddress !== undefined) {
@@ -314,7 +300,6 @@ export function createProbeService(
             at,
             trigger,
             recordedHistory,
-            isCorrection,
           };
           if (replay && at < now) {
             pendingReplay.set(rule.path, live);
@@ -324,7 +309,7 @@ export function createProbeService(
           }
         }
       }
-      if (nextIndex === changes.length && reachesLiveFrontier) {
+      if (nextIndex === envelopes.length && reachesLiveFrontier) {
         for (const live of pendingReplay.values()) updateLive(live);
         for (const live of pendingLive.values()) updateLive(live);
       }
@@ -332,15 +317,15 @@ export function createProbeService(
     }
 
     return {
-      totalItems: changes.length,
+      totalItems: envelopes.length,
       reachesLiveFrontier,
-      remainingItems: (): number => changes.length - nextIndex,
+      remainingItems: (): number => envelopes.length - nextIndex,
       oldestRemainingAt: (): number | undefined =>
-        changes[nextIndex]?.observedAt,
-      isDone: (): boolean => nextIndex >= changes.length,
+        envelopes[nextIndex]?.observedAt,
+      isDone: (): boolean => nextIndex >= envelopes.length,
       runAllSync: (): void => {
-        if (changes.length === 0) return;
-        runSliceRange(changes.length);
+        if (envelopes.length === 0) return;
+        runSliceRange(envelopes.length);
       },
       runNextSlice: (limit: number): number => runSliceRange(limit),
     };
@@ -350,23 +335,15 @@ export function createProbeService(
     envelopes: readonly ObservationEnvelope[],
     now: number,
     replay: boolean,
-    corrections: readonly NeighborCorrection[],
     reachesLiveFrontier = true,
   ): void {
-    createAcceptBatch(
-      envelopes,
-      now,
-      replay,
-      corrections,
-      reachesLiveFrontier,
-    ).runAllSync();
+    createAcceptBatch(envelopes, now, replay, reachesLiveFrontier).runAllSync();
   }
 
   /** Prepares a chronologically ordered catchup session for multi-slice async probe evaluation. */
   function prepareCatchup(
     envelopes: readonly ObservationEnvelope[],
     acceptedAt: number,
-    corrections: readonly NeighborCorrection[],
     reachesLiveFrontier = true,
   ) {
     const {
@@ -376,13 +353,7 @@ export function createProbeService(
       oldestRemainingAt,
       isDone,
       runNextSlice,
-    } = createAcceptBatch(
-      envelopes,
-      acceptedAt,
-      true,
-      corrections,
-      reachesLiveFrontier,
-    );
+    } = createAcceptBatch(envelopes, acceptedAt, true, reachesLiveFrontier);
     return {
       totalItems,
       reachesLiveFrontier: convergesFrontier,

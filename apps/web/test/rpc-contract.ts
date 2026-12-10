@@ -4,8 +4,6 @@ import type {
   AddressOwnerResponse,
   AlertDefinitionResponse,
   AlertRevisionResponse,
-  AttributeObservationDetailResponse,
-  AttributeObservationsResponse,
   AttributeRevisionDetailResponse,
   AttributeRevisionsResponse,
   BriefSurface,
@@ -353,42 +351,6 @@ export async function readAttributes(
     param: { nodeId: "n1", key: "sys.name" },
     // @ts-expect-error Single attribute value accepts only at.
     query: { limit: "10" },
-  });
-
-  const observations = await client.api.nodes[":nodeId"].attributes[
-    ":key"
-  ].observations.$get({
-    param: { nodeId: "n1", key: "sys.name" },
-    query: { at: "0", from: "0", limit: "10", cursor: "aoc_abc" },
-  });
-  expectTypeOf(observations.status).toEqualTypeOf<
-    200 | 400 | 401 | 404 | 500 | 503
-  >();
-  if (observations.status === 200)
-    (await observations.json()) satisfies AttributeObservationsResponse;
-  await client.api.nodes[":nodeId"].attributes[":key"].observations.$get({
-    param: { nodeId: "n1", key: "sys.name" },
-    // @ts-expect-error Attribute observations do not accept kind.
-    query: { kind: "self" },
-  });
-
-  const observation = await client.api.nodes[":nodeId"].attributes[
-    ":key"
-  ].observations[":observationRef"].$get({
-    param: { nodeId: "n1", key: "sys.name", observationRef: "ao_abc" },
-    query: {},
-  });
-  expectTypeOf(observation.status).toEqualTypeOf<
-    200 | 400 | 401 | 404 | 500 | 503
-  >();
-  if (observation.status === 200)
-    (await observation.json()) satisfies AttributeObservationDetailResponse;
-  await client.api.nodes[":nodeId"].attributes[":key"].observations[
-    ":observationRef"
-  ].$get({
-    param: { nodeId: "n1", key: "sys.name", observationRef: "ao_abc" },
-    // @ts-expect-error Single observation reads accept no query parameters.
-    query: { at: "0" },
   });
 
   const revisions = await client.api.nodes[":nodeId"].attributes[

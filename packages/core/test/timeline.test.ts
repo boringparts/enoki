@@ -44,7 +44,6 @@ void it("encodes, decodes, and validates timeline event references, cursors, and
         previousValue: "old-router",
         firstMs: baseTime,
         lastConfirmedMs: baseTime,
-        claimAuthority: "self",
         provenance: {
           observerId: "router",
           collectorId: "builtin:system",

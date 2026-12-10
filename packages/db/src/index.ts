@@ -37,8 +37,6 @@ export type {
 
 export type {
   CollectorLease,
-  NeighborCorrection,
-  ObservationSignal,
   ReadTopologyClaimsQuery,
   StoredTopologyClaim,
 } from "./observation-store.ts";

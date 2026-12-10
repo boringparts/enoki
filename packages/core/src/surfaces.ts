@@ -113,6 +113,7 @@ export const nodeSurfaceSchema = z.object({
   collectorErrors: z.record(z.string(), z.string()).optional(),
   lastSelfAt: z.number().optional(),
   lastSeenAt: z.number().optional(),
+  neighborContactActive: z.boolean().optional(),
   metrics: z.array(metricCatalogEntrySchema).optional(),
   lensOutcomes: z.array(lensBlockOutcomeSchema).optional(),
 });
@@ -283,21 +284,18 @@ export function collectorErrors(
 
 /** Shares one presentation policy with the Web and CLI. */
 export function projectNodeSurface(
-  { observerId, identityAnchor, ...node }: ObservedNode,
+  { observerId, identityAnchor, discoveryName, ...node }: ObservedNode,
   _query?: SurfaceQuery,
 ): NodeSurface {
   const { nodeId, addresses, attributeRevisions, claimAuthority, onlineState } =
     node;
-  const protocolName =
-    stringAttribute(attributeRevisions, "overlay.dns_name")?.split(".")[0] ||
-    undefined;
   const address = addresses.find(
     (entry) => entry.addressRole === "owned" && entry.scope !== "host",
   )?.address;
   const selfName =
     claimAuthority === "self"
-      ? (stringAttribute(attributeRevisions, "sys.name", "self") ??
-        stringAttribute(attributeRevisions, "sys.hostname", "self"))
+      ? (stringAttribute(attributeRevisions, "sys.name") ??
+        stringAttribute(attributeRevisions, "sys.hostname"))
       : undefined;
   const attributes = Object.fromEntries(
     Object.entries(attributeRevisions).map(([key, revision]) => [
@@ -305,13 +303,13 @@ export function projectNodeSurface(
       revision.value,
     ]),
   );
-  const role = stringAttribute(attributeRevisions, "sys.role", "self");
+  const role = stringAttribute(attributeRevisions, "sys.role");
   return {
     ...node,
     href: `/nodes/${encodeURIComponent(nodeId)}`,
     title:
       selfName ??
-      protocolName ??
+      discoveryName ??
       address ??
       observerId ??
       identityAnchor ??

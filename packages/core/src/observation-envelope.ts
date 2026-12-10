@@ -1,5 +1,11 @@
 import { z } from "zod";
 
+export const observedAtSchema = z
+  .number()
+  .int()
+  .min(-8_640_000_000_000_000)
+  .max(8_640_000_000_000_000);
+
 import { observerIdSchema } from "./edge-credentials.ts";
 
 const ipv4 = z.ipv4();
@@ -291,7 +297,18 @@ export const topologyOutputSchema = z
           anchors: z.array(anchor).min(1),
           globalAddresses: z.array(globalEndpoint).optional(),
           lanAddresses: z.array(lanAddress).optional(),
-          attributes: attributes.optional(),
+          name: z
+            .string()
+            .max(253)
+            .regex(/^[^\r\n\u2028\u2029]+$/u)
+            .refine((name) => name.trim() !== "")
+            .optional(),
+          contact: z
+            .strictObject({
+              active: z.boolean(),
+              lastSeenAt: observedAtSchema.nonnegative().optional(),
+            })
+            .optional(),
         }),
       )
       .optional(),
@@ -376,12 +393,6 @@ export type TopologyOutput = z.infer<typeof topologyOutputSchema>;
 export type CollectorOutput = z.infer<typeof collectorOutputSchema>;
 export type LanInterface = NonNullable<TopologyOutput["lanInterfaces"]>[number];
 
-export const observedAtSchema = z
-  .number()
-  .int()
-  .min(-8_640_000_000_000_000)
-  .max(8_640_000_000_000_000);
-
 export const provenanceSchema = z.object({
   observerId: z.string(),
   collectorId: z.string(),
@@ -402,6 +413,25 @@ export const observationEnvelopeSchema = z
     output: collectorOutputSchema,
   })
   .superRefine((value, context) => {
+    for (const [index, neighbor] of (
+      value.output.topology?.neighbors ?? []
+    ).entries()) {
+      const lastSeenAt = neighbor.contact?.lastSeenAt;
+      if (lastSeenAt !== undefined && lastSeenAt > value.observedAt) {
+        context.addIssue({
+          code: "custom",
+          path: [
+            "output",
+            "topology",
+            "neighbors",
+            index,
+            "contact",
+            "lastSeenAt",
+          ],
+          message: "Neighbor contact cannot be later than the observation",
+        });
+      }
+    }
     if (!observedAtSchema.safeParse(value.observedAt + value.leaseMs).success) {
       context.addIssue({
         code: "custom",

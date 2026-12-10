@@ -89,7 +89,8 @@ impl Config {
                 format!("announce_addresses[{index}]: Expected a global address or hostname")
             })?;
         }
-        normalize(json!({ "attributes": config.attributes })).map_err(|error| error.to_string())?;
+        normalize(json!({ "attributes": config.attributes }), 0)
+            .map_err(|error| error.to_string())?;
         let directory = path
             .parent()
             .filter(|directory| !directory.as_os_str().is_empty())

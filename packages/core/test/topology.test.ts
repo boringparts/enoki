@@ -34,7 +34,6 @@ void it("accepts only active lifecycle declarations and prefers self-attested na
             value: declared,
             firstMs: 10,
             lastConfirmedMs: 10,
-            claimAuthority: "self",
             provenance,
           },
         },
@@ -45,7 +44,6 @@ void it("accepts only active lifecycle declarations and prefers self-attested na
             value: "Storage",
             firstMs: 10,
             lastConfirmedMs: 10,
-            claimAuthority: "self",
             provenance,
           },
         },
@@ -438,4 +436,72 @@ void it("keeps overlapping VLANs separate when a witness occurs on two ports of 
     ],
   });
   assert.equal(graph.nodes[0]!.lanScopes.length, 2);
+});
+
+void it("resolves discovery names by observation time and observer ID within live leases", () => {
+  const intervals = [
+    {
+      observerId: "alpha",
+      observedAt: 8,
+      validTo: 20,
+      topology: { neighbors: [{ anchors: ["hw:peer"], name: "Older" }] },
+    },
+    {
+      observerId: "beta",
+      observedAt: 10,
+      validTo: 12,
+      topology: {
+        neighbors: [
+          {
+            anchors: ["hw:peer"],
+            name: "Tie winner",
+            contact: { active: false, lastSeenAt: 6 },
+          },
+        ],
+      },
+    },
+    {
+      observerId: "gamma",
+      observedAt: 10,
+      validTo: 12,
+      topology: {
+        neighbors: [
+          {
+            anchors: ["hw:peer"],
+            name: "Tie loser",
+            contact: { active: false },
+          },
+        ],
+      },
+    },
+  ];
+  const identities = new Map([
+    ["observer:alpha", "n1"],
+    ["observer:beta", "n2"],
+    ["observer:gamma", "n3"],
+    ["anchor:hw:peer", "n4"],
+  ]);
+  for (const order of [intervals, [...intervals].reverse()]) {
+    for (const [at, title] of [
+      [10, "Tie winner"],
+      [12, "Older"],
+    ] as const) {
+      const graph = buildObservationGraph(at, {
+        identities,
+        intervals: order,
+        observations: [],
+        attributeRevisions: [],
+      });
+      const peer = projectTopologySurface(graph).nodes.find(
+        ({ nodeId }) => nodeId === "n4",
+      );
+      assert.partialDeepStrictEqual(peer, {
+        title,
+        onlineState: "unmanaged",
+        lastSeenAt: 8,
+        attributes: {},
+        attributeRevisions: {},
+      });
+    }
+  }
 });

@@ -571,11 +571,11 @@ void it("derives 5-state nodeIndicator consistently across all surfaces, probes,
           neighbors: [
             {
               anchors: ["wg:nas-peer"],
-              attributes: { "overlay.dns_name": "nas-peer.home.enoki.test" },
+              name: "nas-peer",
             },
             {
               anchors: ["wg:tv-peer"],
-              attributes: { "overlay.dns_name": "tv-peer.home.enoki.test" },
+              name: "tv-peer",
             },
           ],
         },
@@ -648,11 +648,11 @@ export default {
           neighbors: [
             {
               anchors: ["wg:nas-peer"],
-              attributes: { "overlay.dns_name": "nas-peer.home.enoki.test" },
+              name: "nas-peer",
             },
             {
               anchors: ["wg:tv-peer"],
-              attributes: { "overlay.dns_name": "tv-peer.home.enoki.test" },
+              name: "tv-peer",
             },
           ],
         },
@@ -750,8 +750,8 @@ void it("reconciles builtin:rule-failed across external failures, partial activa
         { "sys.load": load },
         { leaseMs: 120_000 },
       );
-      database.appendObservations([env], now, undefined, (obs, corr) => {
-        alerts.accept(obs, now, false, corr, true);
+      database.appendObservations([env], now, undefined, (obs) => {
+        alerts.accept(obs, now, false, true);
       });
     };
 
@@ -1003,8 +1003,8 @@ void it("processes intermediate !reachesLiveFrontier catchup chunks, advances de
       { "sys.load": 10 },
       { leaseMs: 100_000 },
     );
-    database.appendObservations([baseline], now, undefined, (obs, corr) => {
-      alerts.accept(obs, now, false, corr, true);
+    database.appendObservations([baseline], now, undefined, (obs) => {
+      alerts.accept(obs, now, false, true);
     });
 
     activateRule(
@@ -1045,8 +1045,8 @@ export default {
         { leaseMs: 5_000 },
       ),
     ];
-    database.appendObservations(chunk1, now, undefined, (obs, corr) => {
-      const session = alerts.prepareCatchup(obs, now, corr, false);
+    database.appendObservations(chunk1, now, undefined, (obs) => {
+      const session = alerts.prepareCatchup(obs, now, false);
       assert.equal(session.totalItems, 2);
       assert.equal(session.reachesLiveFrontier, false);
       while (!session.isDone()) session.runNextSlice(1);
@@ -1085,8 +1085,8 @@ export default {
         { leaseMs: 20_000 },
       ),
     ];
-    database.appendObservations(chunk2Recovery, now, undefined, (obs, corr) => {
-      const session = alerts.prepareCatchup(obs, now, corr, true);
+    database.appendObservations(chunk2Recovery, now, undefined, (obs) => {
+      const session = alerts.prepareCatchup(obs, now, true);
       while (!session.isDone()) session.runNextSlice(10);
     });
     // Already-recovered historical incident must emit 0 live notifications on convergence.
@@ -1110,8 +1110,8 @@ export default {
         { leaseMs: 20_000 },
       ),
     ];
-    database.appendObservations(batch2b, now, undefined, (obs, corr) => {
-      const session = alerts.prepareCatchup(obs, now, corr, true);
+    database.appendObservations(batch2b, now, undefined, (obs) => {
+      const session = alerts.prepareCatchup(obs, now, true);
       while (!session.isDone()) session.runNextSlice(2);
     });
     const loadNotifs = notifications
@@ -1154,8 +1154,8 @@ export default {
       backfillRecoveryAfterSweep,
       now,
       undefined,
-      (obs, corr) => {
-        const session = alerts.prepareCatchup(obs, now, corr, true);
+      (obs) => {
+        const session = alerts.prepareCatchup(obs, now, true);
         while (!session.isDone()) session.runNextSlice(2);
       },
     );
@@ -1198,8 +1198,8 @@ export default {
         { leaseMs: 20_000 },
       ),
     ];
-    database.appendObservations(blipBatch, now, undefined, (obs, corr) => {
-      const session = alerts.prepareCatchup(obs, now, corr, true);
+    database.appendObservations(blipBatch, now, undefined, (obs) => {
+      const session = alerts.prepareCatchup(obs, now, true);
       while (!session.isDone()) session.runNextSlice(2);
     });
     assert.equal(notifications.length, 0);
@@ -1253,9 +1253,9 @@ void it("activates probes before alerts on HTTP push, propagates probe updates/d
         { "probe.ok": 0 },
         { leaseMs: 60_000 },
       );
-      database.appendObservations([env], now, undefined, (obs, corr) => {
-        probes.accept(obs, now, false, corr, true);
-        alerts.accept(obs, now, false, corr, true);
+      database.appendObservations([env], now, undefined, (obs) => {
+        probes.accept(obs, now, false, true);
+        alerts.accept(obs, now, false, true);
       });
       // Warm cache at committed generation.
       assert.deepEqual(alerts.readActiveAlertsAt(now, now), []);
@@ -1473,8 +1473,8 @@ void it("honors sub-30s lease/TTL expiries on sweep, reflects fresh readings & e
         { "sys.load": 90 },
         { leaseMs: 10_000 },
       );
-      database.appendObservations([env], now, undefined, (obs, corr) => {
-        alerts.accept(obs, now, false, corr, true);
+      database.appendObservations([env], now, undefined, (obs) => {
+        alerts.accept(obs, now, false, true);
       });
       const push = pushWorkspace(
         database,
@@ -1763,9 +1763,9 @@ void it("skips reading/evaluating probes during evaluatePass when no evaluated a
       { "sys.load": 10, "probe.ok": 1 },
       { leaseMs: 60_000 },
     );
-    database.appendObservations([env], now, undefined, (obs, corr) => {
-      probes.accept(obs, now, false, corr, true);
-      alerts.accept(obs, now, false, corr, true);
+    database.appendObservations([env], now, undefined, (obs) => {
+      probes.accept(obs, now, false, true);
+      alerts.accept(obs, now, false, true);
     });
     const push = pushWorkspace(
       database,

@@ -136,7 +136,6 @@ it("browses cursor pages across same-millisecond events and reopens at the last 
         value: `Value ${index + 1}`,
         firstMs: observedAt,
         lastConfirmedMs: observedAt,
-        claimAuthority: "self",
         provenance: {
           observerId: "router",
           collectorId: "system",

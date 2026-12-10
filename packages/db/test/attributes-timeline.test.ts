@@ -2,11 +2,9 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 
 import {
-  decodeAttributeObservationCursor,
   decodeAttributeRevisionCursor,
   decodeTimelineCursor,
   decodeTimelineEventRef,
-  encodeAttributeObservationRef,
   encodeAttributeRevisionRef,
   encodeTimelineEventRef,
   type ObservationEnvelope,
@@ -56,7 +54,7 @@ function makeEnvelope(
   };
 }
 
-void it("tracks attribute keys, observations, Q21 revision rebuilds, and collector errors in the database", (t) => {
+void it("tracks attribute keys, Q21 revision rebuilds, and collector errors in the database", (t) => {
   const db = openDatabase(":memory:");
   t.after(() => db.close());
 
@@ -99,14 +97,7 @@ void it("tracks attribute keys, observations, Q21 revision rebuilds, and collect
     undefined,
   );
 
-  const rev1020Ref = encodeAttributeRevisionRef("self", t1020);
-  const obs1020Ref = encodeAttributeObservationRef(
-    "self",
-    t1020,
-    "router",
-    "builtin:system",
-    "e-1020",
-  );
+  const rev1020Ref = encodeAttributeRevisionRef(t1020);
   const event1020Ref = encodeTimelineEventRef({
     kind: "attributeRevision",
     observedAt: t1020,
@@ -117,7 +108,6 @@ void it("tracks attribute keys, observations, Q21 revision rebuilds, and collect
       previousValue: "A",
       firstMs: t1020,
       lastConfirmedMs: t1020,
-      claimAuthority: "self",
       provenance: {
         observerId: "router",
         collectorId: "builtin:system",
@@ -132,7 +122,7 @@ void it("tracks attribute keys, observations, Q21 revision rebuilds, and collect
     nodeId,
     "sys.name",
     t1020,
-    { authority: "self", firstMs: t1020 },
+    { firstMs: t1020 },
   );
   assert.equal(beforeBackfill?.value, "B");
   assert.equal(beforeBackfill?.firstMs, t1020);
@@ -148,7 +138,6 @@ void it("tracks attribute keys, observations, Q21 revision rebuilds, and collect
 
   assert.equal(
     db.readAttributeRevisionByRef(nodeId, "sys.name", t1020, {
-      authority: "self",
       firstMs: t1020,
     }),
     undefined,
@@ -159,7 +148,6 @@ void it("tracks attribute keys, observations, Q21 revision rebuilds, and collect
         kind: "attributeRevision",
         nodeId,
         key: "sys.name",
-        authority: "self",
         firstMs: t1020,
       },
       t1020,
@@ -175,47 +163,10 @@ void it("tracks attribute keys, observations, Q21 revision rebuilds, and collect
     t1020,
   );
   assert.ok(currentAt1020);
-  assert.equal(
-    currentAt1020.revisionRef,
-    encodeAttributeRevisionRef("self", t1015),
-  );
+  assert.equal(currentAt1020.revisionRef, encodeAttributeRevisionRef(t1015));
   assert.equal(currentAt1020.revision.value, "B");
   assert.equal(currentAt1020.revision.firstMs, t1015);
   assert.equal(currentAt1020.revision.lastConfirmedMs, t1020);
-
-  // The original 10:20 observation remains directly readable by observationRef.
-  const obs1020 = db.readAttributeObservationByRef(nodeId, "sys.name", {
-    authority: "self",
-    observedAt: t1020,
-    observerId: "router",
-    collectorId: "builtin:system",
-    envelopeId: "e-1020",
-  });
-  assert.ok(obs1020);
-  assert.equal(obs1020.observationRef, obs1020Ref);
-  assert.equal(obs1020.value, "B");
-  assert.equal(obs1020.provenance.observedAt, t1020);
-
-  // Paginate observations & revisions one item at a time.
-  const obsPage1 = db.readAttributeObservations(nodeId, "sys.name", {
-    from: t1000,
-    at: t1020,
-    limit: 2,
-  });
-  assert.equal(obsPage1.observations.length, 2);
-  assert.ok(obsPage1.nextCursor);
-  assert.equal(obsPage1.observations[0]?.provenance.observedAt, t1020);
-  assert.equal(obsPage1.observations[1]?.provenance.observedAt, t1015);
-
-  const obsPage2 = db.readAttributeObservations(nodeId, "sys.name", {
-    from: t1000,
-    at: t1020,
-    limit: 2,
-    cursor: decodeAttributeObservationCursor(obsPage1.nextCursor),
-  });
-  assert.equal(obsPage2.observations.length, 1);
-  assert.equal(obsPage2.nextCursor, undefined);
-  assert.equal(obsPage2.observations[0]?.provenance.observedAt, t1000);
 
   const revPage1 = db.readAttributeRevisions(nodeId, "sys.name", {
     from: t1000,

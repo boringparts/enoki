@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 
 import {
-  attributeObservationsResponseSchema,
+  attributeRevisionsResponseSchema,
   briefSurfaceSchema,
   metricWindowSchema,
   nodeAttributeValueResponseSchema,
@@ -108,19 +108,19 @@ const journey: CliJourney = {
     assert.equal(attrValue.status, "available");
     assert.deepEqual(attrValue.provenance, attrEvent.revision.provenance);
 
-    const attrObsRes = await fetch(
+    const attrRevsRes = await fetch(
       new URL(
-        `/api/nodes/${nas.nodeId}/attributes/${encodeURIComponent(attrEvent.key)}/observations?at=${at}`,
+        `/api/nodes/${nas.nodeId}/attributes/${encodeURIComponent(attrEvent.key)}/revisions?at=${at}`,
         world.url,
       ),
       { headers: { Authorization: `Bearer ${world.adminToken}` } },
     );
-    assert.equal(attrObsRes.status, 200);
-    const attrObs = attributeObservationsResponseSchema.parse(
-      await attrObsRes.json(),
+    assert.equal(attrRevsRes.status, 200);
+    const attrRevs = attributeRevisionsResponseSchema.parse(
+      await attrRevsRes.json(),
     );
     assert.ok(
-      attrObs.observations.some(
+      attrRevs.revisions.some(
         (obs) =>
           obs.provenance.observerId ===
             attrEvent.revision.provenance.observerId &&

@@ -29,8 +29,8 @@ const journey: CliJourney = {
       join(rules, "probes/laptop-online.ts"),
       `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Laptop Tailnet status", source: "router", target: { address: "100.64.0.2" }, ttlSeconds: 60,
-  evaluate(ctx) { return ctx.target?.attr("overlay.tailnet.online") === true ? ctx.up() : ctx.down({ value: "Peer unavailable" }); },
+  name: "Laptop discovery", source: "router", target: { address: "100.64.0.2" }, ttlSeconds: 60,
+  evaluate(ctx) { return ctx.target !== undefined ? ctx.up() : ctx.down({ value: "Peer undiscovered" }); },
 } satisfies ProbeDefinition;`,
     );
     const pushed = await command(["push", rules]);

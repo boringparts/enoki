@@ -42,7 +42,7 @@ void it("reads observer token metadata without exposing the hash or changing use
   const db = openDatabase(join(dir, "center.db"));
   t.after(() => db.close());
 
-  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 1);
+  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 0);
   assert.equal(db.readEdgeToken("router"), undefined);
 
   assert.equal(
@@ -79,7 +79,7 @@ void it("reads observer token metadata without exposing the hash or changing use
     observerId: "nas",
     createdAt: 2000,
   });
-  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 1);
+  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 0);
 });
 
 void it("deduplicates by (observerId, envelopeId) and rolls back the entire transaction when onAccepted fails", (t) => {

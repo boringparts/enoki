@@ -84,6 +84,7 @@ export async function replaceScenarioArchives(
 const numericTimestampKeys = new Set([
   "receivedAt",
   "observedAt",
+  "lastSeenAt",
   "startedAt",
   "recoveredAt",
   "overlay.tailnet.last_seen_at",

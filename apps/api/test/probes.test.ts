@@ -703,8 +703,7 @@ void it("exposes readProbesAt host helper with consecutive failures, readings, a
         [probeEnvelope("host-a", id, at, { serviceUp, rttMs })],
         at,
         undefined,
-        (observations, corrections) =>
-          probes.accept(observations, at, false, corrections, true),
+        (observations) => probes.accept(observations, at, false, true),
       );
     };
     ingest("h-0", now, true, 12);
@@ -795,7 +794,7 @@ export default {
   }
 });
 
-void it("records live evaluations when observedAt < now on post-activation/blackbox-claim and replaces NeighborCorrection rows in-place", async () => {
+void it("records live evaluations when observedAt < now on post-activation/blackbox-claim", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -895,208 +894,6 @@ export default {
   });
 });
 
-void it("replaces NeighborCorrection evaluations in-place and reverses probe_hours counts on late self-assertion", async () => {
-  await (
-    await createTestWorld()
-  ).run(async (world) => {
-    const client = createScenarioClient(world);
-    const request = centerRequest(world);
-    const t0 = world.clock.now();
-
-    const { edgeToken: obsToken } = await client.issueEdgeToken("obs-peer");
-    const { edgeToken: obsGoodToken } = await client.issueEdgeToken("obs-good");
-    const { edgeToken: nodeBToken } = await client.issueEdgeToken("node-b");
-    const { edgeToken: nodeCToken } = await client.issueEdgeToken("node-c");
-
-    // Baseline at t0: node-b, node-c, obs-peer exist; obs-good witnesses "egress.ai.ip": "ok" on node-b.
-    await client.ingest(obsToken, {
-      observerId: "obs-peer",
-      collectorId: "builtin:system",
-      collectorVersion: "1",
-      envelopeId: "obs-base",
-      observedAt: t0,
-      leaseMs: 120_000,
-      output: {
-        topology: { anchors: ["wg:obs-peer"] },
-        attributes: { "sys.hostname": "obs-peer" },
-      },
-    });
-    await client.ingest(nodeBToken, {
-      observerId: "node-b",
-      collectorId: "builtin:system",
-      collectorVersion: "1",
-      envelopeId: "b-0",
-      observedAt: t0,
-      leaseMs: 120_000,
-      output: {
-        topology: { anchors: ["wg:node-b"] },
-        attributes: { "sys.hostname": "node-b" },
-      },
-    });
-    await client.ingest(nodeCToken, {
-      observerId: "node-c",
-      collectorId: "builtin:system",
-      collectorVersion: "1",
-      envelopeId: "c-0",
-      observedAt: t0,
-      leaseMs: 120_000,
-      output: {
-        topology: { anchors: ["wg:node-c"] },
-        attributes: { "sys.hostname": "node-c" },
-      },
-    });
-    await client.ingest(obsGoodToken, {
-      observerId: "obs-good",
-      collectorId: "builtin:system",
-      collectorVersion: "1",
-      envelopeId: "good-0",
-      observedAt: t0,
-      leaseMs: 120_000,
-      output: {
-        topology: {
-          anchors: ["wg:obs-good"],
-          neighbors: [
-            {
-              anchors: ["wg:node-b"],
-              attributes: { "egress.ai.ip": "ok" },
-            },
-          ],
-        },
-        attributes: { "sys.hostname": "obs-good" },
-      },
-    });
-
-    const pulled = workspacePullSchema.parse(
-      await (await request("/api/workspace/pull")).json(),
-    );
-    const push = await request("/api/workspace/push", "POST", {
-      state: pulled.state,
-      files: {
-        ...pulled.files,
-        "probes/peer-ip.ts": `import type { ProbeDefinition } from "@enoki/sdk";
-export default {
-  name: "Peer IP",
-  source: "obs-peer",
-  target: { node: "node-b" },
-  evaluate(ctx) {
-    const ip = ctx.target?.attr("egress.ai.ip");
-    return ip === "ok" ? ctx.up({ value: ip }) : ctx.down({ value: String(ip) });
-  },
-} satisfies ProbeDefinition;`,
-      },
-    });
-    assert.equal(push.status, 200, await push.clone().text());
-
-    // Advance 10s (before 30s sweep): obs-peer witnesses hw:migrated (currently unowned, falling back to wg:node-b) as "bad"!
-    world.clock.advance(10_000);
-    const t10 = world.clock.now();
-    await client.ingest(obsToken, {
-      observerId: "obs-peer",
-      collectorId: "builtin:system",
-      collectorVersion: "1",
-      envelopeId: "env-peer-1",
-      observedAt: t10,
-      leaseMs: 120_000,
-      output: {
-        topology: {
-          anchors: ["wg:obs-peer"],
-          neighbors: [
-            {
-              anchors: ["hw:migrated", "wg:node-b"],
-              attributes: { "egress.ai.ip": "bad" },
-            },
-          ],
-        },
-      },
-    });
-    await world.waitForCatchupIdle();
-
-    const availBefore = probeAvailabilityDetailSchema.parse(
-      await (
-        await request(`/api/probes/peer-ip/availability?at=${t10}`)
-      ).json(),
-    );
-    assert.equal(availBefore.counts.up, 1); // revision:1
-    assert.equal(availBefore.counts.down, 1); // env-peer-1
-
-    // 2. At t20, node-c sends a late self-assertion covering [t0, t20] claiming primary anchor "hw:migrated"!
-    // repairPeerSamples reassigns (obs-peer, env-peer-1) from node-b -> node-c and emits NeighborCorrection.
-    world.clock.advance(10_000);
-    const t20 = world.clock.now();
-    const selfRes = await fetch(new URL("/api/ingest", world.url), {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${nodeCToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        envelopes: [
-          {
-            observerId: "node-c",
-            collectorId: "builtin:system",
-            collectorVersion: "1",
-            envelopeId: "c-early",
-            observedAt: t0 + 1_000,
-            leaseMs: 120_000,
-            output: {
-              topology: { anchors: ["wg:node-c", "hw:migrated"] },
-              attributes: { "sys.hostname": "node-c" },
-            },
-          },
-          {
-            observerId: "node-c",
-            collectorId: "builtin:system",
-            collectorVersion: "1",
-            envelopeId: "c-late",
-            observedAt: t20,
-            leaseMs: 120_000,
-            output: {
-              topology: { anchors: ["wg:node-c", "hw:migrated"] },
-              attributes: { "sys.hostname": "node-c" },
-            },
-          },
-        ],
-      }),
-    });
-    assert.equal(selfRes.status, 202);
-    await world.waitForCatchupIdle();
-
-    // Must update existing env-peer-1 in-place with ZERO duplicate rows and reverse probe_hours counts!
-    const evalsAfter = probeEvaluationsResponseSchema.parse(
-      await (
-        await request(`/api/probes/peer-ip/evaluations?from=${t0}&at=${t20}`)
-      ).json(),
-    );
-    const envPeer1Id = Buffer.from(
-      JSON.stringify([
-        t10,
-        JSON.stringify(["envelope", "obs-peer", "env-peer-1"]),
-      ]),
-      "utf8",
-    ).toString("base64url");
-    const repaired = evalsAfter.evaluations.find(
-      (e) => e.evaluationId === `pe_${envPeer1Id}`,
-    );
-    assert.ok(repaired);
-    assert.deepEqual(repaired.outcome, {
-      status: "evaluated",
-      verdict: { state: "up", reading: { value: "ok" } },
-    });
-    assert.equal(
-      evalsAfter.evaluations.filter((e) => e.observedAt === t10).length,
-      1,
-    );
-
-    const availAfter = probeAvailabilityDetailSchema.parse(
-      await (
-        await request(`/api/probes/peer-ip/availability?at=${t20}`)
-      ).json(),
-    );
-    assert.equal(availAfter.counts.down, 0);
-    assert.equal(availAfter.counts.up, 2); // revision:1 + repaired env-peer-1
-  });
-});
-
 void it("memoizes probe evaluations, probeLinks, and HostProbeSnapshots in SnapshotCache by (writeGeneration, at)", async () => {
   const { tokenHash } = await import("../src/auth.ts");
   const { createObservability } = await import("../src/observability.ts");
@@ -1142,8 +939,8 @@ void it("memoizes probe evaluations, probeLinks, and HostProbeSnapshots in Snaps
       ],
       now,
       undefined,
-      (obs, corr) => {
-        probes.accept(obs, now, false, corr, true);
+      (obs) => {
+        probes.accept(obs, now, false, true);
       },
     );
 
@@ -1245,7 +1042,7 @@ export default {
       ],
       now,
       undefined,
-      (obs, corr) => probes.accept(obs, now, false, corr, true),
+      (obs) => probes.accept(obs, now, false, true),
     );
     const updatedHost = probes.readProbesAt(now, now);
     const localAfter = updatedHost.find((p) => p.probeId === "local-svc");
@@ -1281,7 +1078,7 @@ void it("does not inflate consecutiveFailures when querying at > latest.observed
       [probeEnvelope("host-r", "r-0", t10, { serviceUp: false, rttMs: 50 })],
       t10,
       undefined,
-      (obs, corr) => probes.accept(obs, t10, false, corr, true),
+      (obs) => probes.accept(obs, t10, false, true),
     );
     const push = pushWorkspace(
       database,

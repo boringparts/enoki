@@ -267,7 +267,7 @@ export function createBrief(
         onlineState !== "up" &&
         (onlineState !== "unmanaged" ||
           !witnessed.has(nodeId) ||
-          node.attributes["overlay.tailnet.online"] === false)
+          node.neighborContactActive === false)
           ? { offlineForMs: Math.max(0, at - lastSeenAt) }
           : {}),
         ...(openCases.length === 0 ? {} : { openCases }),

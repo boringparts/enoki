@@ -25,7 +25,6 @@ import type {
   AlertRevision,
   AlertSignal,
   CenterDatabase,
-  NeighborCorrection,
   ProbeSignal,
 } from "@enoki/db";
 import type { AlertProbeSnapshot, LensAlertSnapshot } from "@enoki/engine";
@@ -1233,17 +1232,14 @@ export function createAlertService({
     envelopes: readonly ObservationEnvelope[],
     now: number,
     replay: boolean,
-    corrections: readonly NeighborCorrection[],
     reachesLiveFrontier = true,
     explicitObserverId?: string,
     trackSession = false,
   ) {
-    const rawChanges: readonly (ObservationEnvelope | NeighborCorrection)[] =
-      corrections.length === 0 ? envelopes : [...envelopes, ...corrections];
     const changes =
-      rawChanges.length <= 1
-        ? rawChanges
-        : [...rawChanges].sort(
+      envelopes.length <= 1
+        ? envelopes
+        : [...envelopes].sort(
             (left, right) => left.observedAt - right.observedAt,
           );
     const batchObserverIds = new Set<string>();
@@ -1251,8 +1247,6 @@ export function createAlertService({
       batchObserverIds.add(explicitObserverId);
     } else if (envelopes.length > 0) {
       for (const env of envelopes) batchObserverIds.add(env.observerId);
-    } else {
-      for (const corr of corrections) batchObserverIds.add(corr.observerId);
     }
     evictStalledCatchups(now, batchObserverIds);
     let nextIndex = 0;
@@ -1317,7 +1311,7 @@ export function createAlertService({
     }
 
     function collectEntrySignals(
-      entry: ObservationEnvelope | NeighborCorrection,
+      entry: ObservationEnvelope,
       frame: ObservationFrame,
     ): {
       hostNodes: string[];
@@ -1326,26 +1320,7 @@ export function createAlertService({
       probeSignals: ProbeSignal[];
       hasTopologyChange: boolean;
     } {
-      if ("signals" in entry) {
-        const hostNodes: string[] = [];
-        const alertSignals: AlertSignal[] = [];
-        for (const sig of entry.signals) {
-          const resolved =
-            sig.nodeId === "*" ? "*" : database.resolveNodeId(sig.nodeId);
-          alertSignals.push({ ...sig, nodeId: resolved });
-          if (resolved !== "*" && !hostNodes.includes(resolved)) {
-            hostNodes.push(resolved);
-          }
-        }
-        return {
-          hostNodes,
-          signalNodes: [...hostNodes],
-          alertSignals,
-          probeSignals: entry.signals,
-          hasTopologyChange: true,
-        };
-      }
-      const probeSignals = envelopeSignals(database, entry, frame);
+      const probeSignals = envelopeSignals(database, entry);
       const obsNodeId = database.nodeIdForObserver(entry.observerId);
       const hostNodes = obsNodeId === undefined ? [] : [obsNodeId];
       const signalNodesSet = new Set<string>(hostNodes);
@@ -1363,10 +1338,6 @@ export function createAlertService({
         const neighborNodeId = frame.nodeIdForNeighbor(neighbor.anchors);
         if (neighborNodeId === undefined) continue;
         signalNodesSet.add(neighborNodeId);
-        // Passive ARP/LLDP neighbor attributes notify neighbor attr watchers without renewing host leases.
-        for (const key of Object.keys(neighbor.attributes ?? {})) {
-          alertSignals.push({ nodeId: neighborNodeId, kind: "attr", key });
-        }
       }
       return {
         hostNodes,
@@ -2565,7 +2536,6 @@ export function createAlertService({
       envelopes: readonly ObservationEnvelope[],
       now: number,
       replay: boolean,
-      corrections: readonly NeighborCorrection[],
       reachesLiveFrontier = true,
       observerId?: string,
     ): void {
@@ -2573,7 +2543,6 @@ export function createAlertService({
         envelopes,
         now,
         replay,
-        corrections,
         reachesLiveFrontier,
         observerId,
       ).runAllSync();
@@ -2581,7 +2550,6 @@ export function createAlertService({
     prepareCatchup(
       envelopes: readonly ObservationEnvelope[],
       acceptedAt: number,
-      corrections: readonly NeighborCorrection[],
       reachesLiveFrontier = true,
       observerId?: string,
     ) {
@@ -2597,7 +2565,6 @@ export function createAlertService({
         envelopes,
         acceptedAt,
         true,
-        corrections,
         reachesLiveFrontier,
         observerId,
         true,

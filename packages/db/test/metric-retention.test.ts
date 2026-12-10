@@ -380,7 +380,7 @@ void it("migrates legacy rowid metric tables and replays pre-existing metric_hou
     CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
     CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
     CREATE TABLE topology_intervals (observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, envelope_id TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL, output TEXT NOT NULL, collector_version TEXT, PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)) STRICT;
-    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
     CREATE TABLE metric_series (id INTEGER PRIMARY KEY, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, first_at INTEGER NOT NULL, UNIQUE (observer_id, collector_id, key, kind, unit)) STRICT;
     CREATE TABLE metric_samples (series_id INTEGER NOT NULL REFERENCES metric_series(id), observed_at INTEGER NOT NULL, envelope_id TEXT NOT NULL, sample_index INTEGER NOT NULL, value REAL NOT NULL, previous_value REAL, PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)) STRICT;
     CREATE INDEX metric_samples_by_age ON metric_samples(observed_at);
@@ -402,7 +402,7 @@ void it("migrates legacy rowid metric tables and replays pre-existing metric_hou
     INSERT INTO observations VALUES ('router', 'raw-1', ${start + 2.5 * hour});
     INSERT INTO observations VALUES ('router', 'raw-topo', ${start + 2.75 * hour});
     INSERT INTO observations VALUES ('router', 'raw-bare', ${start + 3 * hour});
-    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"router"', 'router', 'network', '0.9.0', 'raw-1', ${start + 2.5 * hour});
+    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', '"router"', 'router', 'network', '0.9.0', 'raw-1', ${start + 2.5 * hour});
     INSERT INTO topology_intervals VALUES ('router', 'network', 'raw-topo', ${start + 2.75 * hour}, ${start + 3 * hour}, '{}', '0.9.1');
     INSERT INTO metric_samples VALUES (1, ${start + 2.5 * hour}, 'raw-1', 0, 30, NULL);
     INSERT INTO metric_samples VALUES (1, ${start + 2.75 * hour}, 'raw-topo', 0, 31, NULL);
@@ -745,5 +745,5 @@ void it("reads lightweight metric series and bucketed aggregates inside read sna
     [start + 2 * hour, start + 3 * hour, null],
     [start + 3 * hour, start + 4 * hour, 0],
   ]);
-  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 1);
+  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 0);
 });

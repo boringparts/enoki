@@ -50,7 +50,7 @@ impl Collector for Tailscale {
         "builtin:tailscale"
     }
 
-    fn collect<'a>(&'a mut self, _: &'a CollectionContext) -> Collection<'a> {
+    fn collect<'a>(&'a mut self, context: &'a CollectionContext) -> Collection<'a> {
         Box::pin(async move {
             match std::fs::symlink_metadata(&self.socket) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(self.stopped()),
@@ -109,12 +109,22 @@ impl Collector for Tailscale {
                             .map(|sample| direct_lan_addresses(sample, address.ip()))
                     })
                     .unwrap_or_default();
-                neighbors.push(json!({
+                let mut contact = json!({ "active": peer.online });
+                if let Some(last_seen_at) = timestamp(peer.last_seen.as_deref())
+                    .filter(|value| *value <= context.observed_at)
+                {
+                    contact["lastSeenAt"] = json!(last_seen_at);
+                }
+                let mut neighbor = json!({
                     "anchors": [anchor],
                     "globalAddresses": peer.tailscale_ips.as_deref().unwrap_or_default(),
                     "lanAddresses": lan_addresses,
-                    "attributes": peer.attributes()
-                }));
+                    "contact": contact
+                });
+                if let Some(name) = hostname(&peer.dns_name) {
+                    neighbor["name"] = json!(name.split('.').next().unwrap_or(&name));
+                }
+                neighbors.push(neighbor);
             }
             Ok(Some(json!({
                 "topology": {
@@ -151,9 +161,6 @@ struct Peer {
     tailscale_ips: Option<Vec<String>>,
     cur_addr: String,
     relay: String,
-    #[serde(rename = "PeerRelay")]
-    relay_endpoint: String,
-    active: bool,
     online: bool,
     primary_routes: Option<Vec<IpNet>>,
     exit_node: bool,
@@ -175,16 +182,8 @@ impl Peer {
     }
 
     fn attributes(&self) -> Value {
-        let transport = if self.direct_endpoint().is_some() {
-            "direct"
-        } else if !self.relay_endpoint.is_empty() || self.active && !self.relay.is_empty() {
-            "relay"
-        } else {
-            "unknown"
-        };
         let mut attributes = json!({
             "overlay.tailnet.online": self.online,
-            "overlay.tailnet.transport": transport,
             "overlay.tailnet.exit_node": self.exit_node,
             "overlay.tailnet.last_seen_at": (!self.online).then(|| timestamp(self.last_seen.as_deref())).flatten(),
         });

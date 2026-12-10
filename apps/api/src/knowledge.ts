@@ -27,11 +27,6 @@ function nonEmptyString(value: AttributeValue | undefined): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
-function dnsShortName(value: AttributeValue | undefined): string | undefined {
-  const name = nonEmptyString(value)?.split(".")[0];
-  return name === undefined || name === "" ? undefined : name;
-}
-
 /** Resolves a node identifier or merged alias via lightweight DB queries without running rule sandboxes. */
 export function resolveKnownKnowledgeNode(
   database: CenterDatabase,
@@ -86,13 +81,10 @@ export function resolveCaseNodeTitle(
   if (selfClaim) {
     return (
       nonEmptyString(
-        database.readNodeAttributeAt(nodeId, "sys.name", at, "self")?.value,
+        database.readNodeAttributeAt(nodeId, "sys.name", at)?.value,
       ) ??
       nonEmptyString(
-        database.readNodeAttributeAt(nodeId, "sys.hostname", at, "self")?.value,
-      ) ??
-      dnsShortName(
-        database.readNodeAttributeAt(nodeId, "overlay.dns_name", at)?.value,
+        database.readNodeAttributeAt(nodeId, "sys.hostname", at)?.value,
       ) ??
       guardrail?.name ??
       nodeId
@@ -100,9 +92,7 @@ export function resolveCaseNodeTitle(
   }
   return (
     guardrail?.name ??
-    dnsShortName(
-      database.readNodeAttributeAt(nodeId, "overlay.dns_name", at)?.value,
-    ) ??
+    database.readNeighborDiscoveryAt(nodeId, at)?.name ??
     addressOfGatewayNode(nodeId)?.address ??
     (nodeId.startsWith("address-")
       ? database.readAddressTarget(nodeId, at)?.binding.targetAddress?.address
