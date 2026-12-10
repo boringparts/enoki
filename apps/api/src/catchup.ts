@@ -5,8 +5,7 @@ import type { AlertCatchupSession, AlertService } from "./alert-service.ts";
 import type { NotificationService } from "./notification-service.ts";
 import type { Observability } from "./observability.ts";
 import type { ProbeCatchupSession, ProbeService } from "./probe-service.ts";
-
-const catchupScope = { category: "catchup", key: "catchup" } as const;
+import { catchupTelemetryScope } from "./telemetry.ts";
 const defaultSliceSize = 16;
 
 type QueuedCatchup = {
@@ -94,7 +93,7 @@ export function createCatchupQueue({
         }
       }
     }
-    telemetry.telemetry.watermark(catchupScope, {
+    telemetry.telemetry.watermark(catchupTelemetryScope, {
       depth,
       bytes,
       oldestAt: Number.isFinite(oldestAt) ? oldestAt : 0,
@@ -143,8 +142,7 @@ export function createCatchupQueue({
     } finally {
       draining = false;
       telemetry.telemetry.record({
-        category: "catchup",
-        key: "catchup",
+        ...catchupTelemetryScope,
         durationMs: performance.now() - startedAt,
         error: failed,
       });
@@ -191,7 +189,7 @@ export function createCatchupQueue({
       return true;
     },
     reject(): void {
-      telemetry.telemetry.increment(catchupScope, "rejected");
+      telemetry.telemetry.increment(catchupTelemetryScope, "rejected");
       if (queue.length === 0) updateWatermark();
     },
     enqueue(job: CatchupJob): void {

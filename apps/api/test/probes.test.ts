@@ -14,6 +14,7 @@ import {
   probeResultResponseSchema,
   probeResultsCollectionSchema,
   probeRevisionResponseSchema,
+  timelineSurfaceSchema,
   topologyGraphSchema,
   topologyLinksResponseSchema,
   topologyWithProbeLinksSchema,
@@ -1318,5 +1319,355 @@ export default {
       ).json(),
     );
     assert.equal(availAfterTransfer.counts.up, 2);
+  });
+});
+
+for (const replay of [false, true]) {
+  void it(`records the probe inputs selected at each observation time during ${replay ? "catchup" : "delayed live ingestion"}`, async () => {
+    await (
+      await createTestWorld({ leaseExpiryGraceMs: 0 })
+    ).run(async (world) => {
+      const client = createScenarioClient(world);
+      const request = centerRequest(world);
+      const t0 = world.clock.now();
+      const { edgeToken } = await client.issueEdgeToken("branch-node");
+      await client.ingest(
+        edgeToken,
+        probeEnvelope("branch-node", "base", t0, {
+          serviceUp: true,
+          ip: "before",
+          rttMs: 1,
+        }),
+      );
+      const pulled = workspacePullSchema.parse(
+        await (await request("/api/workspace/pull")).json(),
+      );
+      const push = await request("/api/workspace/push", "POST", {
+        state: pulled.state,
+        files: {
+          ...pulled.files,
+          "probes/branch.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Branch",
+  source: "branch-node",
+  evaluate(ctx) {
+    if (ctx.self.attr("service.up")) {
+      return ctx.up({ value: ctx.self.metric("egress.ai.rtt_ms") });
+    }
+    return ctx.up({ value: ctx.self.attr("egress.ai.ip") });
+  },
+} satisfies ProbeDefinition;`,
+        },
+      });
+      assert.equal(push.status, 200, await push.clone().text());
+      const switchAt = world.clock.advance(10_000);
+      await client.ingest(
+        edgeToken,
+        probeEnvelope("branch-node", "switch", switchAt, {
+          collectorId: "switch",
+          serviceUp: false,
+        }),
+      );
+      world.clock.advance(20_000);
+      const early = probeEnvelope("branch-node", "early", t0 + 2_000, {
+        collectorId: "delayed",
+        rttMs: 11,
+      });
+      if (replay) {
+        const late = probeEnvelope("branch-node", "late", t0 + 20_000, {
+          collectorId: "delayed",
+          ip: "after",
+        });
+        const response = await fetch(new URL("/api/ingest", world.url), {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${edgeToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ envelopes: [early, late] }),
+        });
+        assert.equal(response.status, 202, await response.clone().text());
+        await response.body?.cancel();
+      } else {
+        await client.ingest(edgeToken, early);
+      }
+      await world.waitForCatchupIdle();
+
+      const { evaluations } = probeEvaluationsResponseSchema.parse(
+        await (await request("/api/probes/branch/evaluations")).json(),
+      );
+      assert.deepEqual(
+        evaluations
+          .toSorted((a, b) => a.observedAt - b.observedAt)
+          .map((entry) => [
+            entry.observedAt,
+            entry.outcome.status === "evaluated" &&
+            entry.outcome.verdict.state === "up"
+              ? entry.outcome.verdict.reading?.value
+              : entry.outcome.status,
+          ]),
+        [
+          [t0, 1],
+          [t0 + 2_000, 11],
+          [switchAt, "before"],
+          ...(replay ? [[t0 + 20_000, "after"]] : []),
+        ],
+      );
+    });
+  });
+}
+
+void it("records a lease expiry during downtime before the first post-restart probe input", async () => {
+  await (
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const { edgeToken } = await client.issueEdgeToken("restarted-node");
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("restarted-node", "before", t0, {
+        leaseMs: 15_000,
+        serviceUp: true,
+      }),
+    );
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/restart.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Restart",
+  source: "restarted-node",
+  evaluate(ctx) { return ctx.self.attr("service.up") ? ctx.up() : ctx.down(); },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    await world.restart(45_000);
+    const reconnectedAt = world.clock.now();
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("restarted-node", "after", reconnectedAt, {
+        serviceUp: false,
+      }),
+    );
+    const { evaluations } = probeEvaluationsResponseSchema.parse(
+      await (await request("/api/probes/restart/evaluations")).json(),
+    );
+    assert.deepEqual(
+      evaluations
+        .toSorted((a, b) => a.observedAt - b.observedAt)
+        .map((entry) => [
+          entry.observedAt,
+          entry.outcome.status === "evaluated"
+            ? entry.outcome.verdict.state
+            : entry.outcome.status,
+        ]),
+      [
+        [t0, "up"],
+        [t0 + 15_000, "unknown"],
+        [reconnectedAt, "down"],
+      ],
+    );
+  });
+});
+
+void it("records known probe results during startup grace with an expired auxiliary freshness check", async () => {
+  await (
+    await createTestWorld({ leaseExpiryGraceMs: 60_000 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const { edgeToken } = await client.issueEdgeToken("grace-node");
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("grace-node", "base", t0, { rttMs: 1 }),
+    );
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("grace-node", "aux", t0, {
+        collectorId: "auxiliary",
+        leaseMs: 5_000,
+        ip: "auxiliary",
+      }),
+    );
+    const activatedAt = world.clock.advance(10_000);
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/optional.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Optional detail",
+  source: "grace-node",
+  evaluate(ctx) {
+    const auxiliaryFresh = ctx.self.isFresh("egress.ai.ip");
+    const rtt = ctx.self.metric("egress.ai.rtt_ms");
+    if (rtt === 0) return ctx.down({ value: auxiliaryFresh });
+    return ctx.up({ value: rtt });
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+    const nextAt = world.clock.advance(1_000);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("grace-node", "next", nextAt, { rttMs: 2 }),
+    );
+    const { evaluations } = probeEvaluationsResponseSchema.parse(
+      await (await request("/api/probes/optional/evaluations")).json(),
+    );
+    assert.deepEqual(
+      evaluations
+        .toSorted((a, b) => a.observedAt - b.observedAt)
+        .map((entry) => [
+          entry.observedAt,
+          entry.outcome.status === "evaluated" &&
+          entry.outcome.verdict.state === "up"
+            ? entry.outcome.verdict.reading?.value
+            : entry.outcome.status,
+        ]),
+      [
+        [activatedAt, 1],
+        [nextAt, 2],
+      ],
+    );
+  });
+});
+
+void it("only evaluates probe snapshots an alert reads during sweeps and ingestion", async () => {
+  await (
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const { edgeToken } = await client.issueEdgeToken("read-node");
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("read-node", "base", t0, {
+        leaseMs: 600_000,
+        rttMs: 10,
+        serviceUp: true,
+      }),
+    );
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const rules = {
+      ...pulled.files,
+      "probes/first.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default { name: "First", source: "read-node",
+  evaluate(ctx) { return ctx.up({ value: ctx.self.metric("egress.ai.rtt_ms") }); },
+} satisfies ProbeDefinition;`,
+      "probes/second.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default { name: "Second", source: "read-node",
+  evaluate(ctx) { return ctx.self.attr("service.up") ? ctx.up() : ctx.down(); },
+} satisfies ProbeDefinition;`,
+    };
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...rules,
+        "alerts/consumer.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default { scope: "global", title: "Consumer",
+  evaluate(ctx) {
+    const id = ctx.node("read-node").attr("service.up") ? "first" : "second";
+    return ctx.probe(id).state === "up" ? ctx.ok() : ctx.critical();
+  },
+} satisfies AlertDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const secondEvaluations = async () => {
+      const diagnostics = diagnosticsSnapshotSchema.parse(
+        await (await request("/api/diagnostics")).json(),
+      );
+      const entry = diagnostics.entries.find(
+        (candidate) => candidate.key === "probe:probes/second.ts",
+      );
+      assert.ok(entry);
+      return entry.stats.calls;
+    };
+    const baseline = await secondEvaluations();
+    for (let tick = 0; tick < 3; tick++) world.clock.advance(30_000);
+    const unrelated = probeEnvelope("read-node", "noise", world.clock.now(), {
+      collectorId: "auxiliary",
+    });
+    await client.ingest(edgeToken, {
+      ...unrelated,
+      output: {
+        ...unrelated.output,
+        metrics: [
+          { key: "audit.noise", value: 1, unit: "count", kind: "gauge" },
+        ],
+      },
+    });
+    assert.equal(await secondEvaluations(), baseline);
+
+    const switchedAt = world.clock.advance(1_000);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("read-node", "switched", switchedAt, { serviceUp: false }),
+    );
+    assert.ok((await secondEvaluations()) > baseline);
+    const atSwitch = timelineSurfaceSchema.parse(
+      await (await request("/api/timeline?alert=consumer")).json(),
+    );
+    assert.deepEqual(
+      atSwitch.events
+        .filter((event) => event.kind === "transitionEvent")
+        .map((event) => [event.observedAt, event.toState]),
+      [[switchedAt, "critical"]],
+    );
+
+    const current = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const wildcard = await request("/api/workspace/push", "POST", {
+      state: current.state,
+      files: {
+        ...current.files,
+        "alerts/consumer.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default { scope: "global", title: "Consumer",
+  evaluate(ctx) {
+    const first = ctx.probe("first");
+    const all = ctx.probes();
+    return all.length === 2 && all.includes(first) ? ctx.ok() : ctx.critical();
+  },
+} satisfies AlertDefinition;`,
+      },
+    });
+    assert.equal(wildcard.status, 200, await wildcard.clone().text());
+    const afterAliasCheck = timelineSurfaceSchema.parse(
+      await (await request("/api/timeline?alert=consumer")).json(),
+    );
+    assert.ok(
+      afterAliasCheck.events.some(
+        (event) => event.kind === "transitionEvent" && event.toState === "ok",
+      ),
+    );
+    const afterPush = await secondEvaluations();
+    world.clock.advance(30_000);
+    assert.equal(await secondEvaluations(), afterPush);
+
+    const changedAt = world.clock.advance(1_000);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("read-node", "new-rtt", changedAt, { rttMs: 11 }),
+    );
+    assert.ok((await secondEvaluations()) > afterPush);
   });
 });

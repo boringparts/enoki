@@ -12,6 +12,7 @@ import {
   alertDefinitionResponseSchema,
   alertRevisionResponseSchema,
   briefSurfaceSchema,
+  diagnosticsSnapshotSchema,
   lensResultResponseSchema,
   nodeDirectoryWithStatusSchema,
   nodeStatusFullSchema,
@@ -1876,6 +1877,106 @@ export default {
   } finally {
     database.close();
   }
+});
+
+void it("reevaluates probe-based alerts only when their probe has an input or expiry event", async () => {
+  await (
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken } = await client.issueEdgeToken("n1");
+    const start = world.clock.now();
+    await client.ingest(
+      edgeToken,
+      hostEnvelope(
+        "n1",
+        "base",
+        start,
+        { "audit.short": 1, "audit.long": 1 },
+        { leaseMs: 600_000 },
+      ),
+    );
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const files = { ...pulled.files };
+    for (const [id, ttl] of [
+      ["short", 100],
+      ["long", 600],
+    ] as const) {
+      files[`probes/${id}.ts`] =
+        `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "${id}", source: "n1", ttlSeconds: ${ttl},
+  evaluate(ctx) {
+    return ctx.self.metric("audit.${id}") === 1 ? ctx.up() : ctx.down();
+  }
+} satisfies ProbeDefinition;`;
+      files[`alerts/${id}.ts`] =
+        `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global", title: "${id}",
+  evaluate(ctx) {
+    return ctx.probe("${id}").state === "up" ? ctx.ok() : ctx.unknown();
+  }
+} satisfies AlertDefinition;`;
+    }
+    const pushed = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files,
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+
+    const calls = async () => {
+      const { entries } = diagnosticsSnapshotSchema.parse(
+        await (await request("/api/diagnostics")).json(),
+      );
+      return new Map(
+        entries
+          .filter((entry) => entry.category === "rule")
+          .map(({ key, stats }) => [key, stats.calls]),
+      );
+    };
+    const before = await calls();
+    assert.equal(before.size, 4);
+    for (let sweep = 0; sweep < 3; sweep++) {
+      world.clock.advance(30_000);
+      assert.deepEqual(await calls(), before);
+    }
+    await client.ingest(
+      edgeToken,
+      hostEnvelope(
+        "n1",
+        "unrelated",
+        world.clock.now(),
+        { "audit.unrelated": 1 },
+        { leaseMs: 600_000 },
+      ),
+    );
+    assert.deepEqual(await calls(), before);
+
+    world.clock.advance(10_001);
+    const expired = await calls();
+    assert.ok(
+      (expired.get("probe:probes/short.ts") ?? 0) >
+        (before.get("probe:probes/short.ts") ?? 0),
+    );
+    assert.equal(
+      expired.get("alert:alerts/short.ts"),
+      (before.get("alert:alerts/short.ts") ?? 0) + 1,
+    );
+    assert.equal(
+      expired.get("probe:probes/long.ts"),
+      before.get("probe:probes/long.ts"),
+    );
+    assert.equal(
+      expired.get("alert:alerts/long.ts"),
+      before.get("alert:alerts/long.ts"),
+    );
+    world.clock.advance(30_000);
+    assert.deepEqual(await calls(), expired);
+  });
 });
 
 void it("surfaces subjectless global critical alerts and global builtin:rule-failed in GET /api/brief", async () => {

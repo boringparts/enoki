@@ -200,8 +200,8 @@ export async function startCenter(options: CenterOptions) {
         graceUntil = now + graceMs;
       lastWakeAt = now;
       database?.maintainHistory(now);
-      probes?.sweep(now);
-      alerts?.sweep(now, graceEnded && now >= graceUntil);
+      const expiredProbes = probes?.sweep(now);
+      alerts?.sweep(now, graceEnded && now >= graceUntil, expiredProbes);
       alertNotifications?.sweep(now);
     } catch {
       telemetry.internalError("history_maintenance_failed", started);

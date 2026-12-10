@@ -65,6 +65,12 @@ export type TelemetrySink = {
   snapshot(generatedAt: number): DiagnosticsSnapshot;
 };
 
+export const catchupTelemetryScope = {
+  category: "catchup",
+  key: "catchup",
+} as const;
+
+const catchupAggregateId = `${catchupTelemetryScope.category}\0${catchupTelemetryScope.key}`;
 const maxEntries = 256;
 const sampleLimit = 128;
 const maxNamedValues = 16;
@@ -198,8 +204,15 @@ export function createTelemetrySink(): TelemetrySink {
     }
     aggregate = emptyAggregate(scope);
     aggregates.set(id, aggregate);
-    if (aggregates.size > maxEntries)
-      aggregates.delete(aggregates.keys().next().value!);
+    if (aggregates.size > maxEntries) {
+      // Queue state is updated by ingest and draining, so rule churn must
+      // not evict it in between those events.
+      for (const candidate of aggregates.keys()) {
+        if (candidate === catchupAggregateId) continue;
+        aggregates.delete(candidate);
+        break;
+      }
+    }
     return aggregate;
   }
 

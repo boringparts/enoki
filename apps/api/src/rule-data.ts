@@ -1428,6 +1428,7 @@ export function createQueryContext(
     let incompleteFrom: number | undefined;
     let latestInputAt: number | undefined;
     let staleInput = false;
+    let staleFreshnessCheck = false;
     diagnostics.ruleRuns++;
     try {
       const { verdict, measurement } = executeProbe(
@@ -1461,7 +1462,10 @@ export function createQueryContext(
             },
           });
           if (reading === undefined) return undefined;
-          staleInput ||= reading.leaseExpired === true;
+          if (reading.leaseExpired === true) {
+            if (request.kind === "fresh") staleFreshnessCheck = true;
+            else staleInput = true;
+          }
           if (request.kind !== "health") {
             const inputAt =
               reading.observedAt ?? reading.provenance?.observedAt;
@@ -1503,7 +1507,8 @@ export function createQueryContext(
         ownerNodeId,
         ...(targetAddress === undefined ? {} : { targetAddress }),
         verdict,
-        staleInput,
+        staleInput:
+          staleInput || (staleFreshnessCheck && verdict.state === "unknown"),
         signals,
         measurement,
         ...(latestInputAt === undefined ? {} : { latestInputAt }),
@@ -1710,6 +1715,7 @@ export function evaluateProbe(
   const dependencies = new Map<string, ProbeSignal>();
   let nextExpiryAt = Infinity;
   let staleInput = false;
+  let staleFreshnessCheck = false;
   const { verdict, measurement } = executeProbe(
     rule,
     frame.topology.at,
@@ -1746,7 +1752,10 @@ export function evaluateProbe(
         ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
       });
       if (reading === undefined) return undefined;
-      staleInput ||= reading.leaseExpired === true;
+      if (reading.leaseExpired === true) {
+        if (request.kind === "fresh") staleFreshnessCheck = true;
+        else staleInput = true;
+      }
       if (!reading.stale && reading.expiryAt !== undefined) {
         nextExpiryAt = Math.min(nextExpiryAt, reading.expiryAt);
       }
@@ -1765,7 +1774,8 @@ export function evaluateProbe(
     measurement,
     signals: [...dependencies.values()],
     nextExpiryAt,
-    staleInput,
+    staleInput:
+      staleInput || (staleFreshnessCheck && verdict.state === "unknown"),
   };
 }
 
@@ -1779,10 +1789,12 @@ export function evaluateAlert(
   report: Observability["alertEvaluationFinished"],
   {
     onRead,
+    readProbes,
     getRunner = () => alertRunnerFor(rule),
     query = createQueryContext(database, frame.topology.at, now, frame),
   }: {
     onRead?: (request: AlertRead) => void;
+    readProbes?: (id?: string) => readonly AlertProbeSnapshot[];
     getRunner?: () => ReturnType<typeof alertRunnerFor>;
     query?: QueryContext;
   } = {},
@@ -1793,6 +1805,7 @@ export function evaluateAlert(
   concreteSignals: AlertSignal[];
   inputTimes: ReadonlyMap<string, number>;
   staleInput: boolean;
+  staleFreshnessCheck: boolean;
   readProbeIds: readonly string[];
   readAllProbes: boolean;
   nextExpiryAt: number;
@@ -1829,6 +1842,7 @@ export function evaluateAlert(
   const dependencies = new Map<string, AlertSignal>();
   const inputTimes = new Map<string, number>();
   let staleInput = false;
+  let staleFreshnessCheck = false;
   const concreteDependencies = new Map<string, AlertSignal>();
   let probeReads: {
     readonly probeIds: readonly string[];
@@ -1901,7 +1915,10 @@ export function evaluateAlert(
           ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
         });
         if (reading === undefined) return undefined;
-        staleInput ||= reading.leaseExpired === true;
+        if (reading.leaseExpired === true) {
+          if (request.kind === "fresh") staleFreshnessCheck = true;
+          else staleInput = true;
+        }
         const inputAt =
           request.kind === "health"
             ? frame.observedNodes.get(request.nodeId)?.lastSelfAt
@@ -1927,6 +1944,7 @@ export function evaluateAlert(
       },
       {
         stepBudget: ruleStepBudget(allNodes.length),
+        ...(readProbes === undefined ? {} : { readProbes }),
         onProbeReads(reads) {
           probeReads = reads;
         },
@@ -1961,6 +1979,7 @@ export function evaluateAlert(
         concreteSignals: [...concreteDependencies.values()],
         inputTimes,
         staleInput,
+        staleFreshnessCheck,
         readProbeIds: probeReads.probeIds,
         readAllProbes:
           probeReads.allProbes || binding.dependencies?.probes === true,
@@ -1974,6 +1993,7 @@ export function evaluateAlert(
       concreteSignals: [...concreteDependencies.values()],
       inputTimes,
       staleInput,
+      staleFreshnessCheck,
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,
@@ -1992,6 +2012,7 @@ export function evaluateAlert(
       concreteSignals: [...concreteDependencies.values()],
       inputTimes,
       staleInput,
+      staleFreshnessCheck,
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,

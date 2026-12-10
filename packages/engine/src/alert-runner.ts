@@ -12,6 +12,7 @@ import {
 import {
   createRuleScript,
   ruleStepBudget,
+  ruleWallClockLimitMs,
   type RuleExecution,
 } from "./rule-vm.ts";
 
@@ -62,6 +63,8 @@ export type AlertEvaluationOptions = {
   readonly stepBudget?: number;
   /** Optional outer wall-clock safety limit override in milliseconds. */
   readonly wallClockLimitMs?: number;
+  /** Loads one probe by ID, or all probes for a wildcard read, in the invocation's frame. */
+  readonly readProbes?: (id?: string) => readonly AlertProbeSnapshot[];
   /** Optional callback recording which probe IDs or wildcard `probes()` were accessed during evaluation. */
   readonly onProbeReads?: (reads: {
     readonly probeIds: readonly string[];
@@ -490,12 +493,29 @@ function alertProgram(
     });
   }
 
-  const probeList = Object.freeze(
-    (context.probes ?? []).map((snapshot) => freezeProbeSnapshot(snapshot)),
-  );
-  const probeMap = new Map(
-    probeList.map((snapshot) => [snapshot.id, snapshot]),
-  );
+  const probesById = new Map<string, AlertProbeSnapshot | undefined>();
+  let allProbes: readonly AlertProbeSnapshot[] | undefined;
+  function loadProbes(id?: string) {
+    const result = JSON.parse(read(JSON.stringify({ kind: "probes", id }))) as {
+      probes?: readonly AlertProbeSnapshot[];
+      error?: string;
+      pending?: true;
+    };
+    if (result.error !== undefined) throw new Error(result.error);
+    if (result.pending) {
+      missing = true;
+      throw stop;
+    }
+    return (result.probes ?? []).map((probe) => {
+      let frozen = probesById.get(probe.id);
+      if (frozen === undefined) {
+        frozen = freezeProbeSnapshot(probe);
+        probesById.set(probe.id, frozen);
+      }
+      return frozen;
+    });
+  }
+
   const readProbeIds = new Set<string>();
   let readAllProbes = false;
 
@@ -573,7 +593,11 @@ function alertProgram(
         throw new Error("A probe id must be a string.");
       }
       readProbeIds.add(id);
-      const snapshot = probeMap.get(id);
+      if (!probesById.has(id) && allProbes === undefined) {
+        const [snapshot] = loadProbes(id);
+        probesById.set(id, snapshot);
+      }
+      const snapshot = probesById.get(id);
       if (snapshot === undefined) {
         missing = true;
         throw stop;
@@ -583,7 +607,7 @@ function alertProgram(
     probes: () => {
       active();
       readAllProbes = true;
-      return probeList;
+      return (allProbes ??= Object.freeze(loadProbes()));
     },
     ok: (unexpected?: unknown) => makeSimpleVerdict("ok", unexpected),
     notApplicable: (unexpected?: unknown) =>
@@ -643,7 +667,7 @@ export function createAlertRunner(javascript: string) {
       return alertHeaderSchema.parse(execution.value);
     },
     evaluate(
-      { at, ...context }: AlertInvocation,
+      { at, probes, ...context }: AlertInvocation,
       lookup: (request: AlertRead) => AlertReading | undefined,
       options: AlertEvaluationOptions = {},
     ): RuleExecution<AlertVerdict> {
@@ -653,39 +677,114 @@ export function createAlertRunner(javascript: string) {
         context,
         unitKinds: semanticUnitKinds,
       };
-      const execution = run(
-        {
-          ...invocation,
-          stepBudget:
-            options.stepBudget ?? ruleStepBudget(context.allNodes.length),
-          ...(options.wallClockLimitMs === undefined
-            ? {}
-            : { wallClockLimitMs: options.wallClockLimitMs }),
-        },
-        (wire) => {
-          const request = JSON.parse(wire) as AlertRead;
-          try {
-            const reading = lookup(request);
-            return JSON.stringify({ reading });
-          } catch (error) {
-            lookupError =
-              error instanceof Error
-                ? error
-                : new Error("Could not read observed data.");
-            return JSON.stringify({ error: lookupError.message });
+      const stepBudget =
+        options.stepBudget ?? ruleStepBudget(context.allNodes.length);
+      const wallClockLimitMs = options.wallClockLimitMs ?? ruleWallClockLimitMs;
+      const startedAt = performance.now();
+      const replies = new Map<string, string>();
+      const pending: {
+        probe?: { wire: string; load: () => readonly AlertProbeSnapshot[] };
+      } = {};
+      const pendingProbeRead = () => pending.probe;
+      let steps = 0;
+      let remainingMs = wallClockLimitMs;
+      let execution: RuleExecution<unknown>;
+      const read = (wire: string) => {
+        const cached = replies.get(wire);
+        if (cached !== undefined) return cached;
+        const request = JSON.parse(wire) as
+          | AlertRead
+          | { kind: "probes"; id?: string };
+        try {
+          const readProbes = options.readProbes;
+          if (request.kind === "probes" && readProbes !== undefined) {
+            pending.probe = { wire, load: () => readProbes(request.id) };
+            return JSON.stringify({ pending: true });
           }
-        },
-      );
+          const reply =
+            request.kind === "probes"
+              ? JSON.stringify({
+                  probes: (probes ?? []).filter(
+                    (probe) =>
+                      request.id === undefined || request.id === probe.id,
+                  ),
+                })
+              : JSON.stringify({ reading: lookup(request) });
+          replies.set(wire, reply);
+          return reply;
+        } catch (error) {
+          lookupError =
+            error instanceof Error
+              ? error
+              : new Error("Could not read observed data.");
+          return JSON.stringify({ error: lookupError.message });
+        }
+      };
+      while (true) {
+        delete pending.probe;
+        execution = run(
+          {
+            ...invocation,
+            stepBudget: stepBudget - steps,
+            wallClockLimitMs: remainingMs,
+          },
+          read,
+          (pureJsMs) => {
+            remainingMs -= pureJsMs;
+          },
+        );
+        steps += execution.measurement.steps;
+        const probeRead = pendingProbeRead();
+        if (
+          !execution.ok ||
+          lookupError !== undefined ||
+          probeRead === undefined
+        )
+          break;
+        if (steps >= stepBudget || remainingMs <= 0) {
+          execution = {
+            ok: false,
+            error: new Error(
+              "Alert exceeded its evaluation budget while resolving probes.",
+            ),
+            errorCode:
+              steps >= stepBudget
+                ? "step_budget_exceeded"
+                : "wall_clock_exceeded",
+            measurement: execution.measurement,
+          };
+          break;
+        }
+        // Resolve the probe after the alert sandbox has exited. Re-execution
+        // uses the same frame and memoized replies for earlier reads.
+        try {
+          replies.set(
+            probeRead.wire,
+            JSON.stringify({ probes: probeRead.load() }),
+          );
+        } catch (error) {
+          lookupError =
+            error instanceof Error
+              ? error
+              : new Error("Could not read probe data.");
+          break;
+        }
+      }
+      const measurement = {
+        steps,
+        stepBudget,
+        durationMs: performance.now() - startedAt,
+      };
       if (lookupError !== undefined) {
         return {
           ok: false,
           error: lookupError,
           errorCode: "rule_failed",
-          measurement: execution.measurement,
+          measurement,
         };
       }
       if (!execution.ok) {
-        return execution;
+        return { ...execution, measurement };
       }
       const outcome = execution.value as {
         verdict?: unknown;
@@ -704,13 +803,13 @@ export function createAlertRunner(javascript: string) {
             `Invalid alert verdict: ${verdict.error.issues.map(({ path, message }) => `${path.join(".")}: ${message}`).join("; ")}`,
           ),
           errorCode: "rule_failed",
-          measurement: execution.measurement,
+          measurement,
         };
       }
       return {
         ok: true,
         value: verdict.data,
-        measurement: execution.measurement,
+        measurement,
       };
     },
   };
