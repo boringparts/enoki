@@ -546,6 +546,11 @@ export function createAlertService({
         }
       }
       const activeSince = active ? runtime.activeSince : persisted?.activeSince;
+      if (!active && runtime.activeSince !== undefined) {
+        // An explicit unknown can retain an incident, but only a published one.
+        if (activeSince === undefined) delete runtime.activeSince;
+        else runtime.activeSince = activeSince;
+      }
       if (
         (active || activeSince !== undefined) &&
         (fromState !== plan.toState ||

@@ -1431,6 +1431,7 @@ const deferredDebounceCases: readonly {
   confirmedAt?: number;
   completes?: boolean;
   historicalConfirmation?: number;
+  batchesAfterTimeout?: number;
 }[] = [
   {
     label: "counts consecutive batches on timeout",
@@ -1474,6 +1475,16 @@ const deferredDebounceCases: readonly {
     completes: true,
     historicalConfirmation: 6_000,
   },
+  {
+    label: "drops the incident start when a staged opening becomes unknown",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+      [29_000, 7],
+      [30_000, 7],
+    ],
+    batchesAfterTimeout: 2,
+  },
 ];
 for (const {
   label,
@@ -1481,6 +1492,7 @@ for (const {
   confirmedAt,
   completes,
   historicalConfirmation,
+  batchesAfterTimeout = 1,
 } of deferredDebounceCases) {
   void it(`defers a live alert during catchup and ${label}`, async (t) => {
     const webhook = await startWebhookRecorder(t);
@@ -1498,7 +1510,7 @@ for (const {
         );
         return timeline.events.flatMap((event) =>
           event.kind === "transitionEvent"
-            ? [[event.toState, event.observedAt]]
+            ? [[event.toState, event.observedAt, event.activeSince]]
             : [],
         );
       };
@@ -1529,6 +1541,7 @@ export default {
   ttlSeconds: 600,
   debounce: 2,
   evaluate(ctx) {
+    if (ctx.node("node-a").metric("sys.load") === 7) return ctx.unknown();
     let hot = false;
     for (const n of ctx.nodes()) {
       if (n.isFresh("sys.load") && n.metric("sys.load") >= 90) hot = true;
@@ -1584,7 +1597,13 @@ export default {
         await transitions(),
         historicalConfirmation === undefined
           ? []
-          : [["critical", t0 + historicalConfirmation]],
+          : [
+              [
+                "critical",
+                t0 + historicalConfirmation,
+                t0 + historicalConfirmation,
+              ],
+            ],
       );
 
       if (completes) {
@@ -1610,19 +1629,24 @@ export default {
         world.clock.advance(t0 + 87_000 - world.clock.now());
       }
 
-      const expectedAt = t0 + (confirmedAt ?? 88_000);
+      const expectedAt =
+        t0 + (confirmedAt ?? 87_000 + batchesAfterTimeout * 1_000);
       if (confirmedAt === undefined) {
-        assert.deepEqual(await transitions(), []);
-        assert.equal(webhook.deliveries.length, 0);
-        world.clock.advance(1_000);
-        await client.ingest(
-          tokenA,
-          probeEnvelope("node-a", "next", expectedAt, true, 300_000, {
-            load: 95,
-          }),
-        );
+        for (let index = 0; index < batchesAfterTimeout; index++) {
+          assert.deepEqual(await transitions(), []);
+          assert.equal(webhook.deliveries.length, 0);
+          const at = world.clock.advance(1_000);
+          await client.ingest(
+            tokenA,
+            probeEnvelope("node-a", `next-${index}`, at, true, 300_000, {
+              load: 95,
+            }),
+          );
+        }
       }
-      assert.deepEqual(await transitions(), [["critical", expectedAt]]);
+      assert.deepEqual(await transitions(), [
+        ["critical", expectedAt, expectedAt],
+      ]);
       world.clock.advance(30_000);
       await delay(20);
       assert.deepEqual(
