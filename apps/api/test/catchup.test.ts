@@ -1916,6 +1916,89 @@ export default {
   });
 }
 
+void it("defers stale live probe records during restart grace while retaining replay records", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken: tokenA } = await client.issueEdgeToken("grace-probe-a");
+    const { edgeToken: tokenB } = await client.issueEdgeToken("grace-probe-b");
+    world.clock.advance(30_000);
+    const baseline = world.clock.advance(30_000);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("grace-probe-a", "base-a", baseline, true),
+    );
+    await client.ingest(
+      tokenB,
+      probeEnvelope("grace-probe-b", "base-b", baseline, true),
+    );
+    const workspace = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const pushed = await request("/api/workspace/push", "POST", {
+      state: workspace.state,
+      files: {
+        ...workspace.files,
+        "probes/grace-shared.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Grace shared",
+  source: "grace-probe-a",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const left = ctx.self.metric("probe.ok");
+    const right = ctx.node("grace-probe-b").metric("probe.ok");
+    return left === 1 && right === 1 ? ctx.up() : ctx.unknown();
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    const evaluations = async () =>
+      probeEvaluationsResponseSchema
+        .parse(
+          await (await request("/api/probes/grace-shared/evaluations")).json(),
+        )
+        .evaluations.map(({ observedAt, outcome }) => ({
+          observedAt,
+          state:
+            outcome.status === "evaluated"
+              ? outcome.verdict.state
+              : outcome.status,
+        }));
+    const initial = [{ observedAt: baseline, state: "up" }];
+    assert.deepEqual(await evaluations(), initial);
+
+    await world.restart(90_000);
+    const now = world.clock.advance(20);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("grace-probe-a", "fresh-a", now - 1, true, 120_000),
+    );
+    assert.deepEqual(await evaluations(), initial);
+
+    await client.ingest(
+      tokenB,
+      probeEnvelope("grace-probe-b", "fresh-b", now, true, 120_000),
+    );
+    const recovered = [{ observedAt: now, state: "up" }, ...initial];
+    assert.deepEqual(await evaluations(), recovered);
+
+    const replayAt = baseline + 70_000;
+    await client.ingest(
+      tokenA,
+      probeEnvelope("grace-probe-a", "historical-a", replayAt, true, 1_000),
+    );
+    await world.waitForCatchupIdle();
+    assert.deepEqual(await evaluations(), [
+      recovered[0],
+      { observedAt: replayAt, state: "unknown" },
+      ...initial,
+    ]);
+  });
+});
+
 for (const reconnects of [false, true]) {
   void it(`uses current L1 at the grace boundary while historical catchup remains queued (reconnects: ${reconnects})`, async () => {
     const slices = new Set<() => void>();

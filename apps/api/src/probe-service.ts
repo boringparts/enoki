@@ -363,6 +363,16 @@ export function createProbeService(
               targetId,
             });
             if (!matches(result.signals) && !targetChanged) continue;
+            // A live batch can still be evaluated at its original observation time.
+            // Apply grace to the active revision on either evaluation path.
+            if (
+              !replay &&
+              liveRevisionIds.has(rule.revisionId) &&
+              now < leaseExpiryGraceUntil() &&
+              result.status === "evaluated" &&
+              result.staleInput
+            )
+              continue;
             record(rule, trigger, at, result);
             historical.add(rule.path);
           }
