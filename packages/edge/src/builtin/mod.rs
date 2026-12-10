@@ -24,6 +24,8 @@ use self::network::{Interface, InterfaceAddress, InterfaceKind, NetworkSample};
 
 pub use network::monitor;
 
+pub const NETWORK_COLLECTOR_ID: &str = "builtin:network";
+
 type LatestNetwork = Rc<RefCell<Option<NetworkSample>>>;
 
 pub fn collectors(config: &Config) -> Result<Vec<Box<dyn Collector>>, reqwest::Error> {
@@ -105,7 +107,7 @@ struct Network {
 
 impl Collector for Network {
     fn id(&self) -> &'static str {
-        "builtin:network"
+        NETWORK_COLLECTOR_ID
     }
 
     fn collect<'a>(&'a mut self, _: &'a CollectionContext) -> Collection<'a> {
@@ -132,6 +134,9 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
     let mut lan_interfaces = Vec::new();
     let mut metrics = Vec::new();
     for (&index, link) in &sample.interfaces {
+        if link.is_subordinate() {
+            continue;
+        }
         if let Some(counters) = link.counters {
             let key = metric_interface(&link.name);
             for (suffix, counter, unit) in [
@@ -148,7 +153,7 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
                 ));
             }
         }
-        if !sample.reports_addresses(link) {
+        if link.kind == InterfaceKind::Loopback {
             continue;
         }
         for address in &link.addresses {
@@ -238,7 +243,7 @@ fn direct_lan_addresses(sample: &NetworkSample, endpoint: IpAddr) -> Vec<Value> 
         .filter(|peer| peer.address == endpoint && kernel_unicast(endpoint))
         .filter_map(|peer| {
             let link = sample.interfaces.get(&peer.interface_index)?;
-            if !sample.reports_addresses(link) {
+            if link.kind == InterfaceKind::Loopback || link.is_subordinate() {
                 return None;
             }
             let cidr = link
@@ -300,17 +305,6 @@ fn metric_interface(interface: &str) -> String {
 }
 
 impl NetworkSample {
-    fn reports_addresses(&self, link: &Interface) -> bool {
-        match link.kind {
-            InterfaceKind::Loopback | InterfaceKind::MacVtap => false,
-            InterfaceKind::RemoteVeth => !link
-                .guest_port_controller
-                .and_then(|index| self.interfaces.get(&index))
-                .is_some_and(|master| master.kind == InterfaceKind::Bridge),
-            InterfaceKind::Bridge | InterfaceKind::Other => true,
-        }
-    }
-
     fn gateway(&self, interface: u32, address: IpAddr) -> Option<IpAddr> {
         let family = if address.is_ipv4() {
             AddressFamily::Inet

@@ -1,4 +1,5 @@
 use rtnetlink::packet_route::address::AddressScope;
+use rtnetlink::packet_route::link::Stats64;
 use serde_json::json;
 
 use super::*;
@@ -76,7 +77,10 @@ fn bridge_fdb_attributes_guests_only_to_virtual_guest_ports() {
         (9, "tap-container", Some(InfoKind::Tun), 3, false),
         (10, "tap-unbridged", Some(InfoKind::Tun), 6, false),
     ] {
-        let mut attrs = vec![LinkAttribute::Controller(bridge)];
+        let mut attrs = vec![
+            LinkAttribute::Controller(bridge),
+            LinkAttribute::Stats64(Stats64::default()),
+        ];
         if index == 6 {
             attrs.push(LinkAttribute::Address(host_mac.into()));
         }
@@ -109,13 +113,31 @@ fn bridge_fdb_attributes_guests_only_to_virtual_guest_ports() {
         record(&mut sample, RouteNetlinkMessage::NewNeighbour(fdb));
     }
 
+    let output = network_output(&sample, &[]);
     assert_eq!(
-        network_output(&sample, &[])["topology"]["hostedGuestMacs"],
+        output["topology"]["hostedGuestMacs"],
         json!([
             {"interface": "tap-guest", "mac": "02:00:00:00:00:29"},
             {"interface": "guest-peer", "mac": "02:00:00:00:00:33"},
             {"interface": "tap-docker", "mac": "02:00:00:00:00:51"},
             {"interface": "tap-container", "mac": "02:00:00:00:00:5b"}
+        ])
+    );
+    let counters: BTreeSet<_> = output["metrics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|metric| metric["key"].as_str())
+        .filter(|key| key.ends_with(".rx_bytes"))
+        .collect();
+    assert_eq!(
+        counters,
+        BTreeSet::from([
+            "net.tap-container.rx_bytes",
+            "net.tap-docker.rx_bytes",
+            "net.tap-guest.rx_bytes",
+            "net.tap-unbridged.rx_bytes",
+            "net.uplink.rx_bytes",
         ])
     );
 }

@@ -66,6 +66,7 @@ pub struct Buffer {
     next_sequence: u64,
     pending: VecDeque<QueuedEnvelope>,
     recent: VecDeque<Value>,
+    network_event: Option<Value>,
     outage: Option<Outage>,
 }
 
@@ -117,6 +118,7 @@ impl Buffer {
             next_sequence: 0,
             pending: VecDeque::new(),
             recent: VecDeque::new(),
+            network_event: None,
             outage: stored.outage,
         };
         for observation in stored.envelopes {
@@ -175,19 +177,20 @@ impl Buffer {
         }
     }
 
-    /// Freezes the first local evidence of a continuous disconnection.
-    pub fn freeze(
-        &mut self,
-        reason: &'static str,
-        network_event: Option<&Value>,
-    ) -> io::Result<()> {
+    /// Refreshes the local diagnostic context without opening an outage.
+    pub fn note_network_change(&mut self, event: Value) {
+        self.network_event = Some(event);
+    }
+
+    /// Opens an outage on the first failed upload and freezes the local evidence.
+    pub fn record_upload_failure(&mut self, reason: &'static str) -> io::Result<()> {
         if self.outage.is_none() {
             self.outage = Some(Outage {
                 started_at: now(),
                 recovered_at: None,
                 frozen_snapshot: json!({
                     "reason": reason,
-                    "networkEvent": network_event,
+                    "networkEvent": self.network_event,
                     "recent": self.recent,
                 }),
             });
@@ -362,7 +365,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("buffer.json");
         let mut buffer = Buffer::open(path.clone(), "device", 2).unwrap();
-        buffer.freeze("offline", None).unwrap();
+        buffer.record_upload_failure("offline").unwrap();
         for (id, observed_at, evicted) in [("a", 100, 0), ("b", 200, 0), ("c", 300, 1)] {
             assert_eq!(
                 buffer
@@ -394,6 +397,54 @@ mod tests {
             })
             .collect();
         assert_eq!(retained, [("b", 200), ("c", 300)]);
+    }
+
+    #[test]
+    fn recovery_uses_the_snapshot_at_the_first_failure_and_follows_the_backlog() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("buffer.json");
+        let mut buffer = Buffer::open(path, "device", MAX_UPLOAD_ENVELOPES + 1).unwrap();
+        let first_event = json!({ "kind": "carrier", "interface": "eth0", "carrierUp": false });
+        buffer.note_network_change(first_event.clone());
+        assert!(!buffer.has_upload());
+        buffer.record_upload_failure("upload_timeout").unwrap();
+
+        buffer.note_network_change(
+            json!({ "kind": "carrier", "interface": "eth0", "carrierUp": true }),
+        );
+        buffer.record_upload_failure("upload_unreachable").unwrap();
+        for id in 0..=MAX_UPLOAD_ENVELOPES {
+            buffer
+                .push(Envelope {
+                    observer_id: "device".to_owned(),
+                    id: id.to_string(),
+                    collector_id: "sample".to_owned(),
+                    collector_version: "1".to_owned(),
+                    observed_at: now(),
+                    lease_ms: 1000,
+                    output: json!({}),
+                })
+                .unwrap();
+        }
+
+        let head = buffer.upload().unwrap();
+        assert_eq!(
+            head.payload["envelopes"].as_array().unwrap().len(),
+            MAX_UPLOAD_ENVELOPES
+        );
+        assert_eq!(head.payload["disconnectionRecord"], Value::Null);
+        buffer.confirm(&head).unwrap();
+        let tail = buffer.upload().unwrap();
+        let report = &tail.payload["disconnectionRecord"];
+        assert_eq!(tail.payload["envelopes"].as_array().unwrap().len(), 1);
+        assert_eq!(report["frozenSnapshot"]["reason"], "upload_timeout");
+        assert_eq!(report["frozenSnapshot"]["networkEvent"], first_event);
+        assert_eq!(
+            buffer.upload().unwrap().payload["disconnectionRecord"],
+            *report
+        );
+        buffer.confirm(&tail).unwrap();
+        assert!(!buffer.has_upload());
     }
 
     #[test]

@@ -38,12 +38,25 @@ pub(super) struct Interface {
     pub counters: Option<TrafficCounters>,
 }
 
+impl Interface {
+    /// Subordinate interfaces still participate in hosted-guest discovery.
+    pub(super) fn is_subordinate(&self) -> bool {
+        matches!(self.kind, InterfaceKind::MacVtap | InterfaceKind::MacVlan)
+            || (self.kind == InterfaceKind::RemoteVeth && self.guest_port_controller.is_some())
+            || (matches!(self.kind, InterfaceKind::Other | InterfaceKind::RemoteVeth)
+                && ["veth", "macvtap", "macvlan"]
+                    .iter()
+                    .any(|prefix| self.name.starts_with(prefix)))
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum InterfaceKind {
     Loopback,
     Bridge,
     RemoteVeth,
     MacVtap,
+    MacVlan,
     Other,
 }
 
@@ -244,6 +257,7 @@ fn read_link(link: LinkMessage) -> Option<Interface> {
             _ if flags.contains(LinkFlags::Loopback) => InterfaceKind::Loopback,
             Some(InfoKind::Bridge) => InterfaceKind::Bridge,
             Some(InfoKind::MacVtap) => InterfaceKind::MacVtap,
+            Some(InfoKind::MacVlan) => InterfaceKind::MacVlan,
             Some(InfoKind::Veth) if lower_link_is_remote => InterfaceKind::RemoteVeth,
             _ => InterfaceKind::Other,
         },
@@ -402,7 +416,7 @@ pub async fn monitor(mut changed: impl FnMut(serde_json::Value)) -> io::Result<(
         .await?
         .interfaces
         .into_iter()
-        .map(|(index, link)| (index, link.carrier_up))
+        .map(|(index, link)| (index, monitored_carrier(&link)))
         .collect();
     let receive = async {
         while let Some((message, sender)) = messages.next().await {
@@ -410,47 +424,9 @@ pub async fn monitor(mut changed: impl FnMut(serde_json::Value)) -> io::Result<(
                 continue;
             }
             match message.payload {
-                NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(link)) => {
-                    let index = link.header.index;
-                    let carrier_up = link.header.flags.contains(LinkFlags::LowerUp);
-                    if carriers
-                        .insert(index, carrier_up)
-                        .is_some_and(|previous| previous != carrier_up)
-                    {
-                        let name = link
-                            .attributes
-                            .iter()
-                            .find_map(|attribute| match attribute {
-                                LinkAttribute::IfName(name) => Some(name),
-                                _ => None,
-                            });
-                        changed(
-                            json!({ "kind": "carrier", "interface": name, "carrierUp": carrier_up }),
-                        );
-                    }
-                }
-                NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelLink(link)) => {
-                    if carriers.remove(&link.header.index) == Some(true) {
-                        let name = link
-                            .attributes
-                            .iter()
-                            .find_map(|attribute| match attribute {
-                                LinkAttribute::IfName(name) => Some(name),
-                                _ => None,
-                            });
-                        changed(
-                            json!({ "kind": "carrier", "interface": name, "carrierUp": false }),
-                        );
-                    }
-                }
-                NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewRoute(route)) => {
-                    if let Some(route) = read_default_route(&route) {
-                        changed(route_event("added", &route));
-                    }
-                }
-                NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelRoute(route)) => {
-                    if let Some(route) = read_default_route(&route) {
-                        changed(route_event("removed", &route));
+                NetlinkPayload::InnerMessage(message) => {
+                    if let Some(event) = network_change(&mut carriers, message) {
+                        changed(event);
                     }
                 }
                 NetlinkPayload::Overrun(_) => changed(json!({ "kind": "networkMonitorOverrun" })),
@@ -461,6 +437,54 @@ pub async fn monitor(mut changed: impl FnMut(serde_json::Value)) -> io::Result<(
     tokio::select! {
         () = receive => Err(io::Error::other("NETLINK_ROUTE notifications closed")),
         () = connection => Err(io::Error::other("NETLINK_ROUTE monitor closed")),
+    }
+}
+
+// A known index with no carrier value belongs to a subordinate interface.
+fn monitored_carrier(link: &Interface) -> Option<bool> {
+    (!link.is_subordinate()).then_some(link.carrier_up)
+}
+
+fn network_change(
+    carriers: &mut BTreeMap<u32, Option<bool>>,
+    message: RouteNetlinkMessage,
+) -> Option<serde_json::Value> {
+    use serde_json::json;
+
+    match message {
+        RouteNetlinkMessage::NewLink(link) => {
+            let index = link.header.index;
+            let link = read_link(link)?;
+            let state = monitored_carrier(&link);
+            let previous = carriers.insert(index, state);
+            let carrier_up = state?;
+            (previous != Some(state)).then(
+                || json!({ "kind": "carrier", "interface": link.name, "carrierUp": carrier_up }),
+            )
+        }
+        RouteNetlinkMessage::DelLink(link) => {
+            carriers.remove(&link.header.index).flatten()?;
+            let name = read_link(link).map(|link| link.name);
+            Some(json!({ "kind": "carrier", "interface": name, "carrierUp": false }))
+        }
+        RouteNetlinkMessage::NewRoute(ref route) | RouteNetlinkMessage::DelRoute(ref route) => {
+            let mut route = read_default_route(route)?;
+            if !route.next_hops.is_empty() {
+                route
+                    .next_hops
+                    .retain(|hop| carriers.get(&hop.interface_index) != Some(&None));
+                if route.next_hops.is_empty() {
+                    return None;
+                }
+            }
+            let action = if matches!(message, RouteNetlinkMessage::NewRoute(_)) {
+                "added"
+            } else {
+                "removed"
+            };
+            Some(route_event(action, &route))
+        }
+        _ => None,
     }
 }
 
