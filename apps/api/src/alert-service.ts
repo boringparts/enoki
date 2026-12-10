@@ -21,7 +21,12 @@ import {
   deriveNodeIndicator,
   withAlertIndicators,
 } from "@enoki/core";
-import type { AlertRevision, AlertSignal, CenterDatabase } from "@enoki/db";
+import type {
+  AlertRevision,
+  AlertSignal,
+  CenterDatabase,
+  StoredAlertRuntimeRecord,
+} from "@enoki/db";
 import type { AlertProbeSnapshot, LensAlertSnapshot } from "@enoki/engine";
 
 import type { Observability } from "./observability.ts";
@@ -189,7 +194,8 @@ export function createAlertService({
   };
   type ObserverCatchupState = {
     readonly observerId: string;
-    readonly frontierOrigin: Map<string, AlertRuntime | null>;
+    readonly frontierOrigin: Map<string, StoredAlertRuntimeRecord | null>;
+    readonly replayRuntimes: Map<string, StoredAlertRuntimeRecord | null>;
     readonly frontierLatestEvent: Map<string, AlertTransitionEvent>;
     readonly catchupPaths: Set<string>;
     readonly ownedNodeIds: Set<string>;
@@ -247,6 +253,7 @@ export function createAlertService({
       state = {
         observerId,
         frontierOrigin: new Map(),
+        replayRuntimes: new Map(),
         frontierLatestEvent: new Map(),
         catchupPaths: new Set(),
         ownedNodeIds,
@@ -291,10 +298,33 @@ export function createAlertService({
     }
   }
 
+  function readRuntimeForInstance(instanceKey: string) {
+    const separator = instanceKey.indexOf("\0");
+    return database.readAlertRuntimeRecord(
+      instanceKey.slice(0, separator),
+      instanceKey.slice(separator + 1),
+    );
+  }
+
+  function writeRuntimeForInstance(
+    instanceKey: string,
+    origin: StoredAlertRuntimeRecord | null,
+  ): void {
+    if (origin !== null) {
+      database.writeAlertRuntime(origin);
+    } else {
+      const separator = instanceKey.indexOf("\0");
+      database.removeAlertRuntime(
+        instanceKey.slice(0, separator),
+        instanceKey.slice(separator + 1),
+      );
+    }
+  }
+
   function recordFrontierOriginIfUnset(
     activeCatchupTargets: readonly ObserverCatchupState[] | undefined,
     instanceKey: string,
-    previous: AlertRuntime | undefined,
+    previous: StoredAlertRuntimeRecord | undefined,
   ): void {
     if (
       activeCatchupTargets === undefined ||
@@ -387,7 +417,11 @@ export function createAlertService({
   }): AlertTransitionEvent | undefined {
     const subjectKey = input.subjectNodeId ?? "";
     const instanceKey = `${input.alertKey}\0${subjectKey}`;
-    const previous = database.readAlertRuntime(input.alertKey, subjectKey);
+    const previousRecord = database.readAlertRuntimeRecord(
+      input.alertKey,
+      subjectKey,
+    );
+    const previous = previousRecord?.runtime;
     if (
       !input.allowStaleFrontier &&
       input.replay &&
@@ -401,7 +435,11 @@ export function createAlertService({
       input.catchupStates !== undefined && input.catchupStates.length > 0
         ? targetCatchupStates(input.catchupStates, input.subjectNodeId)
         : undefined;
-    recordFrontierOriginIfUnset(activeCatchupTargets, instanceKey, previous);
+    recordFrontierOriginIfUnset(
+      activeCatchupTargets,
+      instanceKey,
+      previousRecord,
+    );
     const { runtime, transition } = advanceAlertRuntime({
       previous,
       revisionId: input.revisionId,
@@ -1746,6 +1784,16 @@ export function createAlertService({
 
       let sliceCompleted = false;
       try {
+        for (const state of catchupStates) {
+          for (const key of state.replayRuntimes.keys()) {
+            state.frontierOrigin.set(key, readRuntimeForInstance(key) ?? null);
+          }
+        }
+        for (const state of catchupStates) {
+          for (const [key, record] of state.replayRuntimes) {
+            writeRuntimeForInstance(key, record);
+          }
+        }
         while (nextIndex < endIndex) {
           const entry = changes[nextIndex]!;
           nextIndex++;
@@ -1962,7 +2010,7 @@ export function createAlertService({
                 existingTail !== undefined
                   ? Math.min(existingTail.minAt, minHistAt)
                   : minHistAt;
-              recordFrontierOriginIfUnset(targets, instanceKey, record.runtime);
+              recordFrontierOriginIfUnset(targets, instanceKey, record);
               const existingTransitions =
                 database.readAlertTransitionsForInstance(
                   record.alertKey,
@@ -2172,40 +2220,33 @@ export function createAlertService({
             const convergedTransitions: AlertTransitionEvent[] = [];
             const convergedKeys = new Set<string>();
             for (const state of catchupStates) {
-              for (const [instanceKey, origin] of state.frontierOrigin) {
+              for (const [instanceKey, originRecord] of state.frontierOrigin) {
                 if (convergedKeys.has(instanceKey)) continue;
-                const event = state.frontierLatestEvent.get(instanceKey);
-                if (event === undefined) continue;
                 convergedKeys.add(instanceKey);
-                const separator = instanceKey.indexOf("\0");
-                const alertKey = instanceKey.slice(0, separator);
-                const subjectKey = instanceKey.slice(separator + 1);
                 if (leaseDeferredKeys?.has(instanceKey)) {
-                  // Preserve the historical events, but don't let an unconfirmed
-                  // replay result take over the live incident state.
-                  const record = database.readAlertRuntimeRecord(
-                    alertKey,
-                    subjectKey,
-                  );
-                  if (origin === null)
-                    database.removeAlertRuntime(alertKey, subjectKey);
-                  else if (record !== undefined)
-                    database.writeAlertRuntime({
-                      ...record,
-                      revisionId:
-                        origin.confirmed?.revisionId ?? record.revisionId,
-                      runtime: origin,
-                    });
+                  // A lease-deferred pass cannot promote replay into live state.
+                  writeRuntimeForInstance(instanceKey, originRecord);
                   continue;
                 }
-                const currentRuntime = database.readAlertRuntime(
-                  alertKey,
-                  subjectKey,
-                );
+                const event = state.frontierLatestEvent.get(instanceKey);
+                if (event === undefined) continue;
+                const currentRuntime =
+                  readRuntimeForInstance(instanceKey)?.runtime;
+                const origin = originRecord?.runtime;
                 const originState: AlertState =
                   origin?.confirmed?.verdict.state ?? "unknown";
                 const currentState: AlertState =
                   currentRuntime?.confirmed?.verdict.state ?? "unknown";
+                if (
+                  !sawLiveOrFrontierTrigger &&
+                  currentRuntime?.latest.state !== currentState
+                ) {
+                  // A replay may run after a newer live input has already
+                  // been processed. Its result must agree with the current
+                  // evaluation before it can take over the live runtime.
+                  writeRuntimeForInstance(instanceKey, originRecord);
+                  continue;
+                }
                 const currentActive =
                   currentState === "warning" || currentState === "critical";
                 const sameState = originState === currentState;
@@ -2228,6 +2269,18 @@ export function createAlertService({
             }
             if (convergedTransitions.length > 0) {
               liveListener?.(convergedTransitions);
+            }
+          }
+        } else {
+          // Persist the live baseline between slices. A stalled session or
+          // process restart can discard replay state without changing it.
+          for (const state of catchupStates) {
+            for (const [key, origin] of state.frontierOrigin) {
+              state.replayRuntimes.set(
+                key,
+                readRuntimeForInstance(key) ?? null,
+              );
+              writeRuntimeForInstance(key, origin);
             }
           }
         }
@@ -2750,7 +2803,10 @@ export function createAlertService({
         for (const state of pendingCatchupsByObserver.values()) {
           state.catchupPaths.delete(path);
           for (const key of state.frontierOrigin.keys()) {
-            if (key.startsWith(prefix)) state.frontierOrigin.delete(key);
+            if (key.startsWith(prefix)) {
+              state.frontierOrigin.delete(key);
+              state.replayRuntimes.delete(key);
+            }
           }
           for (const key of state.frontierLatestEvent.keys()) {
             if (key.startsWith(prefix)) state.frontierLatestEvent.delete(key);

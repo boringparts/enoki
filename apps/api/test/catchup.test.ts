@@ -2198,3 +2198,188 @@ export default {
     );
   });
 });
+
+for (const order of ["drained", "reordered", "restart", "open-restart"]) {
+  void it(`keeps live incident notifications independent of stalled replay (${order})`, async (t) => {
+    const webhook = await startWebhookRecorder(t);
+    const slices = new Set<() => void>();
+    await (
+      await createTestWorld({
+        scheduleCatchupSlice(slice) {
+          slices.add(slice);
+          return () => {
+            slices.delete(slice);
+          };
+        },
+      })
+    ).run(async (world) => {
+      const client = createScenarioClient(world);
+      const request = centerRequest(world);
+      const observerId = "stalled-replay";
+      const { edgeToken } = await client.issueEdgeToken(observerId);
+      const baseline = world.clock.now();
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "base", baseline, true),
+      );
+      assert.equal(
+        (
+          await request("/api/notification-sinks/ops-hook", "PUT", {
+            kind: "webhook",
+            url: webhook.url,
+          })
+        ).status,
+        200,
+      );
+      const workspace = workspacePullSchema.parse(
+        await (await request("/api/workspace/pull")).json(),
+      );
+      const pushed = await request("/api/workspace/push", "POST", {
+        state: workspace.state,
+        files: {
+          ...workspace.files,
+          "alerts/stalled.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Tracked service",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const value = ctx.node("stalled-replay").metric("probe.ok");
+    return value === undefined ? ctx.unknown() : value === 0 ? ctx.critical() : ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+          "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "stalled") return { sinks: ["ops-hook"] };
+    return ctx.suppress("Unrelated alert");
+  },
+} satisfies NotificationPolicyDefinition;`,
+        },
+      });
+      assert.equal(pushed.status, 200, await pushed.clone().text());
+
+      const alreadyOpen = order === "open-restart";
+      let failureAt = baseline;
+      if (alreadyOpen) {
+        failureAt = world.clock.advance(1_000);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 60_000),
+        );
+      }
+      world.clock.advance(baseline + 20_000 - world.clock.now());
+      const historicalAt = baseline + 5_000;
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(
+          observerId,
+          "old-sample",
+          historicalAt,
+          alreadyOpen,
+          5_000,
+        ),
+      );
+      if (order !== "reordered") {
+        for (const slice of slices) {
+          slices.delete(slice);
+          slice();
+        }
+        await world.waitForCatchupIdle();
+      }
+      const events = async () =>
+        timelineSurfaceSchema
+          .parse(await (await request("/api/timeline?alert=stalled")).json())
+          .events.filter((event) => event.kind === "transitionEvent");
+      const history = [
+        [historicalAt, alreadyOpen ? "ok" : "critical"],
+        ...(alreadyOpen ? [[failureAt, "critical"]] : []),
+      ];
+      assert.deepEqual(
+        (await events()).map(({ observedAt, toState }) => [
+          observedAt,
+          toState,
+        ]),
+        order === "reordered" ? [] : history,
+      );
+      const diagnostics = diagnosticsSnapshotSchema.parse(
+        await (await request("/api/diagnostics")).json(),
+      );
+      const outbox = diagnostics.entries.find(
+        ({ category }) => category === "outbox",
+      );
+      assert.equal(outbox?.counters.enqueued ?? 0, alreadyOpen ? 1 : 0);
+
+      if (order === "restart" || alreadyOpen) await world.restart(100_000);
+      else world.clock.advance(100_000);
+      const wake = world.clock.now();
+      if (order === "reordered")
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-healthy", wake, true, 120_000),
+        );
+      const tail = await fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          envelopes: [],
+          disconnectionRecord: {
+            startedAt: baseline + 2_000,
+            recoveredAt: wake,
+            frozenSnapshot: { bufferedCount: 1 },
+          },
+        }),
+      });
+      assert.equal(tail.status, 202);
+      for (const slice of slices) {
+        slices.delete(slice);
+        slice();
+      }
+      await world.waitForCatchupIdle();
+
+      if (!alreadyOpen) {
+        failureAt = world.clock.advance(1);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 120_000),
+        );
+      }
+      const recoveryAt = world.clock.advance(1);
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "live-recovery", recoveryAt, true, 120_000),
+      );
+      for (
+        let attempt = 0;
+        attempt < 100 && webhook.deliveries.length < 2;
+        attempt++
+      ) {
+        await delay(10);
+      }
+      assert.deepEqual(
+        webhook.deliveries.map(({ parsed }) => {
+          const { action, observedAt, activeSince } =
+            notificationWebhookPayloadSchema.parse(parsed);
+          return [action, observedAt, activeSince];
+        }),
+        [
+          ["open", failureAt, failureAt],
+          ["recover", recoveryAt, failureAt],
+        ],
+      );
+      assert.deepEqual(
+        (await events()).map(({ observedAt, toState }) => [
+          observedAt,
+          toState,
+        ]),
+        [
+          [recoveryAt, "ok"],
+          ...(alreadyOpen ? history : [[failureAt, "critical"], ...history]),
+        ],
+      );
+    });
+  });
+}
