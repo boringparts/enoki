@@ -1546,76 +1546,119 @@ export default {
   });
 });
 
-void it("records explicit unknown from a new probe sample during startup grace", async () => {
+void it("distinguishes explicit unknown from lease-driven unknown on fresh input during startup grace", async () => {
   await (
-    await createTestWorld({ leaseExpiryGraceMs: 60_000 })
+    await createTestWorld()
   ).run(async (world) => {
     const client = createScenarioClient(world);
     const request = centerRequest(world);
     const t0 = world.clock.now();
-    const { edgeToken } = await client.issueEdgeToken("grace-node");
+    const node = "grace-node";
+    const { edgeToken } = await client.issueEdgeToken(node);
     await client.ingest(
       edgeToken,
-      probeEnvelope("grace-node", "base", t0, { rttMs: 1 }),
+      probeEnvelope(node, "base", t0, { rttMs: 0 }),
     );
     await client.ingest(
       edgeToken,
-      probeEnvelope("grace-node", "aux", t0, {
+      probeEnvelope(node, "aux", t0, {
         collectorId: "auxiliary",
         leaseMs: 5_000,
         ip: "auxiliary",
       }),
     );
-    const activatedAt = t0;
     const pulled = workspacePullSchema.parse(
       await (await request("/api/workspace/pull")).json(),
     );
-    const push = await request("/api/workspace/push", "POST", {
-      state: pulled.state,
-      files: {
-        ...pulled.files,
-        "probes/optional.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+    const files = { ...pulled.files };
+    for (const [id, condition] of [
+      ["explicit", "rtt === 7"],
+      ["guarded", "!auxiliaryFresh"],
+    ]) {
+      files[`probes/${id}.ts`] =
+        `import type { ProbeDefinition } from "@enoki/sdk";
 export default {
-  name: "Optional detail",
-  source: "grace-node",
+  name: "${id}",
+  source: "${node}",
   evaluate(ctx) {
     const auxiliaryFresh = ctx.self.isFresh("egress.ai.ip");
     const rtt = ctx.self.metric("egress.ai.rtt_ms");
-    if (rtt === 7) return ctx.unknown();
-    return ctx.up({ value: auxiliaryFresh ? 1 : 0 });
+    if (${condition}) return ctx.unknown();
+    return ctx.up({ value: auxiliaryFresh ? rtt : 0 });
   },
-} satisfies ProbeDefinition;`,
-      },
+} satisfies ProbeDefinition;`;
+      files[`alerts/${id}.ts`] =
+        `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "${id}",
+  debounce: 2,
+  evaluate(ctx) {
+    const node = ctx.node("${node}");
+    const auxiliaryFresh = node.isFresh("egress.ai.ip");
+    const rtt = node.metric("egress.ai.rtt_ms");
+    if (${condition}) return ctx.unknown();
+    return rtt > 0 ? ctx.critical({ value: auxiliaryFresh ? rtt : 0 }) : ctx.ok();
+  },
+} satisfies AlertDefinition;`;
+    }
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files,
     });
     assert.equal(push.status, 200, await push.clone().text());
-    world.clock.advance(10_000);
-    const before = probeResultResponseSchema.parse(
-      await (await request("/api/probes/optional/result")).json(),
-    );
-    assert.equal(before.status === "evaluated" && before.verdict.state, "up");
-
-    const nextAt = world.clock.advance(1_000);
-    await client.ingest(
-      edgeToken,
-      probeEnvelope("grace-node", "next", nextAt, { rttMs: 7 }),
-    );
-    const { evaluations } = probeEvaluationsResponseSchema.parse(
-      await (await request("/api/probes/optional/evaluations")).json(),
-    );
-    assert.deepEqual(
-      evaluations
-        .toSorted((a, b) => a.observedAt - b.observedAt)
-        .map((entry) => [
-          entry.observedAt,
-          entry.outcome.status === "evaluated"
-            ? entry.outcome.verdict.state
-            : entry.outcome.status,
-        ]),
-      [
-        [activatedAt, "up"],
-        [nextAt, "unknown"],
-      ],
-    );
+    for (const [index, delta, rttMs] of [
+      [1, 1_000, 1],
+      [2, 1_000, 2],
+      [3, 9_000, 7],
+      [4, 1_000, 7],
+    ] as const) {
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(node, `sample-${index}`, world.clock.advance(delta), {
+          rttMs,
+        }),
+      );
+    }
+    for (const id of ["explicit", "guarded"]) {
+      const { evaluations } = probeEvaluationsResponseSchema.parse(
+        await (await request(`/api/probes/${id}/evaluations`)).json(),
+      );
+      const { events } = timelineSurfaceSchema.parse(
+        await (await request(`/api/timeline?alert=${id}`)).json(),
+      );
+      const expectedProbes = [
+        [t0, "up"],
+        [t0 + 1_000, "up"],
+        [t0 + 2_000, "up"],
+      ];
+      const expectedAlerts = [[t0 + 2_000, "ok", "critical"]];
+      if (id === "explicit") {
+        expectedProbes.push([t0 + 11_000, "unknown"], [t0 + 12_000, "unknown"]);
+        expectedAlerts.unshift([t0 + 12_000, "critical", "unknown"]);
+      }
+      assert.deepEqual(
+        evaluations
+          .toSorted((a, b) => a.observedAt - b.observedAt)
+          .map(({ observedAt, outcome }) => [
+            observedAt,
+            outcome.status === "evaluated"
+              ? outcome.verdict.state
+              : outcome.status,
+          ]),
+        expectedProbes,
+        id,
+      );
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.kind === "transitionEvent"
+            ? [[event.observedAt, event.fromState, event.toState]]
+            : [],
+        ),
+        expectedAlerts,
+        id,
+      );
+    }
   });
 });
 
