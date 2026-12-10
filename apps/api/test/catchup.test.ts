@@ -1466,13 +1466,22 @@ const deferredDebounceCases: readonly {
     ],
   },
   {
-    label: "preserves the incident already confirmed by replay",
+    label: "preserves the incident already confirmed by replay on completion",
     batches: [
       [27_000, 95],
       [28_000, 95],
     ],
     confirmedAt: 6_000,
     completes: true,
+    historicalConfirmation: 6_000,
+  },
+  {
+    label: "preserves the incident already confirmed by replay on timeout",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+    ],
+    confirmedAt: 6_000,
     historicalConfirmation: 6_000,
   },
   {

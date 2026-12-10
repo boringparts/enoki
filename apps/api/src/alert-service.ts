@@ -298,11 +298,66 @@ export function createAlertService({
     now: number,
     excludeObserverIds?: ReadonlySet<string>,
   ): void {
+    const stalled: ObserverCatchupState[] = [];
     for (const [obsId, state] of pendingCatchupsByObserver) {
       if (excludeObserverIds?.has(obsId)) continue;
       if (isStalledCatchup(state, now)) {
         pendingCatchupsByObserver.delete(obsId);
+        stalled.push(state);
       }
+    }
+    if (stalled.length === 0 || deferredAlerts.size === 0) return;
+    const pending = collectOtherPendingScope();
+    for (const state of stalled) {
+      const releasedKeys = new Set<string>();
+      const releasedPaths = new Set<string>();
+      for (const [key, replay] of state.replayRuntimes) {
+        if (
+          replay !== null &&
+          state.frontierLatestEvent.has(key) &&
+          deferredAlerts.has(key) &&
+          !pending.instanceKeys.has(key) &&
+          !pending.nodeIds.has(replay.subjectNodeId)
+        ) {
+          releasedKeys.add(key);
+          releasedPaths.add(replay.alertKey);
+        }
+      }
+      if (releasedKeys.size === 0) continue;
+      // A timeout releases only the instances with held live input. The saved
+      // replay frontier still goes through the current-frame convergence check.
+      database.transact(() => {
+        const catchupStates = [state];
+        const unavailableFrontierKeys = new Set<string>();
+        loadReplayRuntimes(catchupStates, releasedKeys);
+        const frame = observationFrame(database, now);
+        const expiry = evaluatePass(frame, now, {
+          replay: true,
+          cleanRetired: false,
+          includeBuiltins: false,
+          ruleFilter: (rule) => releasedPaths.has(rule.path),
+          suppressNotifications: true,
+          onlyInstanceKeys: releasedKeys,
+          unavailableFrontierKeys,
+          catchupStates,
+          batchScope: {
+            hostMaxAt: new Map(),
+            signalMaxAt: new Map(),
+            probeMaxAt: new Map(),
+            hasTopologyChange: false,
+            hasLiveTrigger: false,
+            isHistoricalPass: false,
+            catchupStates,
+          },
+        });
+        reconcileCatchupTransitions(
+          catchupStates,
+          unavailableFrontierKeys,
+          false,
+          releasedKeys,
+        );
+        recordLiveExpiry(now, expiry);
+      });
     }
   }
 
@@ -326,6 +381,26 @@ export function createAlertService({
         instanceKey.slice(0, separator),
         instanceKey.slice(separator + 1),
       );
+    }
+  }
+
+  function loadReplayRuntimes(
+    catchupStates: readonly ObserverCatchupState[],
+    onlyInstanceKeys?: ReadonlySet<string>,
+  ): void {
+    for (const state of catchupStates) {
+      for (const key of state.replayRuntimes.keys()) {
+        if (onlyInstanceKeys !== undefined && !onlyInstanceKeys.has(key))
+          continue;
+        state.frontierOrigin.set(key, readRuntimeForInstance(key) ?? null);
+      }
+    }
+    for (const state of catchupStates) {
+      for (const [key, record] of state.replayRuntimes) {
+        if (onlyInstanceKeys !== undefined && !onlyInstanceKeys.has(key))
+          continue;
+        writeRuntimeForInstance(key, record);
+      }
     }
   }
 
@@ -1227,6 +1302,7 @@ export function createAlertService({
       unavailableFrontierKeys,
       skipNodeIds = new Set<string>(),
       skipInstanceKeys = new Set<string>(),
+      onlyInstanceKeys,
       catchupStates = [],
       batchScope,
       probeEvents,
@@ -1251,6 +1327,7 @@ export function createAlertService({
       unavailableFrontierKeys?: Set<string> | undefined;
       skipNodeIds?: ReadonlySet<string>;
       skipInstanceKeys?: ReadonlySet<string>;
+      onlyInstanceKeys?: ReadonlySet<string>;
       catchupStates?: readonly ObserverCatchupState[];
       batchScope?: BatchScopeContext | undefined;
       probeEvents?: ReadonlyMap<string, number> | undefined;
@@ -1373,6 +1450,8 @@ export function createAlertService({
         }
         const subjectKey = subjectNodeId ?? "";
         const dedupKey = `${rule.path}\0${subjectKey}`;
+        if (onlyInstanceKeys !== undefined && !onlyInstanceKeys.has(dedupKey))
+          continue;
         const blocked =
           (subjectNodeId !== undefined && skipNodeIds.has(subjectNodeId)) ||
           skipInstanceKeys.has(dedupKey);
@@ -1614,6 +1693,69 @@ export function createAlertService({
       liveListener?.(transitions);
     }
     return passNextExpiryAt;
+  }
+
+  function reconcileCatchupTransitions(
+    catchupStates: readonly ObserverCatchupState[],
+    unavailableFrontierKeys: ReadonlySet<string>,
+    sawLiveTrigger: boolean,
+    onlyInstanceKeys?: ReadonlySet<string>,
+  ): void {
+    const convergedTransitions: AlertTransitionEvent[] = [];
+    const convergedKeys = new Set<string>();
+    for (const state of catchupStates) {
+      for (const [instanceKey, originRecord] of state.frontierOrigin) {
+        if (
+          onlyInstanceKeys !== undefined &&
+          !onlyInstanceKeys.has(instanceKey)
+        )
+          continue;
+        if (convergedKeys.has(instanceKey)) continue;
+        convergedKeys.add(instanceKey);
+        if (unavailableFrontierKeys.has(instanceKey)) {
+          writeRuntimeForInstance(instanceKey, originRecord);
+          continue;
+        }
+        const event = state.frontierLatestEvent.get(instanceKey);
+        if (event === undefined) continue;
+        const currentRuntime = readRuntimeForInstance(instanceKey)?.runtime;
+        const origin = originRecord?.runtime;
+        const originState = origin?.confirmed?.verdict.state ?? "unknown";
+        const currentState =
+          currentRuntime?.confirmed?.verdict.state ?? "unknown";
+        const originActiveSince = origin?.activeSince;
+        const currentActiveSince = currentRuntime?.activeSince;
+        if (
+          !sawLiveTrigger &&
+          (currentRuntime?.latest.state !== currentState ||
+            (originActiveSince !== undefined &&
+              (currentActiveSince ?? event.observedAt) < originActiveSince))
+        ) {
+          // The current frame must support the replayed verdict. A newer live
+          // incident can already own the notification thread.
+          writeRuntimeForInstance(instanceKey, originRecord);
+          continue;
+        }
+        const currentActive =
+          currentState === "warning" || currentState === "critical";
+        const sameState = originState === currentState;
+        const reopenedIncident =
+          currentActive && originActiveSince !== currentActiveSince;
+        if (sameState && !reopenedIncident) continue;
+        if (!currentActive && originActiveSince === undefined) continue;
+        convergedTransitions.push({
+          ...event,
+          fromState: originState,
+          ...(origin?.confirmed === undefined
+            ? {}
+            : { previousRevisionId: origin.confirmed.revisionId }),
+          ...(!currentActive && originActiveSince !== undefined
+            ? { activeSince: originActiveSince }
+            : {}),
+        });
+      }
+    }
+    if (convergedTransitions.length > 0) liveListener?.(convergedTransitions);
   }
 
   function createAcceptBatch(
@@ -1969,16 +2111,7 @@ export function createAlertService({
 
       let sliceCompleted = false;
       try {
-        for (const state of catchupStates) {
-          for (const key of state.replayRuntimes.keys()) {
-            state.frontierOrigin.set(key, readRuntimeForInstance(key) ?? null);
-          }
-        }
-        for (const state of catchupStates) {
-          for (const [key, record] of state.replayRuntimes) {
-            writeRuntimeForInstance(key, record);
-          }
-        }
+        loadReplayRuntimes(catchupStates);
         while (nextIndex < endIndex) {
           const entry = changes[nextIndex]!;
           nextIndex++;
@@ -2401,64 +2534,14 @@ export function createAlertService({
           recordLiveExpiry(frontierAt, passExpiry);
 
           if (captureOrigins) {
-            const convergedTransitions: AlertTransitionEvent[] = [];
-            const convergedKeys = new Set<string>();
             for (const state of catchupStates) {
-              for (const [instanceKey, originRecord] of state.frontierOrigin) {
-                if (convergedKeys.has(instanceKey)) continue;
-                convergedKeys.add(instanceKey);
-                if (unavailableFrontierKeys.has(instanceKey)) {
-                  writeRuntimeForInstance(instanceKey, originRecord);
-                  continue;
-                }
-                const event = state.frontierLatestEvent.get(instanceKey);
-                if (event === undefined) continue;
-                const currentRuntime =
-                  readRuntimeForInstance(instanceKey)?.runtime;
-                const origin = originRecord?.runtime;
-                const originState: AlertState =
-                  origin?.confirmed?.verdict.state ?? "unknown";
-                const currentState: AlertState =
-                  currentRuntime?.confirmed?.verdict.state ?? "unknown";
-                const originActiveSince = origin?.activeSince;
-                const currentActiveSince = currentRuntime?.activeSince;
-                if (
-                  !sawLiveTrigger &&
-                  (currentRuntime?.latest.state !== currentState ||
-                    (originActiveSince !== undefined &&
-                      (currentActiveSince ?? event.observedAt) <
-                        originActiveSince))
-                ) {
-                  // The current frame must support the replayed verdict. A
-                  // newer live incident can already own the notification thread.
-                  writeRuntimeForInstance(instanceKey, originRecord);
-                  continue;
-                }
-                const currentActive =
-                  currentState === "warning" || currentState === "critical";
-                const sameState = originState === currentState;
-                const reopenedIncident =
-                  currentActive && originActiveSince !== currentActiveSince;
-                if (sameState && !reopenedIncident) continue;
-                if (!currentActive && originActiveSince === undefined) {
-                  continue;
-                }
-                convergedTransitions.push({
-                  ...event,
-                  fromState: originState,
-                  ...(origin?.confirmed === undefined
-                    ? {}
-                    : { previousRevisionId: origin.confirmed.revisionId }),
-                  ...(!currentActive && originActiveSince !== undefined
-                    ? { activeSince: originActiveSince }
-                    : {}),
-                });
-              }
               pendingCatchupsByObserver.delete(state.observerId);
             }
-            if (convergedTransitions.length > 0) {
-              liveListener?.(convergedTransitions);
-            }
+            reconcileCatchupTransitions(
+              catchupStates,
+              unavailableFrontierKeys,
+              sawLiveTrigger,
+            );
           }
         } else {
           // Persist the live baseline between slices. A stalled session or
