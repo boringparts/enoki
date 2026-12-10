@@ -29,7 +29,7 @@ COPY apps/web apps/web
 
 RUN pnpm exec turbo run build --filter @enoki/api --filter @enoki/web
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store --mount=type=cache,target=/root/.cache/pnpm \
-    pnpm --filter @enoki/api deploy --prod --offline --no-runtime /app
+    pnpm --filter @enoki/api deploy --prod --prefer-offline --no-runtime /app
 
 FROM node:26.13.1-bookworm-slim AS runtime
 WORKDIR /app
