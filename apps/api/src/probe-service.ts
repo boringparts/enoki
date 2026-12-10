@@ -21,6 +21,7 @@ import type { Observability } from "./observability.ts";
 import {
   createQueryContext,
   envelopeSignals,
+  probeEnvelopeTrigger,
   evaluateProbe,
   observationFrame,
   readSignals,
@@ -55,6 +56,7 @@ export type HostProbeSnapshot = {
   readonly ownerNodeId: string;
   readonly status: "evaluated" | "failed" | "insufficient";
   readonly verdict?: ProbeVerdict;
+  readonly staleInput?: boolean;
   readonly reading?: ProgrammaticReading;
   readonly error?: string;
   readonly retainedFrom?: number;
@@ -70,10 +72,17 @@ export function createProbeService(
 ) {
   let lastSweep: number | undefined;
 
+  const scheduled = new Map<
+    string,
+    { revisionId: number; evaluatedAt: number; result: RunResult }
+  >();
+
   type RunResult =
     | {
         status: "evaluated";
         verdict: ProbeVerdict;
+        nextExpiryAt: number;
+        staleInput: boolean;
         signals: ProbeSignal[];
       }
     | {
@@ -97,7 +106,7 @@ export function createProbeService(
       }
     };
     try {
-      const { verdict } = evaluateProbe(
+      const { verdict, nextExpiryAt, staleInput } = evaluateProbe(
         database,
         frame,
         rule,
@@ -114,6 +123,8 @@ export function createProbeService(
       return {
         status: "evaluated",
         verdict,
+        nextExpiryAt: verdict.state === "unknown" ? Infinity : nextExpiryAt,
+        staleInput,
         signals: [...dependencies.values()],
       };
     } catch (error) {
@@ -162,6 +173,32 @@ export function createProbeService(
     });
   }
 
+  function reviewExpiries(
+    rule: ProbeRevision,
+    result: RunResult,
+    now: number,
+  ): RunResult {
+    while (result.status === "evaluated" && result.nextExpiryAt <= now) {
+      const boundary = result.nextExpiryAt;
+      const frame = observationFrame(database, boundary);
+      if (ruleTargetsRetired(rule, frame, database)) {
+        return { ...result, nextExpiryAt: Infinity };
+      }
+      const next = run(rule, frame, now);
+      if (
+        result.verdict.state !== "unknown" &&
+        next.status === "evaluated" &&
+        next.verdict.state === "unknown" &&
+        next.staleInput
+      ) {
+        record(rule, `expiry:${rule.revisionId}:${boundary}`, boundary, next);
+      }
+      setDependencies(rule, frame, next.signals);
+      result = next;
+    }
+    return result;
+  }
+
   function createAcceptBatch(
     envelopes: readonly ObservationEnvelope[],
     now: number,
@@ -176,6 +213,13 @@ export function createProbeService(
     };
     const pendingReplay = new Map<string, LiveTrigger>();
     const pendingLive = new Map<string, LiveTrigger>();
+    const historicalDependencies = new Map<
+      number,
+      {
+        signals: readonly ProbeSignal[];
+        targetId: string | undefined;
+      }
+    >();
     let nextIndex = 0;
 
     function createSliceReaders() {
@@ -218,6 +262,8 @@ export function createProbeService(
           trigger,
           recordedHistory,
         }: LiveTrigger): void => {
+          const previous = scheduled.get(rule.path);
+          if (previous !== undefined && previous.evaluatedAt > now) return;
           const currentFrame = frame(now);
           const result = run(rule, currentFrame, now, queryAt(now));
           // Record when the envelope arrives at now OR when historical pass skipped recording
@@ -226,6 +272,11 @@ export function createProbeService(
             record(rule, trigger, now, result);
           }
           setDependencies(rule, currentFrame, result.signals);
+          scheduled.set(rule.path, {
+            revisionId: rule.revisionId,
+            evaluatedAt: now,
+            result,
+          });
         },
       };
     }
@@ -237,6 +288,7 @@ export function createProbeService(
       const liveRules = database
         .readRules(undefined, "probe")
         .filter((rule) => !ruleTargetsRetired(rule, frame(now), database));
+      const liveRevisionIds = new Set(liveRules.map((rule) => rule.revisionId));
       const endIndex = Math.min(
         envelopes.length,
         nextIndex + Math.max(1, limit),
@@ -260,23 +312,45 @@ export function createProbeService(
               }),
             ),
           );
-        const trigger = JSON.stringify([
-          "envelope",
-          change.observerId,
-          change.envelopeId,
-        ]);
+        const trigger = probeEnvelopeTrigger(change);
+        const livePaths = database.probesForSignals(signals);
         const historical = new Set<string>();
         if (at < now && at >= retainedFrom) {
           for (const rule of database.readRules(at, "probe")) {
             if (skipHistorical(rule, at)) continue;
-            const result = run(rule, frame(at), now, queryAt(at));
-            if (!matches(result.signals)) continue;
+            if (
+              !replay &&
+              liveRevisionIds.has(rule.revisionId) &&
+              !livePaths.has(rule.path)
+            )
+              continue;
+            const currentFrame = frame(at);
+            const previous = historicalDependencies.get(rule.revisionId);
+            const targetId =
+              rule.binding.targetAddress === undefined
+                ? undefined
+                : resolveRuleTarget(rule, currentFrame, database).nodeId;
+            const targetChanged =
+              previous !== undefined &&
+              change.output.topology !== undefined &&
+              targetId !== previous.targetId;
+            if (
+              previous !== undefined &&
+              !matches(previous.signals) &&
+              !targetChanged
+            )
+              continue;
+            const result = run(rule, currentFrame, now, queryAt(at));
+            historicalDependencies.set(rule.revisionId, {
+              signals: result.signals,
+              targetId,
+            });
+            if (!matches(result.signals) && !targetChanged) continue;
             record(rule, trigger, at, result);
             historical.add(rule.path);
           }
         }
 
-        const livePaths = database.probesForSignals(signals);
         const topologyChanged = change.output.topology !== undefined;
         for (const rule of liveRules) {
           let targetChanged = false;
@@ -295,6 +369,15 @@ export function createProbeService(
           const recordedHistory = historical.has(rule.path);
           if (!livePaths.has(rule.path) && !recordedHistory && !targetChanged)
             continue;
+          const previous = scheduled.get(rule.path);
+          if (!replay && previous?.revisionId === rule.revisionId) {
+            const result = reviewExpiries(rule, previous.result, at);
+            scheduled.set(rule.path, {
+              revisionId: rule.revisionId,
+              evaluatedAt: previous.evaluatedAt,
+              result,
+            });
+          }
           const live: LiveTrigger = {
             rule,
             at,
@@ -616,7 +699,9 @@ export function createProbeService(
           : { targetId: outcome.targetId }),
         ownerNodeId: outcome.ownerNodeId,
         status: outcome.status,
-        ...(outcome.status === "evaluated" ? { verdict: outcome.verdict } : {}),
+        ...(outcome.status === "evaluated"
+          ? { verdict: outcome.verdict, staleInput: outcome.staleInput }
+          : {}),
         ...(reading === undefined ? {} : { reading }),
         ...(outcome.status === "failed" ? { error: outcome.error } : {}),
         ...(outcome.status === "insufficient"
@@ -661,35 +746,64 @@ export function createProbeService(
       now: number,
     ): void {
       if (revision === undefined) {
+        scheduled.delete(path);
         database.removeProbeDependencies(path);
         return;
       }
       const frame = observationFrame(database, now);
       if (ruleTargetsRetired(revision, frame, database)) {
+        scheduled.delete(path);
         database.removeProbeDependencies(path);
         return;
       }
       const result = run(revision, frame, now);
       record(revision, `revision:${revision.revisionId}`, now, result);
       setDependencies(revision, frame, result.signals);
+      scheduled.set(path, {
+        revisionId: revision.revisionId,
+        evaluatedAt: now,
+        result,
+      });
     },
     sweep(now: number): void {
-      if (lastSweep !== undefined && now - lastSweep < sweepInterval) return;
+      const periodicSweep =
+        lastSweep === undefined || now - lastSweep >= sweepInterval;
+      if (
+        !periodicSweep &&
+        ![...scheduled.values()].some(
+          ({ result }) =>
+            result.status === "evaluated" && result.nextExpiryAt <= now,
+        )
+      )
+        return;
       const rules = database.readRules(undefined, "probe");
       database.transact(() => {
         if (rules.length === 0) return;
-        const frame = observationFrame(database, now);
-        const tick = Math.floor(now / sweepInterval) * sweepInterval;
-        const trigger = `sweep:${tick}`;
         for (const rule of rules) {
-          if (ruleTargetsRetired(rule, frame, database)) continue;
-          if (database.hasProbeEvaluation(rule.path, trigger)) continue;
-          const result = run(rule, frame, now);
-          record(rule, trigger, now, result);
-          setDependencies(rule, frame, result.signals);
+          const previous = scheduled.get(rule.path);
+          let result =
+            previous?.revisionId === rule.revisionId
+              ? previous.result
+              : undefined;
+          if (result === undefined) {
+            // Rebuild the expiry from the last recorded frame after restart.
+            const latest = database.readLatestProbeEvaluation(rule.path, now);
+            if (latest?.revisionId !== rule.revisionId) continue;
+            result = run(
+              rule,
+              observationFrame(database, latest.observedAt),
+              now,
+            );
+          }
+          result = reviewExpiries(rule, result, now);
+          scheduled.set(rule.path, {
+            revisionId: rule.revisionId,
+            evaluatedAt: previous?.evaluatedAt ?? now,
+            result,
+          });
         }
       });
-      lastSweep = now;
+      if (maintain) lastSweep = now;
     },
     readProbe,
     readProbeResults,

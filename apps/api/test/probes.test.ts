@@ -583,12 +583,11 @@ export default {
         await request(`/api/probes/svc/availability?at=${tDelete}`)
       ).json(),
     );
-    // 1 evaluation on activation at t0 + 1 sweep evaluation when clock crossed 30s at tDelete.
-    assert.equal(pastAvail.counts.up, 2);
+    assert.equal(pastAvail.counts.up, 1);
   });
 });
 
-void it("records periodic sweep evaluations on lease expiry and records failed probe outcomes without corrupting availability", async () => {
+void it("records one evaluation at lease expiry and records failed probe outcomes without corrupting availability", async () => {
   await (
     await createTestWorld()
   ).run(async (world) => {
@@ -636,7 +635,23 @@ export default {
 
     // Advance 60s (past 40s lease and crossing 30s sweep boundary): sweep records unknown for expired heartbeat!
     const t60 = t0 + 60_000;
-    world.clock.advance(60_000);
+    world.clock.advance(30_000);
+    world.clock.advance(30_000);
+    world.clock.advance(30_000);
+
+    const heartbeat = probeEvaluationsResponseSchema.parse(
+      await (
+        await request(
+          `/api/probes/heartbeat/evaluations?from=${t0}&at=${t0 + 90_000}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(
+      heartbeat.evaluations
+        .map((entry) => entry.observedAt)
+        .sort((a, b) => a - b),
+      [t0, t0 + 40_000],
+    );
 
     const hbAvail = probeAvailabilityDetailSchema.parse(
       await (
@@ -644,7 +659,7 @@ export default {
       ).json(),
     );
     assert.equal(hbAvail.counts.up, 1);
-    assert.ok(hbAvail.counts.unknown >= 1);
+    assert.equal(hbAvail.counts.unknown, 1);
 
     // Send an envelope that causes throws-later to throw -> failed evaluation recorded, denominator unchanged.
     await client.ingest(
@@ -674,6 +689,41 @@ export default {
       (entry) => entry.outcome.status === "failed",
     );
     assert.ok(failedEntry);
+
+    // A slow collector keeps its sample fresh across ten center sweeps.
+    const slowStart = world.clock.now();
+    for (let sample = 0; sample < 3; sample++) {
+      const at = world.clock.now();
+      await client.ingest(
+        edgeToken,
+        probeEnvelope("swept-node", `slow-${sample}`, at, {
+          leaseMs: 310_000,
+          serviceUp: sample !== 1,
+        }),
+      );
+      for (let tick = 0; tick < 10; tick++) world.clock.advance(30_000);
+      const ambient = probeEnvelope(
+        "swept-node",
+        `aux-${sample}`,
+        world.clock.now(),
+        {
+          collectorId: "auxiliary",
+          rttMs: 11,
+        },
+      );
+      await client.ingest(edgeToken, ambient);
+    }
+    const slow = probeEvaluationsResponseSchema.parse(
+      await (
+        await request(
+          `/api/probes/heartbeat/evaluations?from=${slowStart}&at=${world.clock.now()}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(
+      slow.evaluations.map((entry) => entry.observedAt).sort((a, b) => a - b),
+      [slowStart, slowStart + 300_000, slowStart + 600_000],
+    );
   });
 });
 

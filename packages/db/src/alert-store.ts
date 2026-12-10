@@ -90,6 +90,7 @@ type AlertRuntimeRow = {
   pendingCount: number;
   activeSince: number | null;
   lastObservationAt: number | null;
+  inputStateJson: string | null;
   lastEvaluatedAt: number;
   updatedAt: number;
 };
@@ -161,6 +162,12 @@ function rowToRuntime(row: AlertRuntimeRow): AlertRuntime {
     ...(row.lastObservationAt === null
       ? {}
       : { lastObservationAt: row.lastObservationAt }),
+    ...(row.inputStateJson === null
+      ? {}
+      : (JSON.parse(row.inputStateJson) as Pick<
+          AlertRuntime,
+          "inputProgress" | "inputsStale"
+        >)),
     lastEvaluatedAt: row.lastEvaluatedAt,
   };
 }
@@ -239,6 +246,7 @@ const runtimeColumns = `
   a.pending_count AS pendingCount,
   a.active_since AS activeSince,
   a.last_observation_at AS lastObservationAt,
+  a.input_state_json AS inputStateJson,
   a.last_evaluated_at AS lastEvaluatedAt,
   a.updated_at AS updatedAt
 `;
@@ -297,6 +305,7 @@ export function createAlertStore(sqlite: DatabaseSync) {
       pending_count INTEGER NOT NULL DEFAULT 0,
       active_since INTEGER,
       last_observation_at INTEGER,
+      input_state_json TEXT,
       last_evaluated_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (alert_key, subject_node_id)
@@ -330,6 +339,15 @@ export function createAlertStore(sqlite: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS alert_transitions_by_key_time
       ON alert_transitions(alert_key, observed_at DESC, id DESC);
   `);
+
+  const storedRuntimeColumns = sqlite
+    .prepare("PRAGMA table_info(alert_runtime)")
+    .all();
+  if (
+    !storedRuntimeColumns.some((column) => column.name === "input_state_json")
+  ) {
+    sqlite.exec("ALTER TABLE alert_runtime ADD COLUMN input_state_json TEXT");
+  }
 
   const clearDeps = sqlite.prepare(
     "DELETE FROM alert_dependencies WHERE alert_path = ?",
@@ -395,10 +413,11 @@ export function createAlertStore(sqlite: DatabaseSync) {
       pending_count,
       active_since,
       last_observation_at,
+      input_state_json,
       last_evaluated_at,
       updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(alert_key, subject_node_id) DO UPDATE SET
       alert_id = excluded.alert_id,
       alert_kind = excluded.alert_kind,
@@ -417,6 +436,7 @@ export function createAlertStore(sqlite: DatabaseSync) {
       pending_count = excluded.pending_count,
       active_since = excluded.active_since,
       last_observation_at = excluded.last_observation_at,
+      input_state_json = excluded.input_state_json,
       last_evaluated_at = excluded.last_evaluated_at,
       updated_at = excluded.updated_at
   `);
@@ -572,6 +592,12 @@ export function createAlertStore(sqlite: DatabaseSync) {
         runtime.pendingCount,
         runtime.activeSince ?? null,
         runtime.lastObservationAt ?? null,
+        runtime.inputProgress === undefined && runtime.inputsStale === undefined
+          ? null
+          : JSON.stringify({
+              inputProgress: runtime.inputProgress,
+              inputsStale: runtime.inputsStale,
+            }),
         runtime.lastEvaluatedAt,
         input.updatedAt ?? runtime.lastEvaluatedAt,
       );
