@@ -1259,3 +1259,188 @@ interval_ms = 60000`,
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+void test("honors overload retry hints and reports each recovered outage once", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-overload-"));
+  let status: 429 | 503 | undefined;
+  const rejectedAt: number[] = [];
+  const acceptedAt: number[] = [];
+  const recoveries: DisconnectionReport[] = [];
+  const gateway = ingestServer(async (batch, _request, response) => {
+    if (status !== undefined) {
+      rejectedAt.push(performance.now());
+      response.writeHead(status, { "Retry-After": "1" }).end();
+      status = undefined;
+      return;
+    }
+    acceptedAt.push(performance.now());
+    if (batch.disconnectionRecord !== undefined)
+      recoveries.push(batch.disconnectionRecord);
+    accept(response);
+  });
+  const center = await listen(gateway);
+  const agent = await startEdge(directory, {
+    observerId: "overloaded-edge",
+    token,
+    center,
+    name: "Overload test",
+    interval: 100,
+  });
+  try {
+    for (const [index, code] of ([503, 429] as const).entries()) {
+      await waitFor(
+        () => acceptedAt.length > 0,
+        "Initial upload never arrived",
+      );
+      const previous = acceptedAt.length;
+      status = code;
+      await waitFor(
+        () => recoveries.length > index && acceptedAt.length > previous + 2,
+        `No recovery after HTTP ${code}:\n${agent.lines.join("\n")}`,
+      );
+      assert.equal(recoveries.length, index + 1);
+      const actualDelay = acceptedAt[previous]! - rejectedAt[index]!;
+      assert.ok(
+        actualDelay >= 990,
+        `HTTP ${code} retried after only ${actualDelay}ms`,
+      );
+      const record = recoveries[index]!;
+      assert.equal(record.frozenSnapshot.reason, "upload_rejected");
+      assert.ok(record.recoveredAt - record.startedAt >= 990);
+      if (index > 0)
+        assert.ok(record.startedAt > recoveries[index - 1]!.recoveredAt);
+    }
+  } finally {
+    await agent.stop();
+    await stopServer(gateway);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+const networkChangeTest =
+  "wakes network collection for real links without inventing an upload outage";
+void test(networkChangeTest, async (context) => {
+  // Own the links under test so the suite does not change host networking.
+  if (process.env.ENOKI_EDGE_CONTRACT_NETNS !== "1") {
+    try {
+      await runCommand("unshare", [
+        "--map-root-user",
+        "--net",
+        "ip",
+        "link",
+        "set",
+        "lo",
+        "up",
+      ]);
+    } catch {
+      context.skip(
+        "Requires ip and permission to create a private network namespace",
+      );
+      return;
+    }
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ENOKI_EDGE_CONTRACT_NETNS: "1",
+    };
+    delete env.NODE_TEST_CONTEXT;
+    const { stdout } = await runCommand(
+      "unshare",
+      [
+        "--map-root-user",
+        "--net",
+        process.execPath,
+        "--test",
+        "--test-reporter=tap",
+        `--test-name-pattern=${networkChangeTest}`,
+        fileURLToPath(import.meta.url),
+      ],
+      { env },
+    );
+    assert.match(stdout, /^# pass 1$/m);
+    return;
+  }
+
+  await runCommand("ip", ["link", "set", "lo", "up"]);
+  await runCommand("ip", ["link", "add", "uplink0", "type", "dummy"]);
+  await runCommand("ip", ["link", "set", "uplink0", "up"]);
+  await runCommand("ip", [
+    "link",
+    "add",
+    "veth0",
+    "type",
+    "veth",
+    "peer",
+    "name",
+    "veth1",
+  ]);
+  await runCommand("ip", ["link", "set", "veth0", "up"]);
+  await runCommand("ip", ["link", "set", "veth1", "up"]);
+  await runCommand("ip", ["address", "add", "198.18.10.2/24", "dev", "veth0"]);
+
+  const directory = await mkdtemp(join(tmpdir(), "enoki-edge-netns-"));
+  const samples: ObservationEnvelope[] = [];
+  const recoveries: DisconnectionReport[] = [];
+  let disconnectNext = false;
+  const gateway = ingestServer(async (batch, _request, response) => {
+    if (disconnectNext) {
+      disconnectNext = false;
+      response.destroy();
+      return;
+    }
+    samples.push(
+      ...batch.envelopes.filter(
+        ({ collectorId }) => collectorId === "builtin:network",
+      ),
+    );
+    if (batch.disconnectionRecord !== undefined)
+      recoveries.push(batch.disconnectionRecord);
+    accept(response);
+  });
+  const center = await listen(gateway);
+  const agent = await startEdge(directory, {
+    observerId: "network-events",
+    token,
+    center,
+    name: "Network events",
+    interval: 60_000,
+  });
+  try {
+    await waitFor(
+      () => samples.length === 1,
+      "Initial network observation never arrived",
+    );
+    const keys = samples[0]!.output.metrics?.map(({ key }) => key);
+    assert.ok(keys?.includes("net.uplink0.rx_bytes"));
+    assert.ok(keys?.every((key) => !key.startsWith("net.veth")));
+    assert.equal(samples[0]!.output.topology?.lanInterfaces?.length, 0);
+    await runCommand("ip", ["route", "add", "default", "dev", "veth0"]);
+    await runCommand("ip", ["link", "set", "veth0", "down"]);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(samples.length, 1);
+    assert.equal(recoveries.length, 0);
+
+    await runCommand("ip", ["link", "set", "uplink0", "down"]);
+    await waitFor(
+      () => samples.length === 2,
+      "Carrier change did not wake the network collector",
+    );
+    assert.equal(recoveries.length, 0);
+
+    disconnectNext = true;
+    await agent.trigger("builtin:network");
+    await waitFor(
+      () => recoveries.length === 1,
+      "The failed HTTP request did not produce a recovery",
+    );
+    assert.equal(recoveries[0]!.frozenSnapshot.reason, "upload_unreachable");
+    assert.deepEqual(recoveries[0]!.frozenSnapshot.networkEvent, {
+      kind: "carrier",
+      interface: "uplink0",
+      carrierUp: false,
+    });
+  } finally {
+    await agent.stop();
+    await stopServer(gateway);
+    await rm(directory, { recursive: true, force: true });
+  }
+});

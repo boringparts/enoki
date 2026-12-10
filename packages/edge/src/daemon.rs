@@ -26,7 +26,7 @@ use crate::observability::{record, record_detail};
 use crate::script::{Registration, Script};
 use crate::telemetry::TelemetrySink;
 use crate::trigger::{self, TriggerSocket};
-use crate::uplink::Uplink;
+use crate::uplink::{Uplink, UploadError};
 
 /// Coalesces envelopes produced by collectors scheduled on the same tick.
 const MICRO_BATCH_WINDOW: Duration = Duration::from_millis(50);
@@ -76,7 +76,10 @@ async fn run_async(config_path: &Path, config: &Config) -> Result<(), String> {
     tokio::select! {
         result = run_inputs(config_path, &socket, &builtins, &mut scripts, &mut reload, &observations) => result?,
         () = upload_pending(&uplink, config.interval(), &observations) => (),
-        () = monitor_network(&observations.buffer, &observations.ready) => (),
+        () = monitor_network(
+            &observations.buffer,
+            builtins.get(builtin::NETWORK_COLLECTOR_ID).map(Rc::as_ref),
+        ) => (),
         _ = terminate.recv() => (),
         _ = interrupt.recv() => (),
     }
@@ -511,31 +514,47 @@ async fn upload_pending(uplink: &Uplink, cadence: Duration, observations: &Obser
                 // Keep draining acknowledged backlog immediately; wait for a window otherwise.
                 coalesce = observations.buffer.borrow().stats().count == 0;
             }
-            Err(reason) => {
-                log_buffer_error(
-                    observations.buffer.borrow_mut().freeze(reason, None),
-                    started,
-                );
+            Err(error) => {
+                let (reason, retry_after) = match error {
+                    UploadError::Serialization => ("upload_serialization_failed", None),
+                    UploadError::Request {
+                        reason,
+                        retry_after,
+                    } => {
+                        log_buffer_error(
+                            observations
+                                .buffer
+                                .borrow_mut()
+                                .record_upload_failure(reason),
+                            started,
+                        );
+                        (reason, retry_after)
+                    }
+                };
                 observations.telemetry.record_upload_failure(reason);
                 record("upload", "ingest", started, Some(reason));
                 coalesce = true;
-                sleep(delay).await;
+                let jitter = Duration::from_millis(u64::from(Uuid::new_v4().as_bytes()[0]) / 5);
+                sleep(
+                    delay
+                        .max(retry_after.unwrap_or_default())
+                        .saturating_add(jitter),
+                )
+                .await;
                 delay = delay.saturating_mul(2).min(Duration::from_secs(30));
             }
         }
     }
 }
 
-async fn monitor_network(buffer: &RefCell<Buffer>, ready: &Notify) {
+async fn monitor_network(buffer: &RefCell<Buffer>, network: Option<&Notify>) {
     loop {
         let started = Instant::now();
         if let Err(error) = builtin::monitor(|event| {
-            let detected = Instant::now();
-            log_buffer_error(
-                buffer.borrow_mut().freeze("network_change", Some(&event)),
-                detected,
-            );
-            ready.notify_one();
+            buffer.borrow_mut().note_network_change(event);
+            if let Some(network) = network {
+                network.notify_one();
+            }
         })
         .await
         {
