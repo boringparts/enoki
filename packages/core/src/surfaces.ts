@@ -22,6 +22,7 @@ import {
   attributeValueSchema,
   disconnectionRecordSummarySchema,
   provenanceSchema,
+  type AttributeValue,
   type Provenance,
 } from "./observation-envelope.ts";
 import { probeLinkSchema } from "./probes.ts";
@@ -283,6 +284,17 @@ export function collectorErrors(
   return entries.length ? { collectorErrors: Object.fromEntries(entries) } : {};
 }
 
+/** Selects the first nonblank name attested by a managed node. */
+export function selfReportedNodeName(
+  read: (key: "sys.name" | "sys.hostname") => AttributeValue | undefined,
+): string | undefined {
+  for (const key of ["sys.name", "sys.hostname"] as const) {
+    const value = read(key);
+    if (typeof value === "string" && value.trim() !== "") return value;
+  }
+  return undefined;
+}
+
 /** Shares one presentation policy with the Web and CLI. */
 export function projectNodeSurface(
   { observerId, identityAnchor, discoveryName, ...node }: ObservedNode,
@@ -295,8 +307,7 @@ export function projectNodeSurface(
   )?.address;
   const selfName =
     claimAuthority === "self"
-      ? (stringAttribute(attributeRevisions, "sys.name") ??
-        stringAttribute(attributeRevisions, "sys.hostname"))
+      ? selfReportedNodeName((key) => attributeRevisions[key]?.value)
       : undefined;
   const attributes = Object.fromEntries(
     Object.entries(attributeRevisions).map(([key, revision]) => [

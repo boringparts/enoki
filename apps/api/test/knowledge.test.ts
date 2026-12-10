@@ -16,6 +16,8 @@ import {
   caseIndexWithIncludesSchema,
   caseSurfaceSchema,
   guardrailSchema,
+  nodeSurfaceSchema,
+  topologyGraphSchema,
   probeResultsCollectionSchema,
 } from "@enoki/core";
 import {
@@ -80,6 +82,79 @@ void it("keeps the latest bounded guardrail and uses manual naming for a discove
     const replacement = { pointer: ["Use ops account"], taboo: [] };
     assert.equal((await request(path, "PUT", replacement)).status, 200);
     assert.deepEqual(await (await request(path)).json(), replacement);
+  });
+});
+
+void it("uses the same self-attested node title in the node page and case index", async () => {
+  const world = await createTestWorld();
+  await world.run(async () => {
+    const request = centerRequest(world);
+    const send = archivedObserver(world);
+    const base = {
+      observerId: "edge-laptop",
+      collectorId: "system",
+      collectorVersion: "1",
+      leaseMs: 60_000,
+    };
+    await send({
+      ...base,
+      envelopeId: "discover",
+      observedAt: world.clock.now(),
+      output: {
+        topology: { anchors: ["wg:edge-laptop"] },
+        attributes: { "overlay.dns_name": "laptop.tailnet" },
+      },
+    });
+    const graph = topologyGraphSchema.parse(
+      await (await request("/api/topology")).json(),
+    );
+    const node = graph.nodes[0];
+    assert.ok(node);
+    assert.equal(
+      (
+        await request(`/api/nodes/${node.nodeId}/guardrail`, "PUT", {
+          name: "manual-name",
+          pointer: [],
+          taboo: [],
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await request("/api/cases", "POST", {
+          caseId: "laptop-incident",
+          title: "Laptop incident",
+          verdict: "Open",
+          nodeIds: [node.nodeId],
+        })
+      ).status,
+      201,
+    );
+    for (const [index, attributes, expected] of [
+      [0, {}, "edge-laptop"],
+      [1, { "sys.hostname": "local-laptop" }, "local-laptop"],
+      [2, { "sys.name": "Laptop", "sys.hostname": "local-laptop" }, "Laptop"],
+    ] as const) {
+      if (index > 0) {
+        await send({
+          ...base,
+          envelopeId: `name-${index}`,
+          observedAt: world.clock.advance(1),
+          output: { attributes },
+        });
+      }
+      const page = nodeSurfaceSchema.parse(
+        await (await request(`/api${node.href}`)).json(),
+      );
+      const cases = caseIndexListSchema.parse(
+        await (await request("/api/cases")).json(),
+      );
+      assert.equal(page.title, expected);
+      assert.deepEqual(cases.nodes, [
+        { nodeId: node.nodeId, href: node.href, title: expected },
+      ]);
+    }
   });
 });
 
