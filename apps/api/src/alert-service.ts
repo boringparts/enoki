@@ -368,6 +368,18 @@ export function createAlertService({
     return matched.length > 0 ? matched : catchupStates;
   }
 
+  function liveRuntimeBeforeCatchup(
+    instanceKey: string,
+    catchupStates: readonly ObserverCatchupState[] | undefined,
+    persisted: AlertRuntime | undefined,
+  ): AlertRuntime | undefined {
+    for (const state of catchupStates ?? []) {
+      const origin = state.frontierOrigin.get(instanceKey);
+      if (origin !== undefined) return origin?.runtime;
+    }
+    return persisted;
+  }
+
   function purgeRuleInstanceCache(alertPath: string): void {
     const prefix = `${alertPath}\0`;
     for (const key of instanceDepsCache.keys()) {
@@ -432,10 +444,15 @@ export function createAlertService({
     const savedTransition = input.deferred?.transition;
     const supportedTransition =
       input.result.status === "evaluated" &&
+      input.staleInput !== true &&
       input.result.verdict.state === savedTransition?.plan.toState
         ? savedTransition
         : undefined;
-    let previous = input.deferred?.runtime ?? persisted;
+    let previous =
+      input.deferred?.runtime ??
+      (input.stage === true
+        ? liveRuntimeBeforeCatchup(instanceKey, input.catchupStates, persisted)
+        : persisted);
     if (
       input.deferred !== undefined &&
       input.stage !== true &&
@@ -509,6 +526,25 @@ export function createAlertService({
       const { plan, observedAt } = supportedTransition;
       const fromState = persisted?.confirmed?.verdict.state ?? "unknown";
       const active = plan.toState === "warning" || plan.toState === "critical";
+      if (
+        active &&
+        persisted?.activeSince !== undefined &&
+        activeCatchupTargets !== undefined
+      ) {
+        const liveSince = liveRuntimeBeforeCatchup(
+          instanceKey,
+          activeCatchupTargets,
+          persisted,
+        )?.activeSince;
+        // Converging history may already have opened this incident. Preserve its
+        // identity unless the staged live batches closed and reopened it.
+        if (liveSince === undefined || runtime.activeSince === liveSince) {
+          runtime.activeSince = Math.max(
+            persisted.activeSince,
+            liveSince ?? -Infinity,
+          );
+        }
+      }
       const activeSince = active ? runtime.activeSince : persisted?.activeSince;
       if (
         (active || activeSince !== undefined) &&
@@ -927,7 +963,7 @@ export function createAlertService({
     frame: ObservationFrame;
     rule: AlertRevision;
     subjectNodeId: string | undefined;
-    engineProbes: readonly AlertProbeSnapshot[];
+    readHostProbes: (id?: string) => readonly HostProbeSnapshot[];
     query: QueryContext;
     at: number;
     now: number;
@@ -939,7 +975,6 @@ export function createAlertService({
     stage?: boolean | undefined;
     deferred?: DeferredAlert | undefined;
     probeEvents?: ReadonlyMap<string, number> | undefined;
-    staleProbeIds?: ReadonlySet<string>;
     allowStaleFrontier?: boolean | undefined;
     catchupStates?: readonly ObserverCatchupState[] | undefined;
     findExistingTransition?:
@@ -953,19 +988,26 @@ export function createAlertService({
   }): {
     transition: AlertTransitionEvent | undefined;
     nextExpiryAt: number;
-    leaseDeferred?: true;
+    frontierUnavailable?: true;
   } {
-    const { rule, subjectNodeId, frame, engineProbes, query, at, now } = params;
+    const { rule, subjectNodeId, frame, readHostProbes, query, at, now } =
+      params;
+    const readSnapshots = new Map<string, HostProbeSnapshot>();
+    const readProbes = (id?: string) => {
+      const snapshots = readHostProbes(id);
+      for (const probe of snapshots) readSnapshots.set(probe.probeId, probe);
+      return toEngineProbeSnapshots(snapshots);
+    };
     const dedupKey = `${rule.path}\0${subjectNodeId ?? ""}`;
     const evaluation = evaluateAlert(
       database,
       frame,
       rule,
       subjectNodeId,
-      engineProbes,
+      [],
       now,
       reportEvaluation,
-      { getRunner: () => alertRunnerFor(rule), query },
+      { getRunner: () => alertRunnerFor(rule), query, readProbes },
     );
     instanceDepsCache.set(dedupKey, {
       revisionId: rule.revisionId,
@@ -979,14 +1021,32 @@ export function createAlertService({
       }
     }
     const previous = database.readAlertRuntime(rule.path, subjectNodeId ?? "");
-    const progress = { ...previous?.inputProgress };
-    for (const [key, inputAt] of Object.entries(
-      params.deferred?.runtime.inputProgress ?? {},
-    )) {
+    const live = liveRuntimeBeforeCatchup(
+      dedupKey,
+      params.catchupStates,
+      previous,
+    );
+    const progress = { ...(params.stage ? live : previous)?.inputProgress };
+    const deferredRuntime = params.deferred?.runtime;
+    const deferredProgress = deferredRuntime?.inputProgress;
+    for (const [key, inputAt] of Object.entries(deferredProgress ?? {})) {
       progress[key] = Math.max(progress[key] ?? -Infinity, inputAt);
     }
+    // A staged batch may still support the current verdict at convergence.
+    // Check its provenance without advancing the already counted input.
+    const useDeferredEvidence =
+      !params.stage &&
+      deferredRuntime?.inputsStale !== true &&
+      evaluation.result.status === "evaluated" &&
+      evaluation.result.verdict.state === deferredRuntime?.latest.state;
+    const hasDeferredEvidence = (key: string, inputAt: number | undefined) =>
+      useDeferredEvidence &&
+      inputAt !== undefined &&
+      deferredProgress?.[key] === inputAt &&
+      inputAt > (live?.inputProgress?.[key] ?? -Infinity);
     const { batchScope } = params;
     let advanceDebounce = false;
+    let hasFreshInputEvent = false;
     const consider = (
       key: string,
       inputAt: number,
@@ -1005,17 +1065,35 @@ export function createAlertService({
             ? at
             : undefined
           : batchScope?.signalMaxAt.get(key);
+      hasFreshInputEvent ||=
+        eventAt === inputAt || hasDeferredEvidence(key, inputAt);
       consider(key, inputAt, eventAt);
     }
     let staleProbeInput = false;
-    for (const probe of engineProbes) {
+    for (const [probeId, probe] of readSnapshots) {
       if (
         !evaluation.readAllProbes &&
-        !evaluation.readProbeIds.includes(probe.id)
+        !evaluation.readProbeIds.includes(probeId)
       )
         continue;
-      staleProbeInput ||= params.staleProbeIds?.has(probe.id) === true;
-      const path = `probes/${probe.id}.ts`;
+      const staleProbe =
+        probe.staleInput === true &&
+        (probe.verdict?.state === "unknown" ||
+          (params.replay && batchScope?.isHistoricalPass === false));
+      staleProbeInput ||= staleProbe;
+      const path = probe.path;
+      const key = signalKey({ nodeId: "*", kind: "probe", key: probeId });
+      if (
+        !hasFreshInputEvent &&
+        !staleProbe &&
+        useDeferredEvidence &&
+        deferredProgress?.[key] !== undefined
+      ) {
+        hasFreshInputEvent = hasDeferredEvidence(
+          key,
+          database.readLatestProbeEvaluation(path, at)?.observedAt,
+        );
+      }
       const inputAt = params.historicalRewind
         ? database.readLatestProbeEvaluation(path, at)?.observedAt
         : batchScope?.isHistoricalPass
@@ -1027,30 +1105,42 @@ export function createAlertService({
               params.probeEvents?.get(path) ?? -Infinity,
             );
       if (inputAt !== undefined && Number.isFinite(inputAt)) {
-        consider(
-          signalKey({ nodeId: "*", kind: "probe", key: probe.id }),
-          inputAt,
-          params.historicalRewind ? at : inputAt,
-        );
+        hasFreshInputEvent ||= !staleProbe;
+        consider(key, inputAt, params.historicalRewind ? at : inputAt);
       }
     }
+    // A freshness check can report an expired auxiliary input while the rule
+    // makes an explicit decision from newly arrived input.
+    const convergingReplay = params.replay && batchScope !== undefined;
+    const hasExpiredInput =
+      evaluation.staleInput ||
+      staleProbeInput ||
+      (evaluation.staleFreshnessCheck &&
+        !hasFreshInputEvent &&
+        (convergingReplay ||
+          (evaluation.result.status === "evaluated" &&
+            evaluation.result.verdict.state === "unknown")));
     if (
       !params.historicalRewind &&
       batchScope?.isHistoricalPass !== true &&
-      now < leaseExpiryGraceUntil() &&
-      (evaluation.staleInput || staleProbeInput)
+      hasExpiredInput
     ) {
-      return {
-        transition: undefined,
-        nextExpiryAt: leaseExpiryGraceUntil(),
-        leaseDeferred: true,
-      };
+      const graceUntil = leaseExpiryGraceUntil();
+      // An expired input can drive a rule's fallback without confirming an
+      // incident or carrying a replayed debounce vote into the live runtime.
+      if (now < graceUntil || (convergingReplay && !hasFreshInputEvent)) {
+        return {
+          transition: undefined,
+          nextExpiryAt: now < graceUntil ? graceUntil : evaluation.nextExpiryAt,
+          frontierUnavailable: true,
+        };
+      }
     }
     const { header } = rule.binding;
     const staleInput =
       evaluation.result.status === "evaluated" &&
       evaluation.result.verdict.state === "unknown" &&
-      (evaluation.staleInput || staleProbeInput);
+      hasExpiredInput;
     const nextExpiry =
       Number.isFinite(evaluation.nextExpiryAt) && evaluation.nextExpiryAt > at
         ? evaluation.nextExpiryAt
@@ -1097,10 +1187,10 @@ export function createAlertService({
           frame,
           old,
           subjectNodeId,
-          engineProbes,
+          [],
           now,
           reportEvaluation,
-          { query },
+          { query, readProbes },
         ).result;
       },
     });
@@ -1120,7 +1210,7 @@ export function createAlertService({
       includeBuiltins = true,
       includeRuleFailed = true,
       recheckPendingOffline = false,
-      leaseDeferredKeys,
+      unavailableFrontierKeys,
       skipNodeIds = new Set<string>(),
       skipInstanceKeys = new Set<string>(),
       catchupStates = [],
@@ -1143,7 +1233,7 @@ export function createAlertService({
       includeBuiltins?: boolean;
       includeRuleFailed?: boolean;
       recheckPendingOffline?: boolean;
-      leaseDeferredKeys?: Set<string> | undefined;
+      unavailableFrontierKeys?: Set<string> | undefined;
       skipNodeIds?: ReadonlySet<string>;
       skipInstanceKeys?: ReadonlySet<string>;
       catchupStates?: readonly ObserverCatchupState[];
@@ -1172,23 +1262,8 @@ export function createAlertService({
     const activeRules = database.readRules(at, "alert");
     const rulesToEvaluate =
       ruleFilter === undefined ? activeRules : activeRules.filter(ruleFilter);
-    const needsProbes =
-      rulesToEvaluate.some(
-        (rule) => rule.binding.dependencies?.probes === true,
-      ) && database.readRules(at, "probe").length > 0;
-    // Evaluate probes at most once when at least one evaluated alert depends on probe snapshots.
-    const hostProbes = needsProbes
-      ? (probes?.readProbesAt(at, now, query) ?? [])
-      : [];
-    const engineProbes = toEngineProbeSnapshots(hostProbes);
-    const staleProbeIds = new Set(
-      hostProbes
-        .filter(
-          (probe) =>
-            probe.verdict?.state === "unknown" && probe.staleInput === true,
-        )
-        .map((probe) => probe.probeId),
-    );
+    const readHostProbes =
+      probes?.createHostProbeReader(at, now, query) ?? (() => []);
 
     const activePaths = new Set(activeRules.map((rule) => rule.path));
     if (cleanRetired) {
@@ -1309,7 +1384,7 @@ export function createAlertService({
           frame,
           rule,
           subjectNodeId,
-          engineProbes,
+          readHostProbes,
           query,
           at,
           now,
@@ -1317,7 +1392,6 @@ export function createAlertService({
           replay,
           batchScope,
           lifecycle,
-          staleProbeIds,
           stage: blocked,
           deferred,
           probeEvents,
@@ -1328,11 +1402,12 @@ export function createAlertService({
         if (
           !blocked &&
           deferred !== undefined &&
-          evaluated.leaseDeferred !== true
+          evaluated.frontierUnavailable !== true
         ) {
           deferredAlerts.delete(dedupKey);
         }
-        if (evaluated.leaseDeferred === true) leaseDeferredKeys?.add(dedupKey);
+        if (evaluated.frontierUnavailable === true)
+          unavailableFrontierKeys?.add(dedupKey);
         passNextExpiryAt = Math.min(passNextExpiryAt, evaluated.nextExpiryAt);
         if (evaluated.transition !== undefined) {
           transitions.push(evaluated.transition);
@@ -1523,7 +1598,7 @@ export function createAlertService({
     const batchTailMap = new Map<string, RewindTailWindow>();
     const acquiredStates = new Set<ObserverCatchupState>();
     let batchHasTopologyChange = false;
-    let sawLiveOrFrontierTrigger = false;
+    let sawLiveTrigger = false;
     let maxBatchObservedAt: number | undefined;
 
     function hasActiveObserverCatchup(): boolean {
@@ -1615,7 +1690,10 @@ export function createAlertService({
         return existing;
       };
       const queriesByTime = new Map<number, QueryContext>();
-      const engineProbesByTime = new Map<number, AlertProbeSnapshot[]>();
+      const hostProbeReaders = new Map<
+        number,
+        (id?: string) => readonly HostProbeSnapshot[]
+      >();
       const queryAt = (time: number): QueryContext => {
         let existing = queriesByTime.get(time);
         if (existing === undefined) {
@@ -1624,17 +1702,15 @@ export function createAlertService({
         }
         return existing;
       };
-      const engineProbesAt = (time: number): readonly AlertProbeSnapshot[] => {
-        let existing = engineProbesByTime.get(time);
-        if (existing === undefined) {
-          const hasProbes = database.readRules(time, "probe").length > 0;
-          const hostProbes = hasProbes
-            ? (probes?.readProbesAt(time, time, queryAt(time)) ?? [])
-            : [];
-          existing = toEngineProbeSnapshots(hostProbes);
-          engineProbesByTime.set(time, existing);
+      const hostProbeReaderAt = (time: number) => {
+        let read = hostProbeReaders.get(time);
+        if (read === undefined) {
+          read =
+            probes?.createHostProbeReader(time, time, queryAt(time)) ??
+            (() => []);
+          hostProbeReaders.set(time, read);
         }
-        return existing;
+        return read;
       };
       const endIndex = Math.min(changes.length, nextIndex + Math.max(1, limit));
       const sliceStart = nextIndex;
@@ -1701,8 +1777,7 @@ export function createAlertService({
             frame: f,
             rule: ruleAtT,
             subjectNodeId: params.subjectNodeId,
-            engineProbes:
-              dependencies?.probes === true ? engineProbesAt(t) : [],
+            readHostProbes: hostProbeReaderAt(t),
             query: queryAt(t),
             at: t,
             now: t,
@@ -1902,7 +1977,9 @@ export function createAlertService({
               batchTouchedSignals.set(signalKey(probeSig), probeSig);
             }
           }
-          if (!reachesLiveFrontier || (at < now && replay)) {
+          // A queued observation belongs on the historical timeline even
+          // when its timestamp was the current time at admission.
+          if (!reachesLiveFrontier || (at <= now && replay)) {
             historicalTimes.add(at);
             const hNodes = histHostNodesByAt.get(at) ?? new Set<string>();
             for (const hostNode of collected.hostNodes) hNodes.add(hostNode);
@@ -1931,7 +2008,7 @@ export function createAlertService({
             histProbePathsByAt.set(at, hProbes);
             if (collected.hasTopologyChange) histTopologyByAt.add(at);
           } else if (at <= now) {
-            sawLiveOrFrontierTrigger = true;
+            sawLiveTrigger = true;
           }
         }
 
@@ -2257,18 +2334,15 @@ export function createAlertService({
             signalMaxAt: batchSignalMaxAt,
             probeMaxAt: batchProbeMaxAt,
             hasTopologyChange: batchHasTopologyChange,
-            hasLiveTrigger: sawLiveOrFrontierTrigger,
+            hasLiveTrigger: sawLiveTrigger,
             isHistoricalPass: false,
             catchupStates,
           };
-          const leaseDeferredKeys =
-            frontierAt < leaseExpiryGraceUntil()
-              ? new Set<string>()
-              : undefined;
+          const unavailableFrontierKeys = new Set<string>();
           const passExpiry = evaluatePass(current, frontierAt, {
-            leaseDeferredKeys,
-            observedAt: sawLiveOrFrontierTrigger ? now : maxBatchObservedAt,
-            replay: captureOrigins ? !sawLiveOrFrontierTrigger : false,
+            unavailableFrontierKeys,
+            observedAt: sawLiveTrigger ? now : maxBatchObservedAt,
+            replay: captureOrigins && !sawLiveTrigger,
             suppressNotifications: captureOrigins,
             skipNodeIds,
             skipInstanceKeys,
@@ -2284,8 +2358,7 @@ export function createAlertService({
               for (const [instanceKey, originRecord] of state.frontierOrigin) {
                 if (convergedKeys.has(instanceKey)) continue;
                 convergedKeys.add(instanceKey);
-                if (leaseDeferredKeys?.has(instanceKey)) {
-                  // A lease-deferred pass cannot promote replay into live state.
+                if (unavailableFrontierKeys.has(instanceKey)) {
                   writeRuntimeForInstance(instanceKey, originRecord);
                   continue;
                 }
@@ -2298,13 +2371,17 @@ export function createAlertService({
                   origin?.confirmed?.verdict.state ?? "unknown";
                 const currentState: AlertState =
                   currentRuntime?.confirmed?.verdict.state ?? "unknown";
+                const originActiveSince = origin?.activeSince;
+                const currentActiveSince = currentRuntime?.activeSince;
                 if (
-                  !sawLiveOrFrontierTrigger &&
-                  currentRuntime?.latest.state !== currentState
+                  !sawLiveTrigger &&
+                  (currentRuntime?.latest.state !== currentState ||
+                    (originActiveSince !== undefined &&
+                      (currentActiveSince ?? event.observedAt) <
+                        originActiveSince))
                 ) {
-                  // A replay may run after a newer live input has already
-                  // been processed. Its result must agree with the current
-                  // evaluation before it can take over the live runtime.
+                  // The current frame must support the replayed verdict. A
+                  // newer live incident can already own the notification thread.
                   writeRuntimeForInstance(instanceKey, originRecord);
                   continue;
                 }
@@ -2312,10 +2389,9 @@ export function createAlertService({
                   currentState === "warning" || currentState === "critical";
                 const sameState = originState === currentState;
                 const reopenedIncident =
-                  currentActive &&
-                  origin?.activeSince !== currentRuntime?.activeSince;
+                  currentActive && originActiveSince !== currentActiveSince;
                 if (sameState && !reopenedIncident) continue;
-                if (!currentActive && origin?.activeSince === undefined) {
+                if (!currentActive && originActiveSince === undefined) {
                   continue;
                 }
                 convergedTransitions.push({
@@ -2324,6 +2400,9 @@ export function createAlertService({
                   ...(origin?.confirmed === undefined
                     ? {}
                     : { previousRevisionId: origin.confirmed.revisionId }),
+                  ...(!currentActive && originActiveSince !== undefined
+                    ? { activeSince: originActiveSince }
+                    : {}),
                 });
               }
               pendingCatchupsByObserver.delete(state.observerId);
