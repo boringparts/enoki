@@ -1544,3 +1544,91 @@ export default {
     );
   });
 });
+
+void it("only evaluates probe snapshots an alert reads during sweeps and ingestion", async () => {
+  await (
+    await createTestWorld({ leaseExpiryGraceMs: 0 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const { edgeToken } = await client.issueEdgeToken("read-node");
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("read-node", "base", t0, {
+        leaseMs: 600_000,
+        rttMs: 10,
+        serviceUp: true,
+      }),
+    );
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const rules = {
+      ...pulled.files,
+      "probes/first.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default { name: "First", source: "read-node",
+  evaluate(ctx) { return ctx.up({ value: ctx.self.metric("egress.ai.rtt_ms") }); },
+} satisfies ProbeDefinition;`,
+      "probes/second.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default { name: "Second", source: "read-node",
+  evaluate(ctx) { return ctx.up({ value: ctx.self.attr("service.up") }); },
+} satisfies ProbeDefinition;`,
+    };
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...rules,
+        "alerts/consumer.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default { scope: "global", title: "Consumer",
+  evaluate(ctx) { return ctx.probe("first").state === "up" ? ctx.ok() : ctx.critical(); },
+} satisfies AlertDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const secondEvaluations = async () => {
+      const diagnostics = diagnosticsSnapshotSchema.parse(
+        await (await request("/api/diagnostics")).json(),
+      );
+      const entry = diagnostics.entries.find(
+        (candidate) => candidate.key === "probe:probes/second.ts",
+      );
+      assert.ok(entry);
+      return entry.stats.calls;
+    };
+    const baseline = await secondEvaluations();
+    for (let tick = 0; tick < 3; tick++) world.clock.advance(30_000);
+    const unrelated = probeEnvelope("read-node", "noise", world.clock.now(), {
+      collectorId: "auxiliary",
+    });
+    await client.ingest(edgeToken, {
+      ...unrelated,
+      output: {
+        ...unrelated.output,
+        metrics: [
+          { key: "audit.noise", value: 1, unit: "count", kind: "gauge" },
+        ],
+      },
+    });
+    assert.equal(await secondEvaluations(), baseline);
+
+    const current = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const wildcard = await request("/api/workspace/push", "POST", {
+      state: current.state,
+      files: {
+        ...current.files,
+        "alerts/consumer.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default { scope: "global", title: "Consumer",
+  evaluate(ctx) { return ctx.probes().length === 2 ? ctx.ok() : ctx.critical(); },
+} satisfies AlertDefinition;`,
+      },
+    });
+    assert.equal(wildcard.status, 200, await wildcard.clone().text());
+    const afterPush = await secondEvaluations();
+    world.clock.advance(30_000);
+    assert.ok((await secondEvaluations()) > afterPush);
+  });
+});

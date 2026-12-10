@@ -1784,10 +1784,12 @@ export function evaluateAlert(
   report: Observability["alertEvaluationFinished"],
   {
     onRead,
+    readProbes,
     getRunner = () => alertRunnerFor(rule),
     query = createQueryContext(database, frame.topology.at, now, frame),
   }: {
     onRead?: (request: AlertRead) => void;
+    readProbes?: (id?: string) => readonly AlertProbeSnapshot[];
     getRunner?: () => ReturnType<typeof alertRunnerFor>;
     query?: QueryContext;
   } = {},
@@ -1937,6 +1939,7 @@ export function evaluateAlert(
       },
       {
         stepBudget: ruleStepBudget(allNodes.length),
+        ...(readProbes === undefined ? {} : { readProbes }),
         onProbeReads(reads) {
           probeReads = reads;
         },

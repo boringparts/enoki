@@ -62,6 +62,8 @@ export type AlertEvaluationOptions = {
   readonly stepBudget?: number;
   /** Optional outer wall-clock safety limit override in milliseconds. */
   readonly wallClockLimitMs?: number;
+  /** Loads one probe by ID, or all probes for a wildcard read, in the invocation's frame. */
+  readonly readProbes?: (id?: string) => readonly AlertProbeSnapshot[];
   /** Optional callback recording which probe IDs or wildcard `probes()` were accessed during evaluation. */
   readonly onProbeReads?: (reads: {
     readonly probeIds: readonly string[];
@@ -490,12 +492,24 @@ function alertProgram(
     });
   }
 
-  const probeList = Object.freeze(
-    (context.probes ?? []).map((snapshot) => freezeProbeSnapshot(snapshot)),
-  );
-  const probeMap = new Map(
-    probeList.map((snapshot) => [snapshot.id, snapshot]),
-  );
+  const probesById = new Map<string, AlertProbeSnapshot | undefined>();
+  let allProbes: readonly AlertProbeSnapshot[] | undefined;
+  function loadProbes(id?: string) {
+    const result = JSON.parse(read(JSON.stringify({ kind: "probes", id }))) as {
+      probes?: readonly AlertProbeSnapshot[];
+      error?: string;
+    };
+    if (result.error !== undefined) throw new Error(result.error);
+    return (result.probes ?? []).map((probe) => {
+      let frozen = probesById.get(probe.id);
+      if (frozen === undefined) {
+        frozen = freezeProbeSnapshot(probe);
+        probesById.set(probe.id, frozen);
+      }
+      return frozen;
+    });
+  }
+
   const readProbeIds = new Set<string>();
   let readAllProbes = false;
 
@@ -573,7 +587,11 @@ function alertProgram(
         throw new Error("A probe id must be a string.");
       }
       readProbeIds.add(id);
-      const snapshot = probeMap.get(id);
+      if (!probesById.has(id) && allProbes === undefined) {
+        const [snapshot] = loadProbes(id);
+        probesById.set(id, snapshot);
+      }
+      const snapshot = probesById.get(id);
       if (snapshot === undefined) {
         missing = true;
         throw stop;
@@ -583,7 +601,7 @@ function alertProgram(
     probes: () => {
       active();
       readAllProbes = true;
-      return probeList;
+      return (allProbes ??= Object.freeze(loadProbes()));
     },
     ok: (unexpected?: unknown) => makeSimpleVerdict("ok", unexpected),
     notApplicable: (unexpected?: unknown) =>
@@ -643,7 +661,7 @@ export function createAlertRunner(javascript: string) {
       return alertHeaderSchema.parse(execution.value);
     },
     evaluate(
-      { at, ...context }: AlertInvocation,
+      { at, probes, ...context }: AlertInvocation,
       lookup: (request: AlertRead) => AlertReading | undefined,
       options: AlertEvaluationOptions = {},
     ): RuleExecution<AlertVerdict> {
@@ -663,8 +681,20 @@ export function createAlertRunner(javascript: string) {
             : { wallClockLimitMs: options.wallClockLimitMs }),
         },
         (wire) => {
-          const request = JSON.parse(wire) as AlertRead;
+          const request = JSON.parse(wire) as
+            | AlertRead
+            | { kind: "probes"; id?: string };
           try {
+            if (request.kind === "probes") {
+              const snapshots =
+                options.readProbes !== undefined
+                  ? options.readProbes(request.id)
+                  : (probes ?? []).filter(
+                      (probe) =>
+                        request.id === undefined || request.id === probe.id,
+                    );
+              return JSON.stringify({ probes: snapshots });
+            }
             const reading = lookup(request);
             return JSON.stringify({ reading });
           } catch (error) {

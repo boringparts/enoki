@@ -861,7 +861,7 @@ export function createAlertService({
     frame: ObservationFrame;
     rule: AlertRevision;
     subjectNodeId: string | undefined;
-    engineProbes: readonly AlertProbeSnapshot[];
+    readHostProbes: (id?: string) => readonly HostProbeSnapshot[];
     query: QueryContext;
     at: number;
     now: number;
@@ -872,7 +872,6 @@ export function createAlertService({
     historicalRewind?: boolean;
     deferred?: InputEvents | undefined;
     probeEvents?: ReadonlyMap<string, number> | undefined;
-    staleProbeIds?: ReadonlySet<string>;
     allowStaleFrontier?: boolean | undefined;
     catchupStates?: readonly ObserverCatchupState[] | undefined;
     findExistingTransition?:
@@ -888,17 +887,24 @@ export function createAlertService({
     nextExpiryAt: number;
     leaseDeferred?: true;
   } {
-    const { rule, subjectNodeId, frame, engineProbes, query, at, now } = params;
+    const { rule, subjectNodeId, frame, readHostProbes, query, at, now } =
+      params;
+    const readSnapshots = new Map<string, HostProbeSnapshot>();
+    const readProbes = (id?: string) => {
+      const snapshots = readHostProbes(id);
+      for (const probe of snapshots) readSnapshots.set(probe.probeId, probe);
+      return toEngineProbeSnapshots(snapshots);
+    };
     const dedupKey = `${rule.path}\0${subjectNodeId ?? ""}`;
     const evaluation = evaluateAlert(
       database,
       frame,
       rule,
       subjectNodeId,
-      engineProbes,
+      [],
       now,
       reportEvaluation,
-      { getRunner: () => alertRunnerFor(rule), query },
+      { getRunner: () => alertRunnerFor(rule), query, readProbes },
     );
     instanceDepsCache.set(dedupKey, {
       revisionId: rule.revisionId,
@@ -939,14 +945,15 @@ export function createAlertService({
       consider(key, inputAt, eventAt);
     }
     let staleProbeInput = false;
-    for (const probe of engineProbes) {
+    for (const [probeId, probe] of readSnapshots) {
       if (
         !evaluation.readAllProbes &&
-        !evaluation.readProbeIds.includes(probe.id)
+        !evaluation.readProbeIds.includes(probeId)
       )
         continue;
-      staleProbeInput ||= params.staleProbeIds?.has(probe.id) === true;
-      const path = `probes/${probe.id}.ts`;
+      staleProbeInput ||=
+        probe.verdict?.state === "unknown" && probe.staleInput === true;
+      const path = `probes/${probeId}.ts`;
       const inputAt = params.historicalRewind
         ? database.readLatestProbeEvaluation(path, at)?.observedAt
         : batchScope?.isHistoricalPass
@@ -960,7 +967,7 @@ export function createAlertService({
             );
       if (inputAt !== undefined && Number.isFinite(inputAt)) {
         consider(
-          signalKey({ nodeId: "*", kind: "probe", key: probe.id }),
+          signalKey({ nodeId: "*", kind: "probe", key: probeId }),
           inputAt,
           params.historicalRewind ? at : inputAt,
         );
@@ -1029,10 +1036,10 @@ export function createAlertService({
           frame,
           old,
           subjectNodeId,
-          engineProbes,
+          [],
           now,
           reportEvaluation,
-          { query },
+          { query, readProbes },
         ).result;
       },
     });
@@ -1109,23 +1116,8 @@ export function createAlertService({
     const activeRules = database.readRules(at, "alert");
     const rulesToEvaluate =
       ruleFilter === undefined ? activeRules : activeRules.filter(ruleFilter);
-    const needsProbes =
-      rulesToEvaluate.some(
-        (rule) => rule.binding.dependencies?.probes === true,
-      ) && database.readRules(at, "probe").length > 0;
-    // Evaluate probes at most once when at least one evaluated alert depends on probe snapshots.
-    const hostProbes = needsProbes
-      ? (probes?.readProbesAt(at, now, query) ?? [])
-      : [];
-    const engineProbes = toEngineProbeSnapshots(hostProbes);
-    const staleProbeIds = new Set(
-      hostProbes
-        .filter(
-          (probe) =>
-            probe.verdict?.state === "unknown" && probe.staleInput === true,
-        )
-        .map((probe) => probe.probeId),
-    );
+    const readHostProbes =
+      probes?.createHostProbeReader(at, now, query) ?? (() => []);
 
     const activePaths = new Set(activeRules.map((rule) => rule.path));
     if (cleanRetired) {
@@ -1264,7 +1256,7 @@ export function createAlertService({
           frame,
           rule,
           subjectNodeId,
-          engineProbes,
+          readHostProbes,
           query,
           at,
           now,
@@ -1272,7 +1264,6 @@ export function createAlertService({
           replay,
           batchScope,
           lifecycle,
-          staleProbeIds,
           deferred,
           probeEvents,
           allowStaleFrontier,
@@ -1563,7 +1554,10 @@ export function createAlertService({
         return existing;
       };
       const queriesByTime = new Map<number, QueryContext>();
-      const engineProbesByTime = new Map<number, AlertProbeSnapshot[]>();
+      const hostProbeReaders = new Map<
+        number,
+        (id?: string) => readonly HostProbeSnapshot[]
+      >();
       const queryAt = (time: number): QueryContext => {
         let existing = queriesByTime.get(time);
         if (existing === undefined) {
@@ -1572,17 +1566,15 @@ export function createAlertService({
         }
         return existing;
       };
-      const engineProbesAt = (time: number): readonly AlertProbeSnapshot[] => {
-        let existing = engineProbesByTime.get(time);
-        if (existing === undefined) {
-          const hasProbes = database.readRules(time, "probe").length > 0;
-          const hostProbes = hasProbes
-            ? (probes?.readProbesAt(time, time, queryAt(time)) ?? [])
-            : [];
-          existing = toEngineProbeSnapshots(hostProbes);
-          engineProbesByTime.set(time, existing);
+      const hostProbeReaderAt = (time: number) => {
+        let read = hostProbeReaders.get(time);
+        if (read === undefined) {
+          read =
+            probes?.createHostProbeReader(time, time, queryAt(time)) ??
+            (() => []);
+          hostProbeReaders.set(time, read);
         }
-        return existing;
+        return read;
       };
       const endIndex = Math.min(changes.length, nextIndex + Math.max(1, limit));
       const sliceStart = nextIndex;
@@ -1649,8 +1641,7 @@ export function createAlertService({
             frame: f,
             rule: ruleAtT,
             subjectNodeId: params.subjectNodeId,
-            engineProbes:
-              dependencies?.probes === true ? engineProbesAt(t) : [],
+            readHostProbes: hostProbeReaderAt(t),
             query: queryAt(t),
             at: t,
             now: t,

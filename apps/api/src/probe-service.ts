@@ -718,57 +718,100 @@ export function createProbeService(
     return getProbesBundle(at, now).links.find((link) => link.probeId === id);
   }
 
+  function buildHostSnapshot(
+    entry: SnapshotProbeItem,
+    at: number,
+    now: number,
+  ): HostProbeSnapshot | undefined {
+    const { outcome } = entry;
+    if (outcome.status === "inactive") return undefined;
+    const reading =
+      outcome.status === "evaluated" && "reading" in outcome.verdict
+        ? outcome.verdict.reading
+        : undefined;
+    let consecutiveFailures = 0;
+    if (outcome.status === "evaluated" && outcome.verdict.state === "down") {
+      const dbDown = database.readConsecutiveProbeFailures(entry.path, at);
+      if (dbDown === 0) {
+        consecutiveFailures = 1;
+      } else {
+        const latest = database.readLatestProbeEvaluation(entry.path, at);
+        const hasNewerInput =
+          outcome.latestInputAt !== undefined &&
+          latest !== undefined &&
+          outcome.latestInputAt > latest.observedAt;
+        consecutiveFailures = hasNewerInput ? dbDown + 1 : dbDown;
+      }
+    }
+    return {
+      probeId: entry.probeId,
+      path: entry.path,
+      revisionId: entry.revisionId,
+      name: entry.name,
+      sourceId: outcome.sourceId,
+      ...(outcome.targetId === undefined ? {} : { targetId: outcome.targetId }),
+      ownerNodeId: outcome.ownerNodeId,
+      status: outcome.status,
+      ...(outcome.status === "evaluated"
+        ? { verdict: outcome.verdict, staleInput: outcome.staleInput }
+        : {}),
+      ...(reading === undefined ? {} : { reading }),
+      ...(outcome.status === "failed" ? { error: outcome.error } : {}),
+      ...(outcome.status === "insufficient"
+        ? { retainedFrom: outcome.retainedFrom }
+        : {}),
+      consecutiveFailures,
+      availability: database.readProbeAvailability(entry.path, at, now),
+    };
+  }
+
   function buildHostSnapshots(
     bundle: SnapshotProbeBundle,
     at: number,
     now: number,
   ): readonly HostProbeSnapshot[] {
-    const entries: HostProbeSnapshot[] = [];
-    for (const entry of bundle.items) {
-      const { outcome } = entry;
-      if (outcome.status === "inactive") continue;
-      const reading =
-        outcome.status === "evaluated" && "reading" in outcome.verdict
-          ? outcome.verdict.reading
-          : undefined;
-      let consecutiveFailures = 0;
-      if (outcome.status === "evaluated" && outcome.verdict.state === "down") {
-        const dbDown = database.readConsecutiveProbeFailures(entry.path, at);
-        if (dbDown === 0) {
-          consecutiveFailures = 1;
-        } else {
-          const latest = database.readLatestProbeEvaluation(entry.path, at);
-          const hasNewerInput =
-            outcome.latestInputAt !== undefined &&
-            latest !== undefined &&
-            outcome.latestInputAt > latest.observedAt;
-          consecutiveFailures = hasNewerInput ? dbDown + 1 : dbDown;
-        }
+    return bundle.items.flatMap(
+      (entry) => buildHostSnapshot(entry, at, now) ?? [],
+    );
+  }
+
+  /** Reads probe snapshots lazily and shares previously read results within a frame. */
+  function createHostProbeReader(at: number, now: number, query: QueryContext) {
+    const cache = new Map<string, HostProbeSnapshot | undefined>();
+    function read(id: string, rule: ProbeRevision | undefined) {
+      if (!cache.has(id)) {
+        cache.set(
+          id,
+          rule === undefined
+            ? undefined
+            : buildHostSnapshot(
+                {
+                  probeId: id,
+                  path: rule.path,
+                  revisionId: rule.revisionId,
+                  name: rule.binding.header.name,
+                  outcome: query.evaluateProbeRule(rule, reportEvaluation, {
+                    getRunner: () => probeRunnerFor(rule),
+                  }),
+                },
+                at,
+                now,
+              ),
+        );
       }
-      entries.push({
-        probeId: entry.probeId,
-        path: entry.path,
-        revisionId: entry.revisionId,
-        name: entry.name,
-        sourceId: outcome.sourceId,
-        ...(outcome.targetId === undefined
-          ? {}
-          : { targetId: outcome.targetId }),
-        ownerNodeId: outcome.ownerNodeId,
-        status: outcome.status,
-        ...(outcome.status === "evaluated"
-          ? { verdict: outcome.verdict, staleInput: outcome.staleInput }
-          : {}),
-        ...(reading === undefined ? {} : { reading }),
-        ...(outcome.status === "failed" ? { error: outcome.error } : {}),
-        ...(outcome.status === "insufficient"
-          ? { retainedFrom: outcome.retainedFrom }
-          : {}),
-        consecutiveFailures,
-        availability: database.readProbeAvailability(entry.path, at, now),
-      });
+      return cache.get(id);
     }
-    return entries;
+    return (id?: string): readonly HostProbeSnapshot[] => {
+      if (id !== undefined) {
+        const snapshot = cache.has(id)
+          ? cache.get(id)
+          : read(id, database.readRuleAt(`probes/${id}.ts`, at, "probe"));
+        return snapshot === undefined ? [] : [snapshot];
+      }
+      return database
+        .readRules(at, "probe")
+        .flatMap((rule) => read(probeIdFromPath(rule.path), rule) ?? []);
+    };
   }
 
   /** Pre-reads active probe snapshots, consecutive failure counts, and 90-day availability for host orchestrators such as alerts. */
@@ -867,6 +910,7 @@ export function createProbeService(
     readProbeLinks,
     readProbeLink,
     readProbesAt,
+    createHostProbeReader,
   };
 }
 
