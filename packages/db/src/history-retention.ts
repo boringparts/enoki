@@ -2,12 +2,12 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { rawRetentionMs } from "./metric-hours.ts";
 
-const batchSize = 256;
+export const retentionBatchSize = 256;
 const earliestObservation = -8_640_000_000_000_000;
 
 export function createHistoryRetention(
   sqlite: DatabaseSync,
-  maintainAttributes: (cutoff: number, limit: number) => void,
+  maintainAttributes: (cutoff: number, limit: number) => boolean,
 ) {
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS history_retention (
@@ -130,38 +130,47 @@ export function createHistoryRetention(
 
   return {
     cutoff: () => (readCutoff.get() as { cutoff: number }).cutoff,
-    maintain(now: number): number {
+    maintain(now: number): { watermark: number; saturated: boolean } {
       const { cutoff } = advance.get(now - rawRetentionMs) as {
         cutoff: number;
       };
-      maintainAttributes(cutoff, batchSize);
+      let saturated = maintainAttributes(cutoff, retentionBatchSize);
 
-      for (const { rowid } of expiredObservations.all(cutoff, batchSize) as {
+      const observations = expiredObservations.all(
+        cutoff,
+        retentionBatchSize,
+      ) as {
         rowid: number;
-      }[]) {
+      }[];
+      for (const { rowid } of observations) {
         preserveTopology.run(rowid, cutoff);
         eraseObservation.run(rowid);
       }
-      for (const { observer_id: observer, observed_at: at } of expiredSelf.all(
-        cutoff,
-        batchSize,
-      ) as { observer_id: string; observed_at: number }[]) {
+      const selfObservations = expiredSelf.all(cutoff, retentionBatchSize) as {
+        observer_id: string;
+        observed_at: number;
+      }[];
+      for (const {
+        observer_id: observer,
+        observed_at: at,
+      } of selfObservations) {
         preserveSelf.run(observer, at);
         eraseSelf.run(observer, at);
       }
+      const extents = expiredExtents.all(cutoff, retentionBatchSize) as {
+        observer_id: string;
+        collector_id: string;
+        kind: 0 | 1;
+        bucket: number;
+        deadline: number;
+      }[];
       for (const {
         observer_id: observer,
         collector_id: collector,
         kind,
         bucket: at,
         deadline,
-      } of expiredExtents.all(cutoff, batchSize) as {
-        observer_id: string;
-        collector_id: string;
-        kind: 0 | 1;
-        bucket: number;
-        deadline: number;
-      }[]) {
+      } of extents) {
         // Preserve the original, unclamped deadline before removing this leaf.
         preservePrefixes[kind]?.run(
           at,
@@ -176,27 +185,53 @@ export function createHistoryRetention(
         eraseExtent.run(observer, collector, kind, at);
       }
       const earliest = earliestExtent.get() as { time: number | null };
-      eraseBranches.run(Math.min(cutoff, earliest.time ?? cutoff), batchSize);
-      for (const erase of eraseExpired) erase.run(cutoff, batchSize);
-      const baselines = baselineRange.all(lastBaselineId, batchSize) as {
+      const branches = eraseBranches.run(
+        Math.min(cutoff, earliest.time ?? cutoff),
+        retentionBatchSize,
+      );
+      saturated ||= [
+        observations.length,
+        selfObservations.length,
+        extents.length,
+        Number(branches.changes),
+      ].includes(retentionBatchSize);
+      for (const erase of eraseExpired) {
+        const { changes } = erase.run(cutoff, retentionBatchSize);
+        saturated ||= Number(changes) === retentionBatchSize;
+      }
+      const baselines = baselineRange.all(
+        lastBaselineId,
+        retentionBatchSize,
+      ) as {
         rowid: number;
       }[];
+      let removedBaselines = 0;
       for (const { rowid } of baselines)
-        eraseExpiredBaseline.run(rowid, cutoff);
+        removedBaselines += Number(
+          eraseExpiredBaseline.run(rowid, cutoff).changes,
+        );
       lastBaselineId =
-        baselines.length < batchSize
+        baselines.length < retentionBatchSize
           ? 0
           : (baselines.at(-1) as { rowid: number }).rowid;
 
-      const payloads = payloadRange.all(lastPayloadId, batchSize) as {
+      const payloads = payloadRange.all(lastPayloadId, retentionBatchSize) as {
         id: number;
       }[];
-      for (const { id } of payloads) eraseUnusedPayload.run(id);
+      let removedPayloads = 0;
+      for (const { id } of payloads)
+        removedPayloads += Number(eraseUnusedPayload.run(id).changes);
       lastPayloadId =
-        payloads.length < batchSize
+        payloads.length < retentionBatchSize
           ? 0
           : (payloads.at(-1) as { id: number }).id;
-      return cutoff + rawRetentionMs;
+      return {
+        watermark: cutoff + rawRetentionMs,
+        saturated:
+          saturated ||
+          removedBaselines === retentionBatchSize ||
+          removedPayloads === retentionBatchSize,
+      };
     },
   };
 }

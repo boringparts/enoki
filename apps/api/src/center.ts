@@ -188,6 +188,21 @@ export async function startCenter(options: CenterOptions) {
   });
   const tcp = createServer(listener);
   let closing: Promise<void> | undefined;
+  let historyDrain: NodeJS.Immediate | undefined;
+  function maintainHistory(now: number): void {
+    if (historyDrain !== undefined || !database?.maintainHistory(now)) return;
+    // Yield after each bounded write transaction so requests can run during pruning.
+    historyDrain = setImmediate(() => {
+      historyDrain = undefined;
+      const started = performance.now();
+      try {
+        maintainHistory(lastWakeAt);
+      } catch {
+        telemetry.internalError("history_maintenance_failed", started);
+      }
+    });
+    historyDrain.unref();
+  }
   function sweep(): void {
     const started = performance.now();
     try {
@@ -199,7 +214,7 @@ export async function startCenter(options: CenterOptions) {
       )
         graceUntil = now + graceMs;
       lastWakeAt = now;
-      database?.maintainHistory(now);
+      maintainHistory(now);
       const expiredProbes = probes?.sweep(now);
       alerts?.sweep(now, graceEnded && now >= graceUntil, expiredProbes);
       alertNotifications?.sweep(now);
@@ -210,6 +225,7 @@ export async function startCenter(options: CenterOptions) {
   let stopSweep: (() => void) | undefined;
   async function dispose(): Promise<void> {
     stopSweep?.();
+    clearImmediate(historyDrain);
     try {
       await closeServer(tcp);
     } finally {

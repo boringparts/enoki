@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { startCenter, type CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
@@ -25,6 +26,80 @@ import { tokenHash } from "../src/auth.ts";
 import { createObservability } from "../src/observability.ts";
 import { createApp } from "../src/runtime.ts";
 import { archivedObserver, centerRequest, metric } from "./center.ts";
+
+void it("drains expired metric batches between center sweeps and cancels pending retention on close", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "enoki-retention-"));
+  const databasePath = join(directory, "center.db");
+  const first = Date.UTC(2025, 0, 1);
+  const year = 365 * 24 * 60 * 60 * 1_000;
+  const interval = 30_000;
+  let now = first;
+  let sweep: (() => void) | undefined;
+  const database = openDatabase(databasePath, () => now);
+  try {
+    for (let batch = 0; batch < 5; batch++) {
+      now = first + batch * interval;
+      database.appendObservation(
+        {
+          observerId: "router",
+          collectorId: "hardware",
+          collectorVersion: "1",
+          leaseMs: 60_000,
+          envelopeId: `sample-${batch}`,
+          observedAt: now,
+          output: {
+            metrics: Array.from({ length: 300 }, (_, index) => ({
+              key: `sample.series${index}`,
+              kind: "gauge",
+              unit: "count",
+              value: batch,
+            })),
+          },
+        },
+        now,
+      );
+    }
+    now = first + year;
+    const center = await startCenter({
+      adminToken: "retention-admin",
+      databasePath,
+      port: 0,
+      clock: {
+        now: () => now,
+        subscribe(listener) {
+          sweep = listener;
+          return () => {
+            sweep = undefined;
+          };
+        },
+      },
+      log() {},
+    });
+    try {
+      const query = database.sqlite.prepare(
+        "SELECT count(*) AS count FROM metric_samples WHERE observed_at < ?",
+      );
+      assert.ok(sweep);
+      for (let batch = 0; batch < 5; batch++) {
+        const cutoff = first + batch * interval + 1;
+        now = year + cutoff;
+        sweep();
+        assert.equal(query.get(cutoff)?.count, 44);
+        if (batch === 4) {
+          await center.close();
+          assert.equal(sweep, undefined);
+        }
+        await setImmediate();
+        assert.equal(query.get(cutoff)?.count, batch === 4 ? 44 : 0);
+      }
+    } finally {
+      await center.close();
+    }
+  } finally {
+    database.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 void it("maps the requested HTTP window to recorded counters, boundary gaps and counter deltas", async () => {
   const [first, last] = readScenarioSamples("all-in-one", {
