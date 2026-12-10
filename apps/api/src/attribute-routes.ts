@@ -151,7 +151,7 @@ function parseWindowRequest<Cursor>(
   return { at, fromQuery: query.from, window, cursor } as const;
 }
 
-/** Serves node attribute key catalogs, point values, raw observations, and derived revisions inside read snapshots. */
+/** Serves node attribute key catalogs, point values, and revisions inside read snapshots. */
 export function attributeRouter(
   database: CenterDatabase | undefined,
   telemetry: Observability,

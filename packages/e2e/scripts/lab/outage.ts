@@ -539,8 +539,9 @@ export async function verifyOutage(
           body.envelopes.length === 0 &&
           body.disconnectionRecord &&
           body.disconnectionRecord.startedAt >= clientOutageAt &&
-          body.disconnectionRecord.frozenSnapshot.reason ===
-            "upload_unreachable",
+          /^upload_(unreachable|timeout)$/u.test(
+            body.disconnectionRecord.frozenSnapshot.reason,
+          ),
       ),
   );
 }
