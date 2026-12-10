@@ -242,9 +242,9 @@ export function createObservationStore(
   const liveClaims = sqlite.prepare(`
     WITH lookup AS (SELECT ? AS at)
     SELECT DISTINCT s.anchor, i.node_id AS nodeId
-    FROM json_each(?) requested
-    CROSS JOIN topology_anchor_sources s ON s.anchor = requested.value
-    CROSS JOIN lookup
+    FROM lookup CROSS JOIN json_each(?) requested
+    CROSS JOIN topology_anchor_sources s INDEXED BY topology_anchor_sources_by_start
+      ON s.anchor = requested.value AND s.first_at <= lookup.at
     JOIN topology_intervals t ON t.rowid = (
       SELECT latest.rowid FROM topology_intervals latest
       WHERE latest.observer_id = s.observer_id AND latest.collector_id = s.collector_id

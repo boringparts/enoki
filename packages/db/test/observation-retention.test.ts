@@ -41,17 +41,19 @@ void it("opens persistent databases in WAL mode", () => {
 void it("stores one business revision and keeps actual provenance for repeated attribute values", () => {
   const directory = mkdtempSync(join(tmpdir(), "enoki-attributes-"));
   const path = join(directory, "center.db");
+  const tenMinutes = 600_000;
   try {
     const db = openDatabase(path);
     try {
-      for (let observedAt = 0; observedAt < 3600; observedAt += 10) {
+      for (let index = 0; index < 360; index++) {
+        const observedAt = index * tenMinutes;
         db.appendObservation(
           {
             observerId: "router",
             envelopeId: String(observedAt),
             collectorId: "hardware",
             collectorVersion: "1",
-            leaseMs: 300,
+            leaseMs: 2 * tenMinutes,
             observedAt,
             output: { attributes: { hardware: "a".repeat(4096) } },
           },
@@ -60,11 +62,16 @@ void it("stores one business revision and keeps actual provenance for repeated a
       }
       const nodeId = db.nodeIdForObserver("router");
       assert.ok(nodeId);
-      const revision = db.readAttributeRevisionByRef(nodeId, "hardware", 2005, {
-        firstMs: 0,
-      });
-      assert.equal(revision?.lastConfirmedMs, 2000);
-      assert.equal(revision?.provenance.observedAt, 2000);
+      const revision = db.readAttributeRevisionByRef(
+        nodeId,
+        "hardware",
+        200 * tenMinutes + 5,
+        {
+          firstMs: 0,
+        },
+      );
+      assert.equal(revision?.lastConfirmedMs, 200 * tenMinutes);
+      assert.equal(revision?.provenance.observedAt, 200 * tenMinutes);
     } finally {
       db.close();
     }
@@ -169,6 +176,7 @@ void it("converges with missing keys, same-millisecond winners, and late collect
 void it("coalesces topology and collector leases and rematerializes a late topology split", () => {
   const directory = mkdtempSync(join(tmpdir(), "enoki-topology-"));
   const path = join(directory, "center.db");
+  const hours = 3_600_000;
   try {
     const db = openDatabase(path);
     const add = (observedAt: number, leaseMs: number, name = "a") => {
@@ -178,8 +186,8 @@ void it("coalesces topology and collector leases and rematerializes a late topol
           collectorId: "network",
           collectorVersion: "1",
           envelopeId: String(observedAt),
-          observedAt,
-          leaseMs,
+          observedAt: hours * observedAt,
+          leaseMs: hours * leaseMs,
           output: {
             topology: {
               anchors: ["wg:router"],
@@ -189,7 +197,7 @@ void it("coalesces topology and collector leases and rematerializes a late topol
             },
           },
         },
-        30,
+        30 * hours,
       );
     };
     try {
@@ -214,14 +222,16 @@ void it("coalesces topology and collector leases and rematerializes a late topol
         [30, 30],
       ] as const)
         assert.equal(
-          db.readTopologyClaims({ at })[0]?.provenance.observedAt,
-          confirmed,
+          db.readTopologyClaims({ at: hours * at })[0]?.provenance.observedAt,
+          hours * confirmed,
         );
-      const peer = db.readObservations(15).identities.get("anchor:wg:peer");
+      const peer = db
+        .readObservations(15 * hours)
+        .identities.get("anchor:wg:peer");
       assert.ok(peer);
-      assert.deepEqual(db.readNeighborDiscoveryAt(peer, 15), {
-        observedAt: 10,
-        lastSeenAt: 10,
+      assert.deepEqual(db.readNeighborDiscoveryAt(peer, 15 * hours), {
+        observedAt: 10 * hours,
+        lastSeenAt: 10 * hours,
         name: "a",
       });
       add(5, 1, "b");
@@ -232,18 +242,19 @@ void it("coalesces topology and collector leases and rematerializes a late topol
             ? "b"
             : "a";
         assert.equal(
-          db.readTopologyClaims({ at })[0]?.topology.neighbors?.[0]?.name,
+          db.readTopologyClaims({ at: hours * at })[0]?.topology.neighbors?.[0]
+            ?.name,
           expected,
         );
         assert.equal(
-          db.readActiveCollectorLeases(at).length,
+          db.readActiveCollectorLeases(at * hours).length,
           expected === undefined ? 0 : 1,
         );
       }
       assert.equal(
-        db.readTopologyClaims({ at: 30, envelopeId: "20" })[0]?.provenance
-          .observedAt,
-        20,
+        db.readTopologyClaims({ at: 30 * hours, envelopeId: "20" })[0]
+          ?.provenance.observedAt,
+        20 * hours,
       );
     } finally {
       db.close();

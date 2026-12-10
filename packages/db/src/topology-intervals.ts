@@ -31,9 +31,11 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
       anchor TEXT NOT NULL,
       observer_id TEXT NOT NULL,
       collector_id TEXT NOT NULL,
+      first_at INTEGER NOT NULL,
       last_deadline INTEGER NOT NULL,
       PRIMARY KEY (anchor, observer_id, collector_id)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS topology_anchor_sources_by_start ON topology_anchor_sources(anchor, first_at);
     CREATE INDEX IF NOT EXISTS topology_anchor_sources_by_age ON topology_anchor_sources(last_deadline);
     CREATE TABLE IF NOT EXISTS topology_payloads (
       id INTEGER PRIMARY KEY,
@@ -74,9 +76,11 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
   );
 
   const rememberAnchor = sqlite.prepare(`
-    INSERT INTO topology_anchor_sources VALUES (?, ?, ?, ?)
-    ON CONFLICT(anchor, observer_id, collector_id) DO UPDATE SET last_deadline = excluded.last_deadline
-    WHERE last_deadline < excluded.last_deadline
+    INSERT INTO topology_anchor_sources VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(anchor, observer_id, collector_id) DO UPDATE SET
+      first_at = min(first_at, excluded.first_at),
+      last_deadline = max(last_deadline, excluded.last_deadline)
+    WHERE first_at > excluded.first_at OR last_deadline < excluded.last_deadline
   `);
 
   function materialize(
@@ -262,6 +266,7 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
           anchor,
           observerId,
           collectorId,
+          observedAt,
           observedAt + leaseMs,
         );
 
