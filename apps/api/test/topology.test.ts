@@ -261,7 +261,7 @@ void it("expires one collector lease while another collector still owns its over
   });
 });
 
-void it("records the lost self lease during a scheduled sweep without another upload", async () => {
+void it("records the exact self lease expiry after restarting without another upload", async () => {
   const [network] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:network",
@@ -291,6 +291,7 @@ export default {name:"Online",source:"nas",ttlSeconds:3600,evaluate(ctx){
     ).items[0];
     assert.ok(online?.status === "evaluated");
     assert.equal(online.verdict.state, "up");
+    await world.restart();
     const at = world.clock.advance(30_000);
     const probeEvals = probeEvaluationsResponseSchema.parse(
       await (
@@ -302,7 +303,7 @@ export default {name:"Online",source:"nas",ttlSeconds:3600,evaluate(ctx){
     assert.ok(
       probeEvals.evaluations.some(
         (item) =>
-          item.observedAt === at &&
+          item.observedAt === network.observedAt + network.leaseMs &&
           item.outcome.status === "evaluated" &&
           item.outcome.verdict.state === "unknown",
       ),

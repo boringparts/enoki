@@ -426,7 +426,7 @@ export default {scope:"node", title:"Uptime", ttlSeconds:60, debounce:2,
   });
 });
 
-void it("records an unknown heartbeat and transition when the sweep passes the reading TTL without uploads", async () => {
+void it("records a probe expiry without advancing an alert that receives no new input", async () => {
   const [sample] = uptimeSamples();
   assert.ok(sample);
   await (
@@ -478,10 +478,11 @@ export default {scope:"node", title:"Fresh", ttlSeconds:30,
       const viewItem = view.items[0]!;
       assert.ok(viewItem.status === "evaluated");
       assert.equal(viewItem.verdict.state, "unknown");
-      assert.deepEqual(
-        viewItem.availability?.counts,
-        fresh.availability?.counts,
+      assert.equal(
+        viewItem.availability?.counts.up,
+        fresh.availability?.counts.up,
       );
+      assert.equal(viewItem.availability?.counts.unknown, 1);
 
       const single = await (
         await request(`/api/probes/fresh/result${query}`)
@@ -493,14 +494,14 @@ export default {scope:"node", title:"Fresh", ttlSeconds:30,
       const nodeDetail = await (
         await request(`/api/nodes/${fresh.sourceId}${query}`)
       ).json();
-      assert.equal(nodeDetail.nodeIndicator, "warning");
+      assert.equal(nodeDetail.nodeIndicator, "healthy");
 
       const brief = await (await request(`/api/brief${query}`)).json();
       assert.equal(brief.at, betweenSweeps);
       const briefNode = brief.nodes.find(
         (n: { nodeId: string }) => n.nodeId === fresh.sourceId,
       );
-      assert.equal(briefNode.nodeIndicator, "warning");
+      assert.equal(briefNode.nodeIndicator, "healthy");
     }
     const betweenTimeline = await (await request("/api/timeline")).json();
     assert.partialDeepStrictEqual(
@@ -508,20 +509,7 @@ export default {scope:"node", title:"Fresh", ttlSeconds:30,
         (e: { kind: string; alertId?: string }) =>
           e.kind === "transitionEvent" && typeof e.alertId === "string",
       ),
-      [
-        {
-          alertId: "fresh",
-          observedAt: betweenSweeps,
-          fromState: "ok",
-          toState: "warning",
-        },
-      ],
-    );
-    assert.deepEqual(
-      probeResultsCollectionSchema.parse(
-        await (await request("/api/probe-results?include=availability")).json(),
-      ).items[0]?.availability?.counts,
-      fresh.availability?.counts,
+      [],
     );
     world.clock.advance(29_999);
     const timeline = await (await request("/api/timeline")).json();
@@ -530,14 +518,7 @@ export default {scope:"node", title:"Fresh", ttlSeconds:30,
         (e: { kind: string; alertId?: string }) =>
           e.kind === "transitionEvent" && typeof e.alertId === "string",
       ),
-      [
-        {
-          alertId: "fresh",
-          observedAt: betweenSweeps,
-          fromState: "ok",
-          toState: "warning",
-        },
-      ],
+      [],
     );
     assert.equal(
       probeResultsCollectionSchema.parse(

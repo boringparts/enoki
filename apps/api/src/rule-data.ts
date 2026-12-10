@@ -4,6 +4,7 @@ import {
   addressOfGatewayNode,
   collectObservationGraph,
   counterWindowStart,
+  hasTopology,
   isAddressInCidr,
   networkAddressSchema,
   projectTopologySurface,
@@ -70,6 +71,10 @@ export function signalKey({ nodeId, kind, key }: AlertSignal): string {
   return JSON.stringify([nodeId, kind, key]);
 }
 
+export function probeEnvelopeTrigger(envelope: ObservationEnvelope): string {
+  return JSON.stringify(["envelope", envelope.observerId, envelope.envelopeId]);
+}
+
 export function envelopeSignals(
   database: CenterDatabase,
   envelope: ObservationEnvelope,
@@ -77,7 +82,12 @@ export function envelopeSignals(
   const signals: ProbeSignal[] = [];
   const source = database.nodeIdForObserver(envelope.observerId);
   if (source !== undefined) {
-    signals.push({ nodeId: source, kind: "health", key: "" });
+    if (
+      envelope.output.topology !== undefined &&
+      hasTopology(envelope.output.topology)
+    ) {
+      signals.push({ nodeId: source, kind: "health", key: "" });
+    }
     for (const key of Object.keys(envelope.output.attributes ?? {}))
       signals.push({ nodeId: source, kind: "attr", key });
     for (const { key } of envelope.output.metrics ?? [])
@@ -143,7 +153,15 @@ function readGraph(
 ) {
   const observations = database.readObservations(at);
   let nextIntervalExpiryAt = Number.POSITIVE_INFINITY;
+  const onlineUntil = new Map<string, number>();
   for (const interval of observations.intervals) {
+    onlineUntil.set(
+      interval.observerId,
+      Math.max(
+        onlineUntil.get(interval.observerId) ?? -Infinity,
+        interval.validTo,
+      ),
+    );
     if (interval.validTo > at && interval.validTo < nextIntervalExpiryAt) {
       nextIntervalExpiryAt = interval.validTo;
     }
@@ -151,6 +169,7 @@ function readGraph(
   return {
     ...collectObservationGraph(at, observations, retired),
     nextIntervalExpiryAt,
+    onlineUntil,
   };
 }
 
@@ -401,6 +420,7 @@ function buildObservationFrame(
     anchorOwners: evidence.anchorOwners,
     selfAnchors: evidence.selfAnchors,
     observedNodes: new Map(observedNodes.map((node) => [node.nodeId, node])),
+    onlineUntil: evidence.onlineUntil,
     nodes: new Map(topology.nodes.map((node) => [node.nodeId, node])),
     refs,
     collectorLeases,
@@ -1209,14 +1229,48 @@ export function createQueryContext(
       ttlSeconds?: number;
       onIncompleteHistory?: (retainedFrom: number) => void;
     } = {},
-  ): (ProbeReading & { provenance?: Provenance }) | undefined {
+  ): RuleInputReading | undefined {
+    function freshness(provenance: Provenance | undefined, observedAt: number) {
+      if (provenance === undefined) return { stale: true };
+      const lease = collectorLeases().get(
+        `${provenance.observerId}\0${provenance.collectorId}`,
+      );
+      const covers =
+        lease !== undefined &&
+        lease.validFrom <= observedAt &&
+        at < lease.validTo;
+      const validTo = covers
+        ? lease.validTo
+        : database.readCollectorLeaseCovering(
+            provenance.observerId,
+            provenance.collectorId,
+            observedAt,
+            at,
+          )?.validTo;
+      const ttlExpiry =
+        options.ttlSeconds === undefined
+          ? Infinity
+          : observedAt + options.ttlSeconds * 1000 + 1;
+      const expiryAt = Math.min(validTo ?? at, ttlExpiry);
+      return { expiryAt, stale: expiryAt <= at, leaseExpired: expiryAt <= at };
+    }
     const canonical = resolveKnownNodeId(request.nodeId);
     const trusted = options.trustedEndpoints?.has(canonical) ?? false;
     if (request.kind === "health") {
+      const observed = frame().observedNodes.get(canonical);
+      const value = readOnlineState(canonical, trusted);
+      const expiryAt =
+        observed?.observerId === undefined
+          ? undefined
+          : frame().onlineUntil.get(observed.observerId);
       return {
-        value: readOnlineState(canonical, trusted),
-        observedAt: at,
+        value,
+        observedAt: observed?.lastSelfAt ?? at,
         stale: false,
+        ...(expiryAt === undefined ? {} : { expiryAt }),
+        leaseExpired:
+          observed?.lastSelfAt !== undefined &&
+          (value === "offline" || value === "asleep"),
       };
     }
     if (request.kind === "attr" || request.kind === "fresh") {
@@ -1224,14 +1278,11 @@ export function createQueryContext(
       if (attr !== undefined) {
         const effectiveAt = attr.lastConfirmedMs ?? attr.provenance.observedAt;
         return {
+          signalKind: "attr",
           value: attr.value,
           observedAt: attr.lastConfirmedMs,
           provenance: attr.provenance,
-          stale: !isProvenanceFresh(
-            attr.provenance,
-            effectiveAt,
-            options.ttlSeconds,
-          ),
+          ...freshness(attr.provenance, effectiveAt),
         };
       }
       if (request.kind === "attr") return undefined;
@@ -1240,14 +1291,11 @@ export function createQueryContext(
       const point = readMetricPointCached(canonical, request.key);
       if (point?.status === "available") {
         return {
+          signalKind: "metric",
           value: point.sample.value,
           observedAt: point.sample.observedAt,
           provenance: point.sample.provenance,
-          stale: !isProvenanceFresh(
-            point.sample.provenance,
-            point.sample.observedAt,
-            options.ttlSeconds,
-          ),
+          ...freshness(point.sample.provenance, point.sample.observedAt),
         };
       }
       if (options.onIncompleteHistory !== undefined) {
@@ -1324,16 +1372,13 @@ export function createQueryContext(
       return undefined;
     }
     return {
+      signalKind: "metric",
       value: result.delta,
       observedAt: result.latestAt,
       ...(result.lastRawProvenance === undefined
         ? {}
         : { provenance: result.lastRawProvenance }),
-      stale: !isProvenanceFresh(
-        result.lastRawProvenance,
-        result.latestAt,
-        options.ttlSeconds,
-      ),
+      ...freshness(result.lastRawProvenance, result.latestAt),
     };
   }
 
@@ -1382,6 +1427,7 @@ export function createQueryContext(
     const dependencies = new Map<string, ProbeSignal>();
     let incompleteFrom: number | undefined;
     let latestInputAt: number | undefined;
+    let staleInput = false;
     diagnostics.ruleRuns++;
     try {
       const { verdict, measurement } = executeProbe(
@@ -1415,6 +1461,7 @@ export function createQueryContext(
             },
           });
           if (reading === undefined) return undefined;
+          staleInput ||= reading.leaseExpired === true;
           if (request.kind !== "health") {
             const inputAt =
               reading.observedAt ?? reading.provenance?.observedAt;
@@ -1456,6 +1503,7 @@ export function createQueryContext(
         ownerNodeId,
         ...(targetAddress === undefined ? {} : { targetAddress }),
         verdict,
+        staleInput,
         signals,
         measurement,
         ...(latestInputAt === undefined ? {} : { latestInputAt }),
@@ -1517,6 +1565,7 @@ export type ProbeEvaluationOutcome =
       ownerNodeId: string;
       targetAddress?: { address: string; scopeKey: string };
       verdict: ProbeVerdict;
+      staleInput: boolean;
       signals: ProbeSignal[];
       measurement: RuleMeasurement;
       latestInputAt?: number;
@@ -1614,6 +1663,13 @@ function executeProbe(
   }
 }
 
+type RuleInputReading = ProbeReading & {
+  provenance?: Provenance;
+  signalKind?: "attr" | "metric";
+  expiryAt?: number;
+  leaseExpired?: boolean;
+};
+
 export function evaluateProbe(
   database: CenterDatabase,
   frame: ObservationFrame,
@@ -1633,12 +1689,16 @@ export function evaluateProbe(
   verdict: ProbeVerdict;
   measurement: RuleMeasurement;
   signals: ProbeSignal[];
+  nextExpiryAt: number;
+  staleInput: boolean;
 } {
   if (ruleTargetsRetired(rule, frame, database)) {
     return {
       verdict: { state: "unknown" },
       measurement: { steps: 0, durationMs: 0, stepBudget: 0 },
       signals: [],
+      nextExpiryAt: Infinity,
+      staleInput: false,
     };
   }
   const { nodeId: target } = resolveRuleTarget(rule, frame, database);
@@ -1648,6 +1708,8 @@ export function evaluateProbe(
     ...(target === undefined ? [] : [target]),
   ]);
   const dependencies = new Map<string, ProbeSignal>();
+  let nextExpiryAt = Infinity;
+  let staleInput = false;
   const { verdict, measurement } = executeProbe(
     rule,
     frame.topology.at,
@@ -1684,6 +1746,10 @@ export function evaluateProbe(
         ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
       });
       if (reading === undefined) return undefined;
+      staleInput ||= reading.leaseExpired === true;
+      if (!reading.stale && reading.expiryAt !== undefined) {
+        nextExpiryAt = Math.min(nextExpiryAt, reading.expiryAt);
+      }
       return {
         value: reading.value,
         observedAt: reading.observedAt,
@@ -1698,6 +1764,8 @@ export function evaluateProbe(
     verdict,
     measurement,
     signals: [...dependencies.values()],
+    nextExpiryAt,
+    staleInput,
   };
 }
 
@@ -1723,6 +1791,8 @@ export function evaluateAlert(
   measurement: RuleMeasurement;
   signals: AlertSignal[];
   concreteSignals: AlertSignal[];
+  inputTimes: ReadonlyMap<string, number>;
+  staleInput: boolean;
   readProbeIds: readonly string[];
   readAllProbes: boolean;
   nextExpiryAt: number;
@@ -1757,6 +1827,8 @@ export function evaluateAlert(
     subjectNodeId === undefined ? [] : [subjectNodeId],
   );
   const dependencies = new Map<string, AlertSignal>();
+  const inputTimes = new Map<string, number>();
+  let staleInput = false;
   const concreteDependencies = new Map<string, AlertSignal>();
   let probeReads: {
     readonly probeIds: readonly string[];
@@ -1829,23 +1901,23 @@ export function evaluateAlert(
           ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
         });
         if (reading === undefined) return undefined;
-        if (!reading.stale) {
-          const effectiveAt =
-            reading.observedAt ?? reading.provenance?.observedAt;
-          if (ttlSeconds !== undefined && effectiveAt !== undefined) {
-            nextExpiryAt = Math.min(
-              nextExpiryAt,
-              effectiveAt + ttlSeconds * 1000 + 1,
+        staleInput ||= reading.leaseExpired === true;
+        const inputAt =
+          request.kind === "health"
+            ? frame.observedNodes.get(request.nodeId)?.lastSelfAt
+            : reading.observedAt;
+        if (inputAt !== undefined && !reading.stale) {
+          const kind =
+            request.kind === "health" ? "health" : reading.signalKind;
+          if (kind !== undefined) {
+            inputTimes.set(
+              signalKey({ nodeId: request.nodeId, kind, key: request.key }),
+              inputAt,
             );
           }
-          if (reading.provenance !== undefined) {
-            const lease = frame.collectorLeases.get(
-              `${reading.provenance.observerId}\0${reading.provenance.collectorId}`,
-            );
-            if (lease !== undefined && lease.validTo > frame.topology.at) {
-              nextExpiryAt = Math.min(nextExpiryAt, lease.validTo);
-            }
-          }
+        }
+        if (!reading.stale && reading.expiryAt !== undefined) {
+          nextExpiryAt = Math.min(nextExpiryAt, reading.expiryAt);
         }
         return {
           value: reading.value,
@@ -1887,6 +1959,8 @@ export function evaluateAlert(
         measurement,
         signals: [...dependencies.values()],
         concreteSignals: [...concreteDependencies.values()],
+        inputTimes,
+        staleInput,
         readProbeIds: probeReads.probeIds,
         readAllProbes:
           probeReads.allProbes || binding.dependencies?.probes === true,
@@ -1898,6 +1972,8 @@ export function evaluateAlert(
       measurement,
       signals: [...dependencies.values()],
       concreteSignals: [...concreteDependencies.values()],
+      inputTimes,
+      staleInput,
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,
@@ -1914,6 +1990,8 @@ export function evaluateAlert(
       measurement,
       signals: [...dependencies.values()],
       concreteSignals: [...concreteDependencies.values()],
+      inputTimes,
+      staleInput,
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,

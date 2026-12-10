@@ -982,7 +982,7 @@ export function createNotificationService({
             );
             continue;
           }
-          if (confirmedState === "unknown") {
+          if (confirmedState === "unknown" || runtime.inputsStale === true) {
             // Preserve active incident repeat schedule while inputs are temporarily unknown.
             continue;
           }
