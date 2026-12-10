@@ -336,6 +336,22 @@ export function createProbeService(
           );
         const trigger = probeEnvelopeTrigger(change);
         const livePaths = database.probesForSignals(signals);
+        const liveTargetChanged = (rule: ProbeRevision): boolean => {
+          if (
+            change.output.topology === undefined ||
+            rule.binding.targetAddress === undefined
+          )
+            return false;
+          const nextTargetId = resolveRuleTarget(
+            rule,
+            frame(now),
+            database,
+          ).nodeId;
+          const previousTargetId = database.readProbeTargetId(rule.path);
+          return previousTargetId === undefined
+            ? nextTargetId !== undefined
+            : database.resolveNodeId(previousTargetId) !== nextTargetId;
+        };
         const historical = new Set<string>();
         if ((replay || at < now) && at >= retainedFrom) {
           for (const rule of database.readRules(at, "probe")) {
@@ -343,13 +359,16 @@ export function createProbeService(
             const live = scheduled.get(rule.path);
             // Live dependencies can only exclude an observation at or after
             // the frame that established them, and before they might expire.
+            // A topology claim that changes the live target without matching
+            // its prior inputs keeps its own live attachment event.
             if (
               !replay &&
               !livePaths.has(rule.path) &&
               live?.revisionId === rule.revisionId &&
-              live.evaluatedAt <= at &&
-              live.result.status === "evaluated" &&
-              live.result.nextExpiryAt > at
+              ((live.evaluatedAt <= at &&
+                live.result.status === "evaluated" &&
+                live.result.nextExpiryAt > at) ||
+                liveTargetChanged(rule))
             )
               continue;
             const currentFrame = frame(at);
@@ -396,21 +415,8 @@ export function createProbeService(
           }
         }
 
-        const topologyChanged = change.output.topology !== undefined;
         for (const rule of liveRules) {
-          let targetChanged = false;
-          if (topologyChanged && rule.binding.targetAddress !== undefined) {
-            const nextTargetId = resolveRuleTarget(
-              rule,
-              frame(now),
-              database,
-            ).nodeId;
-            const previousTargetId = database.readProbeTargetId(rule.path);
-            targetChanged =
-              previousTargetId === undefined
-                ? nextTargetId !== undefined
-                : database.resolveNodeId(previousTargetId) !== nextTargetId;
-          }
+          const targetChanged = liveTargetChanged(rule);
           const recordedHistory = historical.has(rule.path);
           if (!livePaths.has(rule.path) && !recordedHistory && !targetChanged)
             continue;

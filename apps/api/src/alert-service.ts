@@ -981,13 +981,15 @@ export function createAlertService({
     }
     // A freshness check can report an expired auxiliary input while the rule
     // makes an explicit decision from newly arrived input.
+    const convergingReplay = params.replay && batchScope !== undefined;
     const hasExpiredInput =
       evaluation.staleInput ||
       staleProbeInput ||
       (evaluation.staleFreshnessCheck &&
         !hasFreshInputEvent &&
-        evaluation.result.status === "evaluated" &&
-        evaluation.result.verdict.state === "unknown");
+        (convergingReplay ||
+          (evaluation.result.status === "evaluated" &&
+            evaluation.result.verdict.state === "unknown")));
     if (
       !params.historicalRewind &&
       batchScope?.isHistoricalPass !== true &&
@@ -996,10 +998,7 @@ export function createAlertService({
       const graceUntil = leaseExpiryGraceUntil();
       // An expired input can drive a rule's fallback without confirming an
       // incident or carrying a replayed debounce vote into the live runtime.
-      if (
-        now < graceUntil ||
-        (params.replay && batchScope !== undefined && !hasFreshInputEvent)
-      ) {
+      if (now < graceUntil || (convergingReplay && !hasFreshInputEvent)) {
         return {
           transition: undefined,
           nextExpiryAt: now < graceUntil ? graceUntil : evaluation.nextExpiryAt,

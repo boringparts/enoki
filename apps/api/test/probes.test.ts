@@ -14,6 +14,7 @@ import {
   probeResultResponseSchema,
   probeResultsCollectionSchema,
   probeRevisionResponseSchema,
+  timelineSurfaceSchema,
   topologyGraphSchema,
   topologyLinksResponseSchema,
   topologyWithProbeLinksSchema,
@@ -1572,7 +1573,7 @@ export default { name: "First", source: "read-node",
 } satisfies ProbeDefinition;`,
       "probes/second.ts": `import type { ProbeDefinition } from "@enoki/sdk";
 export default { name: "Second", source: "read-node",
-  evaluate(ctx) { return ctx.up({ value: ctx.self.attr("service.up") }); },
+  evaluate(ctx) { return ctx.self.attr("service.up") ? ctx.up() : ctx.down(); },
 } satisfies ProbeDefinition;`,
     };
     const push = await request("/api/workspace/push", "POST", {
@@ -1581,7 +1582,10 @@ export default { name: "Second", source: "read-node",
         ...rules,
         "alerts/consumer.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default { scope: "global", title: "Consumer",
-  evaluate(ctx) { return ctx.probe("first").state === "up" ? ctx.ok() : ctx.critical(); },
+  evaluate(ctx) {
+    const id = ctx.node("read-node").attr("service.up") ? "first" : "second";
+    return ctx.probe(id).state === "up" ? ctx.ok() : ctx.critical();
+  },
 } satisfies AlertDefinition;`,
       },
     });
@@ -1613,6 +1617,22 @@ export default { scope: "global", title: "Consumer",
     });
     assert.equal(await secondEvaluations(), baseline);
 
+    const switchedAt = world.clock.advance(1_000);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("read-node", "switched", switchedAt, { serviceUp: false }),
+    );
+    assert.ok((await secondEvaluations()) > baseline);
+    const atSwitch = timelineSurfaceSchema.parse(
+      await (await request("/api/timeline?alert=consumer")).json(),
+    );
+    assert.deepEqual(
+      atSwitch.events
+        .filter((event) => event.kind === "transitionEvent")
+        .map((event) => [event.observedAt, event.toState]),
+      [[switchedAt, "critical"]],
+    );
+
     const current = workspacePullSchema.parse(
       await (await request("/api/workspace/pull")).json(),
     );
@@ -1622,11 +1642,23 @@ export default { scope: "global", title: "Consumer",
         ...current.files,
         "alerts/consumer.ts": `import type { AlertDefinition } from "@enoki/sdk";
 export default { scope: "global", title: "Consumer",
-  evaluate(ctx) { return ctx.probes().length === 2 ? ctx.ok() : ctx.critical(); },
+  evaluate(ctx) {
+    const first = ctx.probe("first");
+    const all = ctx.probes();
+    return all.length === 2 && all.includes(first) ? ctx.ok() : ctx.critical();
+  },
 } satisfies AlertDefinition;`,
       },
     });
     assert.equal(wildcard.status, 200, await wildcard.clone().text());
+    const afterAliasCheck = timelineSurfaceSchema.parse(
+      await (await request("/api/timeline?alert=consumer")).json(),
+    );
+    assert.ok(
+      afterAliasCheck.events.some(
+        (event) => event.kind === "transitionEvent" && event.toState === "ok",
+      ),
+    );
     const afterPush = await secondEvaluations();
     world.clock.advance(30_000);
     assert.ok((await secondEvaluations()) > afterPush);
