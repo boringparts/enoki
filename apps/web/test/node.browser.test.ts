@@ -443,7 +443,7 @@ it("expands a disconnection frozen snapshot on demand under the guardrails and o
     startedAt: t0 - 30_000,
     recoveredAt: t0 - 10_000,
     frozenSnapshot: {
-      reason: "network_change",
+      reason: "upload_timeout",
       recent: [
         {
           collectorId: "builtin:network",

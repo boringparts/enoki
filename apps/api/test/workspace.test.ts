@@ -1026,8 +1026,10 @@ void it("keeps recorded unknown counts when a late normal observation makes hist
   const { initial, beforeSweep, backfill, sweepAt } =
     splitClientBackfillSamples();
 
+  // The manual clock jumps across captured gaps. Exercise recorded expiry
+  // separately from the grace applied to a stalled center.
   await (
-    await createTestWorld({ now: initial.observedAt })
+    await createTestWorld({ now: initial.observedAt, leaseExpiryGraceMs: 0 })
   ).run(async (world) => {
     const client = createScenarioClient(world);
     const { edgeToken } = await client.issueEdgeToken(initial.observerId);

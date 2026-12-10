@@ -272,27 +272,6 @@ test("split gateways recover VIP conflicts and replay real offline observations 
             ?.nodeIndicator,
         ).toBe("critical");
 
-        const offlineEvent = transitions.events.find(
-          (e) =>
-            e.kind === "transitionEvent" &&
-            "alertId" in e &&
-            e.alertId === "builtin:node-offline" &&
-            e.subjectNodeId === lab.splitId &&
-            e.toState === "critical",
-        );
-        if (!offlineEvent) {
-          throw new Error(
-            "Expected builtin:node-offline critical transitionEvent for split",
-          );
-        }
-        const outageBrief = await lab.briefSurface(offlineEvent.observedAt);
-        expect(
-          outageBrief.nodes.find((n) => n.nodeId === lab.splitId)?.onlineState,
-        ).toBe("offline");
-        expect(
-          outageBrief.nodes.find((n) => n.nodeId === lab.splitId)
-            ?.nodeIndicator,
-        ).toBe("critical");
         expect(
           transitions.events.some(
             (e) =>

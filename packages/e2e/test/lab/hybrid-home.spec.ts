@@ -9,8 +9,8 @@ import { expect, test } from "@playwright/test";
 
 import { docker, until } from "../../scripts/lab/command.ts";
 import { hybridHome } from "../../scripts/lab/hybrid-home.ts";
+import { verifyHybridRestart } from "../../scripts/lab/hybrid-restart.ts";
 import { withLab } from "../../scripts/lab/lifecycle.ts";
-import { verifyPersistence } from "../../scripts/lab/persistence.ts";
 import { packedCli } from "../../scripts/lab/production.ts";
 import { proxyIpv6GapAt, verifyArchive } from "./archive.ts";
 import { withBrowser } from "./browser.ts";
@@ -623,12 +623,7 @@ test("a hybrid home keeps its LAN, cloud probes and roaming laptop in one replay
         );
         expect(routerEdgeStatusText).toContain("home-probes");
 
-        await verifyPersistence(
-          lab.center,
-          lab.adminToken,
-          lab.nasId,
-          lab.restart,
-        );
+        await verifyHybridRestart(lab);
       },
     );
   });

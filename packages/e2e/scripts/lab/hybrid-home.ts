@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 
 import {
   activeAlertsResponseSchema,
+  attributeRevisionsResponseSchema,
   lensResultResponseSchema,
+  nodeAttributesCatalogSchema,
+  timelineSurfaceSchema,
 } from "@enoki/core";
 import { loadScenarioContent } from "@enoki/test-scenarios";
 
@@ -329,14 +332,116 @@ export async function hybridHome(run: LabRun) {
     switchId,
     dnsId: nodes.dns!.nodeId,
     proxy1Id: nodes["proxy-1"]!.nodeId,
-    capture: () =>
-      exerciseHybridHome(run, lab, {
+    capture: async () => {
+      const nasAnchor = members.find(([role]) => role === "nas")![1];
+      const key = "overlay.dns_name";
+      const samples = await until(
+        "laptop self observations overlap independent peer observations",
+        async () =>
+          (await lab.recorded()).flatMap(({ body }) =>
+            "envelopes" in body ? body.envelopes : [body],
+          ),
+        (entries) => {
+          const self = entries.filter(
+            (e) =>
+              e.observerId === "laptop" &&
+              e.collectorId === "builtin:tailscale",
+          );
+          const first = self[0];
+          const last = self.at(-1);
+          return (
+            first !== undefined &&
+            last !== undefined &&
+            first.observedAt < last.observedAt &&
+            self.some((e) =>
+              e.output.topology?.neighbors?.some((n) =>
+                n.anchors.includes(nasAnchor),
+              ),
+            ) &&
+            ["router", "nas"].every((role) =>
+              entries.some(
+                (e) =>
+                  e.observerId === role &&
+                  e.collectorId === "builtin:tailscale" &&
+                  e.observedAt >= first.observedAt &&
+                  e.observedAt <= last.observedAt &&
+                  e.output.topology?.neighbors?.some(
+                    (n) =>
+                      n.anchors.includes(anchor) &&
+                      !!n.name &&
+                      n.contact !== undefined,
+                  ),
+              ),
+            )
+          );
+        },
+      );
+      const self = samples.filter(
+        (e) =>
+          e.observerId === "laptop" && e.collectorId === "builtin:tailscale",
+      );
+      const first = self[0]!;
+      const last = self.at(-1)!;
+      const value = first.output.attributes?.[key];
+      assert.equal(typeof value, "string");
+      for (const [idx, e] of self.entries()) {
+        assert.equal(e.output.attributes?.[key], value);
+        const next = self[idx + 1];
+        if (next) assert.ok(next.observedAt <= e.observedAt + e.leaseMs);
+      }
+      const attributes = `/api/nodes/${encodeURIComponent(laptopId)}/attributes`;
+      const read = async (path: string): Promise<unknown> => {
+        const res = await fetch(lab.center.url + path, {
+          headers: { authorization: `Bearer ${lab.adminToken}` },
+        });
+        assert.equal(res.status, 200, path);
+        return res.json();
+      };
+      assert.deepEqual(
+        nodeAttributesCatalogSchema.parse(
+          await read(`${attributes}?at=${discoveryAt}`),
+        ).keys,
+        [],
+      );
+      const at = last.observedAt;
+      const catalog = nodeAttributesCatalogSchema.parse(
+        await read(`${attributes}?at=${at}`),
+      );
+      assert.ok(
+        !catalog.keys.some(({ key }) => key === "overlay.tailnet.transport"),
+      );
+      const { revisions } = attributeRevisionsResponseSchema.parse(
+        await read(
+          `${attributes}/${key}/revisions?at=${at}&from=${first.observedAt}`,
+        ),
+      );
+      assert.equal(revisions.length, 1);
+      assert.equal(revisions[0]!.value, value);
+      assert.equal(revisions[0]!.lastConfirmedMs, at);
+      assert.equal(revisions[0]!.provenance.collectorId, "builtin:tailscale");
+      assert.equal(revisions[0]!.provenance.observerId, "laptop");
+      const { events, nextCursor } = timelineSurfaceSchema.parse(
+        await read(
+          `/api/timeline?kind=attributeRevision&node=${encodeURIComponent(laptopId)}&from=${first.observedAt}&at=${at}&limit=500`,
+        ),
+      );
+      assert.equal(nextCursor, undefined);
+      assert.ok(events.length > 0);
+      assert.ok(
+        events.every(
+          (event) =>
+            event.kind === "attributeRevision" &&
+            event.revision.provenance.observerId === "laptop",
+        ),
+      );
+      return exerciseHybridHome(run, lab, {
         ip,
         anchor,
         laptopId,
         nasId,
         routerId: nodes.router!.nodeId,
         backupId: backup.nodeId,
-      }),
+      });
+    },
   };
 }

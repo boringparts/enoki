@@ -19,7 +19,7 @@ const recovery: TimelineEvent = {
   startedAt: at - 70_000,
   recoveredAt: at - 10_000,
   frozenSnapshot: {
-    reason: "network_change",
+    reason: "upload_timeout",
     networkEvent: { kind: "carrier", interface: "lan0", carrierUp: false },
     recent: Array.from({ length: 90 }, (_, index) => ({
       observedAt: at - 70_000 + index * 100,
