@@ -500,8 +500,8 @@ void it("resolves node aliases and retirement snapshots for metric endpoints and
     CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
     CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
     CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
-    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, authority, first_ms)) STRICT;
+    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, first_ms)) STRICT;
     CREATE TABLE metric_series (id INTEGER PRIMARY KEY, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, first_at INTEGER NOT NULL, UNIQUE (observer_id, collector_id, key, kind, unit)) STRICT;
     CREATE TABLE metric_samples (series_id INTEGER NOT NULL REFERENCES metric_series(id), observed_at INTEGER NOT NULL, envelope_id TEXT NOT NULL, sample_index INTEGER NOT NULL, value REAL NOT NULL, previous_value REAL, PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)) STRICT;
     CREATE INDEX metric_samples_by_age ON metric_samples(observed_at);
@@ -516,8 +516,8 @@ void it("resolves node aliases and retirement snapshots for metric endpoints and
     INSERT INTO metric_series VALUES (1, 'router', 'network', 'sys.load_1m', 'gauge', 'count', ${start});
     INSERT INTO metric_hours VALUES (1, ${start + hour}, '${JSON.stringify({ kind: "gauge", count: 2, lastAt: start + 1.5 * hour, min: 1.5, avg: 2.5, max: 3.5 })}');
     INSERT INTO observations VALUES ('router', 'e-raw', ${start + 2 * hour});
-    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"router"', 'router', 'network', '0.8.0', 'e-raw', ${start + 2 * hour});
-    INSERT INTO attribute_revisions VALUES (1, 'sys.name', 'self', '"router"', NULL, ${start + 2 * hour}, ${start + 2 * hour});
+    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', '"router"', 'router', 'network', '0.8.0', 'e-raw', ${start + 2 * hour});
+    INSERT INTO attribute_revisions VALUES (1, 'sys.name', '"router"', NULL, ${start + 2 * hour}, ${start + 2 * hour});
     INSERT INTO metric_samples VALUES (1, ${start + 2 * hour}, 'e-raw', 0, 4.25, NULL);
   `);
   old.close();

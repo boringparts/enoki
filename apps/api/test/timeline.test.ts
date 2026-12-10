@@ -15,7 +15,7 @@ import {
   createScenarioClient,
 } from "@enoki/test-scenarios";
 
-import { centerRequest, archivedObserver } from "./center.ts";
+import { centerRequest } from "./center.ts";
 
 void it("records a retried recovery upload once and filters the frozen event by the observer's recovery time", async () => {
   const batches = readScenarioArchive("bypass-gateway").phases.flatMap(

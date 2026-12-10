@@ -8,7 +8,6 @@ import {
 } from "./alerts.ts";
 import {
   attributeRevisionSchema,
-  claimAuthoritySchema,
   isCollectorErrorAttributeKey,
   type AttributeRevision,
 } from "./attributes.ts";
@@ -34,12 +33,14 @@ import {
 
 export {
   attributeRevisionSchema,
-  claimAuthoritySchema,
   isCollectorErrorAttributeKey,
   provenanceSchema,
   type AttributeRevision,
   type Provenance,
 };
+
+export const claimAuthoritySchema = z.enum(["self", "neighbor"]);
+export type ClaimAuthority = z.infer<typeof claimAuthoritySchema>;
 
 export const scopedAddressSchema = z.object({
   address: z.string(),
@@ -309,9 +310,8 @@ export function projectNodeSurface(
     href: `/nodes/${encodeURIComponent(nodeId)}`,
     title:
       selfName ??
-      discoveryName ??
+      (claimAuthority === "self" ? observerId : discoveryName) ??
       address ??
-      observerId ??
       identityAnchor ??
       nodeId,
     ...(role === undefined ? {} : { role }),

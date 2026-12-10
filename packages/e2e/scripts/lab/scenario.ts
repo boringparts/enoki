@@ -95,7 +95,7 @@ export interface Envelope {
       globalAddresses?: unknown[];
       neighbors?: {
         anchors: string[];
-        attributes?: Record<string, unknown>;
+        contact?: { active: boolean; lastSeenAt?: number };
         lanAddresses?: { address: string; mac?: string }[];
       }[];
     };

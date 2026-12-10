@@ -7,6 +7,7 @@ import { it } from "node:test";
 import { createTestWorld } from "@enoki/api/testing";
 import {
   attributeRevisionDetailResponseSchema,
+  encodeAttributeRevisionRef,
   attributeRevisionsResponseSchema,
   nodeAttributesCatalogSchema,
   nodeAttributeValueResponseSchema,
@@ -493,7 +494,7 @@ void it("returns 404 node_not_found on /attributes* for expired or reporter-reti
     `/api/nodes/${peer.nodeId}/attributes`,
     `/api/nodes/${peer.nodeId}/attributes/sys.name`,
     `/api/nodes/${peer.nodeId}/attributes/sys.name/revisions`,
-    `/api/nodes/${peer.nodeId}/attributes/sys.name/revisions/missing`,
+    `/api/nodes/${peer.nodeId}/attributes/sys.name/revisions/${encodeAttributeRevisionRef(now)}`,
   ]) {
     const res = await api(path);
     assert.equal(res.status, 404, path);

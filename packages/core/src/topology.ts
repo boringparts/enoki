@@ -260,7 +260,7 @@ function observeNode(
     ...(draft.discovery === undefined || lastSelfAt !== undefined
       ? {}
       : { discoveryName: draft.discovery.name }),
-    ...(draft.neighborContactActive === undefined
+    ...(draft.neighborContactActive === undefined || lastSelfAt !== undefined
       ? {}
       : { neighborContactActive: draft.neighborContactActive }),
     topologyConflicts: conflicts,

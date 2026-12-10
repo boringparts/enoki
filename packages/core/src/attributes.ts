@@ -7,9 +7,6 @@ import {
 } from "./observation-envelope.ts";
 import { decodeTaggedRef, encodeTaggedRef } from "./ref-encoding.ts";
 
-export const claimAuthoritySchema = z.enum(["self", "neighbor"]);
-export type ClaimAuthority = z.infer<typeof claimAuthoritySchema>;
-
 export const attributeRevisionSchema = z.object({
   value: attributeValueSchema,
   previousValue: attributeValueSchema.optional(),

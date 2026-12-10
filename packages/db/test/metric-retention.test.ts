@@ -745,5 +745,5 @@ void it("reads lightweight metric series and bucketed aggregates inside read sna
     [start + 2 * hour, start + 3 * hour, null],
     [start + 3 * hour, start + 4 * hour, 0],
   ]);
-  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 0);
+  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 1);
 });

@@ -224,6 +224,8 @@ export function createObservationStore(
         WHERE c.observer_id = t.observer_id AND c.envelope_id = t.envelope_id LIMIT 1
       ) WHERE json_array_length(output, '$.neighbors') > 0;
     `);
+  if (sqlite.prepare("PRAGMA user_version").get()?.user_version === 0)
+    sqlite.exec("PRAGMA user_version = 1");
   const findIdentity = sqlite.prepare(
     "SELECT node_id FROM topology_identities WHERE identity = ?",
   );

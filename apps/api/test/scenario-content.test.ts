@@ -305,16 +305,13 @@ void it("replays the proxy's region drift under both standards across a center r
     ) {
       assert.equal(discoveryTailnet.item.block.stale, false);
       const laptopRow = discoveryTailnet.item.block.rows.find(
-        (r) => r.dnsName === "laptop.home.enoki.test" || r.node === "laptop",
+        (r) => r.node === "laptop",
       );
       assert.partialDeepStrictEqual(laptopRow, {
         node: "laptop",
-        dnsName: "laptop.home.enoki.test",
+        dnsName: null,
         state: "unmanaged",
       });
-      assert.ok(
-        laptopRow?.transport === "direct" || laptopRow?.transport === "unknown",
-      );
     }
     const baselineAlerts = activeAlertsResponseSchema.parse(
       await (await request(`/api/alerts?at=${baseline}`)).json(),

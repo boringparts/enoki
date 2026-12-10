@@ -217,12 +217,12 @@ void it("queries topology claims by observer, collector, envelopeId, and observa
       CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
       CREATE TABLE topology_intervals (observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, envelope_id TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL, output TEXT NOT NULL, PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)) STRICT;
       CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
-      CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
-      CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, authority, first_ms)) STRICT;
+      CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+      CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, first_ms)) STRICT;
       INSERT INTO topology_nodes VALUES (1, NULL);
       INSERT INTO topology_identities VALUES ('observer:nas', 1);
       INSERT INTO observations VALUES ('nas', 'legacy-env', ${net1.observedAt});
-      INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"nas"', 'nas', 'builtin:network', '0.7.7', 'legacy-env', ${net1.observedAt});
+      INSERT INTO attribute_confirmations VALUES (1, 'sys.name', '"nas"', 'nas', 'builtin:network', '0.7.7', 'legacy-env', ${net1.observedAt});
       INSERT INTO topology_intervals VALUES ('nas', 'builtin:network', 'legacy-env', ${net1.observedAt}, ${net1.observedAt + 60_000}, '${JSON.stringify(net1.output.topology)}');
     `);
   } finally {

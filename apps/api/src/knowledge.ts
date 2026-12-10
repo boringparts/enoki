@@ -87,6 +87,7 @@ export function resolveCaseNodeTitle(
         database.readNodeAttributeAt(nodeId, "sys.hostname", at)?.value,
       ) ??
       guardrail?.name ??
+      database.readNodeIdentityMetadata(nodeId, at).observerId ??
       nodeId
     );
   }

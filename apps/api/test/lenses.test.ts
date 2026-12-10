@@ -2036,8 +2036,8 @@ export default {
     CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
     CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
     CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
-    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, authority TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, authority, first_ms)) STRICT;
+    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
+    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, first_ms)) STRICT;
     CREATE TABLE metric_series (id INTEGER PRIMARY KEY, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, first_at INTEGER NOT NULL, UNIQUE (observer_id, collector_id, key, kind, unit)) STRICT;
     CREATE TABLE metric_samples (series_id INTEGER NOT NULL REFERENCES metric_series(id), observed_at INTEGER NOT NULL, envelope_id TEXT NOT NULL, sample_index INTEGER NOT NULL, value REAL NOT NULL, previous_value REAL, PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)) STRICT;
     CREATE INDEX metric_samples_by_age ON metric_samples(observed_at);
@@ -2048,8 +2048,8 @@ export default {
     INSERT INTO topology_identities VALUES ('observer:nas', 1);
     INSERT INTO self_observations VALUES ('nas', ${start + 2 * hour});
     INSERT INTO observations VALUES ('nas', 'e1', ${start + 2 * hour});
-    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', 'self', '"nas"', 'nas', 'network', '0.8.0', 'e1', ${start + 2 * hour});
-    INSERT INTO attribute_revisions VALUES (1, 'sys.name', 'self', '"nas"', NULL, ${start + 2 * hour}, ${start + 2 * hour});
+    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', '"nas"', 'nas', 'network', '0.8.0', 'e1', ${start + 2 * hour});
+    INSERT INTO attribute_revisions VALUES (1, 'sys.name', '"nas"', NULL, ${start + 2 * hour}, ${start + 2 * hour});
     INSERT INTO metric_series VALUES (1, 'nas', 'network', 'net.lan0.rx_bytes', 'counter', 'bytes', ${start});
     INSERT INTO metric_hours VALUES (1, ${start}, '${JSON.stringify({ kind: "counter", first: { observedAt: start, envelopeId: "h0", sampleIndex: 0, value: 10 }, last: { observedAt: start + 1000, envelopeId: "h1", sampleIndex: 0, value: 50 }, delta: 40, uncertain: true })}');
     INSERT INTO metric_samples VALUES (1, ${start + hour + 10_000}, 'e-raw-1', 0, 100, 50);
