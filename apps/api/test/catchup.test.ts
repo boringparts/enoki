@@ -2199,6 +2199,214 @@ export default {
   });
 });
 
+for (const order of ["historical-recovery", "live-overtakes", "open-thread"]) {
+  void it(`keeps an expired queue tail in history (${order})`, async (t) => {
+    const webhook = await startWebhookRecorder(t);
+    const slices = new Set<() => void>();
+    await (
+      await createTestWorld({
+        scheduleCatchupSlice(slice) {
+          slices.add(slice);
+          return () => {
+            slices.delete(slice);
+          };
+        },
+      })
+    ).run(async (world) => {
+      const request = centerRequest(world);
+      const client = createScenarioClient(world);
+      const observerId = "expired-tail";
+      const alreadyOpen = order === "open-thread";
+      const liveOvertakesCatchup = order === "live-overtakes";
+      const { edgeToken } = await client.issueEdgeToken(observerId);
+      const baseline = world.clock.now();
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "base", baseline, true),
+      );
+      assert.equal(
+        (
+          await request("/api/notification-sinks/ops-hook", "PUT", {
+            kind: "webhook",
+            url: webhook.url,
+          })
+        ).status,
+        200,
+      );
+      const workspace = workspacePullSchema.parse(
+        await (await request("/api/workspace/pull")).json(),
+      );
+      const pushed = await request("/api/workspace/push", "POST", {
+        state: workspace.state,
+        files: {
+          ...workspace.files,
+          "probes/expired-tail.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  source: "expired-tail",
+  name: "Tracked service",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const value = ctx.self.metric("probe.ok");
+    return value === undefined ? ctx.unknown() : value === 0 ? ctx.down() : ctx.up();
+  },
+} satisfies ProbeDefinition;`,
+          "alerts/expired-tail.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Tracked service",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const node = ctx.node("expired-tail");
+    if (${alreadyOpen} && !node.isFresh("probe.ok")) return ctx.ok();
+    const value = node.metric("probe.ok");
+    return value === undefined ? ctx.unknown() : value === 0 ? ctx.critical() : ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+          "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "expired-tail") return { sinks: ["ops-hook"] };
+    return ctx.suppress("Unrelated alert");
+  },
+} satisfies NotificationPolicyDefinition;`,
+        },
+      });
+      assert.equal(pushed.status, 200, await pushed.clone().text());
+
+      const firstFailureAt = baseline + 1_000;
+      if (alreadyOpen) {
+        world.clock.advance(1_000);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "open-thread", firstFailureAt, false),
+        );
+      }
+      const historicalFirst = baseline + 5_000;
+      const historicalTail = baseline + 20_000;
+      world.clock.advance(historicalTail - world.clock.now());
+      const accepted = await fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          envelopes: [
+            probeEnvelope(
+              observerId,
+              "old-first",
+              historicalFirst,
+              alreadyOpen,
+              5_000,
+            ),
+            probeEnvelope(
+              observerId,
+              "old-tail",
+              historicalTail,
+              !liveOvertakesCatchup,
+              5_000,
+            ),
+          ],
+        }),
+      });
+      assert.equal(accepted.status, 202);
+      world.clock.advance(100_000);
+      world.clock.advance(30_000);
+      const graceBoundary = world.clock.advance(30_000);
+      const failureAt = alreadyOpen ? firstFailureAt : graceBoundary + 1;
+      if (liveOvertakesCatchup) {
+        world.clock.advance(1);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 120_000),
+        );
+      }
+      for (const slice of slices) {
+        slices.delete(slice);
+        slice();
+      }
+      await world.waitForCatchupIdle();
+
+      const diagnostics = diagnosticsSnapshotSchema.parse(
+        await (await request("/api/diagnostics")).json(),
+      );
+      assert.equal(
+        diagnostics.entries.find(({ category }) => category === "outbox")
+          ?.counters.enqueued ?? 0,
+        alreadyOpen || liveOvertakesCatchup ? 1 : 0,
+      );
+      const timeline = timelineSurfaceSchema.parse(
+        await (await request("/api/timeline?alert=expired-tail")).json(),
+      );
+      assert.deepEqual(
+        timeline.events
+          .filter((event) => event.kind === "transitionEvent")
+          .map(({ observedAt, toState }) => [observedAt, toState]),
+        alreadyOpen
+          ? [
+              [historicalFirst, "ok"],
+              [firstFailureAt, "critical"],
+            ]
+          : [
+              liveOvertakesCatchup
+                ? [failureAt, "critical"]
+                : [historicalTail, "ok"],
+              [historicalFirst, "critical"],
+            ],
+      );
+      const history = probeEvaluationsResponseSchema.parse(
+        await (await request("/api/probes/expired-tail/evaluations")).json(),
+      );
+      assert.deepEqual(
+        history.evaluations.map((entry) => [
+          entry.observedAt,
+          entry.outcome.status === "evaluated"
+            ? entry.outcome.verdict.state
+            : entry.outcome.status,
+        ]),
+        [
+          ...(liveOvertakesCatchup ? [[failureAt, "down"]] : []),
+          [graceBoundary, "unknown"],
+          [historicalTail, liveOvertakesCatchup ? "down" : "up"],
+          [historicalFirst, alreadyOpen ? "up" : "down"],
+          ...(alreadyOpen ? [[firstFailureAt, "down"]] : []),
+          [baseline, "up"],
+        ],
+      );
+
+      if (order === "historical-recovery") {
+        world.clock.advance(1);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 120_000),
+        );
+      }
+      const recoveryAt = world.clock.advance(1);
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "live-recovery", recoveryAt, true, 120_000),
+      );
+      await t.waitFor(() => assert.equal(webhook.deliveries.length, 2));
+      const deliveries = webhook.deliveries.map(({ parsed }) =>
+        notificationWebhookPayloadSchema.parse(parsed),
+      );
+      assert.deepEqual(
+        deliveries.map(({ action, observedAt, activeSince }) => [
+          action,
+          observedAt,
+          activeSince,
+        ]),
+        [
+          ["open", failureAt, failureAt],
+          ["recover", recoveryAt, failureAt],
+        ],
+      );
+      assert.ok(deliveries[0]?.threadId);
+      assert.equal(deliveries[1]?.threadId, deliveries[0].threadId);
+    });
+  });
+}
+
 for (const order of ["drained", "reordered", "restart", "open-restart"]) {
   void it(`keeps live incident notifications independent of stalled replay (${order})`, async (t) => {
     const webhook = await startWebhookRecorder(t);

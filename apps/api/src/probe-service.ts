@@ -211,11 +211,9 @@ export function createProbeService(
   ) {
     type LiveTrigger = {
       rule: ProbeRevision;
-      at: number;
       trigger: string;
       recordedHistory: boolean;
     };
-    const pendingReplay = new Map<string, LiveTrigger>();
     const pendingLive = new Map<string, LiveTrigger>();
     const historicalDependencies = new Map<
       number,
@@ -260,12 +258,7 @@ export function createProbeService(
             database,
             frame(Math.max(now, time)).retired,
           ),
-        updateLive: ({
-          rule,
-          at,
-          trigger,
-          recordedHistory,
-        }: LiveTrigger): void => {
+        updateLive: ({ rule, trigger, recordedHistory }: LiveTrigger): void => {
           const previous = scheduled.get(rule.path);
           if (previous !== undefined && previous.evaluatedAt > now) return;
           const frontierAt = replay ? Math.max(now, wallNow?.() ?? now) : now;
@@ -277,15 +270,16 @@ export function createProbeService(
             frontierAt,
             queryAt(frontierAt),
           );
+          // Expiry belongs to the sweep even if the queued trigger was fresh
+          // at admission. Leave the prior schedule available for that sweep.
           if (
-            frontierAt < leaseExpiryGraceUntil() &&
+            (replay || frontierAt < leaseExpiryGraceUntil()) &&
             result.status === "evaluated" &&
             result.staleInput
           )
             return;
-          // Record when the envelope arrives at now OR when historical pass skipped recording
-          // (e.g., probe activated in (observedAt, now] or target claim without prior signal match).
-          if (at === now || !recordedHistory) {
+          // A historical trigger has already recorded its own observation.
+          if (!recordedHistory) {
             record(rule, trigger, frontierAt, result);
           }
           setDependencies(rule, currentFrame, result.signals);
@@ -317,7 +311,7 @@ export function createProbeService(
         nextIndex++;
         const at = change.observedAt;
         if (at > now) continue;
-        if (liveRules.length === 0 && at === now) continue;
+        if (liveRules.length === 0 && at === now && !replay) continue;
         const signals = envelopeSignals(database, change);
         const touched = new Set(signals.map(signalKey));
         const matches = (entries: readonly ProbeSignal[]) =>
@@ -332,7 +326,7 @@ export function createProbeService(
         const trigger = probeEnvelopeTrigger(change);
         const livePaths = database.probesForSignals(signals);
         const historical = new Set<string>();
-        if (at < now && at >= retainedFrom) {
+        if ((replay || at < now) && at >= retainedFrom) {
           for (const rule of database.readRules(at, "probe")) {
             if (skipHistorical(rule, at)) continue;
             if (
@@ -405,22 +399,14 @@ export function createProbeService(
               result,
             });
           }
-          const live: LiveTrigger = {
+          pendingLive.set(rule.path, {
             rule,
-            at,
             trigger,
             recordedHistory,
-          };
-          if (replay && at < now) {
-            pendingReplay.set(rule.path, live);
-          } else {
-            pendingReplay.delete(rule.path);
-            pendingLive.set(rule.path, live);
-          }
+          });
         }
       }
       if (nextIndex === envelopes.length && reachesLiveFrontier) {
-        for (const live of pendingReplay.values()) updateLive(live);
         for (const live of pendingLive.values()) updateLive(live);
       }
       return endIndex - sliceStart;
