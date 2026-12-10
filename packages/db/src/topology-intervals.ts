@@ -4,7 +4,13 @@ import type { ObservationEnvelope, TopologyOutput } from "@enoki/core";
 
 import { createLeaseExtents } from "./lease-extents.ts";
 
-type Interval = { valid_from: number; valid_to: number; content_id: number };
+type Interval = {
+  valid_from: number;
+  valid_to: number;
+  content_id: number;
+  prefix_through?: number | null;
+  prefix_deadline?: number | null;
+};
 
 // Normalize object field order. Array order remains part of the topology declaration.
 function topologyJson(topology: TopologyOutput): string {
@@ -25,6 +31,22 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
       id INTEGER PRIMARY KEY,
       output TEXT NOT NULL UNIQUE
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS retained_topology_reports (
+      observer_id TEXT NOT NULL,
+      collector_id TEXT NOT NULL,
+      collector_version TEXT NOT NULL,
+      envelope_id TEXT NOT NULL,
+      observed_at INTEGER NOT NULL,
+      lease_ms INTEGER NOT NULL,
+      topology_id INTEGER NOT NULL,
+      PRIMARY KEY (observer_id, collector_id)
+    ) STRICT;
+    CREATE VIEW IF NOT EXISTS topology_reports AS
+      SELECT observer_id, collector_id, collector_version, envelope_id, observed_at, lease_ms, topology_id
+      FROM observations WHERE topology_id IS NOT NULL
+      UNION ALL
+      SELECT observer_id, collector_id, collector_version, envelope_id, observed_at, lease_ms, topology_id
+      FROM retained_topology_reports;
     CREATE INDEX IF NOT EXISTS observations_topology_by_source
     ON observations(observer_id, collector_id, observed_at, envelope_id)
     WHERE topology_id IS NOT NULL;
@@ -49,12 +71,12 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
   ) {
     const topology = kind === 1;
     const readBefore = sqlite.prepare(`
-      SELECT valid_from, valid_to, content_id FROM ${table}
+      SELECT valid_from, valid_to, content_id, prefix_through, prefix_deadline FROM ${table}
       WHERE observer_id = ? AND collector_id = ? AND valid_from <= ?
       ORDER BY valid_from DESC LIMIT 1
     `);
     const readAfter = sqlite.prepare(`
-      SELECT valid_from, valid_to, content_id FROM ${table}
+      SELECT valid_from, valid_to, content_id, prefix_through, prefix_deadline FROM ${table}
       WHERE observer_id = ? AND collector_id = ? AND valid_from > ?
       ORDER BY valid_from LIMIT 1
     `);
@@ -137,7 +159,17 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
       if (before !== undefined) {
         // Recover raw coverage before the late event. The old right endpoint
         // may have been clamped by the winner that is about to be replaced.
-        addRange(before.valid_from - 1, at, before.content_id);
+        if (before.prefix_deadline != null)
+          addExtent(
+            before.valid_from,
+            before.prefix_deadline,
+            before.content_id,
+          );
+        addRange(
+          before.prefix_through ?? before.valid_from - 1,
+          at,
+          before.content_id,
+        );
       }
       addExtent(at, deadline, payload);
       if (current !== undefined)

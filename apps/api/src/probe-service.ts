@@ -677,7 +677,6 @@ export function createProbeService(
       if (lastSweep !== undefined && now - lastSweep < sweepInterval) return;
       const rules = database.readRules(undefined, "probe");
       database.transact(() => {
-        database.maintainProbeEvaluations(now);
         if (rules.length === 0) return;
         const frame = observationFrame(database, now);
         const tick = Math.floor(now / sweepInterval) * sweepInterval;

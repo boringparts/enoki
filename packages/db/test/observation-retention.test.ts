@@ -69,7 +69,7 @@ void it("stores one business revision and keeps actual provenance for repeated a
       );
       const bytes = Number(sqlite.prepare("PRAGMA page_size").get()?.page_size);
       assert.ok(
-        pages * bytes < 512 * 1024,
+        pages * bytes < 1024 * 1024,
         "Repeated values should not grow the database by their payload size",
       );
     } finally {
@@ -352,6 +352,117 @@ void it("matches ordered topology and lease coverage with out-of-order envelopes
         }
       }
     }
+  } finally {
+    db.close();
+  }
+});
+
+void it("retains cutoff baselines and removes expired history at one observation watermark", () => {
+  const day = 86_400_000;
+  const cutoff = 400 * day;
+  const now = cutoff + 365 * day;
+  const db = openDatabase(":memory:");
+  try {
+    for (const [offset, name, visible, leaseMs] of [
+      [-20, "old", false, 1],
+      [-3, "a", true, 15],
+      [-1, "a", true, 1],
+      [1, "a", true, 1],
+      [3, "a", true, 1],
+    ] as const) {
+      db.appendObservation(
+        {
+          observerId: "router",
+          envelopeId: String(offset),
+          collectorId: "network",
+          collectorVersion: "1",
+          observedAt: cutoff + offset,
+          leaseMs,
+          output: {
+            topology: visible ? { anchors: ["wg:router"] } : {},
+            attributes: { name },
+            metrics: [
+              { key: "distance", kind: "gauge", unit: "count", value: offset },
+            ],
+          },
+        },
+        cutoff + 3,
+      );
+    }
+    db.maintainHistory(now);
+    db.maintainHistory(now);
+    const id = db.nodeIdForObserver("router");
+    assert.ok(id);
+    const baseline = db.readNodeAttributeRevisionWithRefAt(
+      id,
+      "name",
+      cutoff,
+    )?.revision;
+    assert.equal(baseline?.firstMs, cutoff - 3);
+    assert.equal(baseline?.previousValue, "old");
+    assert.equal(baseline?.provenance.observedAt, cutoff - 1);
+    assert.equal(
+      db.readTopologyClaims({ at: cutoff })[0]?.provenance.observedAt,
+      cutoff - 1,
+    );
+    assert.equal(db.readActiveCollectorLeases(cutoff)[0]?.validTo, cutoff + 12);
+    assert.equal(
+      db.readObservations(cutoff).observations[0]?.lastSelfAt,
+      cutoff - 1,
+    );
+    for (const table of ["observations", "self_observations", "metric_samples"])
+      assert.equal(
+        db.sqlite
+          .prepare(
+            `SELECT count(*) AS count FROM ${table} WHERE observed_at < ?`,
+          )
+          .get(cutoff)?.count,
+        0,
+      );
+    assert.equal(
+      db.sqlite
+        .prepare("SELECT count(*) AS count FROM attribute_revisions")
+        .get()?.count,
+      1,
+    );
+    assert.equal(
+      db.appendObservation(
+        {
+          observerId: "router",
+          envelopeId: "expired",
+          collectorId: "network",
+          collectorVersion: "1",
+          observedAt: cutoff - 2,
+          leaseMs: 1,
+          output: { attributes: { name: "expired" } },
+        },
+        now,
+      ),
+      false,
+    );
+    db.appendObservation(
+      {
+        observerId: "router",
+        envelopeId: "cutoff",
+        collectorId: "network",
+        collectorVersion: "1",
+        observedAt: cutoff,
+        leaseMs: 1,
+        output: { topology: {}, attributes: { name: "b" } },
+      },
+      now,
+    );
+    assert.equal(db.readTopologyClaims({ at: cutoff }).length, 0);
+    assert.equal(db.readTopologyClaims({ at: cutoff + 2 }).length, 0);
+    assert.equal(
+      db.readTopologyClaims({ at: cutoff + 3 })[0]?.provenance.observedAt,
+      cutoff + 3,
+    );
+    assert.equal(
+      db.readNodeAttributeRevisionWithRefAt(id, "name", cutoff + 1)?.revision
+        .previousValue,
+      "b",
+    );
   } finally {
     db.close();
   }

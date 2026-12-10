@@ -26,6 +26,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { createAlertStore } from "./alert-store.ts";
+import { createHistoryRetention } from "./history-retention.ts";
 import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
@@ -131,6 +132,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const probes = createProbeStore(sqlite);
     const alerts = createAlertStore(sqlite);
     const notifications = createNotificationStore(sqlite);
+    const history = createHistoryRetention(
+      sqlite,
+      observationsStore.maintainAttributes,
+    );
     let writing = false;
     let writeGenerationCount = 0;
     let snapshotDepth = 0;
@@ -180,6 +185,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       if (!writing && metrics.needsMaintenance(at))
         transact(() => metrics.maintain(at));
     };
+    const maintainHistory = (at = now()): void => {
+      transact(() => {
+        const watermark = history.maintain(at);
+        metrics.maintain(watermark);
+        probes.maintainProbeEvaluations(watermark);
+      });
+    };
     if (observationColumns.has("payload")) {
       const updateEnvelopeMeta = sqlite.prepare(
         "UPDATE observations SET collector_id = ?, collector_version = ?, lease_ms = ? WHERE observer_id = ? AND envelope_id = ?",
@@ -213,8 +225,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       onAccepted?: (observations: readonly ObservationEnvelope[]) => void,
     ): ObservationEnvelope[] {
       return transact(() => {
-        if (metrics.needsMaintenance(at)) metrics.maintain(at);
+        const cutoff = history.cutoff();
         const accepted = envelopes
+          .filter(({ observedAt }) => observedAt >= cutoff)
           .filter(
             ({
               observerId,
@@ -249,7 +262,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           observationsStore.record(observation);
           metrics.record(observation, at);
         }
-        if (recovery !== undefined)
+        if (recovery !== undefined && recovery.report.recoveredAt >= cutoff)
           observationsStore.recordDisconnection(
             recovery.observerId,
             recovery.report,
@@ -689,6 +702,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       listMetricKeys: (nodeId: string, at?: number) =>
         metrics.listMetricKeys(nodeId, at),
       maintainMetrics,
+      maintainHistory,
       readLatestMetric(
         nodeId: string,
         key: string,

@@ -140,6 +140,8 @@ export function createObservationStore(
       valid_to INTEGER NOT NULL,
       output TEXT NOT NULL,
       content_id INTEGER NOT NULL,
+      prefix_through INTEGER,
+      prefix_deadline INTEGER,
       PRIMARY KEY (observer_id, collector_id, valid_from)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS topology_by_start ON topology_intervals(valid_from);
@@ -150,6 +152,8 @@ export function createObservationStore(
       valid_from INTEGER NOT NULL,
       valid_to INTEGER NOT NULL,
       content_id INTEGER NOT NULL,
+      prefix_through INTEGER,
+      prefix_deadline INTEGER,
       PRIMARY KEY (observer_id, collector_id, valid_from)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS collector_leases_by_interval ON collector_leases(observer_id, collector_id, valid_to);
@@ -158,6 +162,14 @@ export function createObservationStore(
       observed_at INTEGER NOT NULL,
       PRIMARY KEY (observer_id, observed_at)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS retained_self_observations (
+      observer_id TEXT PRIMARY KEY NOT NULL,
+      observed_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE VIEW IF NOT EXISTS all_self_observations AS
+      SELECT observer_id, observed_at FROM self_observations
+      UNION ALL
+      SELECT observer_id, observed_at FROM retained_self_observations;
     CREATE TABLE IF NOT EXISTS attribute_revisions (
       node_id INTEGER NOT NULL REFERENCES topology_nodes(id),
       key TEXT NOT NULL,
@@ -267,7 +279,8 @@ export function createObservationStore(
   const recordTopologyIntervals = createTopologyIntervals(sqlite);
   function topologyReportAt(at: string) {
     return `
-      SELECT o.rowid FROM observations o
+      SELECT json_array(json_array(o.observed_at, o.envelope_id, o.collector_version))
+      FROM topology_reports o
       WHERE o.observer_id = t.observer_id AND o.collector_id = t.collector_id
         AND o.topology_id IS NOT NULL
         AND o.observed_at BETWEEN t.valid_from AND min(${at}, t.valid_to - 1)
@@ -276,9 +289,9 @@ export function createObservationStore(
   }
   const readIntervals = sqlite.prepare(`
     WITH cutoff AS (SELECT ? AS at, ? AS snapshot_at)
-    SELECT t.observer_id AS observerId, o.observed_at AS observedAt, t.valid_to AS validTo, t.output
+    SELECT t.observer_id AS observerId, stamp.value ->> 0 AS observedAt, t.valid_to AS validTo, t.output
     FROM topology_intervals t CROSS JOIN cutoff
-    JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.at")})
+    JOIN json_each((${topologyReportAt("cutoff.at")})) stamp
     WHERE t.valid_to > cutoff.at AND t.valid_from <= cutoff.snapshot_at
     ORDER BY t.observer_id, t.collector_id
   `);
@@ -287,7 +300,7 @@ export function createObservationStore(
   `);
   const readObservers = sqlite.prepare(`
     SELECT observer_id AS observerId, max(observed_at) AS lastSelfAt
-    FROM self_observations WHERE observed_at <= ? GROUP BY observer_id ORDER BY observer_id
+    FROM all_self_observations WHERE observed_at <= ? GROUP BY observer_id ORDER BY observer_id
   `);
   const onlineObserversAt = sqlite.prepare(`
     SELECT DISTINCT
@@ -464,17 +477,17 @@ export function createObservationStore(
   const lastSeen = sqlite.prepare(`
     WITH lookup AS (SELECT ? AS node_id, ? AS at, ? AS peer_id, ? AS peer_at)
     SELECT max(at) AS observedAt FROM (
-      SELECT s.observed_at AS at FROM self_observations s CROSS JOIN lookup
+      SELECT s.observed_at AS at FROM all_self_observations s CROSS JOIN lookup
       JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
       WHERE i.node_id = lookup.node_id AND s.observed_at <= lookup.at
       UNION ALL
-      SELECT o.observed_at AS at FROM topology_intervals t CROSS JOIN lookup
+      SELECT stamp.value ->> 0 AS at FROM topology_intervals t CROSS JOIN lookup
       JOIN json_each(t.output, '$.neighbors') peer
       JOIN json_each(peer.value, '$.anchors') anchor
       JOIN topology_identities i ON i.identity = 'anchor:' || anchor.value
       JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
       LEFT JOIN retirements r ON r.node_id = printf('n%08d', reporter.node_id)
-      JOIN observations o ON o.rowid = (${topologyReportAt("min(lookup.peer_at, coalesce(r.retired_at - 1, lookup.peer_at))")})
+      JOIN json_each((${topologyReportAt("min(lookup.peer_at, coalesce(r.retired_at - 1, lookup.peer_at))")})) stamp
       WHERE i.node_id = lookup.peer_id AND t.valid_from <= lookup.peer_at AND t.valid_to > t.valid_from
     )
   `);
@@ -510,22 +523,22 @@ export function createObservationStore(
     sqlite,
   );
   const hasSelfObservation = sqlite.prepare(`
-    SELECT 1 FROM self_observations s
+    SELECT 1 FROM all_self_observations s
     JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
     WHERE i.node_id = ? AND s.observed_at <= ?
     LIMIT 1
   `);
   const lastSelfObservation = sqlite.prepare(`
-    SELECT max(s.observed_at) AS observedAt FROM self_observations s
+    SELECT max(s.observed_at) AS observedAt FROM all_self_observations s
     JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
     WHERE i.node_id = ? AND s.observed_at <= ?
   `);
   const activeNeighborObservation = sqlite.prepare(`
     WITH cutoff AS (SELECT ? AS retired_at, ? AS active_from, ? AS active_to),
     active_intervals AS (
-      SELECT reporter.node_id AS reporter_id, t.observer_id, o.observed_at AS valid_from, t.output
+      SELECT reporter.node_id AS reporter_id, t.observer_id, stamp.value ->> 0 AS valid_from, t.output
       FROM topology_intervals t CROSS JOIN cutoff
-      JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.active_from")})
+      JOIN json_each((${topologyReportAt("cutoff.active_from")})) stamp
       JOIN topology_identities reporter ON reporter.identity = 'observer:' || t.observer_id
       LEFT JOIN retirements r
         ON r.node_id = printf('n%08d', reporter.node_id) AND r.retired_at <= cutoff.retired_at
@@ -588,36 +601,54 @@ export function createObservationStore(
     WHERE node_id = ? AND first_ms <= ?
     LIMIT 1
   `);
-  const claimSelect = `
-    SELECT o.observer_id AS observerId, o.collector_id AS collectorId,
-      o.collector_version AS collectorVersion, o.envelope_id AS envelopeId,
-      o.observed_at AS validFrom,
-      (
-        SELECT printf('n%08d', coalesce(n.alias_of, i.node_id))
-        FROM topology_identities i JOIN topology_nodes n ON n.id = i.node_id
-        WHERE i.identity = 'observer:' || o.observer_id
-        LIMIT 1
-      ) AS nodeId,
-      min(coalesce((
-        SELECT successor.observed_at FROM observations successor
-        WHERE successor.observer_id = o.observer_id AND successor.collector_id = o.collector_id
-          AND successor.topology_id IS NOT NULL
-          AND (successor.observed_at, successor.envelope_id) > (o.observed_at, o.envelope_id)
-        ORDER BY successor.observed_at, successor.envelope_id LIMIT 1
-      ), t.valid_to, o.observed_at + o.lease_ms), coalesce(t.valid_to, o.observed_at + o.lease_ms)) AS validTo
-  `;
+  function claimSelect(active: boolean) {
+    const { observer, collector, version, envelope, time, lease } = active
+      ? {
+          observer: "t.observer_id",
+          collector: "t.collector_id",
+          version: "stamp.value ->> 2",
+          envelope: "stamp.value ->> 1",
+          time: "stamp.value ->> 0",
+          lease: "t.valid_to",
+        }
+      : {
+          observer: "o.observer_id",
+          collector: "o.collector_id",
+          version: "o.collector_version",
+          envelope: "o.envelope_id",
+          time: "o.observed_at",
+          lease: "o.observed_at + o.lease_ms",
+        };
+    return `
+      SELECT ${observer} AS observerId, ${collector} AS collectorId,
+        ${version} AS collectorVersion, ${envelope} AS envelopeId, ${time} AS validFrom,
+        (
+          SELECT printf('n%08d', coalesce(n.alias_of, i.node_id))
+          FROM topology_identities i JOIN topology_nodes n ON n.id = i.node_id
+          WHERE i.identity = 'observer:' || ${observer}
+          LIMIT 1
+        ) AS nodeId,
+        min(coalesce((
+          SELECT successor.observed_at FROM observations successor
+          WHERE successor.observer_id = ${observer} AND successor.collector_id = ${collector}
+            AND successor.topology_id IS NOT NULL
+            AND (successor.observed_at, successor.envelope_id) > (${time}, ${envelope})
+          ORDER BY successor.observed_at, successor.envelope_id LIMIT 1
+        ), t.valid_to, ${lease}), coalesce(t.valid_to, ${lease})) AS validTo
+    `;
+  }
   const readClaimsAt = sqlite.prepare(`
     WITH cutoff AS (SELECT ? AS at, ? AS active_to)
-    ${claimSelect}, t.output
+    ${claimSelect(true)}, t.output
     FROM topology_intervals t CROSS JOIN cutoff
-    JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.at")})
+    JOIN json_each((${topologyReportAt("cutoff.at")})) stamp
     WHERE t.valid_from <= cutoff.at AND t.valid_to > cutoff.active_to
       AND (? IS NULL OR t.observer_id = ?)
       AND (? IS NULL OR t.collector_id = ?)
     ORDER BY t.observer_id, t.collector_id
   `);
   const readClaimsByEnvelope = sqlite.prepare(`
-    ${claimSelect}, p.output
+    ${claimSelect(false)}, p.output
     FROM observations o
     JOIN topology_payloads p ON p.id = o.topology_id
     LEFT JOIN topology_intervals t ON t.observer_id = o.observer_id AND t.collector_id = o.collector_id
@@ -629,7 +660,7 @@ export function createObservationStore(
   `);
   const latestSelfObserver = sqlite.prepare(`
     SELECT s.observer_id AS observerId
-    FROM self_observations s
+    FROM all_self_observations s
     JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
     WHERE i.node_id = ? AND s.observed_at <= ?
     ORDER BY s.observed_at DESC, s.observer_id DESC
@@ -639,35 +670,35 @@ export function createObservationStore(
     WITH lookup AS (SELECT ? AS node_id, ? AS at, ? AS until)
     SELECT json_extract(t.output, '$.anchors[0]') AS anchor
     FROM topology_intervals t CROSS JOIN lookup
-    JOIN observations o ON o.rowid = (${topologyReportAt("lookup.at")})
+    JOIN json_each((${topologyReportAt("lookup.at")})) stamp
     JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
     WHERE i.node_id = lookup.node_id AND t.valid_from <= lookup.at AND t.valid_to > lookup.until
       AND json_array_length(t.output, '$.anchors') > 0
-    ORDER BY o.observed_at DESC, t.collector_id ASC
+    ORDER BY stamp.value ->> 0 DESC, t.collector_id ASC
     LIMIT 1
   `);
   const latestSelfAnchor = sqlite.prepare(`
     WITH lookup AS (SELECT ? AS node_id, ? AS at)
     SELECT json_extract(t.output, '$.anchors[0]') AS anchor
     FROM topology_intervals t CROSS JOIN lookup
-    JOIN observations o ON o.rowid = (${topologyReportAt("lookup.at")})
+    JOIN json_each((${topologyReportAt("lookup.at")})) stamp
     JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
     WHERE i.node_id = lookup.node_id AND t.valid_from <= lookup.at
       AND json_array_length(t.output, '$.anchors') > 0
-    ORDER BY o.observed_at DESC, t.collector_id ASC
+    ORDER BY stamp.value ->> 0 DESC, t.collector_id ASC
     LIMIT 1
   `);
   const latestNeighborAnchor = sqlite.prepare(`
     WITH lookup AS (SELECT ? AS node_id, ? AS at)
     SELECT json_extract(peer.value, '$.anchors[0]') AS anchor
     FROM topology_intervals t CROSS JOIN lookup
-    JOIN observations o ON o.rowid = (${topologyReportAt("lookup.at")})
+    JOIN json_each((${topologyReportAt("lookup.at")})) stamp
     JOIN json_each(t.output, '$.neighbors') peer
     JOIN json_each(peer.value, '$.anchors') a
     JOIN topology_identities i ON i.identity = 'anchor:' || a.value
     WHERE i.node_id = lookup.node_id AND t.valid_from <= lookup.at
       AND json_array_length(peer.value, '$.anchors') > 0
-    ORDER BY o.observed_at DESC, t.observer_id ASC
+    ORDER BY stamp.value ->> 0 DESC, t.observer_id ASC
     LIMIT 1
   `);
   const boundAnchorIdentity = sqlite.prepare(`
@@ -679,9 +710,9 @@ export function createObservationStore(
   `);
   const lanPortIntervals = sqlite.prepare(`
     WITH cutoff AS (SELECT ? AS node_id, ? AS at)
-    SELECT t.valid_from AS validFrom, t.valid_to AS validTo, o.observed_at AS observedAt
+    SELECT t.valid_from AS validFrom, t.valid_to AS validTo, stamp.value ->> 0 AS observedAt
     FROM topology_intervals t CROSS JOIN cutoff
-    JOIN observations o ON o.rowid = (${topologyReportAt("cutoff.at")})
+    JOIN json_each((${topologyReportAt("cutoff.at")})) stamp
     JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
     WHERE i.node_id = cutoff.node_id AND t.valid_from <= cutoff.at
       AND EXISTS (
@@ -799,6 +830,7 @@ export function createObservationStore(
 
   return {
     /** Updates derived data only after the surrounding transaction accepts a new envelope ID. */
+    maintainAttributes: attributeIntervals.maintain,
     record(envelope: ObservationEnvelope): void {
       const {
         observerId,

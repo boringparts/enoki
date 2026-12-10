@@ -9,7 +9,7 @@ type Stamp = [
   version: string,
   observerId: string,
 ];
-type Page = { first_ms: number; stamps: string };
+type Page = { first_ms: number; stamps: string; retained: number };
 type Revision = {
   value: string;
   previous_value: string | null;
@@ -43,16 +43,19 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
       key TEXT NOT NULL,
       first_ms INTEGER NOT NULL,
       stamps TEXT NOT NULL,
+      retained INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (node_id, key, first_ms)
     ) WITHOUT ROWID, STRICT;
+    CREATE INDEX IF NOT EXISTS attribute_stamp_pages_by_age ON attribute_stamp_pages(first_ms)
+    WHERE retained = 0;
   `);
   const beforePage = sqlite.prepare(`
-    SELECT first_ms, stamps FROM attribute_stamp_pages
+    SELECT first_ms, stamps, retained FROM attribute_stamp_pages
     WHERE node_id = ? AND key = ? AND first_ms <= ?
     ORDER BY first_ms DESC LIMIT 1
   `);
   const afterPage = sqlite.prepare(`
-    SELECT first_ms, stamps FROM attribute_stamp_pages
+    SELECT first_ms, stamps, retained FROM attribute_stamp_pages
     WHERE node_id = ? AND key = ? AND first_ms > ?
     ORDER BY first_ms LIMIT 1
   `);
@@ -60,8 +63,8 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
     DELETE FROM attribute_stamp_pages WHERE node_id = ? AND key = ? AND first_ms = ?
   `);
   const savePage = sqlite.prepare(`
-    INSERT INTO attribute_stamp_pages(node_id, key, first_ms, stamps) VALUES (?, ?, ?, ?)
-    ON CONFLICT(node_id, key, first_ms) DO UPDATE SET stamps = excluded.stamps
+    INSERT INTO attribute_stamp_pages(node_id, key, first_ms, stamps, retained) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(node_id, key, first_ms) DO UPDATE SET stamps = excluded.stamps, retained = excluded.retained
   `);
   const findRevision = sqlite.prepare(`
     SELECT value, previous_value, first_ms, last_confirmed_ms FROM attribute_revisions
@@ -195,8 +198,11 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
       // Replace the first page's index entry when prepending an earlier confirmation.
       erasePage.run(nodeId, key, nextPage.first_ms);
       stamps.push(stamp, ...(JSON.parse(nextPage.stamps) as Stamp[]));
-    } else if (!sameTime && position === pageCapacity) {
-      savePage.run(nodeId, key, at, JSON.stringify([stamp]));
+    } else if (
+      !sameTime &&
+      (position === pageCapacity || page?.retained === 1)
+    ) {
+      savePage.run(nodeId, key, at, JSON.stringify([stamp]), 0);
       return;
     } else {
       stamps.splice(position, Number(sameTime), stamp);
@@ -208,10 +214,65 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
         key,
         (suffix[0] as Stamp)[0],
         JSON.stringify(suffix),
+        0,
       );
     }
-    savePage.run(nodeId, key, (stamps[0] as Stamp)[0], JSON.stringify(stamps));
+    savePage.run(
+      nodeId,
+      key,
+      (stamps[0] as Stamp)[0],
+      JSON.stringify(stamps),
+      0,
+    );
   }
 
-  return { record };
+  const expiredPages = sqlite.prepare(`
+    SELECT node_id, key, first_ms, stamps, retained FROM attribute_stamp_pages
+    WHERE first_ms < ? AND retained = 0 ORDER BY first_ms LIMIT ?
+  `);
+  const eraseBaseline = sqlite.prepare(`
+    DELETE FROM attribute_stamp_pages WHERE node_id = ? AND key = ? AND retained = 1
+  `);
+  const eraseExpiredRevisions = sqlite.prepare(`
+    DELETE FROM attribute_revisions WHERE rowid IN (
+      SELECT old.rowid FROM attribute_revisions old
+      WHERE old.first_ms < ? AND EXISTS (
+        SELECT 1 FROM attribute_revisions next
+        WHERE next.node_id = old.node_id AND next.key = old.key
+          AND next.first_ms > old.first_ms AND next.first_ms < ?
+      )
+      ORDER BY old.first_ms LIMIT ?
+    )
+  `);
+  function maintain(cutoff: number, limit: number): void {
+    for (const {
+      node_id: nodeId,
+      key,
+      first_ms: first,
+      stamps,
+    } of expiredPages.all(cutoff, limit) as (Page & {
+      node_id: number;
+      key: string;
+    })[]) {
+      const baselinePage = beforePage.get(nodeId, key, cutoff - 1) as Page;
+      erasePage.run(nodeId, key, first);
+      if (first !== baselinePage.first_ms) continue;
+      eraseBaseline.run(nodeId, key);
+      const points = JSON.parse(stamps) as Stamp[];
+      const baseline = points.findLast(([time]) => time < cutoff) as Stamp;
+      savePage.run(nodeId, key, baseline[0], JSON.stringify([baseline]), 1);
+      const survivors = points.filter(([time]) => time >= cutoff);
+      if (survivors.length > 0)
+        savePage.run(
+          nodeId,
+          key,
+          (survivors[0] as Stamp)[0],
+          JSON.stringify(survivors),
+          0,
+        );
+    }
+    eraseExpiredRevisions.run(cutoff, cutoff, limit);
+  }
+
+  return { record, maintain };
 }

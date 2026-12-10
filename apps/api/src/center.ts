@@ -155,12 +155,12 @@ export async function startCenter(options: CenterOptions) {
     const started = performance.now();
     try {
       const now = telemetry.clock.now();
-      database?.maintainMetrics(now);
+      database?.maintainHistory(now);
       probes?.sweep(now);
       alerts?.sweep(now);
       alertNotifications?.sweep(now);
     } catch {
-      telemetry.internalError("metric_maintenance_failed", started);
+      telemetry.internalError("history_maintenance_failed", started);
     }
   }
   let stopSweep: (() => void) | undefined;
