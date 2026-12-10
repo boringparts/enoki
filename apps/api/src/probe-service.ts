@@ -99,8 +99,15 @@ export function createProbeService(
     rule: ProbeRevision,
     frame: ObservationFrame,
     now: number,
-    query?: QueryContext,
-    isInputEvent?: IsInputEvent,
+    {
+      query,
+      isInputEvent,
+      revisionActivation = false,
+    }: {
+      query?: QueryContext;
+      isInputEvent?: IsInputEvent | undefined;
+      revisionActivation?: boolean;
+    } = {},
   ): RunResult {
     const at = frame.topology.at;
     const evalNow = Math.max(now, at);
@@ -120,6 +127,7 @@ export function createProbeService(
         {
           onRead: recordRead,
           ...(isInputEvent === undefined ? {} : { isInputEvent }),
+          revisionActivation,
           getRunner: () => probeRunnerFor(rule),
           query:
             query ??
@@ -285,13 +293,10 @@ export function createProbeService(
           const frontierAt = replay ? Math.max(now, wallNow?.() ?? now) : now;
           const currentFrame = frame(frontierAt);
           if (ruleTargetsRetired(rule, currentFrame, database)) return;
-          const result = run(
-            rule,
-            currentFrame,
-            frontierAt,
-            queryAt(frontierAt),
+          const result = run(rule, currentFrame, frontierAt, {
+            query: queryAt(frontierAt),
             isInputEvent,
-          );
+          });
           // Expiry belongs to the sweep even if the queued trigger was fresh
           // at admission. Leave the prior schedule available for that sweep.
           if (
@@ -408,13 +413,10 @@ export function createProbeService(
                 -Infinity) <= previous.at
             )
               continue;
-            const result = run(
-              rule,
-              currentFrame,
-              now,
-              queryAt(at),
+            const result = run(rule, currentFrame, now, {
+              query: queryAt(at),
               isInputEvent,
-            );
+            });
             historicalDependencies.set(rule.revisionId, {
               at,
               result,
@@ -870,7 +872,9 @@ export function createProbeService(
         database.removeProbeDependencies(path);
         return;
       }
-      const result = run(revision, frame, now);
+      const result = run(revision, frame, now, {
+        revisionActivation: true,
+      });
       if (
         now >= leaseExpiryGraceUntil() ||
         result.status !== "evaluated" ||
