@@ -101,16 +101,18 @@ export function createHistoryRetention(
     )
   `),
   );
-  const eraseUnusedPayload = sqlite.prepare(`
-    DELETE FROM topology_payloads WHERE id IN (
-      SELECT p.id FROM topology_payloads p
-      WHERE NOT EXISTS (SELECT 1 FROM observations WHERE topology_id = p.id)
-        AND NOT EXISTS (SELECT 1 FROM retained_topology_reports WHERE topology_id = p.id)
-        AND NOT EXISTS (SELECT 1 FROM topology_intervals WHERE content_id = p.id)
-        AND NOT EXISTS (SELECT 1 FROM collector_leases WHERE content_id = p.id)
-      LIMIT ?
-    )
+  // Rotate through bounded ranges even when every payload is still referenced.
+  const payloadRange = sqlite.prepare(`
+    SELECT id FROM topology_payloads WHERE id > ? ORDER BY id LIMIT ?
   `);
+  const eraseUnusedPayload = sqlite.prepare(`
+    DELETE FROM topology_payloads AS p WHERE p.id = ?
+      AND NOT EXISTS (SELECT 1 FROM observations WHERE topology_id = p.id)
+      AND NOT EXISTS (SELECT 1 FROM retained_topology_reports WHERE topology_id = p.id)
+      AND NOT EXISTS (SELECT 1 FROM topology_intervals WHERE content_id = p.id)
+      AND NOT EXISTS (SELECT 1 FROM collector_leases WHERE content_id = p.id)
+  `);
+  let lastPayloadId = 0;
 
   return {
     cutoff: () => (readCutoff.get() as { cutoff: number }).cutoff,
@@ -162,7 +164,14 @@ export function createHistoryRetention(
       const earliest = earliestExtent.get() as { time: number | null };
       eraseBranches.run(Math.min(cutoff, earliest.time ?? cutoff), batchSize);
       for (const erase of eraseExpired) erase.run(cutoff, batchSize);
-      eraseUnusedPayload.run(batchSize);
+      const payloads = payloadRange.all(lastPayloadId, batchSize) as {
+        id: number;
+      }[];
+      for (const { id } of payloads) eraseUnusedPayload.run(id);
+      lastPayloadId =
+        payloads.length < batchSize
+          ? 0
+          : (payloads.at(-1) as { id: number }).id;
       return cutoff + rawRetentionMs;
     },
   };

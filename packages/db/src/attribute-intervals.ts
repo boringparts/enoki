@@ -233,17 +233,19 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
   const eraseBaseline = sqlite.prepare(`
     DELETE FROM attribute_stamp_pages WHERE node_id = ? AND key = ? AND retained = 1
   `);
-  const eraseExpiredRevisions = sqlite.prepare(`
-    DELETE FROM attribute_revisions WHERE rowid IN (
-      SELECT old.rowid FROM attribute_revisions old
-      WHERE old.first_ms < ? AND EXISTS (
-        SELECT 1 FROM attribute_revisions next
-        WHERE next.node_id = old.node_id AND next.key = old.key
-          AND next.first_ms > old.first_ms AND next.first_ms < ?
-      )
-      ORDER BY old.first_ms LIMIT ?
+  const revisionRange = sqlite.prepare(`
+    SELECT rowid FROM attribute_revisions WHERE rowid > ? ORDER BY rowid LIMIT ?
+  `);
+  const eraseExpiredRevision = sqlite.prepare(`
+    DELETE FROM attribute_revisions AS old
+    WHERE rowid = ? AND old.first_ms < ? AND EXISTS (
+      SELECT 1 FROM attribute_revisions next
+      WHERE next.node_id = old.node_id AND next.key = old.key
+        AND next.first_ms > old.first_ms AND next.first_ms < ?
     )
   `);
+  let lastRevisionId = 0;
+
   function maintain(cutoff: number, limit: number): void {
     for (const {
       node_id: nodeId,
@@ -271,7 +273,15 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
           0,
         );
     }
-    eraseExpiredRevisions.run(cutoff, cutoff, limit);
+    const revisions = revisionRange.all(lastRevisionId, limit) as {
+      rowid: number;
+    }[];
+    for (const { rowid } of revisions)
+      eraseExpiredRevision.run(rowid, cutoff, cutoff);
+    lastRevisionId =
+      revisions.length < limit
+        ? 0
+        : (revisions.at(-1) as { rowid: number }).rowid;
   }
 
   const movePages = sqlite.prepare(
