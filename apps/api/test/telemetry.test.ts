@@ -52,6 +52,8 @@ void it("keeps bounded samples and ranks entries by measured cost", () => {
     oldestAt: 1_000,
   });
 
+  const queueScope = { category: "catchup", key: "catchup" } as const;
+  sink.increment(queueScope, "rejected");
   for (let index = 0; index < 300; index++)
     sink.record({
       category: "rule",
@@ -60,7 +62,14 @@ void it("keeps bounded samples and ranks entries by measured cost", () => {
       ruleId: `probes/rule-${index}.ts`,
       durationMs: 1,
     });
-  assert.ok(sink.snapshot(8_000).entries.length <= 256);
+  sink.increment(queueScope, "rejected");
+  const afterChurn = sink.snapshot(8_000).entries;
+  const queueAfterChurn = afterChurn.find(
+    ({ category }) => category === "catchup",
+  );
+  assert.deepEqual(queueAfterChurn?.gauges, catchup?.gauges);
+  assert.equal(queueAfterChurn?.counters.rejected, 2);
+  assert.ok(afterChurn.length <= 256);
   assert.ok(
     sink
       .snapshot(8_000)

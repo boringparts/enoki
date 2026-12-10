@@ -330,3 +330,72 @@ export default {
     assert.equal(enriched.edgeAgents[1]!.title, "Gateway 2");
   });
 });
+
+void it("keeps catchup diagnostics during rule churn while ingest is over capacity", async () => {
+  await (
+    await createTestWorld({
+      catchupMaxItems: 2,
+      scheduleCatchupSlice: () => () => {},
+    })
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const observerId = "diag-queue";
+    const token = await request("/api/edge-tokens", "POST", { observerId });
+    assert.equal(token.status, 201);
+    const { edgeToken } = (await token.json()) as { edgeToken: string };
+    const now = world.clock.now();
+    const ingest = (envelopeId: string, observedAt: number) =>
+      fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          observerId,
+          envelopeId,
+          collectorId: "builtin:system",
+          collectorVersion: "1",
+          observedAt,
+          leaseMs: 1_000,
+          output: { topology: { anchors: ["wg:diag-queue"] } },
+        }),
+      });
+    assert.equal((await ingest("live", now)).status, 202);
+    assert.equal((await ingest("queued", now - 10_000)).status, 202);
+    assert.equal((await ingest("rejected", now - 5_000)).status, 503);
+    const catchup = async () =>
+      diagnosticsSnapshotSchema
+        .parse(await (await request("/api/diagnostics")).json())
+        .entries.find(({ category }) => category === "catchup");
+    const initial = await catchup();
+    assert.equal(initial?.gauges.depth, 2);
+    assert.ok(initial.gauges.bytes! > 0);
+    assert.equal(initial.gauges.oldestAt, now - 10_000);
+    assert.equal(initial.counters.rejected, 1);
+
+    const pulled = await (await request("/api/workspace/pull")).json();
+    const files = { ...pulled.files };
+    for (let index = 0; index < 256; index++) {
+      files[`probes/diag-queue-${index}.ts`] =
+        `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Queue diagnostic ${index}",
+  source: "diag-queue",
+  evaluate(ctx) { return ctx.up(); },
+} satisfies ProbeDefinition;`;
+    }
+    const pushed = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files,
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    assert.deepEqual((await catchup())?.gauges, initial.gauges);
+    const rejected = await ingest("rejected", now - 5_000);
+    assert.equal(rejected.status, 503);
+    assert.equal(rejected.headers.get("Retry-After"), "5");
+    const final = await catchup();
+    assert.equal(final?.counters.rejected, 2);
+    assert.deepEqual(final.gauges, initial.gauges);
+  });
+});
