@@ -161,7 +161,7 @@ export async function verifyPersistence(
   adminToken: string,
   nodeId: string,
   restart: () => Promise<Center>,
-): Promise<void> {
+): Promise<Center> {
   const original = await verifyDistribution(center, adminToken);
   const route = `/api/nodes/${encodeURIComponent(nodeId)}`;
   const at = Date.now();
@@ -241,6 +241,7 @@ export default {
       await readFile(path.join(recovered, rulePath), "utf8"),
       source,
     );
+    return replacement;
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
