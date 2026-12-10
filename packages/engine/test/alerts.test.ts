@@ -286,3 +286,48 @@ export default {
   assert.equal(spinRes.ok, false);
   if (!spinRes.ok) assert.equal(spinRes.errorCode, "step_budget_exceeded");
 });
+
+void it("excludes slow observed-data reads from the wall-clock budget when loading a dynamic probe", () => {
+  const runner = createAlertRunner(`
+exports.default = {
+  scope: "node",
+  title: "Dynamic probe",
+  evaluate(ctx) {
+    const id = ctx.self.attr("sys.selector");
+    return ctx.probe(id).state === "up" ? ctx.ok() : ctx.critical();
+  },
+};`);
+  const self = { id: "n1", title: "Node", onlineState: "up" } as const;
+  const invocation = { at: 1_000, self, allNodes: [self], nodes: { n1: self } };
+  const buffer = new Int32Array(new SharedArrayBuffer(4));
+  const loads: Array<string | undefined> = [];
+  const execution = runner.evaluate(
+    invocation,
+    () => {
+      Atomics.wait(buffer, 0, 0, 95);
+      return { value: "right", observedAt: invocation.at, stale: false };
+    },
+    {
+      wallClockLimitMs: 50,
+      readProbes(id) {
+        loads.push(id);
+        return [
+          {
+            id: "right",
+            name: "Right",
+            sourceId: self.id,
+            ownerNodeId: self.id,
+            state: "up",
+            status: "evaluated",
+            availability: 1,
+            consecutiveFailures: 0,
+          },
+        ];
+      },
+    },
+  );
+  assert.equal(execution.ok, true, execution.ok ? "" : execution.error.message);
+  assert.deepEqual(execution.value, { state: "ok" });
+  assert.deepEqual(loads, ["right"]);
+  assert.ok(execution.measurement.durationMs >= 90);
+});

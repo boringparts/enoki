@@ -1425,6 +1425,268 @@ export default {
   });
 });
 
+const deferredDebounceCases: readonly {
+  label: string;
+  batches: readonly (readonly [number, number])[];
+  confirmedAt?: number;
+  completes?: boolean;
+  historicalConfirmation?: number;
+  batchesAfterTimeout?: number;
+}[] = [
+  {
+    label: "counts consecutive batches on timeout",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+    ],
+    confirmedAt: 28_000,
+  },
+  {
+    label: "counts consecutive batches when catchup reaches the live frontier",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+    ],
+    confirmedAt: 28_000,
+    completes: true,
+  },
+  {
+    label: "resets the streak when a recovery separates abnormal batches",
+    batches: [
+      [27_000, 95],
+      [28_000, 10],
+      [29_000, 95],
+    ],
+  },
+  {
+    label: "counts observations at the same millisecond once",
+    batches: [
+      [27_000, 95],
+      [27_000, 95],
+    ],
+  },
+  {
+    label: "preserves the incident already confirmed by replay on completion",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+    ],
+    confirmedAt: 6_000,
+    completes: true,
+    historicalConfirmation: 6_000,
+  },
+  {
+    label: "preserves the incident already confirmed by replay on timeout",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+    ],
+    confirmedAt: 6_000,
+    historicalConfirmation: 6_000,
+  },
+  {
+    label: "opens a new incident after a confirmed recovery during replay",
+    batches: [
+      [31_000, 10],
+      [32_000, 10],
+      [33_000, 95],
+      [34_000, 95],
+    ],
+    confirmedAt: 34_000,
+    historicalConfirmation: 6_000,
+  },
+  {
+    label: "drops the incident start when a staged opening becomes unknown",
+    batches: [
+      [27_000, 95],
+      [28_000, 95],
+      [29_000, 7],
+      [30_000, 7],
+    ],
+    batchesAfterTimeout: 2,
+  },
+];
+for (const {
+  label,
+  batches,
+  confirmedAt,
+  completes,
+  historicalConfirmation,
+  batchesAfterTimeout = 1,
+} of deferredDebounceCases) {
+  void it(`defers a live alert during catchup and ${label}`, async (t) => {
+    const webhook = await startWebhookRecorder(t);
+    await (
+      await createTestWorld({ leaseExpiryGraceMs: 0 })
+    ).run(async (world) => {
+      const client = createScenarioClient(world);
+      const request = centerRequest(world);
+      const { edgeToken: tokenA } = await client.issueEdgeToken("node-a");
+      const { edgeToken: tokenB } = await client.issueEdgeToken("node-b");
+      const t0 = world.clock.now();
+      const transitions = async () => {
+        const timeline = timelineSurfaceSchema.parse(
+          await (await request("/api/timeline?alert=fleet-load")).json(),
+        );
+        return timeline.events.flatMap((event) =>
+          event.kind === "transitionEvent"
+            ? [[event.toState, event.observedAt, event.activeSince]]
+            : [],
+        );
+      };
+      await client.ingest(
+        tokenA,
+        probeEnvelope("node-a", "a-0", t0, true, 300_000, { load: 10 }),
+      );
+      await client.ingest(
+        tokenB,
+        probeEnvelope("node-b", "b-0", t0, true, 30_000, { load: 10 }),
+      );
+      const sink = await request("/api/notification-sinks/ops-hook", "PUT", {
+        kind: "webhook",
+        url: webhook.url,
+      });
+      assert.equal(sink.status, 200);
+      const pulled = workspacePullSchema.parse(
+        await (await request("/api/workspace/pull")).json(),
+      );
+      const pushed = await request("/api/workspace/push", "POST", {
+        state: pulled.state,
+        files: {
+          ...pulled.files,
+          "alerts/fleet-load.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Fleet Load",
+  ttlSeconds: 600,
+  debounce: 2,
+  evaluate(ctx) {
+    if (ctx.node("node-a").metric("sys.load") === 7) return ctx.unknown();
+    let hot = false;
+    for (const n of ctx.nodes()) {
+      if (n.isFresh("sys.load") && n.metric("sys.load") >= 90) hot = true;
+    }
+    return hot ? ctx.critical() : ctx.ok();
+  }
+} satisfies AlertDefinition;`,
+          "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "fleet-load") return { sinks: ["ops-hook"] };
+    return ctx.suppress("Unrelated alert");
+  }
+} satisfies NotificationPolicyDefinition;`,
+        },
+      });
+      assert.equal(pushed.status, 200, await pushed.clone().text());
+
+      world.clock.advance(20_000);
+      await client.ingest(
+        tokenA,
+        probeEnvelope("node-a", "a-1", t0 + 20_000, true, 300_000, {
+          load: 10,
+        }),
+      );
+      world.clock.advance(5_000);
+      const history =
+        historicalConfirmation === undefined
+          ? [5_000]
+          : [5_000, historicalConfirmation];
+      for (const at of history) {
+        await client.ingest(
+          tokenB,
+          probeEnvelope("node-b", `history-${at}`, t0 + at, true, 10_000, {
+            load: historicalConfirmation === undefined ? 10 : 95,
+          }),
+        );
+      }
+      await world.waitForCatchupIdle();
+
+      for (const [index, [at, load]] of batches.entries()) {
+        world.clock.advance(t0 + at - world.clock.now());
+        await client.ingest(
+          tokenA,
+          probeEnvelope("node-a", `live-${index}`, t0 + at, true, 300_000, {
+            load,
+          }),
+        );
+      }
+      await delay(20);
+      assert.equal(webhook.deliveries.length, 0);
+      assert.deepEqual(
+        await transitions(),
+        historicalConfirmation === undefined
+          ? []
+          : [
+              [
+                "critical",
+                t0 + historicalConfirmation,
+                t0 + historicalConfirmation,
+              ],
+            ],
+      );
+
+      if (completes) {
+        const now = world.clock.advance(t0 + 40_000 - world.clock.now());
+        const tail = await fetch(new URL("/api/ingest", world.url), {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${tokenB}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            envelopes: [],
+            disconnectionRecord: {
+              startedAt: t0 + 5_000,
+              recoveredAt: now,
+              frozenSnapshot: {},
+            },
+          }),
+        });
+        assert.equal(tail.status, 202);
+        await world.waitForCatchupIdle();
+      } else {
+        world.clock.advance(t0 + 87_000 - world.clock.now());
+      }
+
+      const expectedAt =
+        t0 + (confirmedAt ?? 87_000 + batchesAfterTimeout * 1_000);
+      if (confirmedAt === undefined) {
+        for (let index = 0; index < batchesAfterTimeout; index++) {
+          assert.deepEqual(await transitions(), []);
+          assert.equal(webhook.deliveries.length, 0);
+          const at = world.clock.advance(1_000);
+          await client.ingest(
+            tokenA,
+            probeEnvelope("node-a", `next-${index}`, at, true, 300_000, {
+              load: 95,
+            }),
+          );
+        }
+      }
+      const expectedTransitions = [["critical", expectedAt, expectedAt]];
+      if (
+        historicalConfirmation !== undefined &&
+        historicalConfirmation !== confirmedAt
+      ) {
+        const at = t0 + historicalConfirmation;
+        expectedTransitions.push(["critical", at, at]);
+      }
+      assert.deepEqual(await transitions(), expectedTransitions);
+      world.clock.advance(30_000);
+      await delay(20);
+      assert.deepEqual(
+        webhook.deliveries.map(({ parsed }) => {
+          const { action, alertId, observedAt, activeSince } =
+            notificationWebhookPayloadSchema.parse(parsed);
+          return [action, alertId, observedAt, activeSince];
+        }),
+        [["open", "fleet-load", expectedAt, expectedAt]],
+      );
+    });
+  });
+}
+
 void it("evaluates builtin:node-offline only at live convergence so cross-collector timestamp skew during backfill never causes false offline alarms", async () => {
   await (
     await createTestWorld({ leaseExpiryGraceMs: 0 })
@@ -1918,6 +2180,89 @@ export default {
   });
 }
 
+void it("defers stale live probe records during restart grace while retaining replay records", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken: tokenA } = await client.issueEdgeToken("grace-probe-a");
+    const { edgeToken: tokenB } = await client.issueEdgeToken("grace-probe-b");
+    world.clock.advance(30_000);
+    const baseline = world.clock.advance(30_000);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("grace-probe-a", "base-a", baseline, true),
+    );
+    await client.ingest(
+      tokenB,
+      probeEnvelope("grace-probe-b", "base-b", baseline, true),
+    );
+    const workspace = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const pushed = await request("/api/workspace/push", "POST", {
+      state: workspace.state,
+      files: {
+        ...workspace.files,
+        "probes/grace-shared.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Grace shared",
+  source: "grace-probe-a",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const left = ctx.self.metric("probe.ok");
+    const right = ctx.node("grace-probe-b").metric("probe.ok");
+    return left === 1 && right === 1 ? ctx.up() : ctx.unknown();
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+    const evaluations = async () =>
+      probeEvaluationsResponseSchema
+        .parse(
+          await (await request("/api/probes/grace-shared/evaluations")).json(),
+        )
+        .evaluations.map(({ observedAt, outcome }) => ({
+          observedAt,
+          state:
+            outcome.status === "evaluated"
+              ? outcome.verdict.state
+              : outcome.status,
+        }));
+    const initial = [{ observedAt: baseline, state: "up" }];
+    assert.deepEqual(await evaluations(), initial);
+
+    await world.restart(90_000);
+    const now = world.clock.advance(20);
+    await client.ingest(
+      tokenA,
+      probeEnvelope("grace-probe-a", "fresh-a", now - 1, true, 120_000),
+    );
+    assert.deepEqual(await evaluations(), initial);
+
+    await client.ingest(
+      tokenB,
+      probeEnvelope("grace-probe-b", "fresh-b", now, true, 120_000),
+    );
+    const recovered = [{ observedAt: now, state: "up" }, ...initial];
+    assert.deepEqual(await evaluations(), recovered);
+
+    const replayAt = baseline + 70_000;
+    await client.ingest(
+      tokenA,
+      probeEnvelope("grace-probe-a", "historical-a", replayAt, true, 1_000),
+    );
+    await world.waitForCatchupIdle();
+    assert.deepEqual(await evaluations(), [
+      recovered[0],
+      { observedAt: replayAt, state: "unknown" },
+      ...initial,
+    ]);
+  });
+});
+
 for (const reconnects of [false, true]) {
   void it(`uses current L1 at the grace boundary while historical catchup remains queued (reconnects: ${reconnects})`, async () => {
     const slices = new Set<() => void>();
@@ -2115,3 +2460,401 @@ export default {
     );
   });
 });
+
+for (const order of ["historical-recovery", "live-overtakes", "open-thread"]) {
+  void it(`keeps an expired queue tail in history (${order})`, async (t) => {
+    const webhook = await startWebhookRecorder(t);
+    const slices = new Set<() => void>();
+    await (
+      await createTestWorld({
+        scheduleCatchupSlice(slice) {
+          slices.add(slice);
+          return () => {
+            slices.delete(slice);
+          };
+        },
+      })
+    ).run(async (world) => {
+      const request = centerRequest(world);
+      const client = createScenarioClient(world);
+      const observerId = "expired-tail";
+      const alreadyOpen = order === "open-thread";
+      const liveOvertakesCatchup = order === "live-overtakes";
+      const { edgeToken } = await client.issueEdgeToken(observerId);
+      const baseline = world.clock.now();
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "base", baseline, true),
+      );
+      assert.equal(
+        (
+          await request("/api/notification-sinks/ops-hook", "PUT", {
+            kind: "webhook",
+            url: webhook.url,
+          })
+        ).status,
+        200,
+      );
+      const workspace = workspacePullSchema.parse(
+        await (await request("/api/workspace/pull")).json(),
+      );
+      const pushed = await request("/api/workspace/push", "POST", {
+        state: workspace.state,
+        files: {
+          ...workspace.files,
+          "probes/expired-tail.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  source: "expired-tail",
+  name: "Tracked service",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const value = ctx.self.metric("probe.ok");
+    return value === undefined ? ctx.unknown() : value === 0 ? ctx.down() : ctx.up();
+  },
+} satisfies ProbeDefinition;`,
+          "alerts/expired-tail.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Tracked service",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const node = ctx.node("expired-tail");
+    if (${alreadyOpen} && !node.isFresh("probe.ok")) return ctx.ok();
+    const value = node.metric("probe.ok");
+    return value === undefined ? ctx.unknown() : value === 0 ? ctx.critical() : ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+          "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "expired-tail") return { sinks: ["ops-hook"] };
+    return ctx.suppress("Unrelated alert");
+  },
+} satisfies NotificationPolicyDefinition;`,
+        },
+      });
+      assert.equal(pushed.status, 200, await pushed.clone().text());
+
+      const firstFailureAt = baseline + 1_000;
+      if (alreadyOpen) {
+        world.clock.advance(1_000);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "open-thread", firstFailureAt, false),
+        );
+      }
+      const historicalFirst = baseline + 5_000;
+      const historicalTail = baseline + 20_000;
+      world.clock.advance(historicalTail - world.clock.now());
+      const accepted = await fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          envelopes: [
+            probeEnvelope(
+              observerId,
+              "old-first",
+              historicalFirst,
+              alreadyOpen,
+              5_000,
+            ),
+            probeEnvelope(
+              observerId,
+              "old-tail",
+              historicalTail,
+              !liveOvertakesCatchup,
+              5_000,
+            ),
+          ],
+        }),
+      });
+      assert.equal(accepted.status, 202);
+      world.clock.advance(100_000);
+      world.clock.advance(30_000);
+      const graceBoundary = world.clock.advance(30_000);
+      const failureAt = alreadyOpen ? firstFailureAt : graceBoundary + 1;
+      if (liveOvertakesCatchup) {
+        world.clock.advance(1);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 120_000),
+        );
+      }
+      for (const slice of slices) {
+        slices.delete(slice);
+        slice();
+      }
+      await world.waitForCatchupIdle();
+
+      const diagnostics = diagnosticsSnapshotSchema.parse(
+        await (await request("/api/diagnostics")).json(),
+      );
+      assert.equal(
+        diagnostics.entries.find(({ category }) => category === "outbox")
+          ?.counters.enqueued ?? 0,
+        alreadyOpen || liveOvertakesCatchup ? 1 : 0,
+      );
+      const timeline = timelineSurfaceSchema.parse(
+        await (await request("/api/timeline?alert=expired-tail")).json(),
+      );
+      assert.deepEqual(
+        timeline.events
+          .filter((event) => event.kind === "transitionEvent")
+          .map(({ observedAt, toState }) => [observedAt, toState]),
+        alreadyOpen
+          ? [
+              [historicalFirst, "ok"],
+              [firstFailureAt, "critical"],
+            ]
+          : [
+              liveOvertakesCatchup
+                ? [failureAt, "critical"]
+                : [historicalTail, "ok"],
+              [historicalFirst, "critical"],
+            ],
+      );
+      const history = probeEvaluationsResponseSchema.parse(
+        await (await request("/api/probes/expired-tail/evaluations")).json(),
+      );
+      assert.deepEqual(
+        history.evaluations.map((entry) => [
+          entry.observedAt,
+          entry.outcome.status === "evaluated"
+            ? entry.outcome.verdict.state
+            : entry.outcome.status,
+        ]),
+        [
+          ...(liveOvertakesCatchup ? [[failureAt, "down"]] : []),
+          [graceBoundary, "unknown"],
+          [historicalTail, liveOvertakesCatchup ? "down" : "up"],
+          [historicalFirst, alreadyOpen ? "up" : "down"],
+          ...(alreadyOpen ? [[firstFailureAt, "down"]] : []),
+          [baseline, "up"],
+        ],
+      );
+
+      if (order === "historical-recovery") {
+        world.clock.advance(1);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 120_000),
+        );
+      }
+      const recoveryAt = world.clock.advance(1);
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "live-recovery", recoveryAt, true, 120_000),
+      );
+      await t.waitFor(() => assert.equal(webhook.deliveries.length, 2));
+      const deliveries = webhook.deliveries.map(({ parsed }) =>
+        notificationWebhookPayloadSchema.parse(parsed),
+      );
+      assert.deepEqual(
+        deliveries.map(({ action, observedAt, activeSince }) => [
+          action,
+          observedAt,
+          activeSince,
+        ]),
+        [
+          ["open", failureAt, failureAt],
+          ["recover", recoveryAt, failureAt],
+        ],
+      );
+      assert.ok(deliveries[0]?.threadId);
+      assert.equal(deliveries[1]?.threadId, deliveries[0].threadId);
+    });
+  });
+}
+
+for (const order of ["drained", "reordered", "restart", "open-restart"]) {
+  void it(`keeps live incident notifications independent of stalled replay (${order})`, async (t) => {
+    const webhook = await startWebhookRecorder(t);
+    const slices = new Set<() => void>();
+    await (
+      await createTestWorld({
+        scheduleCatchupSlice(slice) {
+          slices.add(slice);
+          return () => {
+            slices.delete(slice);
+          };
+        },
+      })
+    ).run(async (world) => {
+      const client = createScenarioClient(world);
+      const request = centerRequest(world);
+      const observerId = "stalled-replay";
+      const { edgeToken } = await client.issueEdgeToken(observerId);
+      const baseline = world.clock.now();
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "base", baseline, true),
+      );
+      assert.equal(
+        (
+          await request("/api/notification-sinks/ops-hook", "PUT", {
+            kind: "webhook",
+            url: webhook.url,
+          })
+        ).status,
+        200,
+      );
+      const workspace = workspacePullSchema.parse(
+        await (await request("/api/workspace/pull")).json(),
+      );
+      const pushed = await request("/api/workspace/push", "POST", {
+        state: workspace.state,
+        files: {
+          ...workspace.files,
+          "alerts/stalled.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "Tracked service",
+  ttlSeconds: 120,
+  evaluate(ctx) {
+    const value = ctx.node("stalled-replay").metric("probe.ok");
+    return value === undefined ? ctx.unknown() : value === 0 ? ctx.critical() : ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+          "notifications.ts": `import type { NotificationPolicyDefinition } from "@enoki/sdk";
+export default {
+  route(ctx) {
+    if (ctx.event.alertId === "stalled") return { sinks: ["ops-hook"] };
+    return ctx.suppress("Unrelated alert");
+  },
+} satisfies NotificationPolicyDefinition;`,
+        },
+      });
+      assert.equal(pushed.status, 200, await pushed.clone().text());
+
+      const alreadyOpen = order === "open-restart";
+      let failureAt = baseline;
+      if (alreadyOpen) {
+        failureAt = world.clock.advance(1_000);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 60_000),
+        );
+      }
+      world.clock.advance(baseline + 20_000 - world.clock.now());
+      const historicalAt = baseline + 5_000;
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(
+          observerId,
+          "old-sample",
+          historicalAt,
+          alreadyOpen,
+          5_000,
+        ),
+      );
+      if (order !== "reordered") {
+        for (const slice of slices) {
+          slices.delete(slice);
+          slice();
+        }
+        await world.waitForCatchupIdle();
+      }
+      const events = async () =>
+        timelineSurfaceSchema
+          .parse(await (await request("/api/timeline?alert=stalled")).json())
+          .events.filter((event) => event.kind === "transitionEvent");
+      const history = [
+        [historicalAt, alreadyOpen ? "ok" : "critical"],
+        ...(alreadyOpen ? [[failureAt, "critical"]] : []),
+      ];
+      assert.deepEqual(
+        (await events()).map(({ observedAt, toState }) => [
+          observedAt,
+          toState,
+        ]),
+        order === "reordered" ? [] : history,
+      );
+      const diagnostics = diagnosticsSnapshotSchema.parse(
+        await (await request("/api/diagnostics")).json(),
+      );
+      const outbox = diagnostics.entries.find(
+        ({ category }) => category === "outbox",
+      );
+      assert.equal(outbox?.counters.enqueued ?? 0, alreadyOpen ? 1 : 0);
+
+      if (order === "restart" || alreadyOpen) await world.restart(100_000);
+      else world.clock.advance(100_000);
+      const wake = world.clock.now();
+      if (order === "reordered")
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-healthy", wake, true, 120_000),
+        );
+      const tail = await fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          envelopes: [],
+          disconnectionRecord: {
+            startedAt: baseline + 2_000,
+            recoveredAt: wake,
+            frozenSnapshot: { bufferedCount: 1 },
+          },
+        }),
+      });
+      assert.equal(tail.status, 202);
+      for (const slice of slices) {
+        slices.delete(slice);
+        slice();
+      }
+      await world.waitForCatchupIdle();
+
+      if (!alreadyOpen) {
+        failureAt = world.clock.advance(1);
+        await client.ingest(
+          edgeToken,
+          probeEnvelope(observerId, "live-failure", failureAt, false, 120_000),
+        );
+      }
+      const recoveryAt = world.clock.advance(1);
+      await client.ingest(
+        edgeToken,
+        probeEnvelope(observerId, "live-recovery", recoveryAt, true, 120_000),
+      );
+      for (
+        let attempt = 0;
+        attempt < 100 && webhook.deliveries.length < 2;
+        attempt++
+      ) {
+        await delay(10);
+      }
+      const deliveries = webhook.deliveries.map(({ parsed }) =>
+        notificationWebhookPayloadSchema.parse(parsed),
+      );
+      assert.deepEqual(
+        deliveries.map(({ action, observedAt, activeSince }) => [
+          action,
+          observedAt,
+          activeSince,
+        ]),
+        [
+          ["open", failureAt, failureAt],
+          ["recover", recoveryAt, failureAt],
+        ],
+      );
+      assert.ok(deliveries[0]?.threadId);
+      assert.equal(deliveries[1]?.threadId, deliveries[0].threadId);
+      assert.deepEqual(
+        (await events()).map(({ observedAt, toState }) => [
+          observedAt,
+          toState,
+        ]),
+        [
+          [recoveryAt, "ok"],
+          ...(alreadyOpen ? history : [[failureAt, "critical"], ...history]),
+        ],
+      );
+    });
+  });
+}
