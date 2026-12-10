@@ -240,6 +240,12 @@ export function createAlertService({
   // Isolate pre-catchup origins per backfilling observer so live heartbeats from other nodes never converge them.
   const pendingCatchupsByObserver = new Map<string, ObserverCatchupState>();
   const instanceDepsCache = new Map<string, CachedInstanceDeps>();
+  const liveExpirySchedules = new Map<
+    string,
+    Pick<CachedInstanceDeps, "revisionId" | "probeIds" | "allProbes"> & {
+      nextExpiryAt: number;
+    }
+  >();
 
   function ensureObserverCatchupState(
     observerId: string,
@@ -382,11 +388,14 @@ export function createAlertService({
 
   function purgeRuleInstanceCache(alertPath: string): void {
     const prefix = `${alertPath}\0`;
-    for (const key of instanceDepsCache.keys()) {
-      if (key.startsWith(prefix)) instanceDepsCache.delete(key);
-    }
-    for (const key of deferredAlerts.keys()) {
-      if (key.startsWith(prefix)) deferredAlerts.delete(key);
+    for (const instances of [
+      instanceDepsCache,
+      deferredAlerts,
+      liveExpirySchedules,
+    ]) {
+      for (const key of instances.keys()) {
+        if (key.startsWith(prefix)) instances.delete(key);
+      }
     }
   }
 
@@ -1221,6 +1230,7 @@ export function createAlertService({
       catchupStates = [],
       batchScope,
       probeEvents,
+      expiredProbePaths,
       query = createQueryContext(
         database,
         frame.topology.at,
@@ -1244,6 +1254,7 @@ export function createAlertService({
       catchupStates?: readonly ObserverCatchupState[];
       batchScope?: BatchScopeContext | undefined;
       probeEvents?: ReadonlyMap<string, number> | undefined;
+      expiredProbePaths?: ReadonlySet<string> | undefined;
       query?: QueryContext;
     } = {},
   ): number {
@@ -1272,13 +1283,15 @@ export function createAlertService({
 
     const activePaths = new Set(activeRules.map((rule) => rule.path));
     if (cleanRetired) {
-      for (const key of deferredAlerts.keys()) {
-        const separator = key.indexOf("\0");
-        if (
-          !activePaths.has(key.slice(0, separator)) ||
-          frame.retired.has(key.slice(separator + 1))
-        ) {
-          deferredAlerts.delete(key);
+      for (const instances of [deferredAlerts, liveExpirySchedules]) {
+        for (const key of instances.keys()) {
+          const separator = key.indexOf("\0");
+          if (
+            !activePaths.has(key.slice(0, separator)) ||
+            frame.retired.has(key.slice(separator + 1))
+          ) {
+            instances.delete(key);
+          }
         }
       }
       for (const record of database.listAlertRuntimes()) {
@@ -1322,7 +1335,9 @@ export function createAlertService({
           const expectedSubject = targets[0] ?? "";
           for (const row of database.listAlertRuntimes(rule.path)) {
             if (row.subjectNodeId !== expectedSubject) {
-              deferredAlerts.delete(`${rule.path}\0${row.subjectNodeId}`);
+              const key = `${rule.path}\0${row.subjectNodeId}`;
+              deferredAlerts.delete(key);
+              liveExpirySchedules.delete(key);
               database.removeAlertRuntime(rule.path, row.subjectNodeId);
             }
           }
@@ -1332,7 +1347,9 @@ export function createAlertService({
               row.subjectNodeId === "" ||
               !activeNodeIds.has(row.subjectNodeId)
             ) {
-              deferredAlerts.delete(`${rule.path}\0${row.subjectNodeId}`);
+              const key = `${rule.path}\0${row.subjectNodeId}`;
+              deferredAlerts.delete(key);
+              liveExpirySchedules.delete(key);
               database.removeAlertRuntime(rule.path, row.subjectNodeId);
             }
           }
@@ -1368,6 +1385,23 @@ export function createAlertService({
           (batchScope !== undefined || lifecycle || deferred === undefined)
         ) {
           continue;
+        }
+        if (
+          expiredProbePaths !== undefined &&
+          (blocked || deferred === undefined)
+        ) {
+          const expiry = liveExpirySchedules.get(dedupKey);
+          if (
+            expiry?.revisionId === rule.revisionId &&
+            now < expiry.nextExpiryAt &&
+            !(expiry.allProbes && expiredProbePaths.size > 0) &&
+            !expiry.probeIds.some((id) =>
+              expiredProbePaths.has(`probes/${id}.ts`),
+            )
+          ) {
+            passNextExpiryAt = Math.min(passNextExpiryAt, expiry.nextExpiryAt);
+            continue;
+          }
         }
         const previous =
           deferred?.runtime ?? database.readAlertRuntime(rule.path, subjectKey);
@@ -1413,6 +1447,16 @@ export function createAlertService({
         }
         if (evaluated.frontierUnavailable === true)
           unavailableFrontierKeys?.add(dedupKey);
+        if (batchScope?.isHistoricalPass !== true) {
+          const { revisionId, probeIds, allProbes } =
+            instanceDepsCache.get(dedupKey)!;
+          liveExpirySchedules.set(dedupKey, {
+            revisionId,
+            probeIds,
+            allProbes,
+            nextExpiryAt: evaluated.nextExpiryAt,
+          });
+        }
         passNextExpiryAt = Math.min(passNextExpiryAt, evaluated.nextExpiryAt);
         if (evaluated.transition !== undefined) {
           transitions.push(evaluated.transition);
@@ -3056,9 +3100,14 @@ export function createAlertService({
       });
       recordLiveExpiry(now, passExpiry);
     },
-    sweep(now: number, graceEnded = false): void {
+    sweep(
+      now: number,
+      graceEnded = false,
+      expiredProbePaths: ReadonlySet<string> = new Set(),
+    ): void {
       if (
         !graceEnded &&
+        expiredProbePaths.size === 0 &&
         lastSweep !== undefined &&
         now - lastSweep < sweepInterval &&
         (nextExpiryAt === undefined || now < nextExpiryAt) &&
@@ -3076,6 +3125,7 @@ export function createAlertService({
           recheckPendingOffline: graceEnded,
           skipNodeIds: pendingScope.nodeIds,
           skipInstanceKeys: pendingScope.instanceKeys,
+          expiredProbePaths,
         });
         recordLiveExpiry(now, passExpiry);
       });

@@ -862,7 +862,9 @@ export function createProbeService(
         result,
       });
     },
-    sweep(now: number): void {
+    /** Returns the probes whose leases were checked at an expiry boundary. */
+    sweep(now: number): ReadonlySet<string> {
+      const expired = new Set<string>();
       const periodicSweep =
         lastSweep === undefined || now - lastSweep >= sweepInterval;
       if (
@@ -872,7 +874,7 @@ export function createProbeService(
             result.status === "evaluated" && result.nextExpiryAt <= now,
         )
       )
-        return;
+        return expired;
       const rules = database.readRules(undefined, "probe");
       database.transact(() => {
         if (rules.length === 0) return;
@@ -887,15 +889,17 @@ export function createProbeService(
             result = restoreFromLatest(rule, now, now);
             if (result === undefined) continue;
           }
-          result = reviewExpiries(rule, result, now);
+          const next = reviewExpiries(rule, result, now);
+          if (next !== result) expired.add(rule.path);
           scheduled.set(rule.path, {
             revisionId: rule.revisionId,
             evaluatedAt: previous?.evaluatedAt ?? now,
-            result,
+            result: next,
           });
         }
       });
       if (periodicSweep) lastSweep = now;
+      return expired;
     },
     readProbe,
     readProbeResults,
