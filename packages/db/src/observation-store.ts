@@ -538,7 +538,7 @@ export function createObservationStore(
   const latestConfirmationJoin = `
     JOIN attribute_confirmations c ON c.rowid = (
       SELECT f.rowid FROM attribute_confirmations f
-      WHERE f.node_id = rev.node_id AND f.key = rev.key 
+      WHERE f.node_id = rev.node_id AND f.key = rev.key
         AND f.observed_at BETWEEN rev.first_ms AND min(rev.last_confirmed_ms, ?)
       ORDER BY f.observed_at DESC, f.observer_id DESC, f.collector_id DESC, f.envelope_id DESC
       LIMIT 1
