@@ -1485,6 +1485,17 @@ const deferredDebounceCases: readonly {
     historicalConfirmation: 6_000,
   },
   {
+    label: "opens a new incident after a confirmed recovery during replay",
+    batches: [
+      [31_000, 10],
+      [32_000, 10],
+      [33_000, 95],
+      [34_000, 95],
+    ],
+    confirmedAt: 34_000,
+    historicalConfirmation: 6_000,
+  },
+  {
     label: "drops the incident start when a staged opening becomes unknown",
     batches: [
       [27_000, 95],
@@ -1653,18 +1664,24 @@ export default {
           );
         }
       }
-      assert.deepEqual(await transitions(), [
-        ["critical", expectedAt, expectedAt],
-      ]);
+      const expectedTransitions = [["critical", expectedAt, expectedAt]];
+      if (
+        historicalConfirmation !== undefined &&
+        historicalConfirmation !== confirmedAt
+      ) {
+        const at = t0 + historicalConfirmation;
+        expectedTransitions.push(["critical", at, at]);
+      }
+      assert.deepEqual(await transitions(), expectedTransitions);
       world.clock.advance(30_000);
       await delay(20);
       assert.deepEqual(
         webhook.deliveries.map(({ parsed }) => {
-          const { action, alertId } =
+          const { action, alertId, observedAt, activeSince } =
             notificationWebhookPayloadSchema.parse(parsed);
-          return [action, alertId];
+          return [action, alertId, observedAt, activeSince];
         }),
-        [["open", "fleet-load"]],
+        [["open", "fleet-load", expectedAt, expectedAt]],
       );
     });
   });

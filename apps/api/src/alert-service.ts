@@ -213,6 +213,8 @@ export function createAlertService({
   type DeferredAlert = {
     runtime: AlertRuntime;
     transition?: { plan: AlertTransitionPlan; observedAt: number };
+    recovery?: { state: "ok" | "not_applicable"; count: number };
+    recoveredAt?: number;
   };
   // Keep one live runtime per blocked instance. Each batch advances it in its
   // own observation frame while catchup keeps the published runtime isolated.
@@ -594,9 +596,28 @@ export function createAlertService({
         planned === undefined
           ? savedTransition
           : { plan: planned, observedAt: eventObservedAt };
+      let recovery = input.deferred?.recovery;
+      let recoveredAt = input.deferred?.recoveredAt;
+      if (input.result.status === "failed" || input.staleInput === true) {
+        recovery = undefined;
+      } else if (input.advanceDebounce === true) {
+        const { state } = input.result.verdict;
+        if (state === "ok" || state === "not_applicable") {
+          // The live runtime may already be healthy while the replay still
+          // holds an incident. Count its recovery samples against that incident.
+          const previousCount = recovery?.state === state ? recovery.count : 0;
+          const count = Math.min(input.debounce, previousCount + 1);
+          recovery = { state, count };
+          if (count === input.debounce) recoveredAt = eventObservedAt;
+        } else {
+          recovery = undefined;
+        }
+      }
       deferredAlerts.set(instanceKey, {
         runtime,
         ...(transition === undefined ? {} : { transition }),
+        ...(recovery === undefined ? {} : { recovery }),
+        ...(recoveredAt === undefined ? {} : { recoveredAt }),
       });
       return undefined;
     }
@@ -613,6 +634,7 @@ export function createAlertService({
       if (
         active &&
         persisted?.activeSince !== undefined &&
+        (input.deferred?.recoveredAt ?? -Infinity) < persisted.activeSince &&
         activeCatchupTargets !== undefined
       ) {
         const liveSince = liveRuntimeBeforeCatchup(
