@@ -67,6 +67,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
   try {
     sqlite.exec(`
       PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       BEGIN;
       CREATE TABLE IF NOT EXISTS edge_tokens (
         observer_id TEXT NOT NULL PRIMARY KEY,
