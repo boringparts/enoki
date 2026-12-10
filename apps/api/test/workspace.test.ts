@@ -430,7 +430,7 @@ void it("records a probe expiry without advancing an alert that receives no new 
   const [sample] = uptimeSamples();
   assert.ok(sample);
   await (
-    await createTestWorld({ now: sample.observedAt })
+    await createTestWorld({ leaseExpiryGraceMs: 0, now: sample.observedAt })
   ).run(async (world) => {
     await archivedObserver(world)({
       ...sample,

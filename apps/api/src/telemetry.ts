@@ -45,7 +45,8 @@ export type TelemetryQueueWatermark = {
  *
  * Scope conventions used by neighboring tickets:
  * - catch-up queue: `{ category: "catchup", key: "catchup" }` with
- *   `watermark(...)` for `depth`, `bytes`, and `oldestAt`.
+ *   `watermark(...)` for `depth`, `bytes`, and `oldestAt` and
+ *   `increment(..., "rejected")` for backpressure rejections.
  * - read snapshots: `{ category: "snapshot", key: "snapshot-cache" }` with
  *   `increment(..., "hits" | "misses")`.
  * - notification outbox and delivery: `{ category: "outbox", key: "outbox" }`

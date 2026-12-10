@@ -268,7 +268,7 @@ void it("records the exact self lease expiry after restarting without another up
   });
   assert.ok(network?.leaseMs);
   await (
-    await createTestWorld({ now: network.observedAt })
+    await createTestWorld({ leaseExpiryGraceMs: 0, now: network.observedAt })
   ).run(async (world) => {
     await archivedObserver(world)(network);
     const request = centerRequest(world);

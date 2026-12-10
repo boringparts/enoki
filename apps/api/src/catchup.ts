@@ -12,10 +12,20 @@ const defaultSliceSize = 16;
 type QueuedCatchup = {
   readonly probeSession?: ProbeCatchupSession | undefined;
   readonly alertSession?: AlertCatchupSession | undefined;
-  readonly totalItems: number;
   readonly reachesLiveFrontier: boolean;
   readonly totalBytes: number;
-  remainingBytes: number;
+  readonly acceptedAt: number;
+  remainingItems: number;
+};
+
+export class CatchupOverCapacity extends Error {}
+
+type CatchupJob = {
+  readonly envelopes: readonly ObservationEnvelope[];
+  readonly acceptedAt: number;
+  readonly bytes: number;
+  readonly reachesLiveFrontier: boolean;
+  readonly observerId: string;
 };
 
 export type CatchupOptions = {
@@ -25,6 +35,9 @@ export type CatchupOptions = {
   readonly telemetry: Observability;
   readonly alertNotifications?: NotificationService | undefined;
   readonly sliceSize?: number | undefined;
+  readonly maxBytes: number;
+  readonly maxItems: number;
+  readonly scheduleSlice?: ((drain: () => void) => () => void) | undefined;
 };
 
 /**
@@ -38,12 +51,29 @@ export function createCatchupQueue({
   telemetry,
   alertNotifications,
   sliceSize = defaultSliceSize,
+  maxBytes,
+  maxItems,
+  scheduleSlice = (drain) => {
+    const immediate = setImmediate(drain);
+    return () => clearImmediate(immediate);
+  },
 }: CatchupOptions) {
   const queue: QueuedCatchup[] = [];
   const idleWaiters: Array<() => void> = [];
-  let scheduled: ReturnType<typeof setImmediate> | undefined;
+  let cancelScheduled: (() => void) | undefined;
   let draining = false;
   let disposed = false;
+  let bytes = 0;
+  let depth = 0;
+
+  function pendingItems(
+    item: Pick<QueuedCatchup, "probeSession" | "alertSession">,
+  ): number {
+    return (
+      (item.probeSession?.remainingItems() ?? 0) +
+      (item.alertSession?.remainingItems() ?? 0)
+    );
+  }
 
   function resolveIdleWaiters(): void {
     while (idleWaiters.length > 0) {
@@ -52,25 +82,12 @@ export function createCatchupQueue({
   }
 
   function updateWatermark(): void {
-    if (queue.length === 0) {
-      telemetry.telemetry.watermark(catchupScope, {
-        depth: 0,
-        bytes: 0,
-        oldestAt: 0,
-      });
-      return;
-    }
-    let depth = 0;
-    let bytes = 0;
     let oldestAt = Number.POSITIVE_INFINITY;
     for (const item of queue) {
-      depth +=
-        (item.probeSession?.remainingItems() ?? 0) +
-        (item.alertSession?.remainingItems() ?? 0);
-      bytes += item.remainingBytes;
       for (const candidate of [
         item.probeSession?.oldestRemainingAt(),
-        item.alertSession?.oldestRemainingAt(),
+        item.alertSession?.oldestRemainingAt() ??
+          (item.alertSession?.isDone() === false ? item.acceptedAt : undefined),
       ]) {
         if (candidate !== undefined && candidate < oldestAt) {
           oldestAt = candidate;
@@ -85,7 +102,7 @@ export function createCatchupQueue({
   }
 
   function runNextSlice(): void {
-    scheduled = undefined;
+    cancelScheduled = undefined;
     if (disposed || queue.length === 0) {
       resolveIdleWaiters();
       return;
@@ -95,39 +112,33 @@ export function createCatchupQueue({
     let failed = false;
     let converged = false;
     const head = queue[0]!;
+    depth -= head.remainingItems;
+    function removeHead(): void {
+      queue.shift();
+      // Both sessions can keep references to the entire batch until dequeue.
+      bytes -= head.totalBytes;
+      head.alertSession?.release?.();
+    }
     try {
-      const processed = database.transact(() => {
-        const probesProcessed =
-          head.probeSession === undefined || head.probeSession.isDone()
-            ? 0
-            : head.probeSession.runNextSlice(sliceSize);
-        const alertsProcessed =
-          head.alertSession === undefined || head.alertSession.isDone()
-            ? 0
-            : head.alertSession.runNextSlice(sliceSize);
-        return Math.max(probesProcessed, alertsProcessed);
+      database.transact(() => {
+        if (head.probeSession?.isDone() === false)
+          head.probeSession.runNextSlice(sliceSize);
+        if (head.alertSession?.isDone() === false)
+          head.alertSession.runNextSlice(sliceSize);
       });
       if (
-        (head.probeSession === undefined || head.probeSession.isDone()) &&
-        (head.alertSession === undefined || head.alertSession.isDone())
+        (head.probeSession?.isDone() ?? true) &&
+        (head.alertSession?.isDone() ?? true)
       ) {
-        head.remainingBytes = 0;
-        queue.shift();
-        head.alertSession?.release?.();
+        removeHead();
         converged = head.reachesLiveFrontier;
       } else {
-        const consumedBytes = Math.min(
-          head.remainingBytes,
-          Math.floor(
-            (head.totalBytes * processed) / Math.max(1, head.totalItems),
-          ),
-        );
-        head.remainingBytes = Math.max(0, head.remainingBytes - consumedBytes);
+        head.remainingItems = pendingItems(head);
+        depth += head.remainingItems;
       }
     } catch {
       failed = true;
-      queue.shift();
-      head.alertSession?.release?.();
+      removeHead();
       telemetry.internalError("catchup_slice_failed", startedAt);
     } finally {
       draining = false;
@@ -151,21 +162,41 @@ export function createCatchupQueue({
   }
 
   function scheduleDrain(): void {
-    if (disposed || draining || scheduled !== undefined || queue.length === 0)
+    if (
+      disposed ||
+      draining ||
+      cancelScheduled !== undefined ||
+      queue.length === 0
+    )
       return;
-    scheduled = setImmediate(runNextSlice);
+    cancelScheduled = scheduleSlice(runNextSlice);
   }
 
   return {
-    enqueue(job: {
-      readonly envelopes: readonly ObservationEnvelope[];
-      readonly acceptedAt: number;
-      readonly bytes: number;
-      readonly reachesLiveFrontier?: boolean | undefined;
-      readonly observerId?: string | undefined;
-    }): void {
+    /** Called inside ingest's transaction. Queue work is registered after commit. */
+    admit(job: CatchupJob): boolean {
+      const count = job.envelopes.length;
+      const items =
+        count === 0
+          ? Number(
+              job.reachesLiveFrontier &&
+                alerts?.hasPendingCatchup(job.observerId) === true,
+            )
+          : count *
+            (Number(probes !== undefined) + Number(alerts !== undefined));
+      if (items === 0) return false;
+      if (job.bytes > maxBytes - bytes || items > maxItems - depth) {
+        throw new CatchupOverCapacity();
+      }
+      return true;
+    },
+    reject(): void {
+      telemetry.telemetry.increment(catchupScope, "rejected");
+      if (queue.length === 0) updateWatermark();
+    },
+    enqueue(job: CatchupJob): void {
       if (disposed) return;
-      const reachesLiveFrontier = job.reachesLiveFrontier ?? true;
+      const { reachesLiveFrontier } = job;
       const probeSession = probes?.prepareCatchup(
         job.envelopes,
         job.acceptedAt,
@@ -177,24 +208,20 @@ export function createCatchupQueue({
         reachesLiveFrontier,
         job.observerId,
       );
-      const totalItems = Math.max(
-        probeSession?.totalItems ?? 0,
-        alertSession?.totalItems ?? 0,
-      );
-      if (
-        totalItems === 0 &&
-        (alertSession === undefined || alertSession.isDone())
-      ) {
+      const items = pendingItems({ probeSession, alertSession });
+      if (items === 0) {
         alertSession?.release?.();
         return;
       }
+      bytes += job.bytes;
+      depth += items;
       queue.push({
         probeSession,
         alertSession,
-        totalItems,
         reachesLiveFrontier,
-        totalBytes: Math.max(0, job.bytes),
-        remainingBytes: Math.max(0, job.bytes),
+        totalBytes: job.bytes,
+        acceptedAt: job.acceptedAt,
+        remainingItems: items,
       });
       updateWatermark();
       scheduleDrain();
@@ -202,7 +229,7 @@ export function createCatchupQueue({
     waitForIdle(): Promise<void> {
       if (
         disposed ||
-        (!draining && scheduled === undefined && queue.length === 0)
+        (!draining && cancelScheduled === undefined && queue.length === 0)
       ) {
         return Promise.resolve();
       }
@@ -212,14 +239,17 @@ export function createCatchupQueue({
     },
     async dispose(): Promise<void> {
       disposed = true;
-      if (scheduled !== undefined) {
-        clearImmediate(scheduled);
-        scheduled = undefined;
+      if (cancelScheduled !== undefined) {
+        cancelScheduled();
+        cancelScheduled = undefined;
       }
       for (const item of queue) {
         item.alertSession?.release?.();
       }
       queue.length = 0;
+      bytes = 0;
+      depth = 0;
+      updateWatermark();
       resolveIdleWaiters();
     },
   };
