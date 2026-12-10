@@ -292,24 +292,26 @@ export function createMetricStore(sqlite: DatabaseSync) {
     FROM metric_samples
     WHERE series_id = ? AND observed_at BETWEEN ? AND ?
   `);
-  const anyExpiredSample = sqlite.prepare(`
-    SELECT 1 FROM metric_series s
-    WHERE EXISTS (
-      SELECT 1 FROM metric_samples m
-      WHERE m.series_id = s.id AND m.observed_at < ?
-    )
-    LIMIT 1
-  `);
+  sqlite.exec(
+    "CREATE INDEX IF NOT EXISTS metric_samples_by_retention ON metric_samples(observed_at)",
+  );
+  const anyExpiredSample = sqlite.prepare(
+    "SELECT 1 FROM metric_samples WHERE observed_at < ? LIMIT 1",
+  );
   const anyExpiredHour = sqlite.prepare(
     "SELECT 1 FROM metric_hours WHERE hour_at < ? LIMIT 1",
   );
   const removeExpiredSamples = sqlite.prepare(`
-    DELETE FROM metric_samples
-    WHERE series_id IN (SELECT id FROM metric_series) AND observed_at < ?
+    DELETE FROM metric_samples WHERE (series_id, observed_at, envelope_id, sample_index) IN (
+      SELECT series_id, observed_at, envelope_id, sample_index FROM metric_samples
+      WHERE observed_at < ? ORDER BY observed_at LIMIT 256
+    )
   `);
-  const removeExpiredHours = sqlite.prepare(
-    "DELETE FROM metric_hours WHERE hour_at < ?",
-  );
+  const removeExpiredHours = sqlite.prepare(`
+    DELETE FROM metric_hours WHERE rowid IN (
+      SELECT rowid FROM metric_hours WHERE hour_at < ? ORDER BY hour_at LIMIT 256
+    )
+  `);
   const previousHour = sqlite.prepare(`
     SELECT hour_at AS "from", data FROM metric_hours WHERE series_id = ? AND hour_at < ?
     ORDER BY hour_at DESC LIMIT 1

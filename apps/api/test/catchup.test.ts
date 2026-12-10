@@ -976,15 +976,17 @@ export default {
       },
     });
 
-    const deliveredAlerts = webhook.deliveries.map((d) => {
-      const payload = notificationWebhookPayloadSchema.parse(d.parsed);
-      return `${payload.action}:${payload.alertId}:${payload.toState}`;
+    await t.waitFor(() => {
+      const deliveredAlerts = webhook.deliveries.map((d) => {
+        const payload = notificationWebhookPayloadSchema.parse(d.parsed);
+        return `${payload.action}:${payload.alertId}:${payload.toState}`;
+      });
+      assert.deepEqual(deliveredAlerts.sort(), [
+        "open:builtin:collector-error:warning",
+        "open:global-node-b-wan:critical",
+        "open:node-b-load:critical",
+      ]);
     });
-    assert.deepEqual(deliveredAlerts.sort(), [
-      "open:builtin:collector-error:warning",
-      "open:global-node-b-wan:critical",
-      "open:node-b-load:critical",
-    ]);
   });
 });
 
