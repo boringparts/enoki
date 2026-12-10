@@ -1710,6 +1710,7 @@ export function evaluateProbe(
   const dependencies = new Map<string, ProbeSignal>();
   let nextExpiryAt = Infinity;
   let staleInput = false;
+  let staleFreshnessCheck = false;
   const { verdict, measurement } = executeProbe(
     rule,
     frame.topology.at,
@@ -1746,7 +1747,10 @@ export function evaluateProbe(
         ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
       });
       if (reading === undefined) return undefined;
-      staleInput ||= reading.leaseExpired === true;
+      if (reading.leaseExpired === true) {
+        if (request.kind === "fresh") staleFreshnessCheck = true;
+        else staleInput = true;
+      }
       if (!reading.stale && reading.expiryAt !== undefined) {
         nextExpiryAt = Math.min(nextExpiryAt, reading.expiryAt);
       }
@@ -1765,7 +1769,8 @@ export function evaluateProbe(
     measurement,
     signals: [...dependencies.values()],
     nextExpiryAt,
-    staleInput,
+    staleInput:
+      staleInput || (staleFreshnessCheck && verdict.state === "unknown"),
   };
 }
 

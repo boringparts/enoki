@@ -175,6 +175,16 @@ export function createProbeService(
     });
   }
 
+  function restoreFromLatest(
+    rule: ProbeRevision,
+    at: number,
+    now: number,
+  ): RunResult | undefined {
+    const latest = database.readLatestProbeEvaluation(rule.path, at);
+    if (latest?.revisionId !== rule.revisionId) return undefined;
+    return run(rule, observationFrame(database, latest.observedAt), now);
+  }
+
   function reviewExpiries(
     rule: ProbeRevision,
     result: RunResult,
@@ -220,7 +230,8 @@ export function createProbeService(
     const historicalDependencies = new Map<
       number,
       {
-        signals: readonly ProbeSignal[];
+        at: number;
+        result: RunResult;
         targetId: string | undefined;
       }
     >();
@@ -335,10 +346,16 @@ export function createProbeService(
         if (at < now && at >= retainedFrom) {
           for (const rule of database.readRules(at, "probe")) {
             if (skipHistorical(rule, at)) continue;
+            const live = scheduled.get(rule.path);
+            // Live dependencies can only exclude an observation at or after
+            // the frame that established them, and before they might expire.
             if (
               !replay &&
-              liveRevisionIds.has(rule.revisionId) &&
-              !livePaths.has(rule.path)
+              !livePaths.has(rule.path) &&
+              live?.revisionId === rule.revisionId &&
+              live.evaluatedAt <= at &&
+              live.result.status === "evaluated" &&
+              live.result.nextExpiryAt > at
             )
               continue;
             const currentFrame = frame(at);
@@ -351,15 +368,22 @@ export function createProbeService(
               previous !== undefined &&
               change.output.topology !== undefined &&
               targetId !== previous.targetId;
+            // A recorded event between catchup samples may have selected a
+            // different execution branch from the cached historical frame.
             if (
               previous !== undefined &&
-              !matches(previous.signals) &&
-              !targetChanged
+              !matches(previous.result.signals) &&
+              !targetChanged &&
+              previous.result.status === "evaluated" &&
+              previous.result.nextExpiryAt > at &&
+              (database.readLatestProbeEvaluation(rule.path, at)?.observedAt ??
+                -Infinity) <= previous.at
             )
               continue;
             const result = run(rule, currentFrame, now, queryAt(at));
             historicalDependencies.set(rule.revisionId, {
-              signals: result.signals,
+              at,
+              result,
               targetId,
             });
             if (!matches(result.signals) && !targetChanged) continue;
@@ -397,13 +421,19 @@ export function createProbeService(
           if (!livePaths.has(rule.path) && !recordedHistory && !targetChanged)
             continue;
           const previous = scheduled.get(rule.path);
-          if (!replay && previous?.revisionId === rule.revisionId) {
-            const result = reviewExpiries(rule, previous.result, at);
-            scheduled.set(rule.path, {
-              revisionId: rule.revisionId,
-              evaluatedAt: previous.evaluatedAt,
-              result,
-            });
+          if (!replay) {
+            const priorResult =
+              previous?.revisionId === rule.revisionId
+                ? previous.result
+                : restoreFromLatest(rule, at - 1, now);
+            if (priorResult !== undefined) {
+              const result = reviewExpiries(rule, priorResult, at);
+              scheduled.set(rule.path, {
+                revisionId: rule.revisionId,
+                evaluatedAt: previous?.evaluatedAt ?? at,
+                result,
+              });
+            }
           }
           const live: LiveTrigger = {
             rule,
@@ -819,13 +849,8 @@ export function createProbeService(
               : undefined;
           if (result === undefined) {
             // Rebuild the expiry from the last recorded frame after restart.
-            const latest = database.readLatestProbeEvaluation(rule.path, now);
-            if (latest?.revisionId !== rule.revisionId) continue;
-            result = run(
-              rule,
-              observationFrame(database, latest.observedAt),
-              now,
-            );
+            result = restoreFromLatest(rule, now, now);
+            if (result === undefined) continue;
           }
           result = reviewExpiries(rule, result, now);
           scheduled.set(rule.path, {

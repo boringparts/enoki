@@ -971,7 +971,10 @@ export function createAlertService({
     const hasExpiredInput =
       evaluation.staleInput ||
       staleProbeInput ||
-      (evaluation.staleFreshnessCheck && !advanceDebounce);
+      (evaluation.staleFreshnessCheck &&
+        !advanceDebounce &&
+        evaluation.result.status === "evaluated" &&
+        evaluation.result.verdict.state === "unknown");
     if (
       !params.historicalRewind &&
       batchScope?.isHistoricalPass !== true &&
