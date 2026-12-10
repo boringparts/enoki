@@ -2359,17 +2359,22 @@ export default {
       ) {
         await delay(10);
       }
+      const deliveries = webhook.deliveries.map(({ parsed }) =>
+        notificationWebhookPayloadSchema.parse(parsed),
+      );
       assert.deepEqual(
-        webhook.deliveries.map(({ parsed }) => {
-          const { action, observedAt, activeSince } =
-            notificationWebhookPayloadSchema.parse(parsed);
-          return [action, observedAt, activeSince];
-        }),
+        deliveries.map(({ action, observedAt, activeSince }) => [
+          action,
+          observedAt,
+          activeSince,
+        ]),
         [
           ["open", failureAt, failureAt],
           ["recover", recoveryAt, failureAt],
         ],
       );
+      assert.ok(deliveries[0]?.threadId);
+      assert.equal(deliveries[1]?.threadId, deliveries[0].threadId);
       assert.deepEqual(
         (await events()).map(({ observedAt, toState }) => [
           observedAt,
