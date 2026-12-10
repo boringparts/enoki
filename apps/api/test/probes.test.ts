@@ -1661,6 +1661,13 @@ export default { scope: "global", title: "Consumer",
     );
     const afterPush = await secondEvaluations();
     world.clock.advance(30_000);
+    assert.equal(await secondEvaluations(), afterPush);
+
+    const changedAt = world.clock.advance(1_000);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("read-node", "new-rtt", changedAt, { rttMs: 11 }),
+    );
     assert.ok((await secondEvaluations()) > afterPush);
   });
 });
