@@ -14,6 +14,9 @@
       "outputs": [],
       "passThroughEnv": [
         "ENOKI_ADMIN_TOKEN",
+        "ENOKI_CATCHUP_MAX_BYTES",
+        "ENOKI_CATCHUP_MAX_ITEMS",
+        "ENOKI_LEASE_EXPIRY_GRACE_MS",
         "ENOKI_DB_PATH",
         "ENOKI_WEB_ROOT",
         "HOST",
@@ -54,6 +57,9 @@
       "outputs": [],
       "passThroughEnv": [
         "ENOKI_ADMIN_TOKEN",
+        "ENOKI_CATCHUP_MAX_BYTES",
+        "ENOKI_CATCHUP_MAX_ITEMS",
+        "ENOKI_LEASE_EXPIRY_GRACE_MS",
         "ENOKI_DB_PATH",
         "ENOKI_WEB_ROOT",
         "HOST",

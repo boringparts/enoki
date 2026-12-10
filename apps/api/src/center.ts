@@ -13,6 +13,7 @@ import { createNotificationService } from "./notification-service.ts";
 import {
   createObservability,
   scheduleCenterSweep,
+  sweepIntervalMs,
   type CenterLogWriter,
   type Clock,
   writeCenterLog,
@@ -30,8 +31,16 @@ export type CenterOptions = {
   /** Directory containing the built SPA index and hashed assets. */
   readonly webRoot?: string;
   readonly clock?: Clock;
+  readonly catchupMaxBytes?: number;
+  readonly catchupMaxItems?: number;
+  /** Delays live lease expiry decisions after startup or a late timer wake. Zero disables it. */
+  readonly leaseExpiryGraceMs?: number;
+  /** Schedules a deferred catchup slice and returns its cancellation callback. */
+  readonly scheduleCatchupSlice?: (drain: () => void) => () => void;
   readonly log?: CenterLogWriter;
 };
+
+const sweepLateToleranceMs = 5_000;
 
 async function listen(server: Server, options: ListenOptions): Promise<void> {
   server.listen(options);
@@ -55,6 +64,27 @@ export async function startCenter(options: CenterOptions) {
     options.log ?? writeCenterLog,
   );
   const startedAt = performance.now();
+  const maxBytes = options.catchupMaxBytes ?? 32 * 1024 * 1024;
+  const maxItems = options.catchupMaxItems ?? 16_384;
+  if (
+    !Number.isSafeInteger(maxBytes) ||
+    maxBytes <= 0 ||
+    !Number.isSafeInteger(maxItems) ||
+    maxItems <= 0
+  ) {
+    telemetry.internalError("invalid_catchup_limit", startedAt);
+    throw new RangeError("Catchup limits must be positive safe integers");
+  }
+  const graceMs = options.leaseExpiryGraceMs ?? 60_000;
+  if (!Number.isSafeInteger(graceMs) || graceMs < 0) {
+    telemetry.internalError("invalid_lease_expiry_grace", startedAt);
+    throw new RangeError(
+      "Lease expiry grace must be a non-negative safe integer",
+    );
+  }
+  let lastWakeAt = telemetry.clock.now();
+  let graceUntil = Number.NEGATIVE_INFINITY;
+  const leaseExpiryGraceUntil = () => graceUntil;
   if (!tokenPattern.test(options.adminToken)) {
     telemetry.internalError("invalid_admin_token", startedAt);
     throw new Error("ENOKI_ADMIN_TOKEN must be a nonempty Bearer token");
@@ -93,6 +123,8 @@ export async function startCenter(options: CenterOptions) {
           database,
           telemetry.probeEvaluationFinished,
           telemetry.snapshots,
+          leaseExpiryGraceUntil,
+          telemetry.clock.now,
         );
   const alerts =
     database === undefined
@@ -102,6 +134,8 @@ export async function startCenter(options: CenterOptions) {
           probes,
           reportEvaluation: telemetry.alertEvaluationFinished,
           snapshots: telemetry.snapshots,
+          leaseExpiryGraceUntil,
+          wallNow: telemetry.clock.now,
         });
   const alertNotifications =
     database === undefined
@@ -127,6 +161,9 @@ export async function startCenter(options: CenterOptions) {
           alerts,
           telemetry,
           alertNotifications,
+          maxBytes,
+          maxItems,
+          scheduleSlice: options.scheduleCatchupSlice,
         });
   const app = createApp(
     database,
@@ -155,9 +192,16 @@ export async function startCenter(options: CenterOptions) {
     const started = performance.now();
     try {
       const now = telemetry.clock.now();
+      const graceEnded = lastWakeAt < graceUntil && graceUntil <= now;
+      if (
+        graceMs > 0 &&
+        now - lastWakeAt > sweepIntervalMs + sweepLateToleranceMs
+      )
+        graceUntil = now + graceMs;
+      lastWakeAt = now;
       database?.maintainHistory(now);
       probes?.sweep(now);
-      alerts?.sweep(now);
+      alerts?.sweep(now, graceEnded && now >= graceUntil);
       alertNotifications?.sweep(now);
     } catch {
       telemetry.internalError("history_maintenance_failed", started);
@@ -190,7 +234,8 @@ export async function startCenter(options: CenterOptions) {
     const host =
       address.family === "IPv6" ? `[${address.address}]` : address.address;
     const url = new URL(`http://${host}:${address.port}`);
-    sweep();
+    lastWakeAt = telemetry.clock.now();
+    if (graceMs > 0) graceUntil = lastWakeAt + graceMs;
     stopSweep = scheduleCenterSweep(telemetry.clock, sweep);
     tcp.on("error", () =>
       telemetry.internalError("listener_failed", performance.now()),

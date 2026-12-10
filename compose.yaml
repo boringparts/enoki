@@ -5,6 +5,9 @@ services:
     restart: unless-stopped
     environment:
       ENOKI_ADMIN_TOKEN: ${ENOKI_ADMIN_TOKEN:?set ENOKI_ADMIN_TOKEN in .env}
+      ENOKI_CATCHUP_MAX_BYTES:
+      ENOKI_CATCHUP_MAX_ITEMS:
+      ENOKI_LEASE_EXPIRY_GRACE_MS:
     ports:
       - "${ENOKI_BIND:-127.0.0.1:3000}:3000"
     volumes:

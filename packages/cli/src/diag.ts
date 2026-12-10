@@ -49,6 +49,7 @@ function renderRuleLeaderboard(entries: readonly DiagnosticsEntry[]): string[] {
         { title: "Rule" },
         { title: "Calls", align: "right" },
         { title: "Errors", align: "right" },
+        { title: "Rejected", align: "right" },
         { title: "Duration (last/p95/max)", align: "right" },
         { title: "Steps (last/p95/max)", align: "right" },
         { title: "DB reads", align: "right" },
@@ -109,6 +110,7 @@ function renderCatchup(entries: readonly DiagnosticsEntry[]): string[] {
         { title: "Oldest pending" },
         { title: "Slices", align: "right" },
         { title: "Errors", align: "right" },
+        { title: "Rejected", align: "right" },
         { title: "Duration (last/p95/max)", align: "right" },
       ],
       [
@@ -118,6 +120,7 @@ function renderCatchup(entries: readonly DiagnosticsEntry[]): string[] {
           oldest,
           String(catchup.stats.calls),
           String(catchup.stats.errors),
+          String(catchup.counters.rejected ?? 0),
           formatStatTriplet(catchup.stats.durationMs, formatMs),
         ],
       ],

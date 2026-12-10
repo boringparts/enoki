@@ -36,6 +36,38 @@ async function execCli(
 }
 
 void describe("CLI sink and diag commands", () => {
+  void it("reports historical ingest rejections in diagnostics", async () => {
+    await (
+      await createTestWorld({ catchupMaxBytes: 1 })
+    ).run(async (world) => {
+      const observerId = "edge-diagnostics";
+      const { edgeToken } =
+        await createScenarioClient(world).issueEdgeToken(observerId);
+      const response = await fetch(new URL("/api/ingest", world.url), {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${edgeToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          observerId,
+          collectorId: "builtin:system",
+          collectorVersion: "1",
+          envelopeId: "historical",
+          observedAt: world.clock.now() - 120_000,
+          leaseMs: 60_000,
+          output: {},
+        }),
+      });
+      assert.equal(response.status, 503);
+      const diagnostics = await execCli(world, ["diag"]);
+      assert.equal(diagnostics.exitCode, 0, diagnostics.stderr);
+      const catchup = diagnostics.stdout.split("Async backfill catchup:")[1];
+      assert.match(catchup ?? "", /Queue depth.*Queued bytes.*Rejected/u);
+      assert.match(catchup ?? "", /0\s+0 B\s+—\s+0\s+0\s+1\s/u);
+    });
+  });
+
   void it("manages SMTP and webhook sinks cleanly without exposing secrets and surfaces delivery errors", async () => {
     await (
       await createTestWorld()

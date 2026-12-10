@@ -223,6 +223,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       at = now(),
       recovery?: { observerId: string; report: DisconnectionReport },
       onAccepted?: (observations: readonly ObservationEnvelope[]) => void,
+      admit?: (
+        observations: readonly ObservationEnvelope[],
+        recoveryInserted: boolean,
+      ) => void,
     ): ObservationEnvelope[] {
       return transact(() => {
         const cutoff = history.cutoff();
@@ -258,15 +262,20 @@ export function openDatabase(path: string, now: () => number = Date.now) {
                 Buffer.from(right.envelopeId),
               ),
           );
-        for (const observation of accepted) {
-          observationsStore.record(observation);
-          metrics.record(observation, at);
-        }
-        if (recovery !== undefined && recovery.report.recoveredAt >= cutoff)
+        const recoveryInserted =
+          recovery !== undefined &&
+          recovery.report.recoveredAt >= cutoff &&
           observationsStore.recordDisconnection(
             recovery.observerId,
             recovery.report,
           );
+        // Admission sees the database's exact deduplicated batch. A rejection
+        // rolls back both envelope registrations and the recovery report.
+        admit?.(accepted, recoveryInserted);
+        for (const observation of accepted) {
+          observationsStore.record(observation);
+          metrics.record(observation, at);
+        }
         if (accepted.length > 0) onAccepted?.(accepted);
         return accepted;
       });

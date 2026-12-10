@@ -890,12 +890,14 @@ export function createObservationStore(
     recordDisconnection(
       observerId: string,
       { startedAt, recoveredAt, frozenSnapshot }: DisconnectionReport,
-    ): void {
-      recordDisconnection.run(
-        observerId,
-        startedAt,
-        recoveredAt,
-        JSON.stringify(frozenSnapshot),
+    ): boolean {
+      return (
+        recordDisconnection.run(
+          observerId,
+          startedAt,
+          recoveredAt,
+          JSON.stringify(frozenSnapshot),
+        ).changes === 1
       );
     },
     readAttributeTimelineEntries(
