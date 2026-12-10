@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
 import type { ObservationEnvelope } from "@enoki/core";
@@ -157,41 +156,33 @@ void it("reads effective topology claims, leases, and provenance by observer, co
   assert.ok(candidates.includes(t0 + 400));
 });
 
-void it("reads collector_version on legacy topology_intervals without altering PRAGMA user_version", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "enoki-legacy-claims-"));
+void it("retains compressed topology provenance after reopening the database", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "enoki-claims-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const dbPath = join(dir, "center.db");
+  const path = join(dir, "center.db");
+  const db = openDatabase(path);
+  for (const [time, version] of [
+    [100, "1"],
+    [200, "2"],
+  ] as const)
+    db.appendObservation(
+      topologyEnvelope("router", "network", version, version, time, 150, {
+        anchors: ["wg:router"],
+      }),
+      time,
+    );
+  db.close();
 
-  const start = Date.UTC(2025, 0, 1);
-  const old = new DatabaseSync(dbPath);
-  old.exec(`
-    PRAGMA user_version = 1;
-    CREATE TABLE edge_tokens (observer_id TEXT NOT NULL PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, envelope_id)) STRICT;
-    CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
-    CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
-    CREATE TABLE topology_intervals (observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, envelope_id TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL, output TEXT NOT NULL, PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)) STRICT;
-    CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
-    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, first_ms)) STRICT;
-
-    INSERT INTO topology_nodes VALUES (1, NULL);
-    INSERT INTO topology_identities VALUES ('observer:router', 1);
-    INSERT INTO observations VALUES ('router', 'env-legacy', ${start});
-    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', '"router"', 'router', 'builtin:network', '0.8.9', 'env-legacy', ${start});
-    INSERT INTO topology_intervals VALUES ('router', 'builtin:network', 'env-legacy', ${start}, ${start + 60_000}, '{"anchors":["mac:02:00:00:00:00:01"]}');
-  `);
-  old.close();
-
-  const db = openDatabase(dbPath);
-  t.after(() => db.close());
-
-  assert.equal(db.sqlite.prepare("PRAGMA user_version").get()?.user_version, 1);
-  const claims = db.readTopologyClaims({ at: start + 1000 });
-  assert.equal(claims.length, 1);
-  assert.equal(claims[0]?.collectorVersion, "0.8.9");
-  assert.equal(claims[0]?.provenance.collectorVersion, "0.8.9");
-  assert.equal(claims[0]?.nodeId, "n00000001");
+  const reopened = openDatabase(path);
+  t.after(() => reopened.close());
+  assert.equal(
+    reopened.readTopologyClaims({ at: 199 })[0]?.provenance.collectorVersion,
+    "1",
+  );
+  assert.equal(
+    reopened.readTopologyClaims({ at: 250 })[0]?.provenance.collectorVersion,
+    "2",
+  );
 });
 
 void it("computes activeNeighborObservedAt over active non-retired neighbor leases and canonical aliases", (t) => {

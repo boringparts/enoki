@@ -289,10 +289,14 @@ export function createProbeStore(sqlite: DatabaseSync) {
     ORDER BY day
   `);
   const removeRaw = sqlite.prepare(
-    "DELETE FROM probe_evaluations WHERE observed_at < ?",
+    `DELETE FROM probe_evaluations WHERE rowid IN (
+      SELECT rowid FROM probe_evaluations WHERE observed_at < ? ORDER BY observed_at LIMIT 256
+    )`,
   );
   const removeHours = sqlite.prepare(
-    "DELETE FROM probe_hours WHERE hour_start < ?",
+    `DELETE FROM probe_hours WHERE rowid IN (
+      SELECT rowid FROM probe_hours WHERE hour_start < ? ORDER BY hour_start LIMIT 256
+    )`,
   );
 
   function evaluationGaps(

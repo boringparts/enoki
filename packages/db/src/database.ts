@@ -26,6 +26,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 
 import { createAlertStore } from "./alert-store.ts";
+import { createHistoryRetention } from "./history-retention.ts";
 import { createKnowledgeStore } from "./knowledge-store.ts";
 import { createLensStore } from "./lens-store.ts";
 import { createMetricStore } from "./metric-store.ts";
@@ -67,6 +68,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
   try {
     sqlite.exec(`
       PRAGMA busy_timeout = 5000;
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
       BEGIN;
       CREATE TABLE IF NOT EXISTS edge_tokens (
         observer_id TEXT NOT NULL PRIMARY KEY,
@@ -80,6 +83,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         collector_id TEXT,
         collector_version TEXT,
         lease_ms INTEGER,
+        topology_id INTEGER,
         PRIMARY KEY (observer_id, envelope_id)
       ) STRICT;
       COMMIT;
@@ -94,7 +98,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
     const missingObservationMeta =
       !observationColumns.has("collector_id") ||
       !observationColumns.has("collector_version") ||
-      !observationColumns.has("lease_ms");
+      !observationColumns.has("lease_ms") ||
+      !observationColumns.has("topology_id");
     if (missingObservationMeta) {
       sqlite.exec("BEGIN IMMEDIATE");
       try {
@@ -106,6 +111,10 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           );
         if (!observationColumns.has("lease_ms"))
           sqlite.exec("ALTER TABLE observations ADD COLUMN lease_ms INTEGER");
+        if (!observationColumns.has("topology_id"))
+          sqlite.exec(
+            "ALTER TABLE observations ADD COLUMN topology_id INTEGER",
+          );
         sqlite.exec("COMMIT");
       } catch (error) {
         sqlite.exec("ROLLBACK");
@@ -118,35 +127,15 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       sqlite,
       knowledge.mergeNodeKnowledge,
     );
-    if (missingObservationMeta && !observationColumns.has("payload")) {
-      sqlite.exec("BEGIN IMMEDIATE");
-      try {
-        sqlite.exec(`
-          UPDATE observations AS o
-          SET
-            collector_id = coalesce(
-              collector_id,
-              (SELECT c.collector_id FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
-              (SELECT t.collector_id FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
-            ),
-            collector_version = coalesce(
-              collector_version,
-              (SELECT c.collector_version FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
-              (SELECT t.collector_version FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
-            )
-          WHERE collector_id IS NULL OR collector_version IS NULL
-        `);
-        sqlite.exec("COMMIT");
-      } catch (error) {
-        sqlite.exec("ROLLBACK");
-        throw error;
-      }
-    }
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
     const probes = createProbeStore(sqlite);
     const alerts = createAlertStore(sqlite);
     const notifications = createNotificationStore(sqlite);
+    const history = createHistoryRetention(
+      sqlite,
+      observationsStore.maintainAttributes,
+    );
     let writing = false;
     let writeGenerationCount = 0;
     let snapshotDepth = 0;
@@ -196,6 +185,13 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       if (!writing && metrics.needsMaintenance(at))
         transact(() => metrics.maintain(at));
     };
+    const maintainHistory = (at = now()): void => {
+      transact(() => {
+        const watermark = history.maintain(at);
+        metrics.maintain(watermark);
+        probes.maintainProbeEvaluations(watermark);
+      });
+    };
     if (observationColumns.has("payload")) {
       const updateEnvelopeMeta = sqlite.prepare(
         "UPDATE observations SET collector_id = ?, collector_version = ?, lease_ms = ? WHERE observer_id = ? AND envelope_id = ?",
@@ -233,7 +229,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ) => void,
     ): ObservationEnvelope[] {
       return transact(() => {
+        const cutoff = history.cutoff();
         const accepted = envelopes
+          .filter(({ observedAt }) => observedAt >= cutoff)
           .filter(
             ({
               observerId,
@@ -266,6 +264,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
           );
         const recoveryInserted =
           recovery !== undefined &&
+          recovery.report.recoveredAt >= cutoff &&
           observationsStore.recordDisconnection(
             recovery.observerId,
             recovery.report,
@@ -273,7 +272,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         // Admission sees the database's exact deduplicated batch. A rejection
         // rolls back both envelope registrations and the recovery report.
         admit?.(accepted, recoveryInserted);
-        if (metrics.needsMaintenance(at)) metrics.maintain(at);
         for (const observation of accepted) {
           observationsStore.record(observation);
           metrics.record(observation, at);
@@ -713,6 +711,7 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       listMetricKeys: (nodeId: string, at?: number) =>
         metrics.listMetricKeys(nodeId, at),
       maintainMetrics,
+      maintainHistory,
       readLatestMetric(
         nodeId: string,
         key: string,

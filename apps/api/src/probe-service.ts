@@ -788,10 +788,10 @@ export function createProbeService(
       });
     },
     sweep(now: number): void {
-      const maintain =
+      const periodicSweep =
         lastSweep === undefined || now - lastSweep >= sweepInterval;
       if (
-        !maintain &&
+        !periodicSweep &&
         ![...scheduled.values()].some(
           ({ result }) =>
             result.status === "evaluated" && result.nextExpiryAt <= now,
@@ -800,7 +800,6 @@ export function createProbeService(
         return;
       const rules = database.readRules(undefined, "probe");
       database.transact(() => {
-        if (maintain) database.maintainProbeEvaluations(now);
         if (rules.length === 0) return;
         for (const rule of rules) {
           const previous = scheduled.get(rule.path);
@@ -826,7 +825,7 @@ export function createProbeService(
           });
         }
       });
-      if (maintain) lastSweep = now;
+      if (periodicSweep) lastSweep = now;
     },
     readProbe,
     readProbeResults,

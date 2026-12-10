@@ -199,12 +199,12 @@ export async function startCenter(options: CenterOptions) {
       )
         graceUntil = now + graceMs;
       lastWakeAt = now;
-      database?.maintainMetrics(now);
+      database?.maintainHistory(now);
       probes?.sweep(now);
       alerts?.sweep(now, graceEnded && now >= graceUntil);
       alertNotifications?.sweep(now);
     } catch {
-      telemetry.internalError("metric_maintenance_failed", started);
+      telemetry.internalError("history_maintenance_failed", started);
     }
   }
   let stopSweep: (() => void) | undefined;

@@ -370,17 +370,14 @@ void it("migrates legacy rowid metric tables and replays pre-existing metric_hou
   t.after(() => rmSync(directory, { recursive: true, force: true }));
 
   const start = Date.UTC(2025, 0, 1);
-  // Build a realistic pre-Ticket-02 SQLite database with ROWID metric_samples,
-  // legacy metric_hours, legacy observations (no collector_version column), and user_version = 1.
+  // Legacy metric storage shares the current observation registry.
   const old = new DatabaseSync(dbPath);
   old.exec(`
     PRAGMA user_version = 1;
     CREATE TABLE edge_tokens (observer_id TEXT NOT NULL PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
-    CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, envelope_id)) STRICT;
+    CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, collector_id TEXT, collector_version TEXT, lease_ms INTEGER, PRIMARY KEY (observer_id, envelope_id)) STRICT;
     CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
     CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
-    CREATE TABLE topology_intervals (observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, envelope_id TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL, output TEXT NOT NULL, collector_version TEXT, PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)) STRICT;
-    CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
     CREATE TABLE metric_series (id INTEGER PRIMARY KEY, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, key TEXT NOT NULL, kind TEXT NOT NULL, unit TEXT NOT NULL, first_at INTEGER NOT NULL, UNIQUE (observer_id, collector_id, key, kind, unit)) STRICT;
     CREATE TABLE metric_samples (series_id INTEGER NOT NULL REFERENCES metric_series(id), observed_at INTEGER NOT NULL, envelope_id TEXT NOT NULL, sample_index INTEGER NOT NULL, value REAL NOT NULL, previous_value REAL, PRIMARY KEY (series_id, observed_at, envelope_id, sample_index)) STRICT;
     CREATE INDEX metric_samples_by_age ON metric_samples(observed_at);
@@ -399,11 +396,9 @@ void it("migrates legacy rowid metric tables and replays pre-existing metric_hou
     INSERT INTO metric_hours VALUES (3, ${start + hour}, '${JSON.stringify({ kind: "counter", count: 4, first: { observedAt: start + 1.1 * hour, envelopeId: "u1", sampleIndex: 0, value: 10, previousValue: null }, last: { observedAt: start + 1.9 * hour, envelopeId: "u4", sampleIndex: 0, value: 40 }, delta: 0, uncertain: true })}');
 
     -- Raw samples starting at hour 2.5 (which was 10 days old before upgrade!)
-    INSERT INTO observations VALUES ('router', 'raw-1', ${start + 2.5 * hour});
-    INSERT INTO observations VALUES ('router', 'raw-topo', ${start + 2.75 * hour});
-    INSERT INTO observations VALUES ('router', 'raw-bare', ${start + 3 * hour});
-    INSERT INTO attribute_confirmations VALUES (1, 'sys.name', '"router"', 'router', 'network', '0.9.0', 'raw-1', ${start + 2.5 * hour});
-    INSERT INTO topology_intervals VALUES ('router', 'network', 'raw-topo', ${start + 2.75 * hour}, ${start + 3 * hour}, '{}', '0.9.1');
+    INSERT INTO observations VALUES ('router', 'raw-1', ${start + 2.5 * hour}, 'network', '0.9.0', NULL);
+    INSERT INTO observations VALUES ('router', 'raw-topo', ${start + 2.75 * hour}, 'network', '0.9.1', NULL);
+    INSERT INTO observations VALUES ('router', 'raw-bare', ${start + 3 * hour}, NULL, NULL, NULL);
     INSERT INTO metric_samples VALUES (1, ${start + 2.5 * hour}, 'raw-1', 0, 30, NULL);
     INSERT INTO metric_samples VALUES (1, ${start + 2.75 * hour}, 'raw-topo', 0, 31, NULL);
     INSERT INTO metric_samples VALUES (1, ${start + 3 * hour}, 'raw-bare', 0, 32, NULL);
@@ -436,7 +431,7 @@ void it("migrates legacy rowid metric tables and replays pre-existing metric_hou
     undefined,
   );
 
-  // Backfilled collector_version from attribute_confirmations is readable via sampleRef.
+  // Observation metadata is readable via the migrated sample reference.
   const node = db.nodeIdForObserver("router");
   assert.ok(node);
   const rawSample = db.readMetricSample(
