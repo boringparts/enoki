@@ -152,6 +152,37 @@ export async function verifyOutage(
     ),
   );
   await connectivity("unknown");
+  const offlineQuery = new URLSearchParams({
+    kind: "transitionEvent",
+    alert: "builtin:node-offline",
+    node: nodeId,
+    from: String(start),
+  });
+  const offlineEvent = await until(
+    "recorded split offline transition",
+    async () => {
+      const response = await fetch(
+        `${lab.center.url}/api/timeline?${offlineQuery}`,
+        {
+          headers: { authorization: `Bearer ${lab.adminToken}` },
+        },
+      );
+      assert.equal(response.status, 200);
+      return timelineSurfaceSchema
+        .parse(await response.json())
+        .events.find(
+          (event) =>
+            event.kind === "transitionEvent" && event.toState === "critical",
+        );
+    },
+    (event) => event !== undefined,
+  );
+  assert.ok(offlineEvent);
+  // Late topology samples can fill the historical lease gap after recovery.
+  const outageBrief = await lab.briefSurface(offlineEvent.observedAt);
+  const split = outageBrief.nodes.find((n) => n.nodeId === nodeId);
+  assert.equal(split?.onlineState, "offline");
+  assert.equal(split?.nodeIndicator, "critical");
   await lab.checkpoint("unplugged");
   // Hold uploads briefly as carrier returns so split buffers `lan.stable_carrier = 1`
   // into the final recovery chunk while router stays online throughout multi-chunk backfill.
@@ -363,7 +394,7 @@ export async function verifyOutage(
   }
   await connectivity("up");
   await until(
-    "historical carrier-link critical and recovery transitions recorded without stale webhooks",
+    "offline and carrier-link incidents are preserved with their recovery transitions",
     async () => {
       const res = await fetch(
         `${lab.center.url}/api/timeline?kind=transitionEvent&from=${start}&limit=500`,
@@ -373,18 +404,31 @@ export async function verifyOutage(
       return timelineSurfaceSchema.parse(await res.json()).events;
     },
     (events) => {
-      const carrierEvents = events.filter(
-        (
-          e,
-        ): e is Extract<(typeof events)[number], { kind: "transitionEvent" }> =>
-          e.kind === "transitionEvent" &&
-          e.alertId === "carrier-link" &&
-          e.subjectNodeId === nodeId,
-      );
+      const splitEvents = events
+        .filter((event) => event.kind === "transitionEvent")
+        .filter((event) => event.subjectNodeId === nodeId);
       return (
-        carrierEvents.some((e) => e.toState === "critical") &&
-        carrierEvents.some(
-          (e) => e.fromState === "critical" && e.toState === "ok",
+        splitEvents.some(
+          (event) =>
+            event.eventRef === offlineEvent.eventRef &&
+            event.toState === "critical",
+        ) &&
+        splitEvents.some(
+          (event) =>
+            event.alertId === "builtin:node-offline" &&
+            event.observedAt > offlineEvent.observedAt &&
+            event.fromState === "critical" &&
+            event.toState === "ok",
+        ) &&
+        splitEvents.some(
+          (event) =>
+            event.alertId === "carrier-link" && event.toState === "critical",
+        ) &&
+        splitEvents.some(
+          (event) =>
+            event.alertId === "carrier-link" &&
+            event.fromState === "critical" &&
+            event.toState === "ok",
         )
       );
     },
@@ -532,16 +576,21 @@ export async function verifyOutage(
     "authenticated standalone recovery from the primary client",
     lab.recorded,
     (batches) =>
-      batches.some(
-        ({ observerId, body }) =>
-          observerId === "client" &&
-          "envelopes" in body &&
-          body.envelopes.length === 0 &&
-          body.disconnectionRecord &&
-          body.disconnectionRecord.startedAt >= clientOutageAt &&
-          /^upload_(unreachable|timeout)$/u.test(
-            body.disconnectionRecord.frozenSnapshot.reason,
-          ),
-      ),
+      batches.some(({ observerId, body }) => {
+        if (
+          observerId !== "client" ||
+          !("envelopes" in body) ||
+          body.envelopes.length !== 0
+        )
+          return false;
+        const recovery = body.disconnectionRecord;
+        const reason = recovery?.frozenSnapshot.reason;
+        return (
+          recovery !== undefined &&
+          recovery.startedAt >= clientOutageAt &&
+          typeof reason === "string" &&
+          /^upload_(unreachable|timeout)$/u.test(reason)
+        );
+      }),
   );
 }
