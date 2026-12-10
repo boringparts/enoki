@@ -1400,7 +1400,8 @@ export default {
           .toSorted((a, b) => a.observedAt - b.observedAt)
           .map((entry) => [
             entry.observedAt,
-            entry.outcome.status === "evaluated"
+            entry.outcome.status === "evaluated" &&
+            entry.outcome.verdict.state === "up"
               ? entry.outcome.verdict.reading?.value
               : entry.outcome.status,
           ]),
@@ -1531,7 +1532,8 @@ export default {
         .toSorted((a, b) => a.observedAt - b.observedAt)
         .map((entry) => [
           entry.observedAt,
-          entry.outcome.status === "evaluated"
+          entry.outcome.status === "evaluated" &&
+          entry.outcome.verdict.state === "up"
             ? entry.outcome.verdict.reading?.value
             : entry.outcome.status,
         ]),
