@@ -36,16 +36,31 @@ export function createHistoryRetention(
   const expiredObservations = sqlite.prepare(`
     SELECT rowid FROM observations WHERE observed_at < ? ORDER BY observed_at, rowid LIMIT ?
   `);
+  const retainedInterval = `
+    SELECT t.valid_to FROM topology_intervals t
+    WHERE t.observer_id = report.observer_id AND t.collector_id = report.collector_id
+      AND t.valid_from <= report.observed_at
+    ORDER BY t.valid_from DESC LIMIT 1
+  `;
   const preserveTopology = sqlite.prepare(`
     INSERT INTO retained_topology_reports
     SELECT observer_id, collector_id, collector_version, envelope_id, observed_at, lease_ms, topology_id
-    FROM observations WHERE rowid = ? AND topology_id IS NOT NULL
+    FROM observations report WHERE rowid = ? AND topology_id IS NOT NULL
+      AND (${retainedInterval}) >= ?
     ON CONFLICT(observer_id, collector_id) DO UPDATE SET
       collector_version = excluded.collector_version, envelope_id = excluded.envelope_id,
       observed_at = excluded.observed_at, lease_ms = excluded.lease_ms, topology_id = excluded.topology_id
     WHERE (excluded.observed_at, excluded.envelope_id) >
       (retained_topology_reports.observed_at, retained_topology_reports.envelope_id)
   `);
+  const baselineRange = sqlite.prepare(`
+    SELECT rowid FROM retained_topology_reports WHERE rowid > ? ORDER BY rowid LIMIT ?
+  `);
+  const eraseExpiredBaseline = sqlite.prepare(`
+    DELETE FROM retained_topology_reports AS report WHERE rowid = ?
+      AND coalesce((${retainedInterval}) < ?, 1)
+  `);
+  let lastBaselineId = 0;
   const eraseObservation = sqlite.prepare(
     "DELETE FROM observations WHERE rowid = ?",
   );
@@ -90,7 +105,6 @@ export function createHistoryRetention(
   );
   const eraseExpired = [
     ["disconnection_records", "recovered_at"],
-    ["topology_anchor_sources", "last_deadline"],
     ["alert_transitions", "observed_at"],
     ["topology_intervals", "valid_to"],
     ["collector_leases", "valid_to"],
@@ -125,7 +139,7 @@ export function createHistoryRetention(
       for (const { rowid } of expiredObservations.all(cutoff, batchSize) as {
         rowid: number;
       }[]) {
-        preserveTopology.run(rowid);
+        preserveTopology.run(rowid, cutoff);
         eraseObservation.run(rowid);
       }
       for (const { observer_id: observer, observed_at: at } of expiredSelf.all(
@@ -164,6 +178,16 @@ export function createHistoryRetention(
       const earliest = earliestExtent.get() as { time: number | null };
       eraseBranches.run(Math.min(cutoff, earliest.time ?? cutoff), batchSize);
       for (const erase of eraseExpired) erase.run(cutoff, batchSize);
+      const baselines = baselineRange.all(lastBaselineId, batchSize) as {
+        rowid: number;
+      }[];
+      for (const { rowid } of baselines)
+        eraseExpiredBaseline.run(rowid, cutoff);
+      lastBaselineId =
+        baselines.length < batchSize
+          ? 0
+          : (baselines.at(-1) as { rowid: number }).rowid;
+
       const payloads = payloadRange.all(lastPayloadId, batchSize) as {
         id: number;
       }[];

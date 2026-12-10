@@ -611,3 +611,85 @@ void it("bounds each maintenance pass and persists its watermark and baselines o
     cutoff - 1,
   );
 });
+
+void it("uses the newest real gateway confirmation when shared topology has expired", () => {
+  const db = openDatabase(":memory:");
+  try {
+    for (const at of [0, 10, 20]) {
+      for (const [observerId, address] of [
+        ["router-a", "10.0.0.2"],
+        ["router-b", "10.0.0.3"],
+      ] as const) {
+        db.appendObservation(
+          {
+            observerId,
+            envelopeId: String(at),
+            observedAt: at,
+            collectorId: "lan",
+            collectorVersion: "1",
+            leaseMs: 15,
+            output: {
+              topology: {
+                lanInterfaces: [
+                  {
+                    interface: "eth0",
+                    address,
+                    cidr: "10.0.0.0/24",
+                    gatewayIp: "10.0.0.1",
+                    neighbors: [["10.0.0.1", "02:00:00:00:00:01"]],
+                  },
+                ],
+              },
+            },
+          },
+          at,
+        );
+      }
+    }
+    assert.equal([...db.sharedGatewayObservationTimes("10.0.0.1", 40)][0], 20);
+  } finally {
+    db.close();
+  }
+});
+
+void it("prunes reports and payloads after their baseline can no longer cross the retention cutoff", () => {
+  const db = openDatabase(":memory:");
+  const cutoff = 400 * 86_400_000;
+  const now = cutoff + 365 * 86_400_000;
+  try {
+    for (let id = 0; id < 32; id++) {
+      db.appendObservation(
+        {
+          observerId: `router-${id}`,
+          envelopeId: "initial",
+          observedAt: cutoff - 5,
+          collectorId: "lan",
+          collectorVersion: "1",
+          leaseMs: id === 0 ? 20 : 1,
+          output: { topology: { anchors: [`wg:${id}`] } },
+        },
+        cutoff,
+      );
+    }
+    db.maintainHistory(now);
+    for (const table of ["retained_topology_reports", "topology_payloads"])
+      assert.equal(
+        db.sqlite.prepare(`SELECT count(*) AS count FROM ${table}`).get()
+          ?.count,
+        1,
+      );
+    assert.equal(
+      db.readTopologyClaims({ at: cutoff })[0]?.provenance.observedAt,
+      cutoff - 5,
+    );
+    db.maintainHistory(now + 20);
+    for (const table of ["retained_topology_reports", "topology_payloads"])
+      assert.equal(
+        db.sqlite.prepare(`SELECT count(*) AS count FROM ${table}`).get()
+          ?.count,
+        0,
+      );
+  } finally {
+    db.close();
+  }
+});

@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { ObservationEnvelope, TopologyOutput } from "@enoki/core";
 
 import { createLeaseExtents } from "./lease-extents.ts";
+import { createTopologyAnchorCoverage } from "./topology-anchor-coverage.ts";
 
 type Interval = {
   valid_from: number;
@@ -11,6 +12,8 @@ type Interval = {
   prefix_through?: number | null;
   prefix_deadline?: number | null;
 };
+
+type SavedInterval = Interval & { id: number };
 
 // Normalize object field order. Array order remains part of the topology declaration.
 function topologyJson(topology: TopologyOutput): string {
@@ -27,16 +30,6 @@ function topologyJson(topology: TopologyOutput): string {
 
 export function createTopologyIntervals(sqlite: DatabaseSync) {
   sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS topology_anchor_sources (
-      anchor TEXT NOT NULL,
-      observer_id TEXT NOT NULL,
-      collector_id TEXT NOT NULL,
-      first_at INTEGER NOT NULL,
-      last_deadline INTEGER NOT NULL,
-      PRIMARY KEY (anchor, observer_id, collector_id)
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS topology_anchor_sources_by_start ON topology_anchor_sources(anchor, first_at);
-    CREATE INDEX IF NOT EXISTS topology_anchor_sources_by_age ON topology_anchor_sources(last_deadline);
     CREATE TABLE IF NOT EXISTS topology_payloads (
       id INTEGER PRIMARY KEY,
       output TEXT NOT NULL UNIQUE
@@ -65,6 +58,7 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
     WHERE topology_id IS NOT NULL;
   `);
   const extents = createLeaseExtents(sqlite);
+  const updateCoverage = createTopologyAnchorCoverage(sqlite);
   const putPayload = sqlite.prepare(
     "INSERT INTO topology_payloads(output) VALUES (?) ON CONFLICT DO NOTHING",
   );
@@ -75,26 +69,18 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
     "UPDATE observations SET topology_id = ? WHERE observer_id = ? AND envelope_id = ?",
   );
 
-  const rememberAnchor = sqlite.prepare(`
-    INSERT INTO topology_anchor_sources VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(anchor, observer_id, collector_id) DO UPDATE SET
-      first_at = min(first_at, excluded.first_at),
-      last_deadline = max(last_deadline, excluded.last_deadline)
-    WHERE first_at > excluded.first_at OR last_deadline < excluded.last_deadline
-  `);
-
   function materialize(
     table: "topology_intervals" | "collector_leases",
     kind: 0 | 1,
   ) {
     const topology = kind === 1;
     const readBefore = sqlite.prepare(`
-      SELECT valid_from, valid_to, content_id, prefix_through, prefix_deadline FROM ${table}
+      SELECT rowid AS id, valid_from, valid_to, content_id, prefix_through, prefix_deadline FROM ${table}
       WHERE observer_id = ? AND collector_id = ? AND valid_from <= ?
       ORDER BY valid_from DESC LIMIT 1
     `);
     const readAfter = sqlite.prepare(`
-      SELECT valid_from, valid_to, content_id, prefix_through, prefix_deadline FROM ${table}
+      SELECT rowid AS id, valid_from, valid_to, content_id, prefix_through, prefix_deadline FROM ${table}
       WHERE observer_id = ? AND collector_id = ? AND valid_from > ?
       ORDER BY valid_from LIMIT 1
     `);
@@ -129,32 +115,54 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
       } = envelope;
       const deadline = at + leaseMs;
       const source = [observerId, collectorId] as const;
+      function createInterval(
+        from: number,
+        to: number,
+        contentId: number,
+      ): void {
+        const inserted = add.run(...source, from, to, contentId);
+        if (topology)
+          updateCoverage(Number(inserted.lastInsertRowid), contentId, from, to);
+      }
+      function adjustEnd(interval: SavedInterval, to: number): void {
+        extend.run(to, ...source, interval.valid_from);
+        if (topology)
+          updateCoverage(
+            interval.id,
+            interval.content_id,
+            interval.valid_from,
+            to,
+            interval.valid_to,
+          );
+      }
+
       const timeline = extents.forSource(...source, kind);
       const placement = timeline.record(at, deadline, envelopeId);
       if (placement === undefined) return;
 
-      const current = readBefore.get(...source, at) as Interval | undefined;
+      const current = readBefore.get(...source, at) as
+        | SavedInterval
+        | undefined;
       if (placement === "append") {
         if (
           current !== undefined &&
           current.content_id === payload &&
           at <= current.valid_to
         ) {
-          if (deadline > current.valid_to)
-            extend.run(deadline, ...source, current.valid_from);
+          if (deadline > current.valid_to) adjustEnd(current, deadline);
           return;
         }
         if (current !== undefined && current.valid_to > at)
-          extend.run(at, ...source, current.valid_from);
-        add.run(...source, at, deadline, payload);
+          adjustEnd(current, at);
+        createInterval(at, deadline, payload);
         return;
       }
       const before =
         current?.valid_from === at
-          ? (readBefore.get(...source, at - 1) as Interval | undefined)
+          ? (readBefore.get(...source, at - 1) as SavedInterval | undefined)
           : current;
-      let after = readAfter.get(...source, at) as Interval | undefined;
-      const old = new Map<number, Interval>();
+      let after = readAfter.get(...source, at) as SavedInterval | undefined;
+      const old = new Map<number, SavedInterval>();
       for (const interval of [before, current])
         if (interval !== undefined) old.set(interval.valid_from, interval);
 
@@ -220,7 +228,7 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
         last.valid_to = Math.max(last.valid_to, after.valid_to);
         old.set(after.valid_from, after);
         after = readAfter.get(...source, after.valid_from) as
-          | Interval
+          | SavedInterval
           | undefined;
       }
 
@@ -229,11 +237,10 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
         old.delete(interval.valid_from);
         if (original?.content_id === interval.content_id) {
           if (original.valid_to !== interval.valid_to)
-            extend.run(interval.valid_to, ...source, interval.valid_from);
+            adjustEnd(original, interval.valid_to);
         } else {
           if (original !== undefined) erase.run(...source, interval.valid_from);
-          add.run(
-            ...source,
+          createInterval(
             interval.valid_from,
             interval.valid_to,
             interval.content_id,
@@ -250,9 +257,6 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
     const {
       output: { topology },
       observerId,
-      collectorId,
-      observedAt,
-      leaseMs,
       envelopeId,
     } = envelope;
     let id = 0;
@@ -261,15 +265,6 @@ export function createTopologyIntervals(sqlite: DatabaseSync) {
       const found = findPayload.get(output) as { id: number } | undefined;
       id = found?.id ?? Number(putPayload.run(output).lastInsertRowid);
       markTopology.run(id, observerId, envelopeId);
-      for (const anchor of topology.anchors ?? [])
-        rememberAnchor.run(
-          anchor,
-          observerId,
-          collectorId,
-          observedAt,
-          observedAt + leaseMs,
-        );
-
       recordTopology(envelope, id);
     }
     recordCollector(envelope, id);

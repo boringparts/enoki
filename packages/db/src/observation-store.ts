@@ -31,6 +31,7 @@ import {
   latestAttributeConfirmation,
 } from "./attribute-intervals.ts";
 import { collectTimelineSlice } from "./timeline-cursor.ts";
+import { topologyAnchorBuckets } from "./topology-anchor-coverage.ts";
 import { createTopologyIntervals } from "./topology-intervals.ts";
 
 export type StoredTopologyClaim = {
@@ -134,6 +135,7 @@ export function createObservationStore(
     ) STRICT;
     CREATE INDEX IF NOT EXISTS disconnections_by_time ON disconnection_records(recovered_at);
     CREATE TABLE IF NOT EXISTS topology_intervals (
+      interval_id INTEGER PRIMARY KEY,
       observer_id TEXT NOT NULL,
       collector_id TEXT NOT NULL,
       valid_from INTEGER NOT NULL,
@@ -142,7 +144,7 @@ export function createObservationStore(
       content_id INTEGER NOT NULL,
       prefix_through INTEGER,
       prefix_deadline INTEGER,
-      PRIMARY KEY (observer_id, collector_id, valid_from)
+      UNIQUE (observer_id, collector_id, valid_from)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS topology_by_start ON topology_intervals(valid_from);
     CREATE INDEX IF NOT EXISTS topology_by_interval ON topology_intervals(valid_to, valid_from);
@@ -241,26 +243,22 @@ export function createObservationStore(
 
   const liveClaims = sqlite.prepare(`
     WITH lookup AS (SELECT ? AS at)
-    SELECT DISTINCT s.anchor, i.node_id AS nodeId
+    SELECT DISTINCT coverage.anchor, i.node_id AS nodeId
     FROM lookup CROSS JOIN json_each(?) requested
-    CROSS JOIN topology_anchor_sources s INDEXED BY topology_anchor_sources_by_start
-      ON s.anchor = requested.value AND s.first_at <= lookup.at
-    JOIN topology_intervals t ON t.rowid = (
-      SELECT latest.rowid FROM topology_intervals latest
-      WHERE latest.observer_id = s.observer_id AND latest.collector_id = s.collector_id
-        AND latest.valid_from <= lookup.at
-      ORDER BY latest.valid_from DESC LIMIT 1
-    )
-    JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
+    CROSS JOIN json_each(?) levels
+    CROSS JOIN topology_anchor_coverage coverage ON coverage.anchor = requested.value
+      AND coverage.level = levels.key AND coverage.bucket = levels.value
+    JOIN topology_intervals t ON t.rowid = coverage.interval_id
+    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
     LEFT JOIN retirements r ON r.node_id = printf('n%08d', i.node_id) AND r.retired_at <= lookup.at
-    WHERE s.last_deadline > lookup.at AND t.valid_to > lookup.at AND r.node_id IS NULL
-      AND EXISTS (SELECT 1 FROM json_each(t.output, '$.anchors') a WHERE a.value = s.anchor)
+    WHERE r.node_id IS NULL
   `);
   function anchorOwnersAt(anchors: readonly string[], at: number) {
     const owners = new Map<string, Set<number>>();
     for (const { anchor, nodeId } of liveClaims.all(
       at,
       JSON.stringify(anchors),
+      topologyAnchorBuckets(at),
     ) as {
       anchor: string;
       nodeId: number;
@@ -506,28 +504,40 @@ export function createObservationStore(
     )
   `);
   const gatewayChanges = sqlite.prepare(`
-    WITH routes AS (
-      SELECT observer_id, valid_from, valid_to FROM topology_intervals t
-      WHERE valid_from <= ? AND valid_to > valid_from AND EXISTS (
+    WITH cutoff AS (SELECT ? AS at, ? AS gateway), routes AS (
+      SELECT t.observer_id, t.collector_id, t.valid_from, t.valid_to
+      FROM topology_intervals t CROSS JOIN cutoff
+      WHERE t.valid_from <= cutoff.at AND EXISTS (
         SELECT 1 FROM json_each(t.output, '$.lanInterfaces') port
-        WHERE json_extract(port.value, '$.gatewayIp') = ?
+        WHERE json_extract(port.value, '$.gatewayIp') = cutoff.gateway
       )
     ), earliest AS (
       SELECT min(valid_from) AS observedAt FROM routes
     ), changes AS (
-      SELECT valid_from AS observedAt FROM topology_intervals
-      WHERE valid_from BETWEEN (SELECT observedAt FROM earliest) AND ?
+      SELECT valid_from AS observedAt FROM topology_intervals CROSS JOIN cutoff
+      WHERE valid_from BETWEEN (SELECT observedAt FROM earliest) AND cutoff.at
       UNION
-      SELECT valid_to AS observedAt FROM topology_intervals
-      WHERE valid_to BETWEEN (SELECT observedAt FROM earliest) AND ?
+      SELECT valid_to AS observedAt FROM topology_intervals CROSS JOIN cutoff
+      WHERE valid_to BETWEEN (SELECT observedAt FROM earliest) AND cutoff.at
       UNION
-      SELECT retired_at AS observedAt FROM retirements
-      WHERE retired_at BETWEEN (SELECT observedAt FROM earliest) AND ?
+      SELECT retired_at AS observedAt FROM retirements CROSS JOIN cutoff
+      WHERE retired_at BETWEEN (SELECT observedAt FROM earliest) AND cutoff.at
+    ), ranges AS (
+      SELECT observedAt AS first_at,
+        coalesce(lead(observedAt) OVER (ORDER BY observedAt) - 1, cutoff.at) AS last_at
+      FROM changes CROSS JOIN cutoff
+    ), shared AS (
+      SELECT ranges.first_at, ranges.last_at
+      FROM ranges JOIN routes ON routes.valid_from <= ranges.first_at AND routes.valid_to > ranges.first_at
+      GROUP BY ranges.first_at HAVING count(DISTINCT routes.observer_id) >= 2
     )
-    SELECT changes.observedAt FROM changes
-    JOIN routes ON routes.valid_from <= changes.observedAt AND routes.valid_to > changes.observedAt
-    GROUP BY changes.observedAt HAVING count(DISTINCT routes.observer_id) >= 2
-    ORDER BY changes.observedAt DESC
+    SELECT first_at AS observedAt FROM shared
+    UNION
+    SELECT stamp.value ->> 0 AS observedAt
+    FROM shared JOIN routes t ON t.valid_from <= shared.first_at AND t.valid_to > shared.first_at
+    JOIN json_each((${topologyReportAt("shared.last_at")})) stamp
+    WHERE stamp.value ->> 0 >= shared.first_at
+    ORDER BY observedAt DESC
   `);
   const findObserver = nodeSelect(
     `
@@ -1124,9 +1134,6 @@ export function createObservationStore(
       for (const { observedAt } of gatewayChanges.iterate(
         at,
         address,
-        at,
-        at,
-        at,
       ) as Iterable<{ observedAt: number }>)
         yield observedAt;
     },
