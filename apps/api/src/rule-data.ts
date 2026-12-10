@@ -73,7 +73,6 @@ export function signalKey({ nodeId, kind, key }: AlertSignal): string {
 export function envelopeSignals(
   database: CenterDatabase,
   envelope: ObservationEnvelope,
-  observed: ObservationFrame,
 ): ProbeSignal[] {
   const signals: ProbeSignal[] = [];
   const source = database.nodeIdForObserver(envelope.observerId);
@@ -83,13 +82,6 @@ export function envelopeSignals(
       signals.push({ nodeId: source, kind: "attr", key });
     for (const { key } of envelope.output.metrics ?? [])
       signals.push({ nodeId: source, kind: "metric", key });
-  }
-  for (const neighbor of envelope.output.topology?.neighbors ?? []) {
-    const nodeId = observed.nodeIdForNeighbor(neighbor.anchors);
-    if (nodeId === undefined) continue;
-    signals.push({ nodeId, kind: "health", key: "" });
-    for (const key of Object.keys(neighbor.attributes ?? {}))
-      signals.push({ nodeId, kind: "attr", key });
   }
   return signals;
 }
@@ -150,32 +142,6 @@ function readGraph(
   retired: ReadonlySet<string>,
 ) {
   const observations = database.readObservations(at);
-  const peerContacts = new Map<string, number | undefined>();
-  const tailnetContacts = new Map<string, number>();
-  for (const { nodeId, key, revision } of observations.attributeRevisions) {
-    if (
-      key === "overlay.tailnet.last_seen_at" &&
-      typeof revision.value === "number" &&
-      revision.value >= 0 &&
-      revision.value <= revision.lastConfirmedMs
-    )
-      tailnetContacts.set(nodeId, revision.value);
-  }
-  for (const { nodeId, key, revision } of observations.attributeRevisions) {
-    if (key !== "overlay.tailnet.online" || revision.value !== false) continue;
-    // Listing an offline peer attests no new contact; some daemons omit LastSeen.
-    peerContacts.set(
-      nodeId,
-      tailnetContacts.get(nodeId) ??
-        database.lastAttributeConfirmationAt(
-          nodeId,
-          key,
-          revision.claimAuthority,
-          true,
-          at,
-        ),
-    );
-  }
   let nextIntervalExpiryAt = Number.POSITIVE_INFINITY;
   for (const interval of observations.intervals) {
     if (interval.validTo > at && interval.validTo < nextIntervalExpiryAt) {
@@ -183,7 +149,7 @@ function readGraph(
     }
   }
   return {
-    ...collectObservationGraph(at, { ...observations, peerContacts }, retired),
+    ...collectObservationGraph(at, observations, retired),
     nextIntervalExpiryAt,
   };
 }

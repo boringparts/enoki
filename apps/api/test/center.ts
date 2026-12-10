@@ -68,7 +68,5 @@ export function metric(sample: ObservationEnvelope, key: string) {
 
 /** Select the roaming peer from a NAS Tailnet poll containing several independent peers. */
 export function laptopPeer(sample: ObservationEnvelope) {
-  return sample.output.topology?.neighbors?.find(
-    (n) => n.attributes?.["overlay.dns_name"] === "laptop.home.enoki.test",
-  );
+  return sample.output.topology?.neighbors?.find((n) => n.name === "laptop");
 }

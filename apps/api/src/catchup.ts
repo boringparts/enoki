@@ -1,5 +1,5 @@
 import type { ObservationEnvelope } from "@enoki/core";
-import type { CenterDatabase, NeighborCorrection } from "@enoki/db";
+import type { CenterDatabase } from "@enoki/db";
 
 import type { AlertCatchupSession, AlertService } from "./alert-service.ts";
 import type { NotificationService } from "./notification-service.ts";
@@ -159,7 +159,6 @@ export function createCatchupQueue({
   return {
     enqueue(job: {
       readonly envelopes: readonly ObservationEnvelope[];
-      readonly corrections: readonly NeighborCorrection[];
       readonly acceptedAt: number;
       readonly bytes: number;
       readonly reachesLiveFrontier?: boolean | undefined;
@@ -170,13 +169,11 @@ export function createCatchupQueue({
       const probeSession = probes?.prepareCatchup(
         job.envelopes,
         job.acceptedAt,
-        job.corrections,
         reachesLiveFrontier,
       );
       const alertSession = alerts?.prepareCatchup(
         job.envelopes,
         job.acceptedAt,
-        job.corrections,
         reachesLiveFrontier,
         job.observerId,
       );

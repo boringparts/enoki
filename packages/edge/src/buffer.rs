@@ -400,6 +400,36 @@ mod tests {
     }
 
     #[test]
+    fn persisted_observations_preserve_fractional_metric_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("buffer.json");
+        let mut buffer = Buffer::open(path.clone(), "device", 1).unwrap();
+        buffer
+            .push(Envelope {
+                observer_id: "device".to_owned(),
+                id: "pending".to_owned(),
+                collector_id: "builtin:system".to_owned(),
+                collector_version: "1".to_owned(),
+                observed_at: now(),
+                lease_ms: 1000,
+                output: json!({
+                    "metrics": [{
+                        "key": "edge.collector.duration_ms",
+                        "kind": "gauge",
+                        "unit": "ms",
+                        "value": 0.465_767_999_999_999_96,
+                    }],
+                }),
+            })
+            .unwrap();
+        buffer.record_upload_failure("upload_timeout").unwrap();
+        let expected = buffer.upload().unwrap().payload;
+        drop(buffer);
+        let reopened = Buffer::open(path, "device", 1).unwrap();
+        assert_eq!(reopened.upload().unwrap().payload, expected);
+    }
+
+    #[test]
     fn recovery_uses_the_snapshot_at_the_first_failure_and_follows_the_backlog() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("buffer.json");

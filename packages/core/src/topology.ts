@@ -29,8 +29,6 @@ export type ObservedTopology = {
     key: string;
     revision: AttributeRevision;
   }[];
-  /** Peers whose discovery alone does not attest contact, with the last known contact if any. */
-  readonly peerContacts?: ReadonlyMap<string, number | undefined>;
 };
 
 export type ObservedNode = {
@@ -45,6 +43,8 @@ export type ObservedNode = {
   addresses: ScopedAddress[];
   attributeRevisions: Record<string, AttributeRevision>;
   topologyConflicts: TopologyConflict[];
+  discoveryName?: string;
+  neighborContactActive?: boolean;
   lastSelfAt?: number;
   lastSeenAt?: number;
 };
@@ -89,6 +89,8 @@ type NodeDraft = {
   observerId?: string;
   anchor?: string;
   lastSelfAt?: number;
+  discovery?: { name: string; observedAt: number; observerId: string };
+  neighborContactActive?: boolean;
   lastSeenAt?: number;
   active: boolean;
   hasSelfGlobal: boolean;
@@ -209,12 +211,9 @@ function broadcastDomains(ports: readonly LanPort[]) {
 export function stringAttribute(
   revisions: Readonly<Record<string, AttributeRevision>>,
   key: string,
-  claimAuthority?: AttributeRevision["claimAuthority"],
 ): string | undefined {
   const revision = revisions[key];
   return revision !== undefined &&
-    (claimAuthority === undefined ||
-      revision.claimAuthority === claimAuthority) &&
     typeof revision.value === "string" &&
     revision.value.trim() !== ""
     ? revision.value
@@ -236,7 +235,7 @@ function observeNode(
     anchor,
     parentId,
   } = draft;
-  const declaredLifecycle = stringAttribute(revisions, "sys.lifecycle", "self");
+  const declaredLifecycle = stringAttribute(revisions, "sys.lifecycle");
   const lifecycle =
     declaredLifecycle === "ephemeral" ? declaredLifecycle : "alwaysOn";
   const onlineState =
@@ -257,7 +256,13 @@ function observeNode(
     lanScopes: [...draft.lanScopes].sort(),
     ...(parentId === undefined ? {} : { parentId }),
     addresses,
-    attributeRevisions: revisions,
+    attributeRevisions: lastSelfAt === undefined ? {} : revisions,
+    ...(draft.discovery === undefined || lastSelfAt !== undefined
+      ? {}
+      : { discoveryName: draft.discovery.name }),
+    ...(draft.neighborContactActive === undefined || lastSelfAt !== undefined
+      ? {}
+      : { neighborContactActive: draft.neighborContactActive }),
     topologyConflicts: conflicts,
     ...(lastSelfAt === undefined ? {} : { lastSelfAt }),
     ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
@@ -438,7 +443,7 @@ export function collectObservationGraph(
       retired.has(id) ||
       !topologyLeaseContains(interval, at)
       ? []
-      : [{ draft: node(id), topology, observedAt }];
+      : [{ draft: node(id), topology, observedAt, observerId }];
   });
   function report(conflict: TopologyConflict) {
     for (const id of conflict.nodeIds) node(id).conflicts.push(conflict);
@@ -546,15 +551,32 @@ export function collectObservationGraph(
     matching.push(port);
     portsByNode.set(port.nodeId, matching);
   }
-  for (const { draft, topology, observedAt } of active) {
+  for (const { draft, topology, observedAt, observerId } of active) {
     for (const peer of topology.neighbors ?? []) {
       const id = nodeIdForNeighbor(peer.anchors);
       if (id === undefined || id === draft.id || retired.has(id)) continue;
       const discovered = node(id);
-      discovered.lastSeenAt = Math.max(
-        discovered.lastSeenAt ?? -Infinity,
-        observedAt,
-      );
+      const isActive = peer.contact?.active !== false;
+      const contactAt = isActive ? observedAt : peer.contact?.lastSeenAt;
+      discovered.neighborContactActive =
+        (discovered.neighborContactActive ?? false) || isActive;
+      if (contactAt !== undefined)
+        discovered.lastSeenAt = Math.max(
+          discovered.lastSeenAt ?? contactAt,
+          contactAt,
+        );
+      const previous = discovered.discovery;
+      if (
+        peer.name !== undefined &&
+        (previous === undefined ||
+          observedAt > previous.observedAt ||
+          (observedAt === previous.observedAt &&
+            (observerId < previous.observerId ||
+              (observerId === previous.observerId &&
+                peer.name < previous.name))))
+      ) {
+        discovered.discovery = { name: peer.name, observedAt, observerId };
+      }
       for (const anchor of peer.anchors) {
         if (discovered.anchor === undefined || anchor < discovered.anchor)
           discovered.anchor = anchor;
@@ -713,16 +735,6 @@ export function collectObservationGraph(
   for (const { nodeId, key, revision } of observed.attributeRevisions) {
     const draft = nodes.get(nodeId);
     if (draft !== undefined) draft.revisions[key] = revision;
-  }
-  for (const [nodeId, contactAt] of observed.peerContacts ?? []) {
-    const draft = nodes.get(nodeId);
-    if (draft === undefined) continue;
-    if (contactAt === undefined) {
-      if (draft.lastSelfAt === undefined) delete draft.lastSeenAt;
-      else draft.lastSeenAt = draft.lastSelfAt;
-    } else {
-      draft.lastSeenAt = Math.max(draft.lastSelfAt ?? contactAt, contactAt);
-    }
   }
   reconcileAddresses(nodes);
   const graph: ObservationGraph = {

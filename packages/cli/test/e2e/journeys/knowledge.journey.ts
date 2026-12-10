@@ -226,7 +226,6 @@ const journey: CliJourney = {
             onlineState: "up",
             nodeIndicator: "healthy",
             activeAlerts: [],
-            claimAuthority: "self",
             lifecycle: "alwaysOn",
             lanScopes: [],
             addresses: [],

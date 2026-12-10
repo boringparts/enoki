@@ -67,7 +67,7 @@ export async function hybridHome(run: LabRun) {
           e.output.topology?.neighbors?.some(
             (n) =>
               n.anchors.includes(anchor) &&
-              n.attributes?.["overlay.tailnet.transport"] === "direct" &&
+              n.contact?.active === true &&
               n.lanAddresses?.some((a) => a.mac === "02:00:00:10:00:50"),
           ),
       ).length >= 2,

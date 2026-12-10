@@ -124,7 +124,7 @@ const guardrailSections = computed(() =>
                 <ol class="mt-2 space-y-2 border-l border-line pl-3">
                   <li
                     v-for="revision in node.attributeHistory[key]"
-                    :key="`${revision.firstMs}:${revision.claimAuthority}`"
+                    :key="`${revision.firstMs}`"
                     class="space-y-0.5"
                   >
                     <p class="wrap-anywhere">

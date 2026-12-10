@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { observationEnvelopeSchema } from "@enoki/core";
 
@@ -124,6 +127,43 @@ void it("applies the same observation contract to a local collector dry-run and 
   writeFileSync(config, settings);
   const link = { interface: "lan0", address: "10.0.0.1", cidr: "10.0.0.0/24" };
   const peer = { anchors: ["peer:a"] };
+  cases.push(
+    [
+      true,
+      {
+        topology: {
+          neighbors: [
+            {
+              ...peer,
+              name: "Device",
+              contact: { active: false, lastSeenAt: 1 },
+            },
+          ],
+        },
+      },
+    ],
+    [
+      false,
+      {
+        topology: {
+          neighbors: [{ ...peer, attributes: { "sys.name": "spoof" } }],
+        },
+      },
+    ],
+    [
+      false,
+      {
+        topology: {
+          neighbors: [
+            {
+              ...peer,
+              contact: { active: true, lastSeenAt: Number.MAX_SAFE_INTEGER },
+            },
+          ],
+        },
+      },
+    ],
+  );
   const mac = "02:00:00:00:00:01";
   for (const [accepted, name] of [
     [true, "网口.1"],
@@ -262,4 +302,100 @@ void it("applies the same observation contract to a local collector dry-run and 
     if (center.success)
       assert.deepEqual(JSON.parse(local.stdout), center.data.output);
   }
+});
+
+void it("shares the strict observation contract for the built-in mesh discovery collector", async (t) => {
+  const directory = mkdtempDisposableSync(
+    join(tmpdir(), "enoki-mesh-contract-"),
+  );
+  const socket = join(directory.path, "tailscaled.sock");
+  const config = join(directory.path, "edge.toml");
+  const lastSeenAt = Date.UTC(2025, 0, 1);
+  const server = createServer((request, response) => {
+    assert.equal(request.url, "/localapi/v0/status");
+    response.end(
+      JSON.stringify({
+        BackendState: "Running",
+        Self: {
+          ID: "host",
+          DNSName: "host.mesh.example.",
+          TailscaleIPs: ["100.64.0.1"],
+          Online: true,
+        },
+        Peer: {
+          laptop: {
+            ID: "laptop",
+            DNSName: "Laptop.mesh.example.",
+            TailscaleIPs: ["100.64.0.2"],
+            Online: false,
+            LastSeen: new Date(lastSeenAt).toISOString(),
+          },
+          router: {
+            ID: "router",
+            DNSName: "Router.mesh.example.",
+            TailscaleIPs: ["100.64.0.3"],
+            Online: true,
+          },
+        },
+      }),
+    );
+  });
+  t.after(async () => {
+    if (server.listening) {
+      const stopped = once(server, "close");
+      server.close();
+      server.closeAllConnections();
+      await stopped;
+    }
+    directory.remove();
+  });
+  const listening = once(server, "listening");
+  server.listen(socket);
+  await listening;
+  writeFileSync(
+    config,
+    [
+      'observer_id = "host"',
+      'center_url = "http://127.0.0.1:1"',
+      'edge_token = "credentialcredentialcredentialcredentialcre"',
+      `tailscale_socket = ${JSON.stringify(socket)}`,
+    ].join("\n"),
+  );
+  const { stdout } = await promisify(execFile)(edge, [
+    "collector",
+    "dry-run",
+    "builtin:tailscale",
+    "--config",
+    config,
+  ]);
+  const result = observationEnvelopeSchema.parse({
+    ...envelope,
+    collectorId: "builtin:tailscale",
+    observedAt: Date.now(),
+    output: JSON.parse(stdout),
+  });
+  assert.equal(
+    result.output.attributes?.["overlay.dns_name"],
+    "host.mesh.example",
+  );
+  assert.equal(
+    result.output.attributes?.["overlay.tailnet.transport"],
+    undefined,
+  );
+  assert.deepEqual(result.output.topology?.neighbors, [
+    {
+      anchors: ["tailnet:laptop"],
+      name: "laptop",
+      contact: { active: false, lastSeenAt },
+      globalAddresses: ["100.64.0.2"],
+      lanAddresses: [],
+    },
+    {
+      anchors: ["tailnet:router"],
+      name: "router",
+      contact: { active: true },
+      globalAddresses: ["100.64.0.3"],
+      lanAddresses: [],
+    },
+  ]);
 });

@@ -6,9 +6,8 @@ import { it } from "node:test";
 
 import { createTestWorld } from "@enoki/api/testing";
 import {
-  attributeObservationDetailResponseSchema,
-  attributeObservationsResponseSchema,
   attributeRevisionDetailResponseSchema,
+  encodeAttributeRevisionRef,
   attributeRevisionsResponseSchema,
   nodeAttributesCatalogSchema,
   nodeAttributeValueResponseSchema,
@@ -24,7 +23,7 @@ import { tokenHash } from "../src/auth.ts";
 import { createObservability } from "../src/observability.ts";
 import { createApp } from "../src/runtime.ts";
 import { createSurfaceService } from "../src/surface-service.ts";
-import { archivedObserver, centerRequest, laptopPeer } from "./center.ts";
+import { archivedObserver, centerRequest } from "./center.ts";
 
 void it("validates authentication before attribute parameter and reference checks", async () => {
   await (
@@ -45,31 +44,6 @@ void it("validates authentication before attribute parameter and reference check
         "invalid_observation_time",
       ],
       ["/api/nodes/n00000001/attributes/sys.name", 404, "node_not_found"],
-      [
-        "/api/nodes/n00000001/attributes/sys.name/observations?at=0&from=1",
-        400,
-        "invalid_attribute_window",
-      ],
-      [
-        "/api/nodes/n00000001/attributes/sys.name/observations?limit=0",
-        400,
-        "invalid_attribute_window",
-      ],
-      [
-        "/api/nodes/n00000001/attributes/sys.name/observations?cursor=bad",
-        400,
-        "invalid_cursor",
-      ],
-      [
-        "/api/nodes/n00000001/attributes/sys.name/observations/not-a-ref?at=0",
-        400,
-        "invalid_query",
-      ],
-      [
-        "/api/nodes/n00000001/attributes/sys.name/observations/not-a-ref",
-        400,
-        "invalid_observation_ref",
-      ],
       [
         "/api/nodes/n00000001/attributes/sys.name/revisions?from=bad",
         400,
@@ -125,30 +99,10 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
   );
   assert.ok(sysInitial && sysDay8First && sysDay8Second && egress);
 
-  // Also test neighbor-observed attribute Q21 via NAS Tailnet polls of laptop.
-  const nasPolls = readScenarioSamples("hybrid-home", {
-    observerId: "nas",
-    collectorId: "builtin:tailscale",
-  });
-  const peerDirect = nasPolls.find(
-    (s) =>
-      laptopPeer(s)?.attributes?.["overlay.tailnet.transport"] === "direct",
-  );
-  const peerRelayFirst = nasPolls.find(
-    (s) => laptopPeer(s)?.attributes?.["overlay.tailnet.transport"] === "relay",
-  );
-  const peerRelaySecond = nasPolls.find(
-    (s) =>
-      peerRelayFirst !== undefined &&
-      s.observedAt > peerRelayFirst.observedAt &&
-      laptopPeer(s)?.attributes?.["overlay.tailnet.transport"] === "relay",
-  );
-  assert.ok(peerDirect && peerRelayFirst && peerRelaySecond);
-
   const evaluations: unknown[] = [];
   await (
     await createTestWorld({
-      now: Math.min(sysInitial.observedAt, peerDirect.observedAt),
+      now: sysInitial.observedAt,
       writeFailureLog(event) {
         if (event.event === "probe_evaluation") evaluations.push(event);
       },
@@ -272,24 +226,24 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
       },
     ]);
 
-    const partialObs = attributeObservationsResponseSchema.parse(
+    const partialRevs = attributeRevisionsResponseSchema.parse(
       await (
         await request(
-          `/api${proxyNode.href}/attributes/probe.egress_region/observations?from=${sysInitial.observedAt}&at=${egressLater.observedAt}`,
+          `/api${proxyNode.href}/attributes/probe.egress_region/revisions?from=${sysInitial.observedAt}&at=${egressLater.observedAt}`,
         )
       ).json(),
     );
-    assert.equal(partialObs.status, "partial");
-    assert.deepEqual(partialObs.gaps, [
+    assert.equal(partialRevs.status, "partial");
+    assert.deepEqual(partialRevs.gaps, [
       {
         from: sysInitial.observedAt,
         to: egressLater.observedAt,
         reason: "before_first_observation",
       },
     ]);
-    assert.equal(partialObs.observations.length, 1);
+    assert.equal(partialRevs.revisions.length, 1);
 
-    // 3. Q21: Capture 10:20 revisionRef, observationRef, and timeline eventRef before backfill.
+    // 3. Q21: Capture 10:20 revisionRef and timeline eventRef before backfill.
     const valAt1020Before = nodeAttributeValueResponseSchema.parse(
       await (
         await request(
@@ -302,16 +256,6 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
     assert.equal(valAt1020Before.previousValue, 7);
     assert.equal(valAt1020Before.firstMs, sysDay8Second.observedAt);
     const oldRev1020Ref = valAt1020Before.revisionRef;
-
-    const obsListBefore = attributeObservationsResponseSchema.parse(
-      await (
-        await request(
-          `/api${proxyNode.href}/attributes/billing.reset_day/observations?at=${sysDay8Second.observedAt}`,
-        )
-      ).json(),
-    );
-    assert.equal(obsListBefore.observations.length, 2);
-    const obs1020Ref = obsListBefore.observations[0]!.observationRef;
 
     const revBeforeDetail = attributeRevisionDetailResponseSchema.parse(
       await (
@@ -385,49 +329,6 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
     );
     assert.equal(newRevDetail.revision.firstMs, sysDay8First.observedAt);
 
-    // The original 10:20 observation remains directly readable with its original provenance.
-    const obs1020After = attributeObservationDetailResponseSchema.parse(
-      await (
-        await request(
-          `/api${proxyNode.href}/attributes/billing.reset_day/observations/${obs1020Ref}`,
-        )
-      ).json(),
-    );
-    assert.equal(obs1020After.observationRef, obs1020Ref);
-    assert.equal(obs1020After.value, 8);
-    assert.equal(obs1020After.provenance.observedAt, sysDay8Second.observedAt);
-    assert.equal(obs1020After.envelopeId, sysDay8Second.envelopeId);
-
-    // Paginate observations & revisions via cursor.
-    const obsP1 = attributeObservationsResponseSchema.parse(
-      await (
-        await request(
-          `/api${proxyNode.href}/attributes/billing.reset_day/observations?at=${sysDay8Second.observedAt}&limit=2`,
-        )
-      ).json(),
-    );
-    assert.equal(obsP1.observations.length, 2);
-    assert.ok(obsP1.nextCursor);
-    const obsP2 = attributeObservationsResponseSchema.parse(
-      await (
-        await request(
-          `/api${proxyNode.href}/attributes/billing.reset_day/observations?at=${sysDay8Second.observedAt}&limit=2&cursor=${encodeURIComponent(obsP1.nextCursor)}`,
-        )
-      ).json(),
-    );
-    assert.equal(obsP2.observations.length, 1);
-    assert.equal(obsP2.nextCursor, undefined);
-    assert.deepEqual(
-      [...obsP1.observations, ...obsP2.observations].map(
-        (o) => o.provenance.observedAt,
-      ),
-      [
-        sysDay8Second.observedAt,
-        sysDay8First.observedAt,
-        sysInitial.observedAt,
-      ],
-    );
-
     const revP1 = attributeRevisionsResponseSchema.parse(
       await (
         await request(
@@ -451,111 +352,6 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
       [8, 7],
     );
 
-    // 4. Neighbor-only node attributes resolve, follow Q21, and promote cleanly to canonical node IDs.
-    await send(peerDirect);
-    await send(peerRelaySecond);
-    const allNodes = await (await request("/api/nodes")).json();
-    const laptop = allNodes.nodes.find(
-      (n: { title: string }) => n.title === "laptop",
-    );
-    assert.ok(laptop);
-    assert.equal(laptop.claimAuthority, "neighbor");
-    const provisionalLaptopId = laptop.nodeId;
-
-    const peerRevBefore = nodeAttributeValueResponseSchema.parse(
-      await (
-        await request(
-          `/api${laptop.href}/attributes/overlay.tailnet.transport?at=${peerRelaySecond.observedAt}`,
-        )
-      ).json(),
-    );
-    assert.equal(peerRevBefore.status, "available");
-    assert.equal(peerRevBefore.claimAuthority, "neighbor");
-    assert.equal(peerRevBefore.firstMs, peerRelaySecond.observedAt);
-
-    await send(peerRelayFirst);
-    assert.equal(
-      (
-        await request(
-          `/api${laptop.href}/attributes/overlay.tailnet.transport/revisions/${peerRevBefore.revisionRef}`,
-        )
-      ).status,
-      404,
-    );
-    const peerAfter = nodeAttributeValueResponseSchema.parse(
-      await (
-        await request(
-          `/api${laptop.href}/attributes/overlay.tailnet.transport?at=${peerRelaySecond.observedAt}`,
-        )
-      ).json(),
-    );
-    assert.equal(peerAfter.status, "available");
-    assert.equal(peerAfter.firstMs, peerRelayFirst.observedAt);
-
-    // Self-attested laptop sample arrives later with both self value and same-ms observations.
-    const laptopSelf = readScenarioSamples("hybrid-home", {
-      observerId: "laptop",
-      collectorId: "builtin:tailscale",
-    })[0]!;
-    assert.ok(laptopSelf);
-    const sameMsAt = Math.max(laptopSelf.observedAt, world.clock.now() + 100);
-    await send({
-      ...laptopSelf,
-      observedAt: sameMsAt,
-      envelopeId: "laptop-same-ms-a",
-      output: {
-        ...laptopSelf.output,
-        attributes: { "overlay.tailnet.transport": "self-direct" },
-      },
-    });
-    await send({
-      ...laptopSelf,
-      observedAt: sameMsAt,
-      envelopeId: "laptop-same-ms-b",
-      output: {
-        ...laptopSelf.output,
-        attributes: { "overlay.tailnet.transport": "self-relay" },
-      },
-    });
-    // Querying via provisional nodeId resolves cleanly and prefers self authority.
-    const promotedAttr = nodeAttributeValueResponseSchema.parse(
-      await (
-        await request(
-          `/api/nodes/${provisionalLaptopId}/attributes/overlay.tailnet.transport?at=${sameMsAt}`,
-        )
-      ).json(),
-    );
-    assert.equal(promotedAttr.status, "available");
-    assert.equal(promotedAttr.claimAuthority, "self");
-    assert.equal(promotedAttr.value, "self-relay");
-
-    // Same-millisecond observations paginate deterministically without duplicates.
-    const sameMsObsPage1 = attributeObservationsResponseSchema.parse(
-      await (
-        await request(
-          `/api/nodes/${provisionalLaptopId}/attributes/overlay.tailnet.transport/observations?from=${sameMsAt}&at=${sameMsAt}&limit=1`,
-        )
-      ).json(),
-    );
-    assert.equal(sameMsObsPage1.observations.length, 1);
-    assert.ok(sameMsObsPage1.nextCursor);
-    const sameMsObsPage2 = attributeObservationsResponseSchema.parse(
-      await (
-        await request(
-          `/api/nodes/${provisionalLaptopId}/attributes/overlay.tailnet.transport/observations?from=${sameMsAt}&at=${sameMsAt}&limit=1&cursor=${encodeURIComponent(sameMsObsPage1.nextCursor)}`,
-        )
-      ).json(),
-    );
-    assert.equal(sameMsObsPage2.observations.length, 1);
-    assert.equal(sameMsObsPage2.nextCursor, undefined);
-    assert.deepEqual(
-      [
-        sameMsObsPage1.observations[0]!.envelopeId,
-        sameMsObsPage2.observations[0]!.envelopeId,
-      ],
-      ["laptop-same-ms-b", "laptop-same-ms-a"],
-    );
-
     // Before the node was ever observed, attribute reads return 404 node_not_found.
     assert.equal(
       (
@@ -566,7 +362,7 @@ void it("reads attribute key catalogs, collector error attributes, insufficient 
       404,
     );
 
-    // 5. Retirement freezes attribute reads at snapshotAt and omits post-retirement observations.
+    // 4. Retirement freezes attribute reads at snapshotAt and omits post-retirement observations.
     const retiredAt = world.clock.advance(1000);
     assert.equal(
       (await request(`/api${proxyNode.href}/retire`, "POST", {})).status,
@@ -677,50 +473,15 @@ void it("returns 404 node_not_found on /attributes* for expired or reporter-reti
   const peerCatalog = nodeAttributesCatalogSchema.parse(
     await (await api(`/api/nodes/${peer.nodeId}/attributes`)).json(),
   );
-  const peerKey = peerCatalog.keys[0]?.key;
-  assert.ok(peerKey);
-
-  // Active neighbor and managed node use zero observation-graph builds.
+  assert.deepEqual(peerCatalog.keys, []);
   readObservationsCalls = 0;
-  assert.equal((await api(`/api/nodes/${nasId}/attributes`)).status, 200);
   assert.equal(
     (await api(`/api/nodes/${nasId}/attributes/sys.name`)).status,
     200,
   );
-  assert.equal((await api(`/api/nodes/${peer.nodeId}/attributes`)).status, 200);
-  const peerVal = nodeAttributeValueResponseSchema.parse(
-    await (await api(`/api/nodes/${peer.nodeId}/attributes/${peerKey}`)).json(),
-  );
-  assert.equal(peerVal.status, "available");
-  const peerObs = attributeObservationsResponseSchema.parse(
-    await (
-      await api(`/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations`)
-    ).json(),
-  );
-  const peerObsRef = peerObs.observations[0]?.observationRef;
-  assert.ok(peerObsRef);
-  const peerRevs = attributeRevisionsResponseSchema.parse(
-    await (
-      await api(`/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions`)
-    ).json(),
-  );
-  assert.ok(peerRevs.revisions.length > 0);
-  assert.equal(
-    (
-      await api(
-        `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations/${peerObsRef}`,
-      )
-    ).status,
-    200,
-  );
-  assert.equal(
-    (
-      await api(
-        `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions/${peerVal.revisionRef}`,
-      )
-    ).status,
-    200,
-  );
+  const missing = await api(`/api/nodes/${peer.nodeId}/attributes/sys.name`);
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { code: "attribute_not_found" });
   assert.equal(readObservationsCalls, 0);
 
   // Advance past lease expiry: managed node still uses fast path, unreferenced peer returns 404 node_not_found.
@@ -731,11 +492,9 @@ void it("returns 404 node_not_found on /attributes* for expired or reporter-reti
 
   for (const path of [
     `/api/nodes/${peer.nodeId}/attributes`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations/${peerObsRef}`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions/${peerVal.revisionRef}`,
+    `/api/nodes/${peer.nodeId}/attributes/sys.name`,
+    `/api/nodes/${peer.nodeId}/attributes/sys.name/revisions`,
+    `/api/nodes/${peer.nodeId}/attributes/sys.name/revisions/${encodeAttributeRevisionRef(now)}`,
   ]) {
     const res = await api(path);
     assert.equal(res.status, 404, path);
@@ -760,7 +519,7 @@ void it("returns 404 node_not_found on /attributes* for expired or reporter-reti
   assert.equal(readObservationsCalls, 0);
 
   const retiredReporterRes = await api(
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}?at=${retireAt}`,
+    `/api/nodes/${peer.nodeId}/attributes/sys.name?at=${retireAt}`,
   );
   assert.equal(retiredReporterRes.status, 404);
   assert.deepEqual(await retiredReporterRes.json(), {
@@ -779,14 +538,10 @@ void it("returns 404 node_not_found on /attributes* for expired or reporter-reti
     ).status,
     200,
   );
-  for (const path of [
-    `/api/nodes/${peer.nodeId}/attributes`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/observations`,
-    `/api/nodes/${peer.nodeId}/attributes/${peerKey}/revisions`,
-  ]) {
-    assert.equal((await api(path)).status, 200, path);
-  }
+  const retained = nodeAttributesCatalogSchema.parse(
+    await (await api(`/api/nodes/${peer.nodeId}/attributes`)).json(),
+  );
+  assert.deepEqual(retained.keys, []);
 });
 
 void it("aligns /attributes* node visibility with resolveNeighborId for multi-anchor ownership, primary-only fallback, conflicts, and handover", async (t) => {
@@ -860,31 +615,10 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
         assert.equal(res.status, 202);
       }
     };
-    const assertAttributesNotFound = async (
-      nodeId: string,
-      at: number,
-      key: string,
-      obsRef: string,
-      revRef: string,
-    ) => {
-      for (const path of [
-        `/api/nodes/${nodeId}/attributes?at=${at}`,
-        `/api/nodes/${nodeId}/attributes/${key}?at=${at}`,
-        `/api/nodes/${nodeId}/attributes/${key}/observations?at=${at}`,
-        `/api/nodes/${nodeId}/attributes/${key}/revisions?at=${at}`,
-        `/api/nodes/${nodeId}/attributes/${key}/observations/${obsRef}`,
-        `/api/nodes/${nodeId}/attributes/${key}/revisions/${revRef}?at=${at}`,
-      ]) {
-        const res = await api(path);
-        assert.equal(res.status, 404, path);
-        assert.deepEqual(await res.json(), { code: "node_not_found" }, path);
-      }
-    };
     return {
       spiedDb,
       api,
       issueAndIngest,
-      assertAttributesNotFound,
       setNow: (value: number) => {
         now = value;
       },
@@ -912,7 +646,7 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
             neighbors: [
               {
                 anchors: ["mac:02:00:00:00:00:aa"],
-                attributes: { "overlay.dns_name": "old.home.enoki.test" },
+                name: "old",
               },
             ],
           },
@@ -920,23 +654,6 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
       },
     ]);
     const oldPeerId = "n00000002";
-    const oldVal = nodeAttributeValueResponseSchema.parse(
-      await (
-        await h.api(
-          `/api/nodes/${oldPeerId}/attributes/overlay.dns_name?at=1200`,
-        )
-      ).json(),
-    );
-    assert.equal(oldVal.status, "available");
-    const oldObs = attributeObservationsResponseSchema.parse(
-      await (
-        await h.api(
-          `/api/nodes/${oldPeerId}/attributes/overlay.dns_name/observations?at=1200`,
-        )
-      ).json(),
-    );
-    const oldObsRef = oldObs.observations[0]!.observationRef;
-
     await h.issueAndIngest("laptop", [
       {
         observerId: "laptop",
@@ -965,7 +682,7 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
             neighbors: [
               {
                 anchors: ["mac:02:00:00:00:00:aa", "tailscale:laptop"],
-                attributes: { "overlay.tailnet.online": true },
+                contact: { active: true },
               },
             ],
           },
@@ -974,28 +691,22 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
     ]);
     const laptopId = h.spiedDb.nodeIdForObserver("laptop")!;
     h.setNow(2500);
-    await h.assertAttributesNotFound(
-      oldPeerId,
-      2500,
-      "overlay.dns_name",
-      oldObsRef,
-      oldVal.revisionRef,
-    );
+    const hidden = await h.api(`/api/nodes/${oldPeerId}/attributes?at=2500`);
+    assert.equal(hidden.status, 404);
+    assert.deepEqual(await hidden.json(), { code: "node_not_found" });
 
     h.resetReadCalls();
     assert.equal(
       (await h.api(`/api/nodes/${laptopId}/attributes?at=2500`)).status,
       200,
     );
-    const laptopOnlineAttr = nodeAttributeValueResponseSchema.parse(
+    const laptopName = nodeAttributeValueResponseSchema.parse(
       await (
-        await h.api(
-          `/api/nodes/${laptopId}/attributes/overlay.tailnet.online?at=2500`,
-        )
+        await h.api(`/api/nodes/${laptopId}/attributes/sys.name?at=2500`)
       ).json(),
     );
-    assert.equal(laptopOnlineAttr.status, "available");
-    assert.equal(laptopOnlineAttr.value, true);
+    assert.equal(laptopName.status, "available");
+    assert.equal(laptopName.value, "laptop");
     assert.equal(h.readCalls(), 0);
   }
 
@@ -1016,32 +727,17 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
             neighbors: [
               {
                 anchors: ["mac:02:00:00:00:00:01"],
-                attributes: { "overlay.dns_name": "p1.home.enoki.test" },
+                name: "p1",
               },
               {
                 anchors: ["tailscale:peer2"],
-                attributes: { "overlay.dns_name": "p2.home.enoki.test" },
+                name: "p2",
               },
             ],
           },
         },
       },
     ]);
-    const p2Val = nodeAttributeValueResponseSchema.parse(
-      await (
-        await h.api("/api/nodes/n00000003/attributes/overlay.dns_name?at=1200")
-      ).json(),
-    );
-    assert.equal(p2Val.status, "available");
-    const p2Obs = attributeObservationsResponseSchema.parse(
-      await (
-        await h.api(
-          "/api/nodes/n00000003/attributes/overlay.dns_name/observations?at=1200",
-        )
-      ).json(),
-    );
-    const p2ObsRef = p2Obs.observations[0]!.observationRef;
-
     await h.issueAndIngest("router", [
       {
         observerId: "router",
@@ -1056,7 +752,7 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
             neighbors: [
               {
                 anchors: ["mac:02:00:00:00:00:01", "tailscale:peer2"],
-                attributes: { "overlay.tailnet.online": true },
+                contact: { active: true },
               },
             ],
           },
@@ -1064,32 +760,23 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
       },
     ]);
     h.setNow(2500);
-    await h.assertAttributesNotFound(
-      "n00000003",
-      2500,
-      "overlay.dns_name",
-      p2ObsRef,
-      p2Val.revisionRef,
-    );
+    const secondary = await h.api("/api/nodes/n00000003/attributes?at=2500");
+    assert.equal(secondary.status, 404);
+    assert.deepEqual(await secondary.json(), { code: "node_not_found" });
 
     h.resetReadCalls();
     assert.equal(
       (await h.api("/api/nodes/n00000002/attributes?at=2500")).status,
       200,
     );
-    const p1Online = nodeAttributeValueResponseSchema.parse(
-      await (
-        await h.api(
-          "/api/nodes/n00000002/attributes/overlay.tailnet.online?at=2500",
-        )
-      ).json(),
+    const p1 = nodeAttributesCatalogSchema.parse(
+      await (await h.api("/api/nodes/n00000002/attributes?at=2500")).json(),
     );
-    assert.equal(p1Online.status, "available");
-    assert.equal(p1Online.value, true);
+    assert.deepEqual(p1.keys, []);
     assert.equal(h.readCalls(), 0);
   }
 
-  // Counterexample 3: Shared anchor conflict discards peer attributes; expiry hands over ownership.
+  // A shared anchor conflict and handover preserve both managed nodes’ self attributes.
   {
     const h = await createHarness("ce3");
     await h.issueAndIngest("nas", [
@@ -1134,7 +821,7 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
             neighbors: [
               {
                 anchors: ["tailscale:shared"],
-                attributes: { "overlay.dns_name": "conflict.home.enoki.test" },
+                name: "conflict",
               },
             ],
           },
@@ -1175,7 +862,7 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
             neighbors: [
               {
                 anchors: ["tailscale:shared"],
-                attributes: { "overlay.dns_name": "handed.home.enoki.test" },
+                name: "handed",
               },
             ],
           },
@@ -1190,15 +877,13 @@ void it("aligns /attributes* node visibility with resolveNeighborId for multi-an
         .status,
       404,
     );
-    const handedAttr = nodeAttributeValueResponseSchema.parse(
+    const handedName = nodeAttributeValueResponseSchema.parse(
       await (
-        await h.api(
-          `/api/nodes/${laptopId}/attributes/overlay.dns_name?at=2500`,
-        )
+        await h.api(`/api/nodes/${laptopId}/attributes/sys.name?at=2500`)
       ).json(),
     );
-    assert.equal(handedAttr.status, "available");
-    assert.equal(handedAttr.value, "handed.home.enoki.test");
+    assert.equal(handedName.status, "available");
+    assert.equal(handedName.value, "laptop");
     assert.equal(h.readCalls(), 0);
   }
 });

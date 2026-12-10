@@ -47,7 +47,7 @@ void it("determines lens freshness strictly by reading provenance lease across u
           neighbors: [
             {
               anchors: ["hw:switch-core"],
-              attributes: { "sys.hostname": "core-sw" },
+              name: "core-sw",
             },
           ],
         },
@@ -80,7 +80,7 @@ void it("determines lens freshness strictly by reading provenance lease across u
           neighbors: [
             {
               anchors: ["wg:router"],
-              attributes: { "peer.probe_note": "reachable" },
+              name: "a foreign name",
             },
           ],
         },
@@ -105,6 +105,13 @@ void it("determines lens freshness strictly by reading provenance lease across u
     await client.ingest(routerToken, routerTopo);
     await client.ingest(routerToken, routerLongMetric);
     await client.ingest(bystanderToken, bystanderTopo);
+    await client.ingest(routerToken, {
+      ...routerTopo,
+      collectorId: "custom:short",
+      envelopeId: "router-attr-short",
+      leaseMs: 30_000,
+      output: { attributes: { "probe.note": "local result" } },
+    });
     await client.ingest(monitorToken, monitorTopo);
 
     const nodesRes = await (
@@ -114,7 +121,7 @@ void it("determines lens freshness strictly by reading provenance lease across u
       (n: { title: string }) => n.title === "router-main",
     );
     const switchNode = nodesRes.nodes.find(
-      (n: { title: string }) => n.title === "hw:switch-core",
+      (n: { title: string }) => n.title === "core-sw",
     );
     assert.ok(routerNode && switchNode);
     assert.equal(routerNode.onlineState, "up");
@@ -140,15 +147,15 @@ export default {
     return ctx.stat({ value: host });
   }
 } satisfies LensDefinition;`,
-        "lenses/bystander-note.ts": `import type { LensDefinition } from "@enoki/sdk";
+        "lenses/short-note.ts": `import type { LensDefinition } from "@enoki/sdk";
 export default {
   scope: "node",
   kind: "stat",
-  id: "bystander-note",
-  title: "Bystander note",
+  id: "short-note",
+  title: "Local note",
   project(ctx) {
     if (ctx.self.id !== "${routerNode.nodeId}") return ctx.notApplicable();
-    const note = ctx.self.attr("peer.probe_note");
+    const note = ctx.self.attr("probe.note");
     if (typeof note !== "string") return ctx.insufficient();
     return ctx.stat({ value: note });
   }
@@ -202,6 +209,7 @@ export default {
       nodeId: string | undefined,
       lensId: string,
       at: number,
+      expected: "available" | "insufficient" = "available",
     ) {
       const url =
         scope === "node"
@@ -211,59 +219,78 @@ export default {
         await (await request(url)).json(),
       );
       const item = collection.items.find((entry) => entry.lensId === lensId);
-      assert.ok(
-        item?.status === "available",
-        `Expected available ${lensId} at ${at}`,
-      );
-      return item;
+      assert.ok(item, `Missing ${lensId} at ${at}`);
+      assert.equal(item.status, expected);
+      assert.ok(item.status === "available" || item.status === "insufficient");
+      return item.status === "available"
+        ? { status: item.status, stale: item.block.stale, inputs: item.inputs }
+        : { status: item.status, stale: item.stale, inputs: item.inputs ?? [] };
     }
 
-    // At t0 + 10s: bystander is active -> all cards are fresh, including unmanaged neighbor.
+    // A discovery name is visible while the unmanaged node’s attribute lens remains insufficient.
     const t10s = t0 + 10_000;
     assert.equal(
-      (await readCard("node", switchNode.nodeId, "neighbor-host", t10s)).block
-        .stale,
+      (
+        await readCard(
+          "node",
+          switchNode.nodeId,
+          "neighbor-host",
+          t10s,
+          "insufficient",
+        )
+      ).status,
+      "insufficient",
+    );
+    assert.equal(
+      (await readCard("node", routerNode.nodeId, "short-note", t10s)).stale,
       false,
     );
     assert.equal(
-      (await readCard("node", routerNode.nodeId, "bystander-note", t10s)).block
-        .stale,
-      false,
-    );
-    assert.equal(
-      (await readCard("node", routerNode.nodeId, "self-host", t10s)).block
-        .stale,
+      (await readCard("node", routerNode.nodeId, "self-host", t10s)).stale,
       false,
     );
 
-    // At t0 + 35s: target routerNode is UP, bystander lease (30s) has EXPIRED -> bystander-note MUST be stale!
+    // Only the short-lived self collector has expired.
     const t35s = t0 + 35_000;
     const noteAt35 = await readCard(
       "node",
       routerNode.nodeId,
-      "bystander-note",
+      "short-note",
       t35s,
     );
-    assert.equal(noteAt35.block.stale, true);
+    assert.equal(noteAt35.stale, true);
     assert.equal(noteAt35.inputs[0]?.stale, true);
     assert.equal(
-      (await readCard("node", routerNode.nodeId, "self-host", t35s)).block
-        .stale,
+      (await readCard("node", routerNode.nodeId, "self-host", t35s)).stale,
       false,
     );
     assert.equal(
-      (await readCard("node", switchNode.nodeId, "neighbor-host", t35s)).block
-        .stale,
-      false,
+      (
+        await readCard(
+          "node",
+          switchNode.nodeId,
+          "neighbor-host",
+          t35s,
+          "insufficient",
+        )
+      ).status,
+      "insufficient",
     );
 
     // At t0 + 400s (> 300s legacy constant, inside 600s lease):
-    // Unmanaged neighbor host & raw/bucketed series stay FRESH!
+    // The raw and bucketed series remain fresh.
     const t400s = t0 + 400_000;
     assert.equal(
-      (await readCard("node", switchNode.nodeId, "neighbor-host", t400s)).block
-        .stale,
-      false,
+      (
+        await readCard(
+          "node",
+          switchNode.nodeId,
+          "neighbor-host",
+          t400s,
+          "insufficient",
+        )
+      ).status,
+      "insufficient",
     );
     const raw400 = await readCard(
       "global",
@@ -277,21 +304,27 @@ export default {
       "long-series-bucketed",
       t400s,
     );
-    assert.equal(raw400.block.stale, false);
-    assert.equal(bucket400.block.stale, false);
+    assert.equal(raw400.stale, false);
+    assert.equal(bucket400.stale, false);
     assert.equal(raw400.inputs[0]?.stale, false);
     assert.equal(bucket400.inputs[0]?.stale, false);
 
     // At t0 + 600s (exact half-open lease expiry): everything reported at t0 becomes STALE!
     const t600s = t0 + 600_000;
     assert.equal(
-      (await readCard("node", switchNode.nodeId, "neighbor-host", t600s)).block
-        .stale,
-      true,
+      (
+        await readCard(
+          "node",
+          switchNode.nodeId,
+          "neighbor-host",
+          t600s,
+          "insufficient",
+        )
+      ).status,
+      "insufficient",
     );
     assert.equal(
-      (await readCard("node", routerNode.nodeId, "self-host", t600s)).block
-        .stale,
+      (await readCard("node", routerNode.nodeId, "self-host", t600s)).stale,
       true,
     );
     const raw600 = await readCard(
@@ -306,8 +339,8 @@ export default {
       "long-series-bucketed",
       t600s,
     );
-    assert.equal(raw600.block.stale, true);
-    assert.equal(bucket600.block.stale, true);
+    assert.equal(raw600.stale, true);
+    assert.equal(bucket600.stale, true);
     assert.equal(raw600.inputs[0]?.stale, true);
     assert.equal(bucket600.inputs[0]?.stale, true);
   });

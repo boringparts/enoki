@@ -773,22 +773,17 @@ void it("keeps ?part=online parity with full /status on neighbor expiry, reporte
           neighbors: [
             {
               anchors: ["tailscale:ephemeral-peer"],
-              attributes: { "overlay.dns_name": "peer.home.enoki.test" },
+              name: "peer",
             },
             {
               anchors: ["tailscale:offline-with-lastseen"],
-              attributes: {
-                "overlay.dns_name": "off-ls.home.enoki.test",
-                "overlay.tailnet.online": false,
-                "overlay.tailnet.last_seen_at": 500,
-              },
+              name: "off-ls",
+              contact: { active: false, lastSeenAt: 500 },
             },
             {
               anchors: ["tailscale:offline-no-lastseen"],
-              attributes: {
-                "overlay.dns_name": "off-nls.home.enoki.test",
-                "overlay.tailnet.online": true,
-              },
+              name: "off-nls",
+              contact: { active: true },
             },
           ],
         },
@@ -808,29 +803,22 @@ void it("keeps ?part=online parity with full /status on neighbor expiry, reporte
           neighbors: [
             {
               anchors: ["tailscale:ephemeral-peer"],
-              attributes: { "overlay.dns_name": "peer.home.enoki.test" },
+              name: "peer",
             },
             {
               anchors: ["tailscale:offline-with-lastseen"],
-              attributes: {
-                "overlay.dns_name": "off-ls.home.enoki.test",
-                "overlay.tailnet.online": false,
-                "overlay.tailnet.last_seen_at": 500,
-              },
+              name: "off-ls",
+              contact: { active: false, lastSeenAt: 500 },
             },
             {
               anchors: ["tailscale:offline-no-lastseen"],
-              attributes: {
-                "overlay.dns_name": "off-nls.home.enoki.test",
-                "overlay.tailnet.online": false,
-              },
+              name: "off-nls",
+              contact: { active: false },
             },
             {
               anchors: ["tailscale:offline-never-online"],
-              attributes: {
-                "overlay.dns_name": "off-never.home.enoki.test",
-                "overlay.tailnet.online": false,
-              },
+              name: "off-never",
+              contact: { active: false },
             },
           ],
         },
@@ -900,7 +888,7 @@ void it("keeps ?part=online parity with full /status on neighbor expiry, reporte
   assert.equal(offLs.online.lastSeenAt, 500);
 
   const offNls = await assertOnlineMatchesFull(offlineNoLastSeen.nodeId, 2500);
-  assert.equal(offNls.online.lastSeenAt, 1000);
+  assert.equal(offNls.online.lastSeenAt, undefined);
 
   const offNever = await assertOnlineMatchesFull(
     offlineNeverOnline.nodeId,

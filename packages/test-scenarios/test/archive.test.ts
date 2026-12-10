@@ -28,7 +28,7 @@ function batchWithExpiry(expiresAt: string | number): ScenarioBatch {
           neighbors: [
             {
               anchors: ["tailnet:2"],
-              attributes: { "billing.expires_at": expiresAt },
+              contact: { active: false, lastSeenAt: observedAt - 1000 },
             },
           ],
         },
@@ -51,8 +51,8 @@ void it("shifts billing expiry attributes with the archive base time", () => {
     "billing.reset_day": 7,
   });
   assert.equal(
-    body.output.topology?.neighbors?.[0]?.attributes?.["billing.expires_at"],
-    "2027-04-06T06:07:08.000Z",
+    body.output.topology?.neighbors?.[0]?.contact?.lastSeenAt,
+    observedAt + day - 1000,
   );
   // The archived capture stays immutable while the replay view moves.
   assert.ok("output" in batch.body);

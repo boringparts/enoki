@@ -49,7 +49,7 @@ impl Display for InvalidOutput {
 impl Error for InvalidOutput {}
 
 /// Parses the shared output contract before a trial run returns or an observation is queued.
-pub fn normalize(value: Value) -> Result<Value, InvalidOutput> {
+pub fn normalize(value: Value, observed_at: i64) -> Result<Value, InvalidOutput> {
     let output: Output = serde_path_to_error::deserialize(value).map_err(|error| {
         let path = error.path().to_string();
         let path = if path == "." {
@@ -70,7 +70,7 @@ pub fn normalize(value: Value) -> Result<Value, InvalidOutput> {
         validate_attributes(attributes, "output.attributes")?;
     }
     if let Some(topology) = &output.topology {
-        topology.validate()?;
+        topology.validate(observed_at)?;
     }
     let mut keys = BTreeSet::new();
     for (index, metric) in output.metrics.iter().flatten().enumerate() {
@@ -191,7 +191,7 @@ struct Topology {
 }
 
 impl Topology {
-    fn validate(&self) -> Result<(), InvalidOutput> {
+    fn validate(&self, observed_at: i64) -> Result<(), InvalidOutput> {
         let mut roles = BTreeMap::new();
         for (i, global) in self.global_addresses.iter().flatten().enumerate() {
             if roles
@@ -238,8 +238,30 @@ impl Topology {
                     "A neighbor needs an identity anchor",
                 ));
             }
-            if let Some(attributes) = &neighbor.attributes {
-                validate_attributes(attributes, &format!("{path}.attributes"))?;
+            if neighbor.name.as_ref().is_some_and(|name| {
+                name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                    .is_empty()
+                    || name.encode_utf16().count() > 253
+                    || name.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+            }) {
+                return Err(invalid(
+                    format!("{path}.name"),
+                    "Expected a nonblank discovery name on one line",
+                ));
+            }
+            if neighbor
+                .contact
+                .as_ref()
+                .and_then(|contact| contact.last_seen_at)
+                .is_some_and(|last_seen_at| {
+                    i64::try_from(last_seen_at)
+                        .map_or(true, |last_seen_at| last_seen_at > observed_at)
+                })
+            {
+                return Err(invalid(
+                    format!("{path}.contact.lastSeenAt"),
+                    "Neighbor contact cannot be later than the observation",
+                ));
             }
             for (j, lan) in neighbor.lan_addresses.iter().flatten().enumerate() {
                 lan.cidr
@@ -349,7 +371,25 @@ struct Neighbor {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    attributes: Option<Attributes>,
+    name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    contact: Option<NeighborContact>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct NeighborContact {
+    active: bool,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    last_seen_at: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]

@@ -117,7 +117,7 @@ async fn dry_run(
     output
         .map_err(|error| error.to_string())?
         .map_or(Ok(serde_json::Value::Null), |value| {
-            normalize(value).map_err(|error| error.to_string())
+            normalize(value, context.observed_at).map_err(|error| error.to_string())
         })
 }
 

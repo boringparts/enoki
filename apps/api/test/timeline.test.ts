@@ -15,7 +15,7 @@ import {
   createScenarioClient,
 } from "@enoki/test-scenarios";
 
-import { centerRequest, archivedObserver, laptopPeer } from "./center.ts";
+import { centerRequest } from "./center.ts";
 
 void it("records a retried recovery upload once and filters the frozen event by the observer's recovery time", async () => {
   const batches = readScenarioArchive("bypass-gateway").phases.flatMap(
@@ -100,61 +100,6 @@ void it("records a retried recovery upload once and filters the frozen event by 
     assert.ok(nodeSummary);
     assert.equal("frozenSnapshot" in nodeSummary, false);
     assert.deepEqual(nodeSummary.snapshotSummary, summary.snapshotSummary);
-  });
-});
-
-void it("backfills an earlier direct contact without replacing the peer's newer relay revision", async () => {
-  const polls = readScenarioSamples("hybrid-home", {
-    observerId: "nas",
-    collectorId: "builtin:tailscale",
-  });
-  const key = "overlay.tailnet.transport";
-  const [first, late] = polls.filter(
-    (s) => laptopPeer(s)?.attributes?.[key] === "direct",
-  );
-  const relay = polls.find(
-    (s) =>
-      late &&
-      s.observedAt > late.observedAt &&
-      laptopPeer(s)?.attributes?.[key] === "relay",
-  );
-  assert.ok(
-    first &&
-      late &&
-      relay &&
-      first.observedAt < late.observedAt &&
-      late.observedAt < relay.observedAt,
-  );
-  await (
-    await createTestWorld({ now: first.observedAt })
-  ).run(async (world) => {
-    const send = archivedObserver(world);
-    for (const sample of [first, relay, late, late]) await send(sample);
-    const request = centerRequest(world);
-    for (const [at, value, firstMs, lastConfirmed] of [
-      [late.observedAt, "direct", first.observedAt, late],
-      [relay.observedAt, "relay", relay.observedAt, relay],
-    ] as const) {
-      const { nodes } = await (await request(`/api/nodes?at=${at}`)).json();
-      const peerEntry = nodes.find(
-        (n: { title: string }) => n.title === "laptop",
-      );
-      assert.ok(peerEntry);
-      const peer = await (
-        await request(`/api/nodes/${peerEntry.nodeId}?at=${at}`)
-      ).json();
-      assert.partialDeepStrictEqual(peer.attributeRevisions[key], {
-        value,
-        firstMs,
-        lastConfirmedMs: lastConfirmed.observedAt,
-        provenance: {
-          observerId: "nas",
-          collectorId: "builtin:tailscale",
-          collectorVersion: lastConfirmed.collectorVersion,
-          observedAt: lastConfirmed.observedAt,
-        },
-      });
-    }
   });
 });
 

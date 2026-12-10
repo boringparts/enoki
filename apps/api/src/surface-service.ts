@@ -152,47 +152,20 @@ export function createSurfaceService(
     at: number,
   ): NodeStatusOnline | undefined {
     const hasSelf = database.hasSelfObservationAt(nodeId, at);
-    const activeNeighborAt = database.activeNeighborObservedAt(nodeId, at);
-    if (!hasSelf && activeNeighborAt === undefined) {
+    const discovery = database.readNeighborDiscoveryAt(nodeId, at);
+    if (!hasSelf && discovery === undefined) {
       return undefined;
     }
     const onlineState = database.readNodeOnlineStateAt(nodeId, at);
     const attrs = database.readNodeAttributesAt(nodeId, at);
-    const declaredLifecycle =
-      attrs["sys.lifecycle"]?.claimAuthority === "self" &&
-      typeof attrs["sys.lifecycle"].value === "string"
-        ? attrs["sys.lifecycle"].value
-        : undefined;
     const lifecycle =
-      declaredLifecycle === "ephemeral" ? "ephemeral" : "alwaysOn";
+      attrs["sys.lifecycle"]?.value === "ephemeral" ? "ephemeral" : "alwaysOn";
     const lastSelfAt = database.lastSelfObservationAt(nodeId, at);
-    let lastSeenAt: number | undefined;
-    const tailnetOnline = attrs["overlay.tailnet.online"];
-    if (tailnetOnline?.value === false) {
-      const tailnetContact = attrs["overlay.tailnet.last_seen_at"];
-      const contactAt =
-        tailnetContact !== undefined &&
-        typeof tailnetContact.value === "number" &&
-        tailnetContact.value >= 0 &&
-        tailnetContact.value <= tailnetContact.lastConfirmedMs
-          ? tailnetContact.value
-          : database.lastAttributeConfirmationAt(
-              nodeId,
-              "overlay.tailnet.online",
-              tailnetOnline.claimAuthority,
-              true,
-              at,
-            );
-      lastSeenAt =
-        contactAt === undefined
-          ? lastSelfAt
-          : Math.max(lastSelfAt ?? contactAt, contactAt);
-    } else {
-      lastSeenAt =
-        activeNeighborAt === undefined
-          ? lastSelfAt
-          : Math.max(lastSelfAt ?? activeNeighborAt, activeNeighborAt);
-    }
+    const contactAt = discovery?.lastSeenAt;
+    const lastSeenAt =
+      contactAt === undefined
+        ? lastSelfAt
+        : Math.max(lastSelfAt ?? contactAt, contactAt);
     const errors = extractCollectorErrors(
       Object.fromEntries(
         Object.entries(attrs).map(([key, revision]) => [key, revision.value]),

@@ -1,11 +1,7 @@
 import { z } from "zod";
 
 import { alertTransitionEventSchema } from "./alerts.ts";
-import {
-  attributeRevisionSchema,
-  claimAuthoritySchema,
-  type ClaimAuthority,
-} from "./attributes.ts";
+import { attributeRevisionSchema } from "./attributes.ts";
 import { retirementEventSchema } from "./knowledge.ts";
 import {
   disconnectionRecordSchema,
@@ -113,7 +109,6 @@ export type DecodedTimelineEventRef =
       kind: "attributeRevision";
       nodeId: string;
       key: string;
-      authority: ClaimAuthority;
       firstMs: number;
     }
   | {
@@ -152,7 +147,6 @@ export function encodeTimelineEventRef(event: TimelineEvent): string {
         "attributeRevision",
         event.nodeId,
         event.key,
-        event.revision.claimAuthority,
         event.revision.firstMs,
       ]);
     case "disconnectionRecord":
@@ -181,7 +175,6 @@ function encodeDecodedTimelineRef(decoded: DecodedTimelineEventRef): string {
         "attributeRevision",
         decoded.nodeId,
         decoded.key,
-        decoded.authority,
         decoded.firstMs,
       ]);
     case "disconnectionRecord":
@@ -221,15 +214,13 @@ export function decodeTimelineEventRef(
   if (parsed === undefined || parsed.length < 3) return undefined;
   let decoded: DecodedTimelineEventRef | undefined;
   const kind = parsed[0];
-  if (kind === "attributeRevision" && parsed.length === 5) {
-    const [, nodeId, key, authority, firstMs] = parsed;
-    const auth = claimAuthoritySchema.safeParse(authority);
+  if (kind === "attributeRevision" && parsed.length === 4) {
+    const [, nodeId, key, firstMs] = parsed;
     if (
       typeof nodeId === "string" &&
       nodeId.length > 0 &&
       typeof key === "string" &&
       key.length > 0 &&
-      auth.success &&
       typeof firstMs === "number" &&
       observedAtSchema.safeParse(firstMs).success
     ) {
@@ -237,7 +228,6 @@ export function decodeTimelineEventRef(
         kind: "attributeRevision",
         nodeId,
         key,
-        authority: auth.data,
         firstMs,
       };
     }

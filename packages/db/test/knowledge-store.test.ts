@@ -271,7 +271,6 @@ void it("replaces frozen snapshots inside stored retirement evidence with lightw
     onlineState: "unmanaged",
     nodeIndicator: "unmanaged",
     activeAlerts: [],
-    claimAuthority: "self",
     lifecycle: "retired",
     lanScopes: [],
     addresses: [],

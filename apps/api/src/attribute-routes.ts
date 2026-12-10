@@ -1,6 +1,4 @@
 import {
-  decodeAttributeObservationCursor,
-  decodeAttributeObservationRef,
   decodeAttributeRevisionCursor,
   decodeAttributeRevisionRef,
   isCollectorErrorAttributeKey,
@@ -10,7 +8,6 @@ import { rawRetentionMs, type CenterDatabase } from "@enoki/db";
 import { Hono, type Context } from "hono";
 
 import {
-  emptyQuery,
   failure,
   observedTime,
   parsePagedWindow,
@@ -278,105 +275,6 @@ export function attributeRouter(
         );
       });
     })
-    .get(
-      "/nodes/:nodeId/attributes/:key/observations",
-      scalarQuery("at", "from", "limit", "cursor"),
-      (context) => {
-        if (database === undefined)
-          return failure(context, 503, "database_unavailable");
-        const parsed = parseWindowRequest(
-          context,
-          clock.now(),
-          context.req.valid("query"),
-          decodeAttributeObservationCursor,
-        );
-        if ("error" in parsed) return parsed.error;
-        const { at, fromQuery, window, cursor } = parsed;
-        return database.withReadSnapshot(() => {
-          const resolved = resolveAttributeKey(
-            context,
-            database,
-            at,
-            context.req.param("nodeId"),
-            context.req.param("key"),
-            telemetry.snapshots,
-          );
-          if ("error" in resolved) return resolved.error;
-          const { found, key, firstObservedAt } = resolved;
-          const page = database.readAttributeObservations(found.nodeId, key, {
-            from: window.from,
-            at: found.effectiveAt,
-            limit: window.limit,
-            cursor,
-          });
-          const coverage = attributeWindowCoverage(
-            fromQuery,
-            window.from,
-            found.effectiveAt,
-            firstObservedAt,
-          );
-          return context.json(
-            {
-              at,
-              from: window.from,
-              nodeId: found.nodeId,
-              key,
-              ...retirementFields(found.retirement),
-              ...coverage,
-              observations: page.observations,
-              ...(page.nextCursor === undefined
-                ? {}
-                : { nextCursor: page.nextCursor }),
-            },
-            200,
-          );
-        });
-      },
-    )
-    .get(
-      "/nodes/:nodeId/attributes/:key/observations/:observationRef",
-      emptyQuery,
-      (context) => {
-        if (database === undefined)
-          return failure(context, 503, "database_unavailable");
-        const observationRef = context.req.param("observationRef");
-        const decoded = decodeAttributeObservationRef(observationRef);
-        if (decoded === undefined)
-          return failure(context, 400, "invalid_observation_ref");
-        const now = clock.now();
-        return database.withReadSnapshot(() => {
-          const found = resolveAttributeNode(
-            database,
-            context.req.param("nodeId"),
-            now,
-            telemetry.snapshots,
-          );
-          if (found === undefined)
-            return failure(context, 404, "node_not_found");
-          const key = context.req.param("key");
-          const observation = database.readAttributeObservationByRef(
-            found.nodeId,
-            key,
-            decoded,
-          );
-          if (
-            observation === undefined ||
-            (found.retirement !== undefined &&
-              observation.provenance.observedAt > found.retirement.snapshotAt)
-          ) {
-            return failure(context, 404, "attribute_observation_not_found");
-          }
-          return context.json(
-            {
-              nodeId: found.nodeId,
-              key,
-              ...observation,
-            },
-            200,
-          );
-        });
-      },
-    )
     .get(
       "/nodes/:nodeId/attributes/:key/revisions",
       scalarQuery("at", "from", "limit", "cursor"),

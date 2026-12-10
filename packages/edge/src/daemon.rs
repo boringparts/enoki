@@ -196,7 +196,7 @@ async fn collect_builtin(
         let started = Instant::now();
         let context = CollectionContext { observed_at: now() };
         match timeout(limit, collector.collect(&context)).await {
-            Ok(Ok(Some(output))) => match normalize(output) {
+            Ok(Ok(Some(output))) => match normalize(output, context.observed_at) {
                 Ok(output) => observations.publish(
                     collector.as_ref(),
                     context.observed_at,
@@ -330,7 +330,9 @@ async fn collect_script(
         let previous = status.get();
         script.last_run_at = previous.cursor;
         let collected = match script.collect(&context).await {
-            Ok(Some(output)) => normalize(output).map_err(|error| error.to_string()),
+            Ok(Some(output)) => {
+                normalize(output, context.observed_at).map_err(|error| error.to_string())
+            }
             Ok(None) => {
                 observations.record_empty(script.id(), started);
                 continue;

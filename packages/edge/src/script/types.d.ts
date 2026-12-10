@@ -66,7 +66,8 @@ export interface CollectorOutput {
       anchors: string[];
       globalAddresses?: string[];
       lanAddresses?: Array<{ interface: string; cidr: string; address: string; mac?: string }>;
-      attributes?: Record<string, string | number | boolean | null>;
+      name?: string;
+      contact?: { active: boolean; lastSeenAt?: number };
     }>;
     hostedGuestMacs?: Array<{ mac: string; interface: string }>;
   };

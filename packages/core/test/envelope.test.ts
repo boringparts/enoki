@@ -70,3 +70,36 @@ void it("requires a positive integer lease on every envelope and normalizes acce
   ])
     assert.equal(observationEnvelopeSchema.safeParse(candidate).success, false);
 });
+
+void it("accepts protocol-neutral discoveries and rejects neighbor attributes and invalid contact times", () => {
+  const neighbor = {
+    anchors: ["discovery:device"],
+    name: "Device",
+    contact: { active: false, lastSeenAt: 100 },
+  };
+  const envelope = (peer: unknown) => ({
+    observerId: "router",
+    envelopeId: "discovery-1",
+    collectorId: "discovery",
+    collectorVersion: "1",
+    observedAt: 100,
+    leaseMs: 1000,
+    output: { topology: { neighbors: [peer] } },
+  });
+  assert.equal(
+    observationEnvelopeSchema.safeParse(envelope(neighbor)).success,
+    true,
+  );
+  for (const invalid of [
+    { ...neighbor, attributes: { "sys.name": "spoof" } },
+    { ...neighbor, name: "two\nlines" },
+    { ...neighbor, name: " " },
+    { ...neighbor, contact: { active: false, lastSeenAt: -1 } },
+    { ...neighbor, contact: { active: true, lastSeenAt: 101 } },
+  ]) {
+    assert.equal(
+      observationEnvelopeSchema.safeParse(envelope(invalid)).success,
+      false,
+    );
+  }
+});

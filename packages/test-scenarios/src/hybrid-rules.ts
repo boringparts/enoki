@@ -213,7 +213,6 @@ export default {
     const columns = [
       { key: "node" as const, label: "节点" },
       { key: "dnsName" as const, label: "Tailnet DNS" },
-      { key: "transport" as const, label: "链路模式" },
       { key: "state" as const, label: "状态" },
     ];
     const tailnetTitles = new Set([
@@ -232,12 +231,9 @@ export default {
         continue;
       }
       const dnsName = node.attr<string>("overlay.dns_name");
-      const transport = node.attr<string>("overlay.tailnet.transport");
-      if (dnsName === undefined && transport === undefined) continue;
       rows.push({
         node: node.title,
         dnsName: dnsName ?? null,
-        transport: transport ?? null,
         state: node.nodeIndicator,
       });
     }
