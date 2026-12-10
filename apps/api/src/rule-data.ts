@@ -1428,6 +1428,7 @@ export function createQueryContext(
     let incompleteFrom: number | undefined;
     let latestInputAt: number | undefined;
     let staleInput = false;
+    let staleFreshnessCheck = false;
     diagnostics.ruleRuns++;
     try {
       const { verdict, measurement } = executeProbe(
@@ -1461,7 +1462,10 @@ export function createQueryContext(
             },
           });
           if (reading === undefined) return undefined;
-          staleInput ||= reading.leaseExpired === true;
+          if (reading.leaseExpired === true) {
+            if (request.kind === "fresh") staleFreshnessCheck = true;
+            else staleInput = true;
+          }
           if (request.kind !== "health") {
             const inputAt =
               reading.observedAt ?? reading.provenance?.observedAt;
@@ -1503,7 +1507,8 @@ export function createQueryContext(
         ownerNodeId,
         ...(targetAddress === undefined ? {} : { targetAddress }),
         verdict,
-        staleInput,
+        staleInput:
+          staleInput || (staleFreshnessCheck && verdict.state === "unknown"),
         signals,
         measurement,
         ...(latestInputAt === undefined ? {} : { latestInputAt }),
