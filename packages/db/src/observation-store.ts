@@ -6,12 +6,9 @@ import {
   encodeDisconnectionRecordRef,
   encodeTimelineEventRef,
   hasTopology,
-  planAttributeConfirmation,
   planTopologyLease,
   planIdentityPromotion,
-  replayAttributeConfirmations,
   resolveNeighborId,
-  type AttributeConfirmation,
   type AttributeRevision,
   type AttributeRevisionCursor,
   type AttributeRevisionEntry,
@@ -25,22 +22,17 @@ import {
   type NodeSurface,
   type ObservationEnvelope,
   type Provenance,
-  type StampedAttribute,
   type TimelineCursor,
   type TimelineEventEntry,
   type TopologyOutput,
 } from "@enoki/core";
 
+import {
+  createAttributeIntervals,
+  latestAttributeConfirmation,
+} from "./attribute-intervals.ts";
 import { collectTimelineSlice } from "./timeline-cursor.ts";
 
-type ObservationStamp = Pick<
-  ObservationEnvelope,
-  | "observerId"
-  | "collectorId"
-  | "collectorVersion"
-  | "envelopeId"
-  | "observedAt"
->;
 export type StoredTopologyClaim = {
   observerId: string;
   nodeId?: string;
@@ -92,22 +84,6 @@ type RevisionRow = Confirmation & {
   previousValue: string | null;
   firstMs: number;
 };
-type StampedAttributeRow = Omit<StampedAttribute, "value" | "previousValue"> & {
-  value: string;
-  previousValue: string | null;
-};
-
-function stampedAttribute(row: StampedAttributeRow): StampedAttribute {
-  return {
-    firstMs: row.firstMs,
-    lastConfirmedMs: row.lastConfirmedMs,
-    value: JSON.parse(row.value) as AttributeValue,
-    ...(row.previousValue === null
-      ? {}
-      : { previousValue: JSON.parse(row.previousValue) as AttributeValue }),
-  };
-}
-
 function attributeRevision(row: RevisionRow): AttributeRevision {
   return {
     value: JSON.parse(row.value) as AttributeValue,
@@ -184,19 +160,6 @@ export function createObservationStore(
       observed_at INTEGER NOT NULL,
       PRIMARY KEY (observer_id, observed_at)
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS attribute_confirmations (
-      node_id INTEGER NOT NULL REFERENCES topology_nodes(id),
-      key TEXT NOT NULL,
-      value TEXT NOT NULL,
-      observer_id TEXT NOT NULL,
-      collector_id TEXT NOT NULL,
-      collector_version TEXT NOT NULL,
-      envelope_id TEXT NOT NULL,
-      observed_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE INDEX IF NOT EXISTS confirmations_by_node ON attribute_confirmations(
-      node_id, key, observed_at, observer_id, collector_id, envelope_id
-    );
     CREATE TABLE IF NOT EXISTS attribute_revisions (
       node_id INTEGER NOT NULL REFERENCES topology_nodes(id),
       key TEXT NOT NULL,
@@ -210,20 +173,6 @@ export function createObservationStore(
     COMMIT;
   `);
 
-  if (
-    !sqlite
-      .prepare(
-        "SELECT 1 FROM pragma_table_info('topology_intervals') WHERE name = 'collector_version'",
-      )
-      .get()
-  )
-    sqlite.exec(`
-      ALTER TABLE topology_intervals ADD COLUMN collector_version TEXT;
-      UPDATE topology_intervals AS t SET collector_version = (
-        SELECT c.collector_version FROM attribute_confirmations c
-        WHERE c.observer_id = t.observer_id AND c.envelope_id = t.envelope_id LIMIT 1
-      ) WHERE json_array_length(output, '$.neighbors') > 0;
-    `);
   if (sqlite.prepare("PRAGMA user_version").get()?.user_version === 0)
     sqlite.exec("PRAGMA user_version = 1");
   const findIdentity = sqlite.prepare(
@@ -239,68 +188,10 @@ export function createObservationStore(
   const mergeIdentities = sqlite.prepare(
     "UPDATE topology_identities SET node_id = ? WHERE node_id = ?",
   );
-  const mergeConfirmations = sqlite.prepare(
-    "UPDATE attribute_confirmations SET node_id = ? WHERE node_id = ?",
-  );
-  const clearRevisions = sqlite.prepare(
-    "DELETE FROM attribute_revisions WHERE node_id = ?",
-  );
   const mergeAliases = sqlite.prepare(
     "UPDATE topology_nodes SET alias_of = ? WHERE id = ? OR alias_of = ?",
   );
-  const confirmationKeys = sqlite.prepare(
-    "SELECT DISTINCT key FROM attribute_confirmations WHERE node_id = ?",
-  );
-  const clearFieldRevisions = sqlite.prepare(
-    "DELETE FROM attribute_revisions WHERE node_id = ? AND key = ?",
-  );
-  const fieldConfirmations = sqlite.prepare(`
-    SELECT observed_at AS observedAt, value FROM attribute_confirmations
-    WHERE node_id = ? AND key = ?
-    ORDER BY observed_at ASC, observer_id ASC, collector_id ASC, envelope_id ASC
-  `);
-  const latestRevision = sqlite.prepare(`
-    SELECT value, previous_value AS previousValue, first_ms AS firstMs, last_confirmed_ms AS lastConfirmedMs
-    FROM attribute_revisions WHERE node_id = ? AND key = ?
-    ORDER BY first_ms DESC LIMIT 1
-  `);
-  const confirmRevision = sqlite.prepare(`
-    UPDATE attribute_revisions SET last_confirmed_ms = ?
-    WHERE node_id = ? AND key = ? AND first_ms = ?
-  `);
-  const addRevision = sqlite.prepare(`
-    INSERT INTO attribute_revisions(node_id, key, value, previous_value, first_ms, last_confirmed_ms)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  function insertRevision(
-    nodeId: number,
-    key: string,
-    { value, previousValue, firstMs, lastConfirmedMs }: StampedAttribute,
-  ): void {
-    addRevision.run(
-      nodeId,
-      key,
-      JSON.stringify(value),
-      previousValue === undefined ? null : JSON.stringify(previousValue),
-      firstMs,
-      lastConfirmedMs,
-    );
-  }
-  function rebuildRevisions(nodeId: number, key: string): void {
-    clearFieldRevisions.run(nodeId, key);
-    const rows = fieldConfirmations.all(nodeId, key) as Pick<
-      Confirmation,
-      "value" | "observedAt"
-    >[];
-    const confirmations = rows.map(
-      ({ observedAt, value }): AttributeConfirmation => ({
-        observedAt,
-        value: JSON.parse(value) as AttributeValue,
-      }),
-    );
-    for (const revision of replayAttributeConfirmations(confirmations))
-      insertRevision(nodeId, key, revision);
-  }
+  const attributeIntervals = createAttributeIntervals(sqlite);
   function bind(anchors: readonly string[], observerId?: string): number {
     const identities = anchors.map((anchor) => `anchor:${anchor}`);
     const lookup = (identity: string) =>
@@ -329,17 +220,8 @@ export function createObservationStore(
     const nodeId = plan.nodeId ?? Number(addNode.run().lastInsertRowid);
     for (const obsolete of plan.aliases) {
       mergeIdentities.run(nodeId, obsolete);
-      mergeConfirmations.run(nodeId, obsolete);
-      clearRevisions.run(obsolete);
       mergeAliases.run(nodeId, obsolete, obsolete);
       mergeNodeKnowledge(publicNodeId(nodeId), publicNodeId(obsolete));
-    }
-    if (plan.aliases.length > 0) {
-      for (const { key } of confirmationKeys.all(nodeId) as {
-        key: string;
-      }[]) {
-        rebuildRevisions(nodeId, key);
-      }
     }
     for (const identity of identities) addIdentity.run(identity, nodeId);
     return nodeId;
@@ -368,53 +250,6 @@ export function createObservationStore(
   const addSelfObservation = sqlite.prepare(
     "INSERT INTO self_observations VALUES (?, ?) ON CONFLICT DO NOTHING",
   );
-  const addConfirmation = sqlite.prepare(
-    "INSERT INTO attribute_confirmations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  );
-  function recordAttributes(
-    envelope: ObservationStamp,
-    nodeId: number,
-    attributes: Record<string, AttributeValue> | undefined,
-  ): void {
-    const {
-      observerId,
-      collectorId,
-      collectorVersion,
-      envelopeId,
-      observedAt,
-    } = envelope;
-    for (const [key, value] of Object.entries(attributes ?? {})) {
-      const json = JSON.stringify(value);
-      addConfirmation.run(
-        nodeId,
-        key,
-        json,
-        observerId,
-        collectorId,
-        collectorVersion,
-        envelopeId,
-        observedAt,
-      );
-      const row = latestRevision.get(nodeId, key) as
-        | StampedAttributeRow
-        | undefined;
-      const current = row === undefined ? undefined : stampedAttribute(row);
-      const update = planAttributeConfirmation(current, { value, observedAt });
-      if (update.kind === "replay") {
-        rebuildRevisions(nodeId, key);
-      } else if (update.kind === "confirm") {
-        confirmRevision.run(
-          update.revision.lastConfirmedMs,
-          nodeId,
-          key,
-          update.revision.firstMs,
-        );
-      } else {
-        insertRevision(nodeId, key, update.revision);
-      }
-    }
-  }
-
   const nextInterval = sqlite.prepare(`
     SELECT valid_from FROM topology_intervals
     WHERE observer_id = ? AND collector_id = ? AND (valid_from, envelope_id) > (?, ?)
@@ -535,19 +370,10 @@ export function createObservationStore(
     WHERE t.valid_from <= ? AND t.valid_to > ? AND r.node_id IS NULL
     ORDER BY nodeId ASC, t.observer_id ASC
   `);
-  const latestConfirmationJoin = `
-    JOIN attribute_confirmations c ON c.rowid = (
-      SELECT f.rowid FROM attribute_confirmations f
-      WHERE f.node_id = rev.node_id AND f.key = rev.key
-        AND f.observed_at BETWEEN rev.first_ms AND min(rev.last_confirmed_ms, ?)
-      ORDER BY f.observed_at DESC, f.observer_id DESC, f.collector_id DESC, f.envelope_id DESC
-      LIMIT 1
-    )
-  `;
   const revisionSelect = `
     SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.value,
-      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
-      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.value ->> 0 AS observedAt,
+      c.value ->> 4 AS observerId, c.value ->> 1 AS collectorId, c.value ->> 3 AS collectorVersion
   `;
   const readRevisions = sqlite.prepare(`
     WITH visible AS (
@@ -557,7 +383,7 @@ export function createObservationStore(
     )
     ${revisionSelect}
     FROM visible rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     WHERE precedence = 1 ORDER BY rev.node_id, rev.key
   `);
   const readSingleNodeAttributes = sqlite.prepare(`
@@ -568,13 +394,13 @@ export function createObservationStore(
     )
     ${revisionSelect}
     FROM visible rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     WHERE precedence = 1 ORDER BY rev.key
   `);
   const readSingleNodeAttribute = sqlite.prepare(`
     ${revisionSelect}
     FROM attribute_revisions rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     WHERE rev.node_id = ? AND rev.key = ? AND rev.first_ms <= ?
     ORDER BY rev.first_ms DESC
     LIMIT 1
@@ -588,33 +414,33 @@ export function createObservationStore(
     WITH visible AS (SELECT * FROM attribute_revisions WHERE node_id = ? AND first_ms <= ?)
     ${revisionSelect}
     FROM visible rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     ORDER BY firstMs DESC, rev.node_id, rev.key
   `);
   const attributeTimelineAll = sqlite.prepare(`
     SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.value,
-      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
-      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.value ->> 0 AS observedAt,
+      c.value ->> 4 AS observerId, c.value ->> 1 AS collectorId, c.value ->> 3 AS collectorVersion
     FROM attribute_revisions rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     WHERE rev.first_ms BETWEEN ? AND ?
     ORDER BY rev.first_ms DESC
   `);
   const attributeTimelineByNode = sqlite.prepare(`
     SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.value,
-      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
-      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.value ->> 0 AS observedAt,
+      c.value ->> 4 AS observerId, c.value ->> 1 AS collectorId, c.value ->> 3 AS collectorVersion
     FROM attribute_revisions rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     WHERE rev.node_id = ? AND rev.first_ms BETWEEN ? AND ?
     ORDER BY rev.first_ms DESC
   `);
   const attributeTimelineByKey = sqlite.prepare(`
     SELECT printf('n%08d', rev.node_id) AS nodeId, rev.key, rev.value,
-      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.observed_at AS observedAt,
-      c.observer_id AS observerId, c.collector_id AS collectorId, c.collector_version AS collectorVersion
+      rev.previous_value AS previousValue, rev.first_ms AS firstMs, c.value ->> 0 AS observedAt,
+      c.value ->> 4 AS observerId, c.value ->> 1 AS collectorId, c.value ->> 3 AS collectorVersion
     FROM attribute_revisions rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     WHERE rev.node_id = ? AND rev.key = ? AND rev.first_ms = ?
     LIMIT 1
   `);
@@ -622,10 +448,10 @@ export function createObservationStore(
     INSERT INTO disconnection_records VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
   `);
   const attributeKeysAt = sqlite.prepare(
-    "SELECT DISTINCT key FROM attribute_confirmations WHERE node_id = ? AND observed_at <= ? ORDER BY key",
+    "SELECT DISTINCT key FROM attribute_revisions WHERE node_id = ? AND first_ms <= ? ORDER BY key",
   );
   const firstAttributeObservation = sqlite.prepare(
-    "SELECT min(observed_at) AS observedAt FROM attribute_confirmations WHERE node_id = ? AND key = ? AND observed_at <= ?",
+    "SELECT min(first_ms) AS observedAt FROM attribute_revisions WHERE node_id = ? AND key = ? AND first_ms <= ?",
   );
   const attributeRevisionsPage = sqlite.prepare(`
     WITH visible AS (
@@ -636,7 +462,7 @@ export function createObservationStore(
     )
     ${revisionSelect}
     FROM visible rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     ORDER BY rev.first_ms DESC
   `);
   const attributeRevisionsPageAfterCursor = sqlite.prepare(`
@@ -649,7 +475,7 @@ export function createObservationStore(
     )
     ${revisionSelect}
     FROM visible rev
-    ${latestConfirmationJoin}
+    ${latestAttributeConfirmation}
     ORDER BY rev.first_ms DESC
   `);
   const disconnectionSummaryColumns = `
@@ -824,8 +650,8 @@ export function createObservationStore(
     FROM resolved
   `);
   const hasAttributeConfirmationAt = sqlite.prepare(`
-    SELECT 1 FROM attribute_confirmations
-    WHERE node_id = ? AND observed_at <= ?
+    SELECT 1 FROM attribute_revisions
+    WHERE node_id = ? AND first_ms <= ?
     LIMIT 1
   `);
   const claimSelect = `
@@ -842,12 +668,6 @@ export function createObservationStore(
       coalesce(
         t.collector_version,
         o.collector_version,
-        (
-          SELECT c.collector_version
-          FROM attribute_confirmations c
-          WHERE c.observer_id = t.observer_id AND c.envelope_id = t.envelope_id
-          LIMIT 1
-        ),
         ''
       ) AS collectorVersion,
       t.envelope_id AS envelopeId,
@@ -1113,7 +933,8 @@ export function createObservationStore(
           }
         }
       }
-      recordAttributes(envelope, nodeId, attributes);
+      for (const [key, value] of Object.entries(attributes ?? {}))
+        attributeIntervals.record(nodeId, key, value, envelope);
     },
     nodeIdForObserver: (observerId: string): string | undefined =>
       findObserver(`observer:${observerId}`),

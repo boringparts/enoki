@@ -120,30 +120,6 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       sqlite,
       knowledge.mergeNodeKnowledge,
     );
-    if (missingObservationMeta && !observationColumns.has("payload")) {
-      sqlite.exec("BEGIN IMMEDIATE");
-      try {
-        sqlite.exec(`
-          UPDATE observations AS o
-          SET
-            collector_id = coalesce(
-              collector_id,
-              (SELECT c.collector_id FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
-              (SELECT t.collector_id FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
-            ),
-            collector_version = coalesce(
-              collector_version,
-              (SELECT c.collector_version FROM attribute_confirmations c WHERE c.observer_id = o.observer_id AND c.envelope_id = o.envelope_id LIMIT 1),
-              (SELECT t.collector_version FROM topology_intervals t WHERE t.observer_id = o.observer_id AND t.envelope_id = o.envelope_id LIMIT 1)
-            )
-          WHERE collector_id IS NULL OR collector_version IS NULL
-        `);
-        sqlite.exec("COMMIT");
-      } catch (error) {
-        sqlite.exec("ROLLBACK");
-        throw error;
-      }
-    }
     const metrics = createMetricStore(sqlite);
     const lenses = createLensStore(sqlite);
     const probes = createProbeStore(sqlite);
