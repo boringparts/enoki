@@ -966,11 +966,17 @@ export function createAlertService({
         );
       }
     }
+    // A freshness check can report an expired auxiliary input while the rule
+    // makes an explicit decision from newly arrived input.
+    const hasExpiredInput =
+      evaluation.staleInput ||
+      staleProbeInput ||
+      (evaluation.staleFreshnessCheck && !advanceDebounce);
     if (
       !params.historicalRewind &&
       batchScope?.isHistoricalPass !== true &&
       now < leaseExpiryGraceUntil() &&
-      (evaluation.staleInput || staleProbeInput)
+      hasExpiredInput
     ) {
       return {
         transition: undefined,
@@ -982,7 +988,7 @@ export function createAlertService({
     const staleInput =
       evaluation.result.status === "evaluated" &&
       evaluation.result.verdict.state === "unknown" &&
-      (evaluation.staleInput || staleProbeInput);
+      hasExpiredInput;
     const transition = applyAlertEvaluation({
       alertKey: rule.path,
       alertId: alertIdFromKey(rule.path),

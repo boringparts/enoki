@@ -945,6 +945,19 @@ void it("preserves the incident and pauses repeats through input expiry without 
       hostEnvelope("nas", "n-init", t0, { leaseMs: 3_600_000, load: 10 }),
     );
 
+    const auxiliary = hostEnvelope("nas", "n-aux", t0, {
+      leaseMs: 15_000,
+      load: 1,
+    });
+    await client.ingest(edgeToken, {
+      ...auxiliary,
+      collectorId: "auxiliary",
+      output: {
+        ...auxiliary.output,
+        metrics: [{ key: "aux.load", value: 1, unit: "count", kind: "gauge" }],
+      },
+    });
+
     const pull = workspacePullSchema.parse(
       await (await request("/api/workspace/pull")).json(),
     );
@@ -959,9 +972,10 @@ export default {
   ttlSeconds: 40,
   debounce: 2,
   evaluate(ctx) {
+    const supplemental = ctx.self.isFresh("aux.load");
     const load = ctx.self.metric("sys.load");
     if (load === undefined || load === 42) return ctx.unknown();
-    if (load >= 90) return ctx.critical({ value: load, unit: ctx.units.percent });
+    if (load >= 90) return ctx.critical({ value: supplemental ? load + 1 : load, unit: ctx.units.percent });
     return ctx.ok();
   }
 } satisfies AlertDefinition;`,

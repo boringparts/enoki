@@ -1793,6 +1793,7 @@ export function evaluateAlert(
   concreteSignals: AlertSignal[];
   inputTimes: ReadonlyMap<string, number>;
   staleInput: boolean;
+  staleFreshnessCheck: boolean;
   readProbeIds: readonly string[];
   readAllProbes: boolean;
   nextExpiryAt: number;
@@ -1829,6 +1830,7 @@ export function evaluateAlert(
   const dependencies = new Map<string, AlertSignal>();
   const inputTimes = new Map<string, number>();
   let staleInput = false;
+  let staleFreshnessCheck = false;
   const concreteDependencies = new Map<string, AlertSignal>();
   let probeReads: {
     readonly probeIds: readonly string[];
@@ -1901,7 +1903,10 @@ export function evaluateAlert(
           ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
         });
         if (reading === undefined) return undefined;
-        staleInput ||= reading.leaseExpired === true;
+        if (reading.leaseExpired === true) {
+          if (request.kind === "fresh") staleFreshnessCheck = true;
+          else staleInput = true;
+        }
         const inputAt =
           request.kind === "health"
             ? frame.observedNodes.get(request.nodeId)?.lastSelfAt
@@ -1961,6 +1966,7 @@ export function evaluateAlert(
         concreteSignals: [...concreteDependencies.values()],
         inputTimes,
         staleInput,
+        staleFreshnessCheck,
         readProbeIds: probeReads.probeIds,
         readAllProbes:
           probeReads.allProbes || binding.dependencies?.probes === true,
@@ -1974,6 +1980,7 @@ export function evaluateAlert(
       concreteSignals: [...concreteDependencies.values()],
       inputTimes,
       staleInput,
+      staleFreshnessCheck,
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,
@@ -1992,6 +1999,7 @@ export function evaluateAlert(
       concreteSignals: [...concreteDependencies.values()],
       inputTimes,
       staleInput,
+      staleFreshnessCheck,
       readProbeIds: probeReads.probeIds,
       readAllProbes: probeReads.allProbes,
       nextExpiryAt,
