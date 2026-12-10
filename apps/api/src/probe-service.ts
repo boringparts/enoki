@@ -93,11 +93,14 @@ export function createProbeService(
         signals: ProbeSignal[];
       };
 
+  type IsInputEvent = (signal: ProbeSignal, at: number) => boolean;
+
   function run(
     rule: ProbeRevision,
     frame: ObservationFrame,
     now: number,
     query?: QueryContext,
+    isInputEvent?: IsInputEvent,
   ): RunResult {
     const at = frame.topology.at;
     const evalNow = Math.max(now, at);
@@ -116,6 +119,7 @@ export function createProbeService(
         reportEvaluation,
         {
           onRead: recordRead,
+          ...(isInputEvent === undefined ? {} : { isInputEvent }),
           getRunner: () => probeRunnerFor(rule),
           query:
             query ??
@@ -223,6 +227,7 @@ export function createProbeService(
       rule: ProbeRevision;
       trigger: string;
       recordedHistory: boolean;
+      isInputEvent?: IsInputEvent;
     };
     const pendingLive = new Map<string, LiveTrigger>();
     const historicalDependencies = new Map<
@@ -269,7 +274,12 @@ export function createProbeService(
             database,
             frame(Math.max(now, time)).retired,
           ),
-        updateLive: ({ rule, trigger, recordedHistory }: LiveTrigger): void => {
+        updateLive: ({
+          rule,
+          trigger,
+          recordedHistory,
+          isInputEvent,
+        }: LiveTrigger): void => {
           const previous = scheduled.get(rule.path);
           if (previous !== undefined && previous.evaluatedAt > now) return;
           const frontierAt = replay ? Math.max(now, wallNow?.() ?? now) : now;
@@ -280,6 +290,7 @@ export function createProbeService(
             currentFrame,
             frontierAt,
             queryAt(frontierAt),
+            isInputEvent,
           );
           // Expiry belongs to the sweep even if the queued trigger was fresh
           // at admission. Leave the prior schedule available for that sweep.
@@ -334,6 +345,10 @@ export function createProbeService(
               }),
             ),
           );
+        const isInputEvent = replay
+          ? undefined
+          : (signal: ProbeSignal, inputAt: number) =>
+              at === inputAt && touched.has(signalKey(signal));
         const trigger = probeEnvelopeTrigger(change);
         const livePaths = database.probesForSignals(signals);
         const liveTargetChanged = (rule: ProbeRevision): boolean => {
@@ -393,7 +408,13 @@ export function createProbeService(
                 -Infinity) <= previous.at
             )
               continue;
-            const result = run(rule, currentFrame, now, queryAt(at));
+            const result = run(
+              rule,
+              currentFrame,
+              now,
+              queryAt(at),
+              isInputEvent,
+            );
             historicalDependencies.set(rule.revisionId, {
               at,
               result,
@@ -439,6 +460,7 @@ export function createProbeService(
             rule,
             trigger,
             recordedHistory,
+            ...(isInputEvent === undefined ? {} : { isInputEvent }),
           });
         }
       }

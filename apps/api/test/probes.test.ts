@@ -1546,6 +1546,79 @@ export default {
   });
 });
 
+void it("records explicit unknown from a new probe sample during startup grace", async () => {
+  await (
+    await createTestWorld({ leaseExpiryGraceMs: 60_000 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const t0 = world.clock.now();
+    const { edgeToken } = await client.issueEdgeToken("grace-node");
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("grace-node", "base", t0, { rttMs: 1 }),
+    );
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("grace-node", "aux", t0, {
+        collectorId: "auxiliary",
+        leaseMs: 5_000,
+        ip: "auxiliary",
+      }),
+    );
+    const activatedAt = t0;
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/optional.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Optional detail",
+  source: "grace-node",
+  evaluate(ctx) {
+    const auxiliaryFresh = ctx.self.isFresh("egress.ai.ip");
+    const rtt = ctx.self.metric("egress.ai.rtt_ms");
+    if (rtt === 7) return ctx.unknown();
+    return ctx.up({ value: auxiliaryFresh ? 1 : 0 });
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+    world.clock.advance(10_000);
+    const before = probeResultResponseSchema.parse(
+      await (await request("/api/probes/optional/result")).json(),
+    );
+    assert.equal(before.status === "evaluated" && before.verdict.state, "up");
+
+    const nextAt = world.clock.advance(1_000);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("grace-node", "next", nextAt, { rttMs: 7 }),
+    );
+    const { evaluations } = probeEvaluationsResponseSchema.parse(
+      await (await request("/api/probes/optional/evaluations")).json(),
+    );
+    assert.deepEqual(
+      evaluations
+        .toSorted((a, b) => a.observedAt - b.observedAt)
+        .map((entry) => [
+          entry.observedAt,
+          entry.outcome.status === "evaluated"
+            ? entry.outcome.verdict.state
+            : entry.outcome.status,
+        ]),
+      [
+        [activatedAt, "up"],
+        [nextAt, "unknown"],
+      ],
+    );
+  });
+});
+
 void it("only evaluates probe snapshots an alert reads during sweeps and ingestion", async () => {
   await (
     await createTestWorld({ leaseExpiryGraceMs: 0 })

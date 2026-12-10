@@ -1683,10 +1683,12 @@ export function evaluateProbe(
   report: Observability["probeEvaluationFinished"],
   {
     onRead,
+    isInputEvent,
     getRunner = () => probeRunnerFor(rule),
     query = createQueryContext(database, frame.topology.at, now, frame),
   }: {
     onRead?: (request: ProbeRead) => void;
+    isInputEvent?: (signal: ProbeSignal, at: number) => boolean;
     getRunner?: () => ReturnType<typeof probeRunnerFor>;
     query?: QueryContext;
   } = {},
@@ -1716,6 +1718,7 @@ export function evaluateProbe(
   let nextExpiryAt = Infinity;
   let staleInput = false;
   let staleFreshnessCheck = false;
+  let hasFreshInputEvent = false;
   const { verdict, measurement } = executeProbe(
     rule,
     frame.topology.at,
@@ -1756,6 +1759,23 @@ export function evaluateProbe(
         if (request.kind === "fresh") staleFreshnessCheck = true;
         else staleInput = true;
       }
+      const inputAt = reading.observedAt ?? reading.provenance?.observedAt;
+      if (
+        isInputEvent !== undefined &&
+        !hasFreshInputEvent &&
+        !reading.stale &&
+        reading.leaseExpired !== true &&
+        inputAt !== undefined
+      ) {
+        hasFreshInputEvent = isInputEvent(
+          {
+            nodeId: database.resolveNodeId(request.nodeId),
+            key: request.key,
+            kind: reading.signalKind ?? "health",
+          },
+          inputAt,
+        );
+      }
       if (!reading.stale && reading.expiryAt !== undefined) {
         nextExpiryAt = Math.min(nextExpiryAt, reading.expiryAt);
       }
@@ -1774,8 +1794,13 @@ export function evaluateProbe(
     measurement,
     signals: [...dependencies.values()],
     nextExpiryAt,
+    // A new sample can explicitly produce unknown while an auxiliary freshness
+    // check happens to see an expired input.
     staleInput:
-      staleInput || (staleFreshnessCheck && verdict.state === "unknown"),
+      staleInput ||
+      (staleFreshnessCheck &&
+        !hasFreshInputEvent &&
+        verdict.state === "unknown"),
   };
 }
 
