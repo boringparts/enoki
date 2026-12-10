@@ -11,7 +11,19 @@ void it("opens persistent databases in WAL mode", () => {
   const directory = mkdtempSync(join(tmpdir(), "enoki-wal-"));
   const path = join(directory, "center.db");
   try {
-    openDatabase(path).close();
+    const db = openDatabase(path);
+    try {
+      assert.equal(
+        db.sqlite.prepare("PRAGMA synchronous").get()?.synchronous,
+        1,
+      );
+      assert.equal(
+        db.sqlite.prepare("PRAGMA busy_timeout").get()?.timeout,
+        5000,
+      );
+    } finally {
+      db.close();
+    }
     const sqlite = new DatabaseSync(path);
     try {
       assert.equal(
@@ -205,6 +217,13 @@ void it("coalesces topology and collector leases and rematerializes a late topol
           db.readTopologyClaims({ at })[0]?.provenance.observedAt,
           confirmed,
         );
+      const peer = db.readObservations(15).identities.get("anchor:wg:peer");
+      assert.ok(peer);
+      assert.deepEqual(db.readNeighborDiscoveryAt(peer, 15), {
+        observedAt: 10,
+        lastSeenAt: 10,
+        name: "a",
+      });
       add(5, 1, "b");
       for (const at of [4, 5, 6, 10, 11, 20, 21, 30, 31]) {
         const expected = [6, 11, 21, 31].includes(at)
@@ -389,10 +408,67 @@ void it("retains cutoff baselines and removes expired history at one observation
         cutoff + 3,
       );
     }
-    db.maintainHistory(now);
-    db.maintainHistory(now);
     const id = db.nodeIdForObserver("router");
     assert.ok(id);
+    const probePath = "probes/network.ts";
+    const revision = db.activateRule(probePath, cutoff - 5, {
+      path: probePath,
+      source: "export default {}",
+      hash: "v1",
+      javascript: "exports.default = {}",
+      binding: {
+        kind: "probe",
+        header: { name: "Network", source: "router" },
+        sourceId: "router",
+        refs: {},
+      },
+    });
+    assert.ok(revision);
+    for (const observedAt of [cutoff - 1, cutoff, cutoff + 1]) {
+      db.appendObservations([], cutoff + 3, {
+        observerId: "router",
+        report: {
+          startedAt: observedAt - 1,
+          recoveredAt: observedAt,
+          frozenSnapshot: { carrierUp: false },
+        },
+      });
+      db.recordProbeEvaluation({
+        probePath,
+        observedAt,
+        trigger: String(observedAt),
+        revisionId: revision.revisionId,
+        outcome: { status: "evaluated", verdict: { state: "up" } },
+      });
+      db.recordAlertTransition({
+        alertKey: "builtin:node-offline",
+        alertKind: "builtin",
+        scope: "node",
+        title: "Offline",
+        subjectNodeId: id,
+        observedAt,
+        previousRevisionId: 0,
+        revisionId: 0,
+        fromState: "ok",
+        toState: "critical",
+        cause: "realityChange",
+      });
+    }
+    db.maintainHistory(now);
+    db.maintainHistory(now);
+    for (const [table, time] of [
+      ["disconnection_records", "recovered_at"],
+      ["probe_evaluations", "observed_at"],
+      ["alert_transitions", "observed_at"],
+    ]) {
+      const actual = db.sqlite
+        .prepare(`SELECT ${time} AS at FROM ${table} ORDER BY ${time}`)
+        .all();
+      assert.deepEqual(
+        actual.map(({ at }) => at),
+        [cutoff, cutoff + 1],
+      );
+    }
     const baseline = db.readNodeAttributeRevisionWithRefAt(
       id,
       "name",
@@ -466,4 +542,61 @@ void it("retains cutoff baselines and removes expired history at one observation
   } finally {
     db.close();
   }
+});
+
+void it("bounds each maintenance pass and persists its watermark and baselines on reopen", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "enoki-retention-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "center.db");
+  const cutoff = 400 * 86_400_000;
+  const now = cutoff + 365 * 86_400_000;
+  const db = openDatabase(path);
+  try {
+    db.appendObservations(
+      Array.from({ length: 600 }, (_, index) => ({
+        observerId: "router",
+        envelopeId: String(index),
+        collectorId: "network",
+        collectorVersion: "1",
+        observedAt: cutoff - 600 + index,
+        leaseMs: 650,
+        output: {
+          attributes: { label: "router" },
+          topology: { anchors: ["wg:router"] },
+        },
+      })),
+      cutoff,
+    );
+    db.maintainHistory(now);
+    assert.equal(
+      db.sqlite.prepare("SELECT count(*) AS count FROM observations").get()
+        ?.count,
+      344,
+    );
+  } finally {
+    db.close();
+  }
+  const reopened = openDatabase(path);
+  t.after(() => reopened.close());
+  for (let pass = 0; pass < 3; pass++) reopened.maintainHistory(now);
+  assert.equal(
+    reopened.sqlite.prepare("SELECT count(*) AS count FROM observations").get()
+      ?.count,
+    0,
+  );
+  assert.equal(
+    reopened.readTopologyClaims({ at: cutoff })[0]?.provenance.observedAt,
+    cutoff - 1,
+  );
+  assert.equal(
+    reopened.readActiveCollectorLeases(cutoff)[0]?.validTo,
+    cutoff + 649,
+  );
+  const id = reopened.nodeIdForObserver("router");
+  assert.ok(id);
+  assert.equal(
+    reopened.readNodeAttributeRevisionWithRefAt(id, "label", cutoff)?.revision
+      .lastConfirmedMs,
+    cutoff - 1,
+  );
 });

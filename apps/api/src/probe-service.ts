@@ -803,7 +803,7 @@ export function createProbeService(
           });
         }
       });
-      if (maintain) lastSweep = now;
+      if (periodicSweep) lastSweep = now;
     },
     readProbe,
     readProbeResults,

@@ -62,7 +62,10 @@ export function createLeaseExtents(sqlite: DatabaseSync) {
       time: number,
       deadline: number,
       envelopeId: string,
-    ): boolean {
+    ): "append" | "backfill" | undefined {
+      const append = children(levels, -1, 1).every(
+        ({ last_ms }) => last_ms < time,
+      );
       const old = readLeaf.get(...source, time) as
         | { envelope_id: string }
         | undefined;
@@ -71,7 +74,7 @@ export function createLeaseExtents(sqlite: DatabaseSync) {
         Buffer.compare(Buffer.from(envelopeId), Buffer.from(old.envelope_id)) <=
           0
       )
-        return false;
+        return undefined;
 
       save.run(...source, 0, time, time, time, deadline, time, envelopeId);
       let bucket = time;
@@ -105,7 +108,7 @@ export function createLeaseExtents(sqlite: DatabaseSync) {
         )
           break;
       }
-      return true;
+      return append ? "append" : "backfill";
     }
 
     /**

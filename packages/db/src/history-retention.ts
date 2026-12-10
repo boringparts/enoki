@@ -90,6 +90,7 @@ export function createHistoryRetention(
   );
   const eraseExpired = [
     ["disconnection_records", "recovered_at"],
+    ["topology_anchor_sources", "last_deadline"],
     ["alert_transitions", "observed_at"],
     ["topology_intervals", "valid_to"],
     ["collector_leases", "valid_to"],

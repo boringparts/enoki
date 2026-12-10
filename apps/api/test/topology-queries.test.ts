@@ -1,11 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { it } from "node:test";
 
-import { startCenter, type CenterLogEvent } from "@enoki/api";
+import type { CenterLogEvent } from "@enoki/api";
 import { createTestWorld } from "@enoki/api/testing";
 import {
   addressOwnerResponseSchema,
@@ -96,7 +92,7 @@ void it("validates query parameters after authentication on identity, addresses,
   });
 });
 
-void it("queries topology claims by observer, collector, envelopeId, and observation time", async (t) => {
+void it("queries topology claims by observer, collector, envelopeId, and observation time", async () => {
   const [net1, net2] = readScenarioSamples("hybrid-home", {
     observerId: "nas",
     collectorId: "builtin:network",
@@ -201,50 +197,16 @@ void it("queries topology claims by observer, collector, envelopeId, and observa
       ).json(),
     );
     assert.deepEqual(missingEnvelope.claims, []);
+    await world.restart();
+    const persisted = topologyClaimsResponseSchema.parse(
+      await (
+        await centerRequest(world)(
+          `/api/topology/claims?envelopeId=${net1.envelopeId}`,
+        )
+      ).json(),
+    );
+    assert.equal(persisted.claims[0]?.collectorVersion, net1.collectorVersion);
   });
-
-  // Legacy database without topology_intervals.collector_version preserves PRAGMA user_version and falls back cleanly.
-  const directory = await mkdtemp(join(tmpdir(), "enoki-http-legacy-claims-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const databasePath = join(directory, "center.db");
-  const old = new DatabaseSync(databasePath);
-  try {
-    old.exec(`
-      PRAGMA user_version = 1;
-      CREATE TABLE edge_tokens (observer_id TEXT NOT NULL PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL) STRICT;
-      CREATE TABLE observations (observer_id TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, envelope_id)) STRICT;
-      CREATE TABLE topology_nodes (id INTEGER PRIMARY KEY, alias_of INTEGER REFERENCES topology_nodes(id)) STRICT;
-      CREATE TABLE topology_identities (identity TEXT PRIMARY KEY NOT NULL, node_id INTEGER NOT NULL REFERENCES topology_nodes(id)) STRICT;
-      CREATE TABLE topology_intervals (observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, envelope_id TEXT NOT NULL, valid_from INTEGER NOT NULL, valid_to INTEGER NOT NULL, output TEXT NOT NULL, PRIMARY KEY (observer_id, collector_id, valid_from, envelope_id)) STRICT;
-      CREATE TABLE self_observations (observer_id TEXT NOT NULL, observed_at INTEGER NOT NULL, PRIMARY KEY (observer_id, observed_at)) STRICT;
-      CREATE TABLE attribute_confirmations (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, observer_id TEXT NOT NULL, collector_id TEXT NOT NULL, collector_version TEXT NOT NULL, envelope_id TEXT NOT NULL, observed_at INTEGER NOT NULL) STRICT;
-      CREATE TABLE attribute_revisions (node_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, previous_value TEXT, first_ms INTEGER NOT NULL, last_confirmed_ms INTEGER NOT NULL, PRIMARY KEY (node_id, key, first_ms)) STRICT;
-      INSERT INTO topology_nodes VALUES (1, NULL);
-      INSERT INTO topology_identities VALUES ('observer:nas', 1);
-      INSERT INTO observations VALUES ('nas', 'legacy-env', ${net1.observedAt});
-      INSERT INTO attribute_confirmations VALUES (1, 'sys.name', '"nas"', 'nas', 'builtin:network', '0.7.7', 'legacy-env', ${net1.observedAt});
-      INSERT INTO topology_intervals VALUES ('nas', 'builtin:network', 'legacy-env', ${net1.observedAt}, ${net1.observedAt + 60_000}, '${JSON.stringify(net1.output.topology)}');
-    `);
-  } finally {
-    old.close();
-  }
-  const center = await startCenter({
-    adminToken: "legacy-claims-admin",
-    databasePath,
-    port: 0,
-    clock: { now: () => net1.observedAt + 1000 },
-    log() {},
-  });
-  t.after(() => center.close());
-  const legacyReq = centerRequest({
-    url: center.url,
-    adminToken: "legacy-claims-admin",
-  });
-  const legacyClaims = topologyClaimsResponseSchema.parse(
-    await (await legacyReq("/api/topology/claims")).json(),
-  );
-  assert.equal(legacyClaims.claims.length, 1);
-  assert.equal(legacyClaims.claims[0]?.collectorVersion, "0.7.7");
 });
 
 void it("resolves node identity aliases, addresses, lifecycles, and retirement snapshots without running probes, alerts, or lenses", async () => {

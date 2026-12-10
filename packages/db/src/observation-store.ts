@@ -202,6 +202,7 @@ export function createObservationStore(
     "UPDATE topology_nodes SET alias_of = ? WHERE id = ? OR alias_of = ?",
   );
   const attributeIntervals = createAttributeIntervals(sqlite);
+  const recordTopologyIntervals = createTopologyIntervals(sqlite);
   function bind(anchors: readonly string[], observerId?: string): number {
     const identities = anchors.map((anchor) => `anchor:${anchor}`);
     const lookup = (identity: string) =>
@@ -230,6 +231,7 @@ export function createObservationStore(
     const nodeId = plan.nodeId ?? Number(addNode.run().lastInsertRowid);
     for (const obsolete of plan.aliases) {
       mergeIdentities.run(nodeId, obsolete);
+      attributeIntervals.promote(nodeId, obsolete);
       mergeAliases.run(nodeId, obsolete, obsolete);
       mergeNodeKnowledge(publicNodeId(nodeId), publicNodeId(obsolete));
     }
@@ -238,15 +240,28 @@ export function createObservationStore(
   }
 
   const liveClaims = sqlite.prepare(`
-    SELECT DISTINCT a.value AS anchor, i.node_id AS nodeId
-    FROM topology_intervals t JOIN json_each(t.output, '$.anchors') a
-    JOIN topology_identities i ON i.identity = 'observer:' || t.observer_id
-    LEFT JOIN retirements r ON r.node_id = printf('n%08d', i.node_id) AND r.retired_at <= ?
-    WHERE t.valid_from <= ? AND t.valid_to > ? AND r.node_id IS NULL
+    WITH lookup AS (SELECT ? AS at)
+    SELECT DISTINCT s.anchor, i.node_id AS nodeId
+    FROM json_each(?) requested
+    CROSS JOIN topology_anchor_sources s ON s.anchor = requested.value
+    CROSS JOIN lookup
+    JOIN topology_intervals t ON t.rowid = (
+      SELECT latest.rowid FROM topology_intervals latest
+      WHERE latest.observer_id = s.observer_id AND latest.collector_id = s.collector_id
+        AND latest.valid_from <= lookup.at
+      ORDER BY latest.valid_from DESC LIMIT 1
+    )
+    JOIN topology_identities i ON i.identity = 'observer:' || s.observer_id
+    LEFT JOIN retirements r ON r.node_id = printf('n%08d', i.node_id) AND r.retired_at <= lookup.at
+    WHERE s.last_deadline > lookup.at AND t.valid_to > lookup.at AND r.node_id IS NULL
+      AND EXISTS (SELECT 1 FROM json_each(t.output, '$.anchors') a WHERE a.value = s.anchor)
   `);
-  function anchorOwnersAt(at: number) {
+  function anchorOwnersAt(anchors: readonly string[], at: number) {
     const owners = new Map<string, Set<number>>();
-    for (const { anchor, nodeId } of liveClaims.all(at, at, at) as {
+    for (const { anchor, nodeId } of liveClaims.all(
+      at,
+      JSON.stringify(anchors),
+    ) as {
       anchor: string;
       nodeId: number;
     }[]) {
@@ -276,7 +291,6 @@ export function createObservationStore(
     LIMIT 1
   `);
 
-  const recordTopologyIntervals = createTopologyIntervals(sqlite);
   function topologyReportAt(at: string) {
     return `
       SELECT json_array(json_array(o.observed_at, o.envelope_id, o.collector_version))
@@ -843,7 +857,10 @@ export function createObservationStore(
       if (leaseMs !== undefined) recordTopologyIntervals(envelope);
       if (topology !== undefined && leaseMs !== undefined) {
         if (topology.neighbors?.length) {
-          const owners = anchorOwnersAt(observedAt);
+          const anchors = [
+            ...new Set(topology.neighbors.flatMap((peer) => peer.anchors)),
+          ];
+          const owners = anchorOwnersAt(anchors, observedAt);
           for (const peer of topology.neighbors) {
             const id = resolveNeighborId(peer.anchors, owners, () =>
               bind(peer.anchors),

@@ -274,5 +274,18 @@ export function createAttributeIntervals(sqlite: DatabaseSync) {
     eraseExpiredRevisions.run(cutoff, cutoff, limit);
   }
 
-  return { record, maintain };
+  const movePages = sqlite.prepare(
+    "UPDATE attribute_stamp_pages SET node_id = ? WHERE node_id = ?",
+  );
+  const moveRevisions = sqlite.prepare(
+    "UPDATE attribute_revisions SET node_id = ? WHERE node_id = ?",
+  );
+  function promote(nodeId: number, alias: number): void {
+    // Binding can promote a provisional node to one observer's existing history.
+    // Foreign observers keep their own identity and values.
+    movePages.run(nodeId, alias);
+    moveRevisions.run(nodeId, alias);
+  }
+
+  return { record, maintain, promote };
 }
