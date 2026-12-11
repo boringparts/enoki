@@ -1363,6 +1363,19 @@ void test(networkChangeTest, async (context) => {
   await runCommand("ip", ["link", "set", "lo", "up"]);
   await runCommand("ip", ["link", "add", "uplink0", "type", "dummy"]);
   await runCommand("ip", ["link", "set", "uplink0", "up"]);
+  await runCommand("ip", ["address", "add", "10.0.0.2/24", "dev", "uplink0"]);
+  await runCommand("ip", [
+    "-6",
+    "address",
+    "add",
+    "fd00::2/64",
+    "dev",
+    "uplink0",
+    "nodad",
+  ]);
+  await runCommand("ip", ["link", "add", "lan1", "type", "dummy"]);
+  await runCommand("ip", ["link", "set", "lan1", "up"]);
+  await runCommand("ip", ["address", "add", "10.0.1.2/24", "dev", "lan1"]);
   await runCommand("ip", [
     "link",
     "add",
@@ -1397,12 +1410,14 @@ void test(networkChangeTest, async (context) => {
     accept(response);
   });
   const center = await listen(gateway);
+  const networkMembership = { namespace: "cloud", id: "vpc:subnet/1" };
   const agent = await startEdge(directory, {
     observerId: "network-events",
     token,
     center,
     name: "Network events",
     interval: 60_000,
+    extra: `[lan_network_memberships.uplink0]\nnamespace = "${networkMembership.namespace}"\nid = "${networkMembership.id}"`,
   });
   try {
     await waitFor(
@@ -1412,7 +1427,24 @@ void test(networkChangeTest, async (context) => {
     const keys = samples[0]!.output.metrics?.map(({ key }) => key);
     assert.ok(keys?.includes("net.uplink0.rx_bytes"));
     assert.ok(keys?.every((key) => !key.startsWith("net.veth")));
-    assert.equal(samples[0]!.output.topology?.lanInterfaces?.length, 0);
+    assert.deepEqual(
+      samples[0]!.output.topology?.lanInterfaces
+        ?.map(({ interface: name, address, networkMembership }) => ({
+          interface: name,
+          address,
+          networkMembership,
+        }))
+        .toSorted((a, b) => a.address.localeCompare(b.address)),
+      [
+        { interface: "uplink0", address: "10.0.0.2", networkMembership },
+        {
+          interface: "lan1",
+          address: "10.0.1.2",
+          networkMembership: undefined,
+        },
+        { interface: "uplink0", address: "fd00::2", networkMembership },
+      ],
+    );
     await runCommand("ip", ["route", "add", "default", "dev", "veth0"]);
     await runCommand("ip", ["link", "set", "veth0", "down"]);
     await new Promise((resolve) => setTimeout(resolve, 250));

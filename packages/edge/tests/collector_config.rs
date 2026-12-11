@@ -58,6 +58,21 @@ fn reports_the_exact_path_of_invalid_configured_collector_output() {
             "[attributes]\n\"custom.value\" = inf",
             "attributes.custom.value",
         ),
+        (
+            "http://127.0.0.1:1",
+            "[lan_network_memberships.eth0]\nnamespace = \"cloud\"\nid = \"/subnet\"",
+            "lan_network_memberships.eth0.id",
+        ),
+        (
+            "http://127.0.0.1:1",
+            "[lan_network_memberships.\"bad/if\"]\nnamespace = \"cloud\"\nid = \"subnet\"",
+            "lan_network_memberships[\"bad/if\"]",
+        ),
+        (
+            "http://127.0.0.1:1",
+            "[lan_network_memberships]\neth0 = [\"cloud\", \"subnet\"]",
+            "lan_network_memberships.eth0",
+        ),
         ("http://203.0.113.1:1", "", "center_url"),
         ("http://[::ffff:203.0.113.1]:1", "", "center_url"),
         ("http://[2001:db8::1]:1", "", "center_url"),

@@ -15,8 +15,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::collector::{
-    AddressClass, Attribute, Attributes, Collection, CollectionContext, Collector, classify_ip,
-    format_ip,
+    AddressClass, Attribute, Attributes, Collection, CollectionContext, Collector,
+    NetworkMembership, classify_ip, format_ip,
 };
 use crate::config::Config;
 
@@ -37,6 +37,7 @@ pub fn collectors(config: &Config) -> Result<Vec<Box<dyn Collector>>, reqwest::E
         }),
         Box::new(Network {
             announce_addresses: config.announce_addresses.clone(),
+            memberships: config.lan_network_memberships.clone(),
             latest: Rc::clone(&network),
         }),
         Box::new(tailscale::Tailscale::new(config, network)?),
@@ -102,6 +103,7 @@ impl Collector for System {
 
 struct Network {
     announce_addresses: Vec<String>,
+    memberships: BTreeMap<String, NetworkMembership>,
     latest: LatestNetwork,
 }
 
@@ -113,14 +115,18 @@ impl Collector for Network {
     fn collect<'a>(&'a mut self, _: &'a CollectionContext) -> Collection<'a> {
         Box::pin(async move {
             let sample = network::sample().await?;
-            let output = network_output(&sample, &self.announce_addresses);
+            let output = network_output(&sample, &self.announce_addresses, &self.memberships);
             self.latest.replace(Some(sample));
             Ok(Some(output))
         })
     }
 }
 
-fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Value {
+fn network_output(
+    sample: &NetworkSample,
+    announce_addresses: &[String],
+    memberships: &BTreeMap<String, NetworkMembership>,
+) -> Value {
     let mut global_addresses: BTreeMap<_, _> = announce_addresses
         .iter()
         .map(|address| {
@@ -175,6 +181,9 @@ fn network_output(sample: &NetworkSample, announce_addresses: &[String]) -> Valu
             }
             if let Some(cidr) = lan_subnet(link, address) {
                 let mut port = lan_address(link, ip, cidr, link.mac);
+                if let Some(membership) = memberships.get(&link.name) {
+                    port["networkMembership"] = json!(membership);
+                }
                 if link.kind == InterfaceKind::Bridge {
                     port["bridge"] = Value::Bool(true);
                 }
