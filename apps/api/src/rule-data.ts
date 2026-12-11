@@ -259,14 +259,15 @@ export function observePublishedLanScopes(
   database: CenterDatabase,
   envelopes: readonly ObservationEnvelope[],
   now: number,
+  includeFrontier: boolean,
 ) {
   const times = new Set<number>();
   for (const { observedAt, output } of envelopes) {
     if (observedAt <= now && output.topology !== undefined)
       times.add(observedAt);
   }
+  if (includeFrontier) times.add(now);
   if (times.size === 0) return;
-  times.add(now);
   const ordered = [...times].sort((a, b) => a - b);
   const snapshots = new Map<number, GraphEvidence>();
   function evidenceAt(at: number) {
@@ -415,7 +416,13 @@ function buildObservationFrame(
     )
       return;
     const confirmation = lanConfirmation(binding, target);
-    if (confirmation !== undefined && confirmation.observedAt <= at) return;
+    if (
+      confirmation !== undefined &&
+      (confirmation.observedAt < at ||
+        (confirmation.observedAt === at &&
+          confirmation.contradictedAt === undefined))
+    )
+      return;
     if (lanScope === undefined) return;
     const scope = continuingScope(database, evidence, lanScope);
     if (scope === undefined) return;

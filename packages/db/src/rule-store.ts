@@ -147,6 +147,9 @@ export function createRuleStore(sqlite: DatabaseSync) {
       observed_at = excluded.observed_at, membership = excluded.membership,
       ports = excluded.ports, contradicted_at = NULL
     WHERE excluded.observed_at < lan_scope_confirmations.observed_at
+      OR (excluded.observed_at = lan_scope_confirmations.observed_at
+        AND lan_scope_confirmations.contradicted_at IS NOT NULL
+        AND excluded.membership <> lan_scope_confirmations.membership)
   `);
   const recordLanConfirmationContradiction = sqlite.prepare(`
     UPDATE lan_scope_confirmations SET contradicted_at = ?
