@@ -1115,11 +1115,20 @@ void it("does not retarget an unobserved LAN endpoint through newly reported mem
   });
 });
 
-void it("discovers the earliest verified LAN in a single recovery batch", async () => {
+void it("discovers the earliest verified LAN as recovery slices reach its observation", async () => {
   const { source, original, targetAddress, replay } = lanBindingSamples();
   const at = source.observedAt;
+  const slices = new Set<() => void>();
   await (
-    await createTestWorld({ now: at })
+    await createTestWorld({
+      now: at,
+      scheduleCatchupSlice(slice) {
+        slices.add(slice);
+        return () => {
+          slices.delete(slice);
+        };
+      },
+    })
   ).run(async (world) => {
     const request = centerRequest(world);
     const send = archivedObserver(world);
@@ -1150,6 +1159,9 @@ void it("discovers the earliest verified LAN in a single recovery batch", async 
       },
       body: JSON.stringify({
         envelopes: [
+          ...Array.from({ length: 16 }, (_, index) =>
+            replay(source, at + 100 + index),
+          ),
           replay(source, at + 200, "alpha"),
           replay(source, at + 300, "beta"),
         ],
@@ -1161,6 +1173,21 @@ void it("discovers the earliest verified LAN in a single recovery batch", async 
       }),
     });
     assert.equal(response.status, 202, await response.clone().text());
+    const accepted = await graph();
+    assert.notDeepEqual(
+      accepted.nodes.find(({ nodeId }) => nodeId === first.nodeId)?.lanScopes,
+      accepted.nodes.find(({ nodeId }) => nodeId === owner.nodeId)?.lanScopes,
+    );
+    assert.deepEqual(accepted.probeLinks, []);
+    const [firstSlice] = slices;
+    assert.ok(firstSlice);
+    slices.delete(firstSlice);
+    firstSlice();
+    assert.deepEqual((await graph()).probeLinks, []);
+    for (const slice of slices) {
+      slices.delete(slice);
+      slice();
+    }
     await world.waitForCatchupIdle();
     assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
   });
@@ -1218,6 +1245,49 @@ void it("keeps a late LAN contradiction after retention unless a winning observa
       );
     });
   }
+});
+
+void it("confirms the winning LAN membership when reports supersede a confirmation at the same time", async () => {
+  const { source, original, targetAddress, replay } = lanBindingSamples();
+  const at = source.observedAt;
+  await (
+    await createTestWorld({ now: at })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    const graph = async () =>
+      topologyWithStatusAndProbeLinksSchema.parse(
+        await (await request("/api/topology?include=status,probeLinks")).json(),
+      );
+    await send(replay(source, at));
+    await send(replay(original, at));
+    const initial = await graph();
+    const first = initial.nodes.find(
+      ({ title }) => title === source.observerId,
+    )!;
+    const owner = initial.nodes.find(
+      ({ title }) => title === original.observerId,
+    )!;
+    await publishLanProbe(request, targetAddress, first.lanScopes[0]!);
+
+    for (const sample of [source, original]) {
+      await send({
+        ...replay(sample, at + 200, "alpha"),
+        envelopeId: "first-a",
+      });
+    }
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+    await send({
+      ...replay(source, at + 200, "beta"),
+      envelopeId: "winning-z",
+    });
+    assert.deepEqual((await graph()).probeLinks, []);
+    await send({
+      ...replay(original, at + 200, "beta"),
+      envelopeId: "winning-z",
+    });
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+  });
 });
 
 void it("revalidates a LAN confirmation when an unmarked successor arrives late", async () => {

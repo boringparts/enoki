@@ -24,6 +24,7 @@ import {
   probeEnvelopeTrigger,
   evaluateProbe,
   observationFrame,
+  observePublishedLanScopes,
   readSignals,
   resolveRuleTarget,
   ruleTargetsRetired,
@@ -247,6 +248,7 @@ export function createProbeService(
       }
     >();
     let nextIndex = 0;
+    let sawTopology = false;
 
     function createSliceReaders() {
       const frames = new Map<number, ObservationFrame>();
@@ -321,17 +323,28 @@ export function createProbeService(
 
     function runSliceRange(limit: number): number {
       if (nextIndex >= envelopes.length) return 0;
+      const sliceStart = nextIndex;
+      const endIndex = Math.min(
+        envelopes.length,
+        nextIndex + Math.max(1, limit),
+      );
+      const accepted = envelopes.slice(sliceStart, endIndex);
+      sawTopology ||= accepted.some(
+        ({ observedAt, output }) =>
+          observedAt <= now && output.topology !== undefined,
+      );
+      observePublishedLanScopes(
+        database,
+        accepted,
+        now,
+        sawTopology && reachesLiveFrontier && endIndex === envelopes.length,
+      );
       const { frame, queryAt, skipHistorical, updateLive } =
         createSliceReaders();
       const liveRules = database
         .readRules(undefined, "probe")
         .filter((rule) => !ruleTargetsRetired(rule, frame(now), database));
       const liveRevisionIds = new Set(liveRules.map((rule) => rule.revisionId));
-      const endIndex = Math.min(
-        envelopes.length,
-        nextIndex + Math.max(1, limit),
-      );
-      const sliceStart = nextIndex;
       const retainedFrom = probeRawRetainedFrom(now);
       while (nextIndex < endIndex) {
         const change = envelopes[nextIndex]!;
