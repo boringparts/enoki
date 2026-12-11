@@ -8,6 +8,7 @@ import { Maximize2, X } from "@lucide/vue";
 import { DialogClose, DialogContent, DialogRoot, DialogTitle } from "reka-ui";
 import {
   computed,
+  nextTick,
   onUnmounted,
   ref,
   shallowRef,
@@ -24,20 +25,25 @@ import AsyncRegion from "../ui/AsyncRegion.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import NodeSkeleton from "../ui/skeletons/NodeSkeleton.vue";
 import NodeOverview from "./NodeOverview.vue";
+import type {
+  TopologyRenderNode,
+  TopologyRenderSurface,
+} from "./topology-layout.ts";
 import TopologyCanvas from "./TopologyCanvas.vue";
 
-const { replayLink } = useObservationTime();
+const { effectiveAt, replayLink } = useObservationTime();
 const root = useTemplateRef<HTMLDivElement>("root");
+const drawerTitle = useTemplateRef<HTMLSpanElement>("drawerTitle");
 const selectedNodeId = ref<string>();
 const fallbackSelection = shallowRef<TopologyNodeWithStatus | NodeSurface>();
-// The open drawer can switch nodes, so restore focus to the latest trigger.
+// The drawer can switch peers without moving the return point on the canvas.
 let selectionTrigger: HTMLAnchorElement | undefined;
 
 const screen = useScreenGroup({
   syncLiveClock: true,
   sourceKey: "group:topology",
 });
-const { data: topology } = screen.query(
+const { data: topology, observationAt: topologyAt } = screen.query(
   () => true,
   (_sel, at, signal) => readTopology(at, signal),
 );
@@ -57,15 +63,22 @@ const nodeQuery = screen.query(
   { role: "detail", sourceKey: "topology:node-drawer" },
 );
 const detail = nodeQuery.data;
+const drawnTopology = shallowRef<TopologyRenderSurface>();
+const canSelectObservedNeighbor = computed(
+  () =>
+    drawnTopology.value === topology.value &&
+    topologyAt.value === effectiveAt.value &&
+    nodeQuery.observationAt.value === effectiveAt.value,
+);
 const observedNeighbors = computed(() => {
-  const graph = topology.value;
+  const graph = drawnTopology.value;
   const selected = selectedNodeId.value;
   if (graph === undefined || selected === undefined) return [];
 
   const nodes = new Map(graph.nodes.map((node) => [node.nodeId, node]));
   const neighbors = new Map<
     string,
-    { node: TopologyNodeWithStatus; incoming: boolean; outgoing: boolean }
+    { node: TopologyRenderNode; incoming: boolean; outgoing: boolean }
   >();
   for (const link of graph.links) {
     if (link.kind !== "neighbor") continue;
@@ -117,11 +130,18 @@ const selection = computed(() => {
 
 function selectNode(
   selectedNode: TopologyNodeWithStatus | NodeSurface,
-  trigger?: HTMLAnchorElement,
+  trigger: HTMLAnchorElement,
 ): void {
   selectedNodeId.value = selectedNode.nodeId;
   fallbackSelection.value = selectedNode;
-  if (trigger !== undefined) selectionTrigger = trigger;
+  selectionTrigger = trigger;
+}
+
+function selectObservedNeighbor(node: TopologyRenderNode): void {
+  if (!canSelectObservedNeighbor.value) return;
+  selectedNodeId.value = node.nodeId;
+  fallbackSelection.value = node;
+  void nextTick(() => drawerTitle.value?.focus({ preventScroll: true }));
 }
 
 function restoreSelectionFocus(): void {
@@ -212,6 +232,7 @@ onUnmounted(() => layoutObserver?.disconnect());
         :exposed-inset="exposedInset"
         @select="selectNode"
         @inspect-probe="inspectProbe"
+        @drawn="drawnTopology = $event"
         @retry-network="screen.reload()"
       />
       <!-- Leave the upper canvas available for touch selection. -->
@@ -222,9 +243,11 @@ onUnmounted(() => layoutObserver?.disconnect());
         @interact-outside.prevent
         @close-auto-focus.prevent="restoreSelectionFocus"
       >
-        <DialogTitle as="span" class="sr-only">{{
-          selection.title
-        }}</DialogTitle>
+        <DialogTitle as-child>
+          <span ref="drawerTitle" tabindex="-1" class="sr-only">{{
+            selection.title
+          }}</span>
+        </DialogTitle>
         <div class="flex shrink-0 items-center justify-end gap-2 px-3 pt-3">
           <IconTooltip label="打开完整节点详情">
             <RouterLink
@@ -280,8 +303,9 @@ onUnmounted(() => layoutObserver?.disconnect());
                           <td class="py-2 pr-2">
                             <button
                               type="button"
-                              class="cursor-pointer text-left wrap-anywhere text-action hover:underline focus-visible:underline"
-                              @click="selectNode(peer.node)"
+                              class="cursor-pointer text-left wrap-anywhere text-action hover:underline focus-visible:underline disabled:cursor-default disabled:text-muted disabled:no-underline"
+                              :disabled="!canSelectObservedNeighbor"
+                              @click="selectObservedNeighbor(peer.node)"
                             >
                               {{ peer.node.title }}
                             </button>

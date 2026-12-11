@@ -58,7 +58,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   });
   await router.push("/topology");
   const withoutProbes: typeof topology = { ...topology, probeLinks: [] };
-  const { rerender } = await render(TopologyCanvas, {
+  const view = await render(TopologyCanvas, {
     props: { topology: withoutProbes, selected: undefined },
     global: { plugins: [router] },
   });
@@ -111,6 +111,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   const positions = () =>
     tiles.elements().map((link) => link.getBoundingClientRect().toJSON());
   const before = positions();
+  const viewBoxBefore = canvas.element().getAttribute("viewBox");
   const lanBefore = frame("10.0.0.0/24").toJSON();
   const hostBefore = frame("north-1 宿生框").toJSON();
   const denseNeighbors = topology.nodes.flatMap(
@@ -128,7 +129,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
           kind: "neighbor" as const,
         })),
   );
-  await rerender({
+  await view.rerender({
     topology: { ...topology, links: [...topology.links, ...denseNeighbors] },
   });
   await expect.element(toggle).toBeVisible();
@@ -142,6 +143,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await expect.element(probe).toBeVisible();
   expect(positions()).toEqual(before);
+  expect(canvas.element().getAttribute("viewBox")).toBe(viewBoxBefore);
   expect(frame("10.0.0.0/24").toJSON()).toEqual(lanBefore);
   expect(frame("north-1 宿生框").toJSON()).toEqual(hostBefore);
   expect(routes.elements()).toHaveLength(23);
@@ -235,6 +237,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   await expect.element(probe).not.toBeInTheDocument();
   expect(positions()).toEqual(before);
+  expect(canvas.element().getAttribute("viewBox")).toBe(viewBoxBefore);
 });
 
 it("renders uniform single-line tiles without fetching node lens results", async ({
@@ -479,6 +482,47 @@ it("labels and spotlights default gateway paths while keeping neighbor paths off
   expect(opacity(gateway.element())).toBe(0.8);
 });
 
+it("keeps a gateway and a probe between the same nodes individually reachable", async () => {
+  await page.viewport(1100, 820);
+  const surface = networkSurface();
+  surface.nodes = surface.nodes.filter(({ nodeId }) =>
+    ["west-0", "west-1"].includes(nodeId),
+  );
+  surface.links = surface.links.filter(({ sourceId }) => sourceId === "west-1");
+  surface.probeLinks = [
+    {
+      ...surface.probeLinks![0]!,
+      sourceId: "west-1",
+      targetId: "west-0",
+    },
+  ];
+  const probe = surface.probeLinks[0]!;
+  await renderSurfaceView(TopologyView, "/topology", {
+    "/api/topology?include=status%2CprobeLinks": topologyWithStatus(surface),
+  });
+  await page.getByRole("button", { name: "显示探针连线" }).click();
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const gateway = canvas.getByRole("img", {
+    name: "west-1 → west-0",
+    exact: true,
+  });
+  const probeRoute = canvas.getByRole("img", {
+    name: `west-1 → west-0 · ${probe.name}`,
+  });
+  for (const link of [gateway, probeRoute]) {
+    await expect.element(link).toBeInTheDocument();
+    const route = link.element();
+    const path = route.querySelector("path")!;
+    const canHit = [0.2, 0.4, 0.6, 0.8].some((fraction) => {
+      const point = path
+        .getPointAtLength(path.getTotalLength() * fraction)
+        .matrixTransform(path.getScreenCTM()!);
+      return route.contains(document.elementFromPoint(point.x, point.y));
+    });
+    expect(canHit, route.getAttribute("aria-label")!).toBe(true);
+  }
+});
+
 it("lists unique observed neighbors and opens peers at the selected replay time", async () => {
   await page.viewport(390, 844);
   const surface = networkSurface();
@@ -519,6 +563,7 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
       responses[`/api/nodes/${nodeId}?at=${at}`] = {
         ...surface.nodes.find((node) => node.nodeId === nodeId)!,
         at,
+        role: at === firstAt ? "First snapshot" : "Later snapshot",
       };
       responses[
         `/api/probe-results?at=${at}&node=${nodeId}&include=recent%2Cavailability`
@@ -546,8 +591,14 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
   await expect
     .element(discoveryDrawer.getByRole("columnheader", { name: "上报方" }))
     .toBeVisible();
-  await observer.getByRole("button", { name: "north-7" }).click();
+  const peerLink = observer.getByRole("button", { name: "north-7" });
+  (peerLink.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Enter}");
   const peerDrawer = page.getByRole("dialog", { name: "north-7" });
+  await expect
+    .element(peerDrawer.getByText("north-7", { exact: true }).first())
+    .toHaveFocus();
+  await expect.element(peerDrawer.getByText("First snapshot")).toBeVisible();
   await expect
     .element(peerDrawer.getByRole("link", { name: "打开完整节点详情" }))
     .toHaveAttribute("href", `/nodes/north-7?at=${firstAt}`);
@@ -565,6 +616,7 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
       .toBeVisible();
   }
   await router.push(`/topology?at=${laterAt}`);
+  await expect.element(peerDrawer.getByText("Later snapshot")).toBeVisible();
   await expect
     .element(peerDrawer.getByRole("heading", { name: "邻居观测（2）" }))
     .toBeVisible();
@@ -1004,15 +1056,21 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   await expect
     .element(drawer.getByText("Refreshed Site Gateway"))
     .toBeVisible();
-  await expect.element(initialNeighbor).not.toBeInTheDocument();
-  await expect
-    .element(drawer.getByRole("row", { name: "west-2 本节点上报" }))
-    .toBeInTheDocument();
+  await expect.element(initialNeighbor).toBeInTheDocument();
+  await expect.element(initialNeighbor.getByRole("button")).toBeDisabled();
   await expect.element(tile).toBeVisible();
   expect(page.getByText("正在准备拓扑…").query()).toBeNull();
 
   // Release second layout Worker: camera, probe toggle, selection, tab, details and scrollTop stay preserved.
   workers.controls.at(-1)!.release();
+  await expect.element(initialNeighbor).not.toBeInTheDocument();
+  await expect
+    .element(
+      drawer
+        .getByRole("row", { name: "west-2 本节点上报" })
+        .getByRole("button"),
+    )
+    .toBeEnabled();
   await Promise.resolve();
   await nextTick();
   const afterBox = tile.element().getBoundingClientRect();

@@ -22,6 +22,7 @@ import IconTooltip from "../ui/IconTooltip.vue";
 import { probeStateLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import {
+  layoutProbePaths,
   layoutTopology,
   type TopologyPath,
   type TopologyRenderNode,
@@ -39,6 +40,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   select: [node: TopologyRenderNode, trigger: HTMLAnchorElement];
   inspectProbe: [probe: ProbeLink];
+  drawn: [surface: TopologyRenderSurface | undefined];
   retryNetwork: [];
 }>();
 function openNode(event: MouseEvent, node: TopologyRenderNode): void {
@@ -72,12 +74,13 @@ const pinnedLink = ref<TopologyPath>();
 const linkHint = ref<{ label: string; x: number; y: number }>();
 const activeLink = computed(() => hoveredLink.value ?? pinnedLink.value);
 const showProbes = ref(false);
-const paths = computed(
-  () =>
-    layout.value?.paths.filter(
-      (path) => showProbes.value || !("probeId" in path),
-    ) ?? [],
+const probePaths = computed(() =>
+  layout.value === undefined ? [] : layoutProbePaths(layout.value),
 );
+const paths = computed(() => {
+  const gateways = layout.value?.paths ?? [];
+  return showProbes.value ? [...gateways, ...probePaths.value] : gateways;
+});
 function clearLinkHint(): void {
   hoveredLink.value = undefined;
   linkHint.value = undefined;
@@ -146,6 +149,7 @@ watch(
   async ([surface, ratio], previous, cleanup) => {
     if (surface === undefined || surface.nodes.length === 0) {
       layout.value = undefined;
+      emit("drawn", surface);
       layoutError.value = false;
       return;
     }
@@ -161,6 +165,7 @@ watch(
       const drawing = await layoutTopology(surface, ratio, controller.signal);
       if (controller.signal.aborted) return;
       layout.value = drawing;
+      emit("drawn", surface);
       if (
         hoveredNode.value !== undefined &&
         !drawing.tiles.some((tile) => tile.node.nodeId === hoveredNode.value)
@@ -169,13 +174,13 @@ watch(
       }
       if (
         hoveredLink.value !== undefined &&
-        !drawing.paths.some((path) => path.linkId === hoveredLink.value?.linkId)
+        !paths.value.some((path) => path.linkId === hoveredLink.value?.linkId)
       ) {
         clearLinkHint();
       }
       if (
         pinnedLink.value !== undefined &&
-        !drawing.paths.some((path) => path.linkId === pinnedLink.value?.linkId)
+        !paths.value.some((path) => path.linkId === pinnedLink.value?.linkId)
       ) {
         pinnedLink.value = undefined;
       }
@@ -363,10 +368,7 @@ function linkStrokeClass(link: TopologyPath): string {
           <LocateFixed :size="18" />
         </button>
       </IconTooltip>
-      <IconTooltip
-        v-if="layout.paths.some((path) => 'probeId' in path)"
-        label="显示探针连线"
-      >
+      <IconTooltip v-if="layout.probes.length" label="显示探针连线">
         <Toggle
           v-model="showProbes"
           aria-label="显示探针连线"

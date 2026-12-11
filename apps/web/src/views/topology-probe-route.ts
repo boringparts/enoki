@@ -24,14 +24,20 @@ function ports(tile: TileBounds, clearance: number, position: number) {
   ];
 }
 
-/** Route over fixed tile positions using the lanes along tile outlines. */
+/**
+ * Route over fixed tile positions using lanes along tile outlines.
+ * The port position ranges from 0 to 1 along an edge. A blocked search returns
+ * undefined so the caller can retry with less clearance.
+ */
 export function routeProbe(
   tiles: readonly TileBounds[],
   source: TileBounds,
   target: TileBounds,
   clearance: number,
   portPosition: number,
-): ElkPoint[] | undefined {
+):
+  | { startPoint: ElkPoint; bendPoints: ElkPoint[]; endPoint: ElkPoint }
+  | undefined {
   const obstacles = tiles.map((tile) => outline(tile, clearance));
   const starts = ports(source, clearance, portPosition);
   const ends = ports(target, clearance, portPosition);
@@ -91,18 +97,15 @@ export function routeProbe(
       }
       path.push(availableStarts.get(current)!);
       path.reverse();
-      return path.filter((middle, offset) => {
-        const before = path[offset - 1];
-        const after = path[offset + 1];
-        return (
-          before === undefined ||
-          after === undefined ||
-          !(
-            (before.x === middle.x && middle.x === after.x) ||
-            (before.y === middle.y && middle.y === after.y)
-          )
+      const bends = path.slice(1, -1).filter((middle, offset) => {
+        const before = path[offset]!;
+        const after = path[offset + 2]!;
+        return !(
+          (before.x === middle.x && middle.x === after.x) ||
+          (before.y === middle.y && middle.y === after.y)
         );
       });
+      return { startPoint: path[0]!, bendPoints: bends, endPoint: end };
     }
 
     const column = index % xs.length;
