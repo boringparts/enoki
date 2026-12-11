@@ -9,7 +9,7 @@ import TopologyView from "./views/TopologyView.vue";
 export const views = [
   { path: "/", name: "global", title: "主页" },
   { path: "/topology", name: "topology", title: "拓扑" },
-  { path: "/nodes", name: "nodes", title: "节点目录" },
+  { path: "/nodes", name: "nodes", title: "节点" },
   { path: "/cases", name: "cases", title: "案卷" },
 ] as const;
 
