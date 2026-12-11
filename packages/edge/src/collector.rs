@@ -8,7 +8,8 @@ use crate::uplink::is_shared_ipv4;
 use std::pin::Pin;
 
 use ipnet::IpNet;
-use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde::de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// A collector provides one local observation. Absence skips the run without touching its lease.
@@ -62,6 +63,7 @@ pub fn normalize(value: Value, observed_at: i64) -> Result<Value, InvalidOutput>
             "Expected a usable topology IP" => "Expected a usable topology IP",
             "Expected a global address or hostname" => "Expected a global address or hostname",
             "Expected a nonzero unicast MAC" => "Expected a nonzero unicast MAC",
+            "Invalid network membership component" => "Invalid network membership component",
             _ => "Invalid collector field",
         };
         invalid(path, reason)
@@ -212,8 +214,19 @@ impl Topology {
                 ));
             }
         }
+        let mut memberships = BTreeMap::new();
         for (i, lan) in self.lan_interfaces.iter().flatten().enumerate() {
             let path = format!("output.topology.lanInterfaces[{i}]");
+            if let Some(membership) = &lan.network_membership
+                && memberships
+                    .insert(lan.interface.0.as_str(), membership)
+                    .is_some_and(|previous| previous != membership)
+            {
+                return Err(invalid(
+                    format!("{path}.networkMembership"),
+                    "Conflicting network membership for interface",
+                ));
+            }
             lan.cidr
                 .check_contains(lan.address, &format!("{path}.address"))?;
             if lan
@@ -315,6 +328,12 @@ struct LanInterface {
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
+    network_membership: Option<NetworkMembership>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     mac: Option<MacAddress>,
     #[serde(
         default,
@@ -334,6 +353,56 @@ struct LanInterface {
         skip_serializing_if = "Option::is_none"
     )]
     neighbors: Option<Vec<(IpAddress, MacAddress)>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct NetworkMembership(MembershipFields);
+
+impl<'de> Deserialize<'de> for NetworkMembership {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MembershipVisitor;
+
+        impl<'de> Visitor<'de> for MembershipVisitor {
+            type Value = MembershipFields;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a network membership object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                MembershipFields::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer.deserialize_map(MembershipVisitor).map(Self)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MembershipFields {
+    #[serde(deserialize_with = "membership_component")]
+    namespace: String,
+    #[serde(deserialize_with = "membership_component")]
+    id: String,
+}
+
+fn membership_component<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    if value.len() <= 128
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'/' | b'-')
+        })
+    {
+        Ok(value)
+    } else {
+        Err(D::Error::custom("Invalid network membership component"))
+    }
 }
 
 #[derive(Serialize, Deserialize)]

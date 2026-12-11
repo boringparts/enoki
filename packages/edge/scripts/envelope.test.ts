@@ -126,8 +126,41 @@ void it("applies the same observation contract to a local collector dry-run and 
   }
   writeFileSync(config, settings);
   const link = { interface: "lan0", address: "10.0.0.1", cidr: "10.0.0.0/24" };
+  const dualStack = { ...link, address: "fd00::1", cidr: "fd00::/64" };
+  const membership = { namespace: "Cloud.Example", id: "vpc:subnet/1" };
+  const markedLink = { ...link, networkMembership: membership };
   const peer = { anchors: ["peer:a"] };
   cases.push(
+    [true, { topology: { lanInterfaces: [markedLink, dualStack] } }],
+    [
+      true,
+      {
+        topology: {
+          lanInterfaces: [
+            markedLink,
+            { ...dualStack, networkMembership: membership },
+          ],
+        },
+      },
+    ],
+    [
+      false,
+      {
+        topology: {
+          lanInterfaces: [
+            markedLink,
+            {
+              ...dualStack,
+              networkMembership: { ...membership, id: "vpc:subnet/2" },
+            },
+          ],
+        },
+      },
+    ],
+    [
+      false,
+      { topology: { neighbors: [{ ...peer, lanAddresses: [markedLink] }] } },
+    ],
     [
       true,
       {
@@ -164,6 +197,22 @@ void it("applies the same observation contract to a local collector dry-run and 
       },
     ],
   );
+  for (const [accepted, networkMembership] of [
+    [true, { namespace: "A", id: "x".repeat(128) }],
+    [false, { ...membership, id: "x".repeat(129) }],
+    [false, { ...membership, namespace: "-cloud" }],
+    [false, { ...membership, id: "subnet/界" }],
+    [false, { ...membership, id: "subnet\n" }],
+    [false, { ...membership, vendor: "cloud" }],
+    [false, { namespace: "cloud" }],
+    [false, ["cloud", "subnet"]],
+    [false, null],
+  ] as const) {
+    cases.push([
+      accepted,
+      { topology: { lanInterfaces: [{ ...link, networkMembership }] } },
+    ]);
+  }
   const mac = "02:00:00:00:00:01";
   for (const [accepted, name] of [
     [true, "网口.1"],

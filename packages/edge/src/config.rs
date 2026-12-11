@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use url::Url;
 
-use crate::collector::{Attributes, endpoint, normalize};
+use crate::collector::{Attributes, NetworkMembership, endpoint, interface, normalize};
 use crate::script::Registration;
 
 pub const DEFAULT_CONFIG: &str = "/etc/enoki/edge.toml";
@@ -35,6 +35,8 @@ pub struct Config {
     pub socket_path: Option<PathBuf>,
     #[serde(default)]
     pub announce_addresses: Vec<String>,
+    #[serde(default)]
+    pub lan_network_memberships: BTreeMap<String, NetworkMembership>,
     #[serde(default)]
     pub attributes: Attributes,
     #[serde(default)]
@@ -88,6 +90,13 @@ impl Config {
             *address = endpoint(address).ok_or_else(|| {
                 format!("announce_addresses[{index}]: Expected a global address or hostname")
             })?;
+        }
+        for name in config.lan_network_memberships.keys() {
+            if interface(name).is_none() {
+                return Err(format!(
+                    "lan_network_memberships[{name:?}]: Invalid interface name"
+                ));
+            }
         }
         normalize(json!({ "attributes": config.attributes }), 0)
             .map_err(|error| error.to_string())?;

@@ -51,7 +51,7 @@ fn macvtap_needs_a_local_parent_and_a_unicast_address() {
         );
     }
     assert_eq!(
-        network_output(&sample, &[])["topology"]["hostedGuestMacs"],
+        network_output(&sample, &[], &BTreeMap::new())["topology"]["hostedGuestMacs"],
         json!([
             {"interface": "guest2", "mac": "02:00:00:00:00:02"}
         ])
@@ -113,7 +113,7 @@ fn bridge_fdb_attributes_guests_only_to_virtual_guest_ports() {
         record(&mut sample, RouteNetlinkMessage::NewNeighbour(fdb));
     }
 
-    let output = network_output(&sample, &[]);
+    let output = network_output(&sample, &[], &BTreeMap::new());
     assert_eq!(
         output["topology"]["hostedGuestMacs"],
         json!([
@@ -189,7 +189,7 @@ fn broadcast_flags_and_bridge_controllers_determine_address_scopes() {
             record(&mut sample, RouteNetlinkMessage::NewAddress(message));
         }
     }
-    let topology = &network_output(&sample, &[])["topology"];
+    let topology = &network_output(&sample, &[], &BTreeMap::new())["topology"];
     assert_eq!(
         topology["hostAddresses"],
         json!([{"address":"198.18.0.1","interface":"singtun0"}])
@@ -252,7 +252,7 @@ fn selects_the_lowest_metric_matching_main_table_default_next_hop() {
         record(&mut sample, RouteNetlinkMessage::NewRoute(route));
     }
     assert_eq!(
-        network_output(&sample, &[])["topology"]["lanInterfaces"][0]["gatewayIp"],
+        network_output(&sample, &[], &BTreeMap::new())["topology"]["lanInterfaces"][0]["gatewayIp"],
         "192.168.1.5"
     );
 }
