@@ -1025,7 +1025,11 @@ void it("keeps a published LAN probe unresolved across a split and a republish",
 void it("keeps a stable LAN probe bound when its publication observations expire", async () => {
   const { source, original, targetAddress, replay } = lanBindingSamples();
   const at = source.observedAt;
-  for (const membership of [undefined, "alpha"]) {
+  for (const [initialMembership, laterMembership] of [
+    [undefined, undefined],
+    ["alpha", "alpha"],
+    [undefined, "alpha"],
+  ] as const) {
     await (
       await createTestWorld({ now: at })
     ).run(async (world) => {
@@ -1037,8 +1041,8 @@ void it("keeps a stable LAN probe bound when its publication observations expire
             await request(`/api/topology?at=${time}&include=status,probeLinks`)
           ).json(),
         );
-      await send(replay(source, at, membership));
-      await send(replay(original, at, membership));
+      await send(replay(source, at, initialMembership));
+      await send(replay(original, at, initialMembership));
       const initial = await graph();
       const first = initial.nodes.find(
         ({ title }) => title === source.observerId,
@@ -1048,12 +1052,25 @@ void it("keeps a stable LAN probe bound when its publication observations expire
       )!;
       await publishLanProbe(request, targetAddress, first.lanScopes[0]!);
       assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+      if (initialMembership !== laterMembership) {
+        await send(replay(source, at + 1000, laterMembership));
+        await send(replay(original, at + 1000, laterMembership));
+        assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+        world.clock.advance(1);
+        await publishLanProbe(
+          request,
+          targetAddress,
+          first.lanScopes[0]!,
+          "appliance",
+          "Renamed appliance",
+        );
+      }
 
       world.clock.advance(rawRetentionMs + source.leaseMs + 1);
       await world.restart();
       assert.deepEqual((await graph(at)).lanScopes, []);
-      await send(replay(original, world.clock.now(), membership));
-      await send(replay(source, world.clock.now(), membership));
+      await send(replay(original, world.clock.now(), laterMembership));
+      await send(replay(source, world.clock.now(), laterMembership));
       assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
       const current = await (
         await request("/api/probes/appliance/result")
@@ -1098,6 +1115,47 @@ void it("does not retarget an unobserved LAN endpoint through newly reported mem
   });
 });
 
+void it("keeps a late contradiction to a LAN confirmation after the observation expires", async () => {
+  const { source, original, targetAddress, replay } = lanBindingSamples();
+  const at = source.observedAt;
+  await (
+    await createTestWorld({ now: at })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    const graph = async (time = world.clock.now()) =>
+      topologyWithStatusAndProbeLinksSchema.parse(
+        await (
+          await request(`/api/topology?at=${time}&include=status,probeLinks`)
+        ).json(),
+      );
+    await send(replay(source, at));
+    await send(replay(original, at));
+    const initial = await graph();
+    const first = initial.nodes.find(
+      ({ title }) => title === source.observerId,
+    )!;
+    const owner = initial.nodes.find(
+      ({ title }) => title === original.observerId,
+    )!;
+    await publishLanProbe(request, targetAddress, first.lanScopes[0]!);
+    await send(replay(source, at + 1000, "alpha"));
+    await send(replay(original, at + 1000, "alpha"));
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+
+    await send(replay(source, at + 500, "beta"));
+    await world.waitForCatchupIdle();
+    assert.deepEqual((await graph()).probeLinks, []);
+    assert.equal((await graph(at)).probeLinks[0]?.targetId, owner.nodeId);
+
+    world.clock.advance(rawRetentionMs + source.leaseMs + 1);
+    await world.restart();
+    await send(replay(source, world.clock.now(), "alpha"));
+    await send(replay(original, world.clock.now(), "alpha"));
+    assert.deepEqual((await graph()).probeLinks, []);
+  });
+});
+
 void it("keeps the original LAN probe owner through agreeing memberships and rejects a conflicting successor", async () => {
   const { source, original, alternate, targetAddress, replay } =
     lanBindingSamples();
@@ -1126,6 +1184,9 @@ void it("keeps the original LAN probe owner through agreeing memberships and rej
     await send(replay(original, at + 1000, "alpha"));
     assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
 
+    await send(replay(source, at + 1400, "beta"));
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+    await send(replay(source, at + 1500, "alpha"));
     await send(replay(original, at + 2000, "beta"));
     await send({
       ...replay(original, at + 2000, "gamma"),
