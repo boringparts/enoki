@@ -43,6 +43,7 @@ catalog:
   "@vitejs/plugin-vue": ^6.0.11
   "@vitest/browser-playwright": ^5.1.1
   "@vue/tsconfig": ^0.9.1
+  "@xmldom/xmldom": 0.9.12
   drizzle-orm: 1.0.0-rc.6
   echarts: 6.1.0
   elkjs: ^0.11.1

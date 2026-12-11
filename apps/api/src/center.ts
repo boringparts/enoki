@@ -22,6 +22,7 @@ import { createProbeService } from "./probe-service.ts";
 import { observationFrame } from "./rule-data.ts";
 import { createApp } from "./runtime.ts";
 import { createSurfaceService } from "./surface-service.ts";
+import { prepareWebDocument, type WebAppearance } from "./web-document.ts";
 
 export type CenterOptions = {
   readonly adminToken: string;
@@ -30,6 +31,7 @@ export type CenterOptions = {
   readonly host?: string;
   /** Directory containing the built SPA index and hashed assets. */
   readonly webRoot?: string;
+  readonly webAppearance?: WebAppearance;
   readonly clock?: Clock;
   readonly catchupMaxBytes?: number;
   readonly catchupMaxItems?: number;
@@ -165,11 +167,19 @@ export async function startCenter(options: CenterOptions) {
           maxItems,
           scheduleSlice: options.scheduleCatchupSlice,
         });
+  const web =
+    options.webRoot === undefined
+      ? undefined
+      : await prepareWebDocument(
+          options.webRoot,
+          options.webAppearance,
+          (code) => telemetry.internalError(code, startedAt),
+        );
   const app = createApp(
     database,
     tokenHash(options.adminToken),
     telemetry,
-    options.webRoot,
+    web,
     surfaces,
     catchup,
     probes,

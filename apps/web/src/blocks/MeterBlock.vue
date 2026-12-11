@@ -37,7 +37,7 @@ const valueText = computed(() => {
   <div
     v-if="underlay"
     aria-hidden="true"
-    class="h-1.5 w-full overflow-hidden rounded-full bg-[#a8b7c4]"
+    class="h-1.5 w-full overflow-hidden rounded-full bg-placeholder"
   />
   <ProgressRoot
     v-else

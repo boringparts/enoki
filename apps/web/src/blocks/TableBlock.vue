@@ -61,10 +61,10 @@ const rows = computed(() =>
             class="px-4 py-2 font-medium"
             :class="column.numeric ? 'text-right tabular-nums' : ''"
           >
-            <span class="relative block min-h-[1lh]">
+            <span class="relative block min-h-lh">
               <span
                 v-if="column.label === undefined"
-                class="absolute top-1/2 left-0 h-2 w-16 max-w-full -translate-y-1/2 rounded bg-[#a7b7c5]"
+                class="absolute top-1/2 left-0 h-2 w-16 max-w-full -translate-y-1/2 rounded bg-placeholder"
               />
               <template v-else>{{ column.label }}</template>
             </span>
@@ -88,11 +88,11 @@ const rows = computed(() =>
             class="px-4 py-2"
             :class="column.numeric ? 'text-right tabular-nums' : ''"
           >
-            <span class="relative block min-h-[1lh]">
+            <span class="relative block min-h-lh">
               <!-- Keep decorative marks out of automatic column sizing. -->
               <span
                 v-if="row === undefined"
-                class="absolute top-1/2 h-2 max-w-full -translate-y-1/2 rounded bg-[#a7b7c5]"
+                class="absolute top-1/2 h-2 max-w-full -translate-y-1/2 rounded bg-placeholder"
                 :class="[
                   column.numeric ? 'right-0' : 'left-0',
                   index === 1 ? 'w-14' : 'w-20',

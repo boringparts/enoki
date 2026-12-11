@@ -2,9 +2,41 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (() => {
+        let saved;
+        try {
+          saved = localStorage.getItem("enoki.theme");
+        } catch {}
+        const choice = saved === "light" || saved === "dark" ? saved : "system";
+        const root = document.documentElement;
+        root.dataset.themeChoice = choice;
+        root.dataset.theme =
+          choice === "system"
+            ? matchMedia("(prefers-color-scheme: dark)").matches
+              ? "dark"
+              : "light"
+            : choice;
+      })();
+    </script>
+    <style>
+      :root {
+        --enoki-page-background: #f7f7f7;
+        background-color: var(--enoki-page-background);
+        color-scheme: light;
+      }
+
+      :root[data-theme="dark"] {
+        --enoki-page-background: #15171b;
+        color-scheme: dark;
+      }
+    </style>
     <link
+      id="enoki-favicon"
       rel="icon"
-      href="/src/assets/favicon.svg"
+      href="/src/assets/favicon.svg?inline"
       type="image/svg+xml"
       sizes="any"
     />

@@ -14,6 +14,7 @@ import { views } from "./router.ts";
 import { checkSession, sessionStatus, unlockSession } from "./state/api.ts";
 import { useObservationTime } from "./state/observation-time.ts";
 import SessionSkeleton from "./ui/skeletons/SessionSkeleton.vue";
+import ThemeControl from "./ui/ThemeControl.vue";
 import ToastHost from "./ui/ToastHost.vue";
 import TimelineControl from "./views/TimelineControl.vue";
 import UnlockDialog from "./views/UnlockDialog.vue";
@@ -49,12 +50,19 @@ async function unlock(token: string): Promise<void> {
       class="flex min-h-dvh flex-col bg-paper text-ink antialiased"
       :class="{ 'h-dvh': fullCanvas }"
     >
-      <header class="sticky top-0 z-5 shrink-0 border-b border-line bg-panel">
+      <header
+        class="sticky top-0 shrink-0 border-b border-line bg-panel"
+        :class="sessionStatus === 'locked' ? 'z-30' : 'z-5'"
+      >
         <div
           class="mx-auto grid max-w-7xl grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center px-2 sm:px-4 lg:px-8"
         >
+          <div class="col-start-1 row-start-1 justify-self-start">
+            <ThemeControl />
+          </div>
           <NavigationMenuRoot
             aria-label="主导航"
+            :inert="sessionStatus === 'locked'"
             class="col-start-2 row-start-1"
           >
             <NavigationMenuList class="flex h-14 items-stretch gap-1 sm:gap-5">
@@ -129,7 +137,7 @@ async function unlock(token: string): Promise<void> {
             </p>
             <button
               type="button"
-              class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+              class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-on-action outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
               @click="checkSession"
             >
               重试
@@ -138,7 +146,7 @@ async function unlock(token: string): Promise<void> {
         </div>
       </main>
       <UnlockDialog
-        :open="sessionStatus === 'locked'"
+        v-if="sessionStatus === 'locked'"
         :pending="pending"
         :error="unlockError"
         @submit="unlock"

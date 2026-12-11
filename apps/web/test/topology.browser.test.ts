@@ -1,5 +1,5 @@
 import type { ProbeDefinitionResponse, ProbeLink } from "@enoki/core";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page, userEvent } from "vitest/browser";
 import { defineComponent, h, nextTick } from "vue";
@@ -20,6 +20,10 @@ import {
   topologyWithStatus,
 } from "./network-surface.ts";
 import { renderSurfaceView } from "./surface-view.ts";
+
+beforeEach(() => {
+  localStorage.removeItem("enoki.topology.show-probes");
+});
 
 function showLinkTooltip(element: Element): void {
   const bounds = element.getBoundingClientRect();

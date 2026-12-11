@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+
 import { lensResultsCollectionSchema } from "@enoki/core";
 import { expect, test } from "@playwright/test";
 
@@ -20,6 +22,11 @@ test("draws nested guests and charts their separate memory readings below the ho
         const lab = await allInOne(run);
         rememberToken(lab.adminToken);
         const page = await context.newPage();
+        await page.addInitScript(() => {
+          if (sessionStorage.getItem("enoki-lab.seeded-probes")) return;
+          localStorage.setItem("enoki.topology.show-probes", "unknown");
+          sessionStorage.setItem("enoki-lab.seeded-probes", "true");
+        });
         await page.goto(lab.center.url + "/topology");
         const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
         await unlock.getByLabel("访问密钥").fill(lab.adminToken);
@@ -53,8 +60,53 @@ test("draws nested guests and charts their separate memory readings below the ho
         await expect(upstream).toHaveCount(1);
         await probes.click();
         await expect(upstream).toHaveCount(0);
+        await page.addInitScript(() => {
+          const probe = '[role="img"][aria-label*="宿主机上游通路"]';
+          new MutationObserver((changes) => {
+            for (const change of changes) {
+              for (const added of change.addedNodes) {
+                if (
+                  added instanceof Element &&
+                  (added.matches(probe) || added.querySelector(probe))
+                ) {
+                  document.documentElement.setAttribute(
+                    "data-lab-probe-seen",
+                    "",
+                  );
+                }
+              }
+            }
+          }).observe(document, { childList: true, subtree: true });
+        });
+        await page.reload();
+        await expect(host).toBeVisible();
+        await expect(probes).toHaveAttribute("aria-pressed", "false");
+        await expect(upstream).toHaveCount(0);
+        expect(
+          await page.locator("html").getAttribute("data-lab-probe-seen"),
+        ).toBeNull();
         await probes.click();
         await expect(upstream).toHaveCount(1);
+        const fitted = await canvas.getAttribute("viewBox");
+        assert(fitted);
+        await canvas.dispatchEvent("wheel", {
+          deltaY: -120,
+          clientX: 200,
+          clientY: 200,
+        });
+        await expect(canvas).not.toHaveAttribute("viewBox", fitted);
+        const zoomed = await canvas.getAttribute("viewBox");
+        assert(zoomed);
+        const topologyUrl = page.url();
+        const theme = page.getByRole("button", { name: "主题" });
+        await theme.click();
+        await page.getByRole("menuitemradio", { name: "暗色" }).click();
+        await expect(page.locator("html")).toHaveCSS("color-scheme", "dark");
+        await expect(page).toHaveURL(topologyUrl);
+        await expect(canvas).toHaveAttribute("viewBox", zoomed);
+        await theme.click();
+        await page.getByRole("menuitemradio", { name: "跟随系统" }).click();
+        await page.getByRole("button", { name: "适应画布" }).click();
         for (const name of ["软路由来宾在线", "存储来宾在线"])
           await expect(
             canvas.getByRole("img", { name: new RegExp(name) }),

@@ -50,7 +50,7 @@ const props = withDefaults(
           </p>
           <button
             type="button"
-            class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+            class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-on-action outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
             @click="props.state.reload()"
           >
             重试

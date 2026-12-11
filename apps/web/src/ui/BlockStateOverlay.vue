@@ -54,6 +54,27 @@ defineProps<{
   background: #fffafbc7;
 }
 
+:root[data-theme="dark"] .glass {
+  background: linear-gradient(125deg, #1c2027b3, #27313a68);
+  box-shadow: inset 0 1px 0 #4551609c;
+  color: var(--color-ink);
+}
+
+:root[data-theme="dark"] .glass .state {
+  border-color: var(--color-line);
+  background: #232a34e6;
+}
+
+:root[data-theme="dark"] .glass[data-tone="failed"] {
+  background: linear-gradient(125deg, #391e2a9c, #33233182);
+  color: var(--color-rose-800);
+}
+
+:root[data-theme="dark"] .glass[data-tone="failed"] .state {
+  border-color: var(--color-rose-200);
+  background: #39232de6;
+}
+
 .compact {
   --glass-blur: 1.8px;
   padding-inline: 1px;

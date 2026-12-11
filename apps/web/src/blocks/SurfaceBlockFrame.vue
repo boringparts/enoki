@@ -98,11 +98,11 @@ const meterReading = computed(() =>
           <p
             :title="meterReading?.title"
             :aria-hidden="underlay ? true : undefined"
-            class="flex min-h-[1lh] items-center text-muted tabular-nums"
+            class="flex min-h-lh items-center text-muted tabular-nums"
           >
             <span
               v-if="underlay"
-              class="h-2 w-16 max-w-full rounded bg-[#a7b7c5]"
+              class="h-2 w-16 max-w-full rounded bg-placeholder"
             />
             <template v-else>{{ meterReading?.text }}</template>
           </p>
@@ -132,7 +132,7 @@ const meterReading = computed(() =>
         <button
           type="button"
           :disabled="retrying"
-          class="pointer-events-auto cursor-pointer font-medium text-[#6c2b3c] underline underline-offset-3 disabled:opacity-50"
+          class="pointer-events-auto cursor-pointer font-medium text-retry-link underline underline-offset-3 disabled:opacity-50"
           @click="emit('retry')"
         >
           重试

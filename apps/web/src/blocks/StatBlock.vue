@@ -23,7 +23,7 @@ const reading = computed(() =>
   >
     <span
       v-if="underlay"
-      class="h-[0.55em] w-13 max-w-full rounded bg-[#a7b7c5]"
+      class="h-[0.55em] w-13 max-w-full rounded bg-placeholder"
     />
     <strong
       v-else

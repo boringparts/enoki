@@ -18,7 +18,9 @@
         "ENOKI_CATCHUP_MAX_ITEMS",
         "ENOKI_LEASE_EXPIRY_GRACE_MS",
         "ENOKI_DB_PATH",
+        "ENOKI_WEB_FAVICON",
         "ENOKI_WEB_ROOT",
+        "ENOKI_WEB_TITLE",
         "HOST",
         "PORT"
       ],
@@ -61,7 +63,9 @@
         "ENOKI_CATCHUP_MAX_ITEMS",
         "ENOKI_LEASE_EXPIRY_GRACE_MS",
         "ENOKI_DB_PATH",
+        "ENOKI_WEB_FAVICON",
         "ENOKI_WEB_ROOT",
+        "ENOKI_WEB_TITLE",
         "HOST",
         "PORT"
       ],

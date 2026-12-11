@@ -2,12 +2,16 @@
 @source "./";
 
 @theme {
-  --color-paper: #f7f7f7;
+  --color-paper: var(--enoki-page-background, #f7f7f7);
   --color-panel: #ffffff;
   --color-line: #dedede;
   --color-ink: #171717;
   --color-muted: #555555;
   --color-action: #262626;
+  --color-on-action: #ffffff;
+  --color-scrim: #262626;
+  --color-placeholder: #a7b7c5;
+  --color-retry-link: #6c2b3c;
   --animate-drawer-in: drawer-in 200ms ease-out;
   @keyframes drawer-in {
     from {
@@ -19,6 +23,42 @@
       transform: translateX(0);
     }
   }
+}
+
+:root[data-theme="dark"] {
+  --color-panel: #20242a;
+  --color-line: #414955;
+  --color-ink: #edf0f4;
+  --color-muted: #aab4c2;
+  --color-action: #d8e1ed;
+  --color-on-action: #171b22;
+  --color-scrim: #000000;
+  --color-placeholder: #556476;
+  --color-retry-link: #ffc0cf;
+
+  /* Status surfaces, borders, markers and text use the same utilities in either theme. */
+  --color-rose-50: #39232d;
+  --color-rose-200: #723c4f;
+  --color-rose-700: #f68ca4;
+  --color-rose-800: #ffb2c4;
+  --color-rose-900: #ffc0cf;
+  --color-red-800: #ffb2b2;
+  --color-amber-50: #382e1c;
+  --color-amber-200: #6b542f;
+  --color-amber-600: #e9b665;
+  --color-amber-800: #f5ce8e;
+  --color-emerald-50: #20362f;
+  --color-emerald-200: #3e6455;
+  --color-emerald-600: #74d2ab;
+  --color-emerald-700: #74d2ab;
+  --color-emerald-800: #a1e4c5;
+  --color-sky-50: #223448;
+  --color-sky-200: #3e5877;
+  --color-sky-700: #83b9fa;
+  --color-sky-800: #afd0ff;
+  --color-slate-50: #292f38;
+  --color-slate-400: #97a6ba;
+  --color-slate-500: #8291a8;
 }
 
 @utility icon-button {

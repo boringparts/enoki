@@ -145,6 +145,26 @@ const defaultStalePalette = [
   "#6b7280",
 ] as const;
 
+const darkPalette = [
+  "#79cfa4",
+  "#81baf7",
+  "#f4a487",
+  "#cbb0ed",
+  "#e4c56f",
+  "#78cad0",
+  "#e9b48a",
+  "#aabbd1",
+] as const;
+
+const darkStalePalette = [
+  "#9ba7b5",
+  "#8292a5",
+  "#b0bbc8",
+  "#748394",
+  "#a4adba",
+  "#8995a3",
+] as const;
+
 function readCssVar(
   styles: CSSStyleDeclaration,
   name: string,
@@ -172,7 +192,9 @@ export function resolveChartTheme(
       stalePalette: defaultStalePalette,
     };
   }
-  const rootStyles = getComputedStyle(document.documentElement);
+  const root = document.documentElement;
+  const dark = root.dataset.theme === "dark";
+  const rootStyles = getComputedStyle(root);
   const hostStyles = element ? getComputedStyle(element) : rootStyles;
   const parsedSize = Number.parseFloat(hostStyles.fontSize);
   return {
@@ -184,8 +206,8 @@ export function resolveChartTheme(
     action: readCssVar(rootStyles, "--color-action", "#262626"),
     fontFamily: hostStyles.fontFamily || "ui-sans-serif, system-ui, sans-serif",
     fontSize: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 12,
-    palette: defaultPalette,
-    stalePalette: defaultStalePalette,
+    palette: dark ? darkPalette : defaultPalette,
+    stalePalette: dark ? darkStalePalette : defaultStalePalette,
   };
 }
 

@@ -73,6 +73,12 @@ const pinnedLink = ref<TopologyPath>();
 const linkHint = ref<{ label: string; x: number; y: number }>();
 const activeLink = computed(() => hoveredLink.value ?? pinnedLink.value);
 const showProbes = ref(true);
+const probeVisibilityKey = "enoki.topology.show-probes";
+try {
+  showProbes.value = localStorage.getItem(probeVisibilityKey) !== "false";
+} catch {
+  // Start with probe links visible when storage is unavailable.
+}
 const paths = computed(() => layout.value?.paths ?? []);
 const switchingProbeLayout = computed(() => {
   const drawing = layout.value;
@@ -86,7 +92,12 @@ function clearLinkHint(): void {
   hoveredLink.value = undefined;
   linkHint.value = undefined;
 }
-watch(showProbes, () => {
+watch(showProbes, (visible) => {
+  try {
+    localStorage.setItem(probeVisibilityKey, String(visible));
+  } catch {
+    // The current drawing can still use the selected visibility.
+  }
   clearLinkHint();
   pinnedLink.value = undefined;
 });
@@ -429,7 +440,7 @@ function linkStrokeClass(link: TopologyPath): string {
         </p>
         <button
           type="button"
-          class="mt-3 inline-flex h-8 cursor-pointer items-center justify-center rounded-lg bg-action px-3.5 text-xs font-medium text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+          class="mt-3 inline-flex h-8 cursor-pointer items-center justify-center rounded-lg bg-action px-3.5 text-xs font-medium text-on-action outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
           @click="hasNetworkError ? emit('retryNetwork') : layoutAttempt++"
         >
           重试

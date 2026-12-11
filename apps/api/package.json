@@ -34,6 +34,7 @@
     "@enoki/db": "workspace:*",
     "@enoki/engine": "workspace:*",
     "@hono/node-server": "catalog:",
+    "@xmldom/xmldom": "catalog:",
     "hono": "catalog:"
   },
   "devDependencies": {

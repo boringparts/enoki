@@ -209,6 +209,9 @@ catalogs:
     '@vue/tsconfig':
       specifier: ^0.9.1
       version: 0.9.1
+    '@xmldom/xmldom':
+      specifier: 0.9.12
+      version: 0.9.12
     drizzle-orm:
       specifier: 1.0.0-rc.6
       version: 1.0.0-rc.6
@@ -323,6 +326,9 @@ importers:
       '@hono/node-server':
         specifier: 'catalog:'
         version: 2.1.11(hono@4.13.23)
+      '@xmldom/xmldom':
+        specifier: 'catalog:'
+        version: 0.9.12
       hono:
         specifier: 'catalog:'
         version: 4.13.23
@@ -1684,6 +1690,10 @@ packages:
     resolution: {integrity: sha512-JRgY90Sz8DDtPMsaDflvPMp9xYk69JZAmbuDvAquUVXKr2gEjqtzGNTTthLfckH0BzBqvnu31gb4a8TGLRe79g==}
     peerDependencies:
       vue: ^3.5.0
+
+  '@xmldom/xmldom@0.9.12':
+    resolution: {integrity: sha512-5AXjrcMClTryPe9LgZrygpB1lj7s0S9E0+W+AHaVKAVyHanafK86iPSvG5xHVSp/jC+VH1UXu0TAEmY279xH7A==}
+    engines: {node: '>=14.6'}
 
   abbrev@5.0.0:
     resolution: {integrity: sha512-/XrFJgzQQQHpti1raDJC6m4ws6aNktmjBlhk8Fdlk7LwCEuDoieEJJY9OFHjfiFJFFRM2tK+Ky/IsfbbmlMu1w==}
@@ -3453,6 +3463,8 @@ snapshots:
   '@vueuse/shared@14.4.0(vue@3.5.46)':
     dependencies:
       vue: 3.5.46
+
+  '@xmldom/xmldom@0.9.12': {}
 
   abbrev@5.0.0: {}
 

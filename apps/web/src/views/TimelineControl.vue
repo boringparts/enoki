@@ -162,7 +162,7 @@ function apply(): void {
           </label>
           <button
             type="submit"
-            class="h-10 rounded-lg bg-action px-3 text-sm font-semibold text-white outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
+            class="h-10 rounded-lg bg-action px-3 text-sm font-semibold text-on-action outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
           >
             应用
           </button>

@@ -34,6 +34,7 @@ import {
   createSurfaceService,
   type SurfaceService,
 } from "./surface-service.ts";
+import type { WebDocument } from "./web-document.ts";
 import { mountWebRoutes } from "./web-routes.ts";
 import { pullWorkspace, pushWorkspace } from "./workspace.ts";
 
@@ -71,7 +72,7 @@ export function createApp(
   database: CenterDatabase | undefined,
   adminHash: Buffer,
   telemetry: Observability,
-  webRoot?: string,
+  web?: WebDocument,
   surfaces: SurfaceService | undefined = database === undefined
     ? undefined
     : createSurfaceService(database, telemetry.snapshots),
@@ -445,9 +446,13 @@ export function createApp(
       });
       return context.json({ ok: true }, 202);
     });
-  if (webRoot !== undefined) {
-    const assets = serveStatic({ root: webRoot });
-    const html = serveStatic({ root: webRoot, path: "index.html" });
+  if (web !== undefined) {
+    const assets = serveStatic({ root: web.root });
+    const html = serveStatic({
+      root: web.root,
+      path: "index.html",
+      onFound: (_, context) => context.header("Cache-Control", "no-cache"),
+    });
     app.use("/assets/*", async (context, next) => {
       const response = await assets(context, next);
       if (response?.ok)
@@ -458,15 +463,17 @@ export function createApp(
       return response;
     });
     app.use("*", async (context, next) => {
-      const { path } = context.req;
+      const { method, path } = context.req;
       if (
+        (method !== "GET" && method !== "HEAD") ||
         isApiPath(path) ||
         (posix.extname(path) !== "" && !/^\/nodes\/[^/]+$/u.test(path)) ||
         !(path === "/" || context.req.header("Accept")?.includes("text/html"))
       ) {
         return await next();
       }
-      return await html(context, next);
+      if (web.index === undefined) return await html(context, next);
+      return context.html(web.index, 200, { "Cache-Control": "no-cache" });
     });
   }
   return app;
