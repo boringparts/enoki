@@ -38,6 +38,7 @@ const selectedNodeId = ref<string>();
 const fallbackSelection = shallowRef<TopologyNodeWithStatus | NodeSurface>();
 // The drawer can switch peers without moving the return point on the canvas.
 let selectionTrigger: HTMLAnchorElement | undefined;
+let neighborSelectionAt: number | undefined;
 
 const screen = useScreenGroup({
   syncLiveClock: true,
@@ -69,7 +70,11 @@ const nodeQuery = screen.query(
     role: "detail",
     sourceKey: "topology:node-drawer",
     independentAt: () =>
-      drawnTopology.value === topology.value ? topologyAt.value : undefined,
+      replayAt.value === undefined &&
+      !topologyRefreshing.value &&
+      neighborSelectionAt === topologyAt.value
+        ? neighborSelectionAt
+        : undefined,
   },
 );
 const detail = nodeQuery.data;
@@ -147,10 +152,12 @@ function selectNode(
   selectedNodeId.value = selectedNode.nodeId;
   fallbackSelection.value = selectedNode;
   selectionTrigger = trigger;
+  neighborSelectionAt = undefined;
 }
 
 function selectObservedNeighbor(node: TopologyRenderNode): void {
   if (!canSelectObservedNeighbor.value) return;
+  neighborSelectionAt = topologyAt.value;
   selectedNodeId.value = node.nodeId;
   fallbackSelection.value = node;
   void nextTick(() => drawerTitle.value?.focus({ preventScroll: true }));
