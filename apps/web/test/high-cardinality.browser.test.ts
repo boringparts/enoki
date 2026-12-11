@@ -26,8 +26,7 @@ it("lays out every dense LAN, guest, node and probe route in Chromium", async ()
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const toggle = page.getByRole("button", { name: "显示探针连线" });
-  await expect.element(toggle).toBeVisible();
-  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 
   const tileLinks = canvas.getByRole("link").elements();
   const frames = canvas.getByRole("group").elements();

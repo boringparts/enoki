@@ -133,19 +133,17 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
     topology: { ...topology, links: [...topology.links, ...denseNeighbors] },
   });
   await expect.element(toggle).toBeVisible();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   const routes = canvas.getByRole("img", { name: / → /u });
   const probe = canvas.getByRole("img", {
     name: "north-0 → south-0 · Probe south-0",
   });
-  await expect.element(probe).not.toBeInTheDocument();
-  await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await expect.element(probe).toBeVisible();
-  expect(positions()).toEqual(before);
-  expect(canvas.element().getAttribute("viewBox")).toBe(viewBoxBefore);
-  expect(frame("10.0.0.0/24").toJSON()).toEqual(lanBefore);
-  expect(frame("north-1 宿生框").toJSON()).toEqual(hostBefore);
+  const withProbes = positions();
+  const routesWithProbes = routes
+    .elements()
+    .map((link) => link.querySelector("path")!.getAttribute("d"));
+  expect(withProbes).not.toEqual(before);
   expect(routes.elements()).toHaveLength(23);
   const parallel = canvas.getByRole("img", {
     name: "north-0 → south-0 · Parallel probe",
@@ -238,6 +236,16 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   await expect.element(probe).not.toBeInTheDocument();
   expect(positions()).toEqual(before);
   expect(canvas.element().getAttribute("viewBox")).toBe(viewBoxBefore);
+  expect(frame("10.0.0.0/24").toJSON()).toEqual(lanBefore);
+  expect(frame("north-1 宿生框").toJSON()).toEqual(hostBefore);
+  await toggle.click();
+  await expect.element(probe).toBeVisible();
+  expect(positions()).toEqual(withProbes);
+  expect(
+    routes
+      .elements()
+      .map((link) => link.querySelector("path")!.getAttribute("d")),
+  ).toEqual(routesWithProbes);
 });
 
 it("renders uniform single-line tiles without fetching node lens results", async ({
@@ -322,7 +330,8 @@ it("renders an equal-size fit and probe-link icon toolbar with shared tooltips",
     .element(page.getByRole("tooltip"))
     .toHaveTextContent("显示探针连线");
   await userEvent.keyboard("{Enter}");
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(canvas).not.toHaveAttribute("aria-busy", "true");
 
   const svg = canvas.element() as unknown as SVGSVGElement;
   const initialViewBox = svg.getAttribute("viewBox");
@@ -385,15 +394,18 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
 
   // The center of a bent path's bounding rectangle can lie outside its stroke.
   const path = hostPath.element().querySelector("path")!;
+  const hostLink = hostPath.element().getAttribute("data-topology-link");
   const strokePoint = Array.from({ length: 19 }, (_, index) => {
     const point = path.getPointAtLength(
       (path.getTotalLength() * (index + 1)) / 20,
     );
     return point.matrixTransform(path.getScreenCTM()!);
-  }).find(({ x, y }) =>
-    hostPath
-      .element()
-      .contains(document.elementFromPoint(Math.floor(x), Math.floor(y))),
+  }).find(
+    ({ x, y }) =>
+      document
+        .elementFromPoint(Math.floor(x), Math.floor(y))
+        ?.closest("[data-topology-link]")
+        ?.getAttribute("data-topology-link") === hostLink,
   );
   expect(strokePoint, "reachable point on the host link").toBeDefined();
   const viewport = canvas.element().getBoundingClientRect();
@@ -503,7 +515,9 @@ it("keeps a gateway and multiple probes between the same nodes individually reac
   await renderSurfaceView(TopologyView, "/topology", {
     "/api/topology?include=status%2CprobeLinks": topologyWithStatus(surface),
   });
-  await page.getByRole("button", { name: "显示探针连线" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "显示探针连线" }))
+    .toHaveAttribute("aria-pressed", "true");
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const bounds = canvas.element().getBoundingClientRect();
   for (const [route, hint] of [
@@ -1000,7 +1014,8 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   const tile = canvas.getByRole("link", { name: "west-0", exact: true });
   await expect.element(tile).toBeVisible();
   await toggle.click();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect.element(canvas).not.toHaveAttribute("aria-busy", "true");
 
   // Zoom and pan away from default fitted camera.
   const rect = canvas.element().getBoundingClientRect();
@@ -1089,7 +1104,7 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   expect(afterBox.width).toBeCloseTo(zoomedBox.width, 1);
   expect(afterBox.x).toBeCloseTo(zoomedBox.x, 1);
   expect(afterBox.y).toBeCloseTo(zoomedBox.y, 1);
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   await expect.element(tile).toHaveAttribute("aria-expanded", "true");
   expect(scrollContainer.scrollTop).toBe(savedScrollTop);
   await expect
@@ -1401,8 +1416,7 @@ it("renders failed and insufficient probe link tooltips with Chinese status with
   });
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const toggle = page.getByRole("button", { name: "显示探针连线" });
-  await expect.element(toggle).toBeVisible();
-  await toggle.click();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 
   const failedRoute = canvas
     .getByRole("img", { name: "north-0 → south-0 · Failed cross probe" })
@@ -1494,7 +1508,9 @@ it("opens the pure-code probe inspector from a probe link without outcome banner
   });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  await page.getByRole("button", { name: "显示探针连线" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "显示探针连线" }))
+    .toHaveAttribute("aria-pressed", "true");
   const route = (name: string) =>
     canvas.getByRole("img", { name, exact: true });
   const tooltip = page.getByRole("tooltip");
@@ -1597,7 +1613,9 @@ it("updates an open probe inspector definition when the observation time changes
     },
   );
 
-  await page.getByRole("button", { name: "显示探针连线" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "显示探针连线" }))
+    .toHaveAttribute("aria-pressed", "true");
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const route = canvas.getByRole("img", {
     name: "north-0 → south-0 · Current probe",
@@ -1654,7 +1672,9 @@ it("clears the probe link tooltip when opening the probe inspector from the canv
     } satisfies ProbeDefinitionResponse,
   });
 
-  await page.getByRole("button", { name: "显示探针连线" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "显示探针连线" }))
+    .toHaveAttribute("aria-pressed", "true");
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const route = canvas.getByRole("img", {
     name: "north-0 → south-0 · Current probe",

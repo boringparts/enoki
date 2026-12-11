@@ -14,8 +14,6 @@ import ELK, {
 } from "elkjs/lib/elk-api.js";
 import workerUrl from "elkjs/lib/elk-worker.min.js?url";
 
-import { routeProbe } from "./topology-probe-route.ts";
-
 const tileHeight = 36;
 
 export type TopologyRenderNode = TopologyNodeWithStatus | NodeSurface;
@@ -39,17 +37,9 @@ type Layout = {
   frames: Frame[];
   tiles: Tile[];
   paths: TopologyPath[];
-  probes: {
-    probe: ProbeLink;
-    source: Tile;
-    target: Tile;
-    portPosition: number;
-  }[];
+  hasProbes: boolean;
+  includeProbes: boolean;
 };
-
-function tilePair(source: string, target: string): string {
-  return JSON.stringify([source, target].sort());
-}
 
 function pathFor(
   link: GatewayLink | ProbeLink,
@@ -78,14 +68,11 @@ function approach(corner: ElkPoint, end: ElkPoint, amount: number): ElkPoint {
   };
 }
 
-function roundedPath(
-  {
-    startPoint,
-    bendPoints,
-    endPoint,
-  }: Pick<ElkEdgeSection, "startPoint" | "bendPoints" | "endPoint">,
-  maxRadius = 8,
-): string {
+function roundedPath({
+  startPoint,
+  bendPoints,
+  endPoint,
+}: ElkEdgeSection): string {
   const points = [startPoint, ...(bendPoints ?? []), endPoint];
   let path = `M${startPoint.x},${startPoint.y}`;
   for (let index = 1; index < points.length - 1; index += 1) {
@@ -93,7 +80,7 @@ function roundedPath(
     const corner = points[index]!;
     const after = points[index + 1]!;
     const radius = Math.min(
-      maxRadius,
+      8,
       distance(before, corner) / 2,
       distance(corner, after) / 2,
     );
@@ -209,6 +196,7 @@ async function layoutGraph(
 export async function layoutTopology(
   surface: TopologyRenderSurface,
   aspectRatio: number,
+  includeProbes: boolean,
   signal: AbortSignal,
 ): Promise<Layout> {
   const portrait = aspectRatio < 1;
@@ -296,12 +284,17 @@ export async function layoutTopology(
       tileId(targetId, common === primary.get(targetId) ? undefined : common),
     ] as const;
   }
-  const links = surface.links.filter(
+  const gateways = surface.links.filter(
     (link): link is GatewayLink =>
       link.kind === "gateway" &&
       nodeById.has(link.sourceId) &&
       nodeById.has(link.targetId),
   );
+  const probes = (surface.probeLinks ?? []).filter(
+    ({ sourceId, targetId }) =>
+      sourceId !== targetId && nodeById.has(sourceId) && nodeById.has(targetId),
+  );
+  const links = includeProbes ? [...gateways, ...probes] : gateways;
   const edges = links.map((link) => {
     const [source, target] = linkTiles(link);
     return {
@@ -357,72 +350,19 @@ export async function layoutTopology(
       return [
         pathFor(
           link,
-          edge.sections.map((section) => roundedPath(section)).join(" "),
+          edge.sections.map(roundedPath).join(" "),
           nodeById.get(link.sourceId)!.title,
           nodeById.get(link.targetId)!.title,
         ),
       ];
     });
-  const tilesById = new Map(tiles.map((tile) => [tile.id, tile]));
-  const probesByPair = new Map<
-    string,
-    { probe: ProbeLink; source: Tile; target: Tile }[]
-  >();
-  for (const probe of surface.probeLinks ?? []) {
-    const [sourceId, targetId] = linkTiles(probe);
-    const source = tilesById.get(sourceId);
-    const target = tilesById.get(targetId);
-    if (source === undefined || target === undefined || source === target)
-      continue;
-    const pair = tilePair(sourceId, targetId);
-    const probes = probesByPair.get(pair) ?? [];
-    probes.push({ probe, source, target });
-    probesByPair.set(pair, probes);
-  }
-  const gatewayPairs = new Set(
-    edges.map(({ sources, targets }) => tilePair(sources[0]!, targets[0]!)),
-  );
-  const probes = [...probesByPair].flatMap(([pair, group]) => {
-    const hasGateway = gatewayPairs.has(pair);
-    const lastPort = group.length - 1 + Number(hasGateway);
-    // Leave the middle lane available to the gateway of a shared pair.
-    return group.map((probe, index) => {
-      const port = hasGateway && index >= group.length / 2 ? index + 1 : index;
-      return { ...probe, portPosition: lastPort === 0 ? 0.5 : port / lastPort };
-    });
-  });
   return {
     width: root.width ?? 1,
     height: root.height ?? 1,
     frames,
     tiles,
     paths,
-    probes,
+    hasProbes: probes.length > 0,
+    includeProbes,
   };
-}
-
-export function layoutProbePaths(layout: Layout): TopologyPath[] {
-  const paths: TopologyPath[] = [];
-  for (const { probe, source, target, portPosition } of layout.probes) {
-    for (const clearance of [8, 0]) {
-      const route = routeProbe(
-        layout.tiles,
-        source,
-        target,
-        clearance,
-        portPosition,
-      );
-      if (route === undefined) continue;
-      paths.push(
-        pathFor(
-          probe,
-          roundedPath(route, clearance),
-          source.node.title,
-          target.node.title,
-        ),
-      );
-      break;
-    }
-  }
-  return paths;
 }

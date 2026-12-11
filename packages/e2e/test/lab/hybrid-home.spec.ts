@@ -254,7 +254,6 @@ test("a hybrid home keeps its LAN, cloud probes and roaming laptop in one replay
 
         await page.goto(lab.center.url + "/topology?at=" + drift);
         const canvas = page.getByRole("group", { name: "网络拓扑" });
-        await page.getByRole("button", { name: "显示探针连线" }).click();
         const cross = canvas.getByRole("img", { name: /主力代理出口地区/u });
         await expect(cross).toHaveCount(1);
         await cross.dispatchEvent("pointerenter", {

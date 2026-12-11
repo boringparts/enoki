@@ -22,7 +22,6 @@ import IconTooltip from "../ui/IconTooltip.vue";
 import { probeStateLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import {
-  layoutProbePaths,
   layoutTopology,
   type TopologyPath,
   type TopologyRenderNode,
@@ -73,22 +72,23 @@ const hoveredLink = ref<TopologyPath>();
 const pinnedLink = ref<TopologyPath>();
 const linkHint = ref<{ label: string; x: number; y: number }>();
 const activeLink = computed(() => hoveredLink.value ?? pinnedLink.value);
-const showProbes = ref(false);
-const probePaths = computed(() =>
-  layout.value === undefined ? [] : layoutProbePaths(layout.value),
-);
-const paths = computed(() => {
-  const gateways = layout.value?.paths ?? [];
-  return showProbes.value ? [...gateways, ...probePaths.value] : gateways;
+const showProbes = ref(true);
+const paths = computed(() => layout.value?.paths ?? []);
+const switchingProbeLayout = computed(() => {
+  const drawing = layout.value;
+  return (
+    drawing !== undefined &&
+    drawing.includeProbes !== showProbes.value &&
+    !layoutError.value
+  );
 });
 function clearLinkHint(): void {
   hoveredLink.value = undefined;
   linkHint.value = undefined;
 }
 watch(showProbes, () => {
-  if (hoveredLink.value && "probeId" in hoveredLink.value) clearLinkHint();
-  if (pinnedLink.value && "probeId" in pinnedLink.value)
-    pinnedLink.value = undefined;
+  clearLinkHint();
+  pinnedLink.value = undefined;
 });
 const drag = shallowRef<{
   id: number;
@@ -145,8 +145,8 @@ const showStatusOverlay = computed(
 );
 
 watch(
-  [() => props.topology, aspectRatio, layoutAttempt],
-  async ([surface, ratio], previous, cleanup) => {
+  [() => props.topology, aspectRatio, layoutAttempt, showProbes],
+  async ([surface, ratio, , includeProbes], previous, cleanup) => {
     if (surface === undefined || surface.nodes.length === 0) {
       layout.value = undefined;
       emit("drawn", surface);
@@ -162,8 +162,21 @@ watch(
     if (ratioChanged) layout.value = undefined;
     layoutError.value = false;
     try {
-      const drawing = await layoutTopology(surface, ratio, controller.signal);
+      const drawing = await layoutTopology(
+        surface,
+        ratio,
+        includeProbes,
+        controller.signal,
+      );
       if (controller.signal.aborted) return;
+      const previousDrawing = layout.value;
+      const modeChanged =
+        previousDrawing !== undefined &&
+        previousDrawing.includeProbes !== includeProbes;
+      const boundsChanged =
+        previousDrawing !== undefined &&
+        (previousDrawing.width !== drawing.width ||
+          previousDrawing.height !== drawing.height);
       layout.value = drawing;
       emit("drawn", surface);
       if (
@@ -184,7 +197,12 @@ watch(
       ) {
         pinnedLink.value = undefined;
       }
-      if (!hasFitted || ratioChanged) {
+      if (
+        !hasFitted ||
+        ratioChanged ||
+        modeChanged ||
+        (!userAdjustedCamera && boundsChanged)
+      ) {
         userAdjustedCamera = false;
         fit();
         hasFitted = true;
@@ -368,7 +386,7 @@ function linkStrokeClass(link: TopologyPath): string {
           <LocateFixed :size="18" />
         </button>
       </IconTooltip>
-      <IconTooltip v-if="layout.probes.length" label="显示探针连线">
+      <IconTooltip v-if="layout.hasProbes" label="显示探针连线">
         <Toggle
           v-model="showProbes"
           aria-label="显示探针连线"
@@ -444,9 +462,15 @@ function linkStrokeClass(link: TopologyPath): string {
       class="block size-full touch-none select-none transition-opacity duration-150"
       :class="[
         drag ? 'cursor-grabbing' : 'cursor-grab',
-        props.slowTimeSwitch && layout ? 'pointer-events-none opacity-60' : '',
+        (props.slowTimeSwitch || switchingProbeLayout) && layout
+          ? 'pointer-events-none opacity-60'
+          : '',
       ]"
-      :aria-busy="props.slowTimeSwitch && layout ? 'true' : undefined"
+      :aria-busy="
+        (props.slowTimeSwitch || switchingProbeLayout) && layout
+          ? 'true'
+          : undefined
+      "
       :viewBox="viewBox"
       @wheel.prevent="zoom"
       @pointerdown="startPan"
@@ -492,7 +516,7 @@ function linkStrokeClass(link: TopologyPath): string {
         role="img"
         :aria-label="link.label"
         :opacity="linkOpacity(link)"
-        data-topology-link
+        :data-topology-link="link.linkId"
         @pointerenter="enterLink($event, link)"
         @pointerleave="clearLinkHint()"
         @click="activateLink(link)"
@@ -512,7 +536,7 @@ function linkStrokeClass(link: TopologyPath): string {
           class="pointer-events-stroke fill-none stroke-transparent stroke-14"
         />
       </g>
-      <g v-if="showProbes" aria-hidden="true">
+      <g v-if="layout?.includeProbes && layout.hasProbes" aria-hidden="true">
         <!-- Keep each centerline reachable where expanded hit areas overlap. -->
         <path
           v-for="link in paths"
@@ -520,7 +544,7 @@ function linkStrokeClass(link: TopologyPath): string {
           :d="link.d"
           vector-effect="non-scaling-stroke"
           class="pointer-events-stroke fill-none stroke-transparent stroke-2"
-          data-topology-link
+          :data-topology-link="link.linkId"
           @pointerenter="enterLink($event, link)"
           @pointerleave="clearLinkHint()"
           @click="activateLink(link)"
