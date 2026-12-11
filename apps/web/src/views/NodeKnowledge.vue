@@ -86,6 +86,7 @@ const guardrailSections = computed(() =>
         </li>
       </ul>
     </section>
+    <slot name="neighbor-observations" />
     <section v-if="Object.keys(node.attributes).length">
       <h2 class="font-semibold">节点属性</h2>
       <dl

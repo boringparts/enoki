@@ -57,6 +57,38 @@ const nodeQuery = screen.query(
   { role: "detail", sourceKey: "topology:node-drawer" },
 );
 const detail = nodeQuery.data;
+const observedNeighbors = computed(() => {
+  const graph = topology.value;
+  const selected = selectedNodeId.value;
+  if (graph === undefined || selected === undefined) return [];
+
+  const nodes = new Map(graph.nodes.map((node) => [node.nodeId, node]));
+  const neighbors = new Map<
+    string,
+    { node: TopologyNodeWithStatus; incoming: boolean; outgoing: boolean }
+  >();
+  for (const link of graph.links) {
+    if (link.kind !== "neighbor") continue;
+    const incoming = link.targetId === selected;
+    const outgoing = link.sourceId === selected;
+    if (incoming === outgoing) continue;
+
+    const peer = incoming ? link.sourceId : link.targetId;
+    const node = nodes.get(peer);
+    if (node === undefined) continue;
+    const neighbor = neighbors.get(peer) ?? {
+      node,
+      incoming: false,
+      outgoing: false,
+    };
+    neighbor.incoming ||= incoming;
+    neighbor.outgoing ||= outgoing;
+    neighbors.set(peer, neighbor);
+  }
+  return [...neighbors.values()].sort((a, b) =>
+    a.node.title.localeCompare(b.node.title),
+  );
+});
 const inspectedProbe = shallowRef<Pick<ProbeLink, "probeId" | "name">>();
 const inspectorOpen = computed({
   get: () => inspectedProbe.value !== undefined,
@@ -85,11 +117,11 @@ const selection = computed(() => {
 
 function selectNode(
   selectedNode: TopologyNodeWithStatus | NodeSurface,
-  trigger: HTMLAnchorElement,
+  trigger?: HTMLAnchorElement,
 ): void {
   selectedNodeId.value = selectedNode.nodeId;
   fallbackSelection.value = selectedNode;
-  selectionTrigger = trigger;
+  if (trigger !== undefined) selectionTrigger = trigger;
 }
 
 function restoreSelectionFocus(): void {
@@ -221,7 +253,55 @@ onUnmounted(() => layoutObserver?.disconnect());
               v-if="detail"
               :node="detail.surface"
               :probes="detail.probes.items"
-            />
+              :has-neighbor-observations="observedNeighbors.length > 0"
+            >
+              <template #neighbor-observations>
+                <section v-if="observedNeighbors.length">
+                  <h2 class="font-semibold">
+                    邻居观测（{{ observedNeighbors.length }}）
+                  </h2>
+                  <div class="mt-2 rounded-lg border border-line bg-panel px-3">
+                    <table class="w-full table-fixed text-left text-sm">
+                      <thead class="text-xs text-muted">
+                        <tr>
+                          <th scope="col" class="py-2 pr-2 font-medium">
+                            节点
+                          </th>
+                          <th scope="col" class="w-24 py-2 font-medium">
+                            上报方
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-line border-t border-line">
+                        <tr
+                          v-for="peer in observedNeighbors"
+                          :key="peer.node.nodeId"
+                        >
+                          <td class="py-2 pr-2">
+                            <button
+                              type="button"
+                              class="cursor-pointer text-left wrap-anywhere text-action hover:underline focus-visible:underline"
+                              @click="selectNode(peer.node)"
+                            >
+                              {{ peer.node.title }}
+                            </button>
+                          </td>
+                          <td class="py-2 text-muted">
+                            {{
+                              peer.outgoing && peer.incoming
+                                ? "双方上报"
+                                : peer.outgoing
+                                  ? "本节点上报"
+                                  : "对端上报"
+                            }}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              </template>
+            </NodeOverview>
           </AsyncRegion>
         </div>
       </DialogContent>

@@ -14,12 +14,18 @@ import ProbeList from "../probes/ProbeList.vue";
 import { displayObservationTime } from "../state/observation-time.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
 
-const { node, probes = [] } = defineProps<{
+const {
+  node,
+  probes = [],
+  hasNeighborObservations,
+} = defineProps<{
   node: NodeSurface;
   probes?: readonly ProbeResultCollectionItem[] | undefined;
+  hasNeighborObservations?: boolean;
 }>();
 const showKnowledge = computed(() =>
   Boolean(
+    hasNeighborObservations ||
     node.guardrail?.pointer.length ||
     node.guardrail?.taboo.length ||
     node.disconnectionRecords?.length ||
@@ -176,7 +182,11 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
         />
       </TabsContent>
       <TabsContent v-if="showKnowledge" value="knowledge">
-        <NodeKnowledge :node="node" />
+        <NodeKnowledge :node="node">
+          <template #neighbor-observations>
+            <slot name="neighbor-observations" />
+          </template>
+        </NodeKnowledge>
       </TabsContent>
     </TabsRoot>
   </article>

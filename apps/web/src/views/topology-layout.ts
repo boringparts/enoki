@@ -14,6 +14,8 @@ import ELK, {
 } from "elkjs/lib/elk-api.js";
 import workerUrl from "elkjs/lib/elk-worker.min.js?url";
 
+import { routeProbe } from "./topology-probe-route.ts";
+
 const tileHeight = 36;
 
 export type TopologyRenderNode = TopologyNodeWithStatus | NodeSurface;
@@ -50,11 +52,14 @@ function approach(corner: ElkPoint, end: ElkPoint, amount: number): ElkPoint {
   };
 }
 
-function roundedPath({
-  startPoint,
-  bendPoints,
-  endPoint,
-}: ElkEdgeSection): string {
+function roundedPath(
+  {
+    startPoint,
+    bendPoints,
+    endPoint,
+  }: Pick<ElkEdgeSection, "startPoint" | "bendPoints" | "endPoint">,
+  maxRadius = 8,
+): string {
   const points = [startPoint, ...(bendPoints ?? []), endPoint];
   let path = `M${startPoint.x},${startPoint.y}`;
   for (let index = 1; index < points.length - 1; index += 1) {
@@ -62,11 +67,14 @@ function roundedPath({
     const corner = points[index]!;
     const after = points[index + 1]!;
     const radius = Math.min(
-      8,
+      maxRadius,
       distance(before, corner) / 2,
       distance(corner, after) / 2,
     );
-    if (radius === 0) continue;
+    if (radius === 0) {
+      path += `L${corner.x},${corner.y}`;
+      continue;
+    }
     const start = approach(corner, before, radius);
     const end = approach(corner, after, radius);
     path += `L${start.x},${start.y}Q${corner.x},${corner.y} ${end.x},${end.y}`;
@@ -249,11 +257,7 @@ export async function layoutTopology(
         scopeBoxes.get(scope)?.children?.push(tile(node, scope));
     }
   }
-  const links = [...surface.links, ...(surface.probeLinks ?? [])].filter(
-    ({ sourceId, targetId }) =>
-      nodeById.has(sourceId) && nodeById.has(targetId),
-  );
-  const edges = links.map(({ linkId, sourceId, targetId }) => {
+  function linkTiles({ sourceId, targetId }: TopologyLink | ProbeLink) {
     const common = nodeById
       .get(sourceId)
       ?.lanScopes.find(
@@ -261,14 +265,21 @@ export async function layoutTopology(
           scopeBoxes.has(scope) &&
           nodeById.get(targetId)?.lanScopes.includes(scope),
       );
+    return [
+      tileId(sourceId, common === primary.get(sourceId) ? undefined : common),
+      tileId(targetId, common === primary.get(targetId) ? undefined : common),
+    ] as const;
+  }
+  const links = surface.links.filter(
+    ({ kind, sourceId, targetId }) =>
+      kind === "gateway" && nodeById.has(sourceId) && nodeById.has(targetId),
+  );
+  const edges = links.map((link) => {
+    const [source, target] = linkTiles(link);
     return {
-      id: linkId,
-      sources: [
-        tileId(sourceId, common === primary.get(sourceId) ? undefined : common),
-      ],
-      targets: [
-        tileId(targetId, common === primary.get(targetId) ? undefined : common),
-      ],
+      id: link.linkId,
+      sources: [source],
+      targets: [target],
     };
   });
   const root = await layoutGraph(
@@ -309,24 +320,78 @@ export async function layoutTopology(
     }
   }
   collect(root.children ?? []);
+  function pathFor(link: TopologyLink | ProbeLink, d: string): TopologyPath {
+    const sourceTitle = nodeById.get(link.sourceId)?.title ?? link.sourceId;
+    const targetTitle = nodeById.get(link.targetId)?.title ?? link.targetId;
+    return {
+      ...link,
+      d,
+      label: `${sourceTitle} → ${targetTitle}${"probeId" in link ? ` · ${link.name}` : ""}`,
+      sourceTitle,
+      targetTitle,
+    };
+  }
   const linkById = new Map(links.map((link) => [link.linkId, link]));
   const paths = (root.children ?? [])
     .flatMap(({ edges }) => edges ?? [])
     .flatMap((edge) => {
       const link = linkById.get(edge.id);
       if (link === undefined || !edge.sections?.length) return [];
-      const sourceTitle = nodeById.get(link.sourceId)?.title ?? link.sourceId;
-      const targetTitle = nodeById.get(link.targetId)?.title ?? link.targetId;
       return [
-        {
-          ...link,
-          d: edge.sections.map(roundedPath).join(" "),
-          label: `${sourceTitle} → ${targetTitle}${"probeId" in link ? ` · ${link.name}` : ""}`,
-          sourceTitle,
-          targetTitle,
-        },
+        pathFor(
+          link,
+          edge.sections.map((section) => roundedPath(section)).join(" "),
+        ),
       ];
     });
+  const tilesById = new Map(tiles.map((tile) => [tile.id, tile]));
+  const probesByPair = new Map<
+    string,
+    { probe: ProbeLink; source: Tile; target: Tile }[]
+  >();
+  for (const probe of surface.probeLinks ?? []) {
+    const [sourceId, targetId] = linkTiles(probe);
+    const source = tilesById.get(sourceId);
+    const target = tilesById.get(targetId);
+    if (source === undefined || target === undefined || source === target)
+      continue;
+    const pair = JSON.stringify([sourceId, targetId].sort());
+    const probes = probesByPair.get(pair) ?? [];
+    probes.push({ probe, source, target });
+    probesByPair.set(pair, probes);
+  }
+  for (const probes of probesByPair.values()) {
+    for (const [index, { probe, source, target }] of probes.entries()) {
+      // Give probes between the same tiles distinct ports so they can be inspected.
+      const portPosition =
+        probes.length === 1 ? 0.5 : index / (probes.length - 1);
+      for (const clearance of [8, 0]) {
+        const route = routeProbe(
+          tiles,
+          source,
+          target,
+          clearance,
+          portPosition,
+        );
+        if (route === undefined) continue;
+        const [startPoint, ...remaining] = route;
+        paths.push(
+          pathFor(
+            probe,
+            roundedPath(
+              {
+                startPoint: startPoint!,
+                bendPoints: remaining.slice(0, -1),
+                endPoint: remaining.at(-1)!,
+              },
+              clearance,
+            ),
+          ),
+        );
+        break;
+      }
+    }
+  }
   return {
     width: root.width ?? 1,
     height: root.height ?? 1,

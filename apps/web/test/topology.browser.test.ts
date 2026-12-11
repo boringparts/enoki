@@ -15,6 +15,7 @@ import TopologyView from "../src/views/TopologyView.vue";
 import "../src/style.css";
 import {
   emptyNodeLensResults,
+  emptyProbeResults,
   networkSurface,
   topologyWithStatus,
 } from "./network-surface.ts";
@@ -40,6 +41,13 @@ function hideLinkTooltip(element: Element): void {
 it("fits nested LAN and host frames and routes the dense graph around its tiles", async () => {
   await page.viewport(1100, 820);
   const topology = networkSurface();
+  const originalProbe = topology.probeLinks![0]!;
+  topology.probeLinks!.push({
+    ...originalProbe,
+    linkId: "probe:parallel",
+    probeId: "parallel",
+    name: "Parallel probe",
+  });
   topology.lanScopes.push({ scopeKey: "single", cidrs: ["192.168.70.0/24"] });
   topology.nodes
     .find((node) => node.nodeId === "north-0")!
@@ -49,16 +57,16 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
     routes: [{ path: "/:pathMatch(.*)*", component: TopologyCanvas }],
   });
   await router.push("/topology");
-  await render(TopologyCanvas, {
-    props: { topology, selected: undefined },
+  const withoutProbes: typeof topology = { ...topology, probeLinks: [] };
+  const { rerender } = await render(TopologyCanvas, {
+    props: { topology: withoutProbes, selected: undefined },
     global: { plugins: [router] },
   });
 
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const toggle = page.getByRole("button", { name: "显示探针连线" });
-  await expect.element(toggle).toBeVisible();
-  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   const tiles = canvas.getByRole("link");
+  await expect.element(tiles.first()).toBeVisible();
   expect(tiles.elements()).toHaveLength(24);
   await expect
     .element(canvas.getByRole("group", { name: "192.168.70.0/24" }))
@@ -103,17 +111,54 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   const positions = () =>
     tiles.elements().map((link) => link.getBoundingClientRect().toJSON());
   const before = positions();
+  const lanBefore = frame("10.0.0.0/24").toJSON();
+  const hostBefore = frame("north-1 宿生框").toJSON();
+  const denseNeighbors = topology.nodes.flatMap(
+    ({ nodeId: sourceId, lanScopes: sourceScopes }) =>
+      topology.nodes
+        .filter(
+          ({ nodeId, lanScopes }) =>
+            nodeId !== sourceId &&
+            !lanScopes.some((scope) => sourceScopes.includes(scope)),
+        )
+        .map(({ nodeId: targetId }) => ({
+          linkId: `neighbor:${sourceId}:${targetId}`,
+          sourceId,
+          targetId,
+          kind: "neighbor" as const,
+        })),
+  );
+  await rerender({
+    topology: { ...topology, links: [...topology.links, ...denseNeighbors] },
+  });
+  await expect.element(toggle).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   const routes = canvas.getByRole("img", { name: / → /u });
   const probe = canvas.getByRole("img", {
     name: "north-0 → south-0 · Probe south-0",
   });
-  expect(routes.elements()).toHaveLength(21);
   await expect.element(probe).not.toBeInTheDocument();
   await toggle.click();
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   await expect.element(probe).toBeVisible();
   expect(positions()).toEqual(before);
-  expect(routes.elements()).toHaveLength(22);
+  expect(frame("10.0.0.0/24").toJSON()).toEqual(lanBefore);
+  expect(frame("north-1 宿生框").toJSON()).toEqual(hostBefore);
+  expect(routes.elements()).toHaveLength(23);
+  const parallel = canvas.getByRole("img", {
+    name: "north-0 → south-0 · Parallel probe",
+  });
+  await expect.element(parallel).toBeVisible();
+  const start = (element: HTMLElement | SVGElement) =>
+    element.querySelector("path")!.getPointAtLength(0);
+  const originalStart = start(probe.element());
+  const parallelStart = start(parallel.element());
+  expect(
+    Math.hypot(
+      originalStart.x - parallelStart.x,
+      originalStart.y - parallelStart.y,
+    ),
+  ).toBeGreaterThan(10);
 
   const boxes = new Map(
     tiles
@@ -382,7 +427,7 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
   await expect.element(gatewayTile).toHaveFocus();
 });
 
-it("labels skeleton links as gateway or neighbor tooltips and spotlights them on click without opening a drawer", async () => {
+it("labels and spotlights default gateway paths while keeping neighbor paths off the canvas", async () => {
   await page.viewport(1100, 820);
   const surface = networkSurface();
   surface.links.push({
@@ -419,12 +464,7 @@ it("labels skeleton links as gateway or neighbor tooltips and spotlights them on
   hideLinkTooltip(gateway.element());
   await expect.element(tooltip).not.toBeInTheDocument();
 
-  showLinkTooltip(neighbor.element());
-  await expect
-    .element(tooltip)
-    .toHaveTextContent("拓扑邻居（west-7 ↔ west-1）");
-  hideLinkTooltip(neighbor.element());
-  await expect.element(tooltip).not.toBeInTheDocument();
+  await expect.element(neighbor).not.toBeInTheDocument();
 
   gateway.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await nextTick();
@@ -437,6 +477,107 @@ it("labels skeleton links as gateway or neighbor tooltips and spotlights them on
   gateway.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await nextTick();
   expect(opacity(gateway.element())).toBe(0.8);
+});
+
+it("lists unique observed neighbors and opens peers at the selected replay time", async () => {
+  await page.viewport(390, 844);
+  const surface = networkSurface();
+  const discovered = surface.nodes.find(({ nodeId }) => nodeId === "west-4")!;
+  discovered.lanScopes = [];
+  discovered.claimAuthority = "neighbor";
+  surface.links = surface.links.filter(
+    ({ sourceId }) => sourceId !== discovered.nodeId,
+  );
+  const [firstAt, laterAt] = [surface.at, surface.at + 60_000];
+  const observed = (sourceId: string, targetId: string) => ({
+    linkId: `neighbor:${sourceId}:${targetId}`,
+    sourceId,
+    targetId,
+    kind: "neighbor" as const,
+  });
+  const discovery = observed("north-7", "west-4");
+  const responses: Record<string, unknown> = {};
+  for (const [at, neighbors] of [
+    [
+      firstAt,
+      [
+        discovery,
+        observed("north-7", "south-1"),
+        observed("south-1", "north-7"),
+        observed("west-7", "north-7"),
+      ],
+    ],
+    [laterAt, [discovery, observed("west-6", "north-7")]],
+  ] as const) {
+    responses[`/api/topology?at=${at}&include=status%2CprobeLinks`] =
+      topologyWithStatus({
+        ...surface,
+        at,
+        links: [...surface.links, ...neighbors],
+      });
+    for (const nodeId of ["west-4", "north-7"]) {
+      responses[`/api/nodes/${nodeId}?at=${at}`] = {
+        ...surface.nodes.find((node) => node.nodeId === nodeId)!,
+        at,
+      };
+      responses[
+        `/api/probe-results?at=${at}&node=${nodeId}&include=recent%2Cavailability`
+      ] = emptyProbeResults(at);
+    }
+  }
+  const router = await renderSurfaceView(
+    TopologyView,
+    `/topology?at=${firstAt}`,
+    responses,
+  );
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  await canvas.getByRole("link", { name: "west-4", exact: true }).click();
+  const discoveryDrawer = page.getByRole("dialog", { name: "west-4" });
+  await discoveryDrawer.getByRole("tab", { name: "护栏与观测" }).click();
+  await expect
+    .element(discoveryDrawer.getByRole("heading", { name: "邻居观测（1）" }))
+    .toBeVisible();
+  const observer = discoveryDrawer.getByRole("row", {
+    name: "north-7 对端上报",
+  });
+  await expect
+    .element(discoveryDrawer.getByRole("columnheader", { name: "节点" }))
+    .toBeVisible();
+  await expect
+    .element(discoveryDrawer.getByRole("columnheader", { name: "上报方" }))
+    .toBeVisible();
+  await observer.getByRole("button", { name: "north-7" }).click();
+  const peerDrawer = page.getByRole("dialog", { name: "north-7" });
+  await expect
+    .element(peerDrawer.getByRole("link", { name: "打开完整节点详情" }))
+    .toHaveAttribute("href", `/nodes/north-7?at=${firstAt}`);
+  await peerDrawer.getByRole("tab", { name: "护栏与观测" }).click();
+  await expect
+    .element(peerDrawer.getByRole("heading", { name: "邻居观测（3）" }))
+    .toBeVisible();
+  for (const row of [
+    "south-1 双方上报",
+    "west-4 本节点上报",
+    "west-7 对端上报",
+  ]) {
+    await expect
+      .element(peerDrawer.getByRole("row", { name: row }))
+      .toBeVisible();
+  }
+  await router.push(`/topology?at=${laterAt}`);
+  await expect
+    .element(peerDrawer.getByRole("heading", { name: "邻居观测（2）" }))
+    .toBeVisible();
+  await expect
+    .element(peerDrawer.getByRole("row", { name: "west-6 对端上报" }))
+    .toBeVisible();
+  await expect
+    .element(peerDrawer.getByRole("row", { name: "south-1 双方上报" }))
+    .not.toBeInTheDocument();
+  await peerDrawer.getByRole("button", { name: "关闭" }).click();
+  await expect
+    .element(canvas.getByRole("link", { name: "west-4", exact: true }))
+    .toHaveFocus();
 });
 
 it("retries a replay with missing probe links or node fields and accepts empty links", async () => {
@@ -725,10 +866,21 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
       if (url.pathname === "/api/topology") {
         requests.push({ path: url.pathname, at: url.searchParams.get("at") });
         const topoSurface = topologyWithStatus(topology);
+        const reportedPeer =
+          roundLabel === "Initial Site Gateway" ? "west-1" : "west-2";
         return Promise.resolve(
           Response.json({
             ...topoSurface,
             at: Number(url.searchParams.get("at") ?? t0),
+            links: [
+              ...topoSurface.links,
+              {
+                kind: "neighbor",
+                linkId: `neighbor:west-0:${reportedPeer}`,
+                sourceId: "west-0",
+                targetId: reportedPeer,
+              },
+            ],
             nodes: topoSurface.nodes.map((node) =>
               node.nodeId === "west-0" ? { ...node, role: roundLabel } : node,
             ),
@@ -807,6 +959,17 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   const drawer = page.getByRole("dialog", { name: "west-0" });
   await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
   await drawer.getByRole("tab", { name: "护栏与观测" }).click();
+  const initialNeighbor = drawer.getByRole("row", {
+    name: "west-1 本节点上报",
+  });
+  await expect.element(initialNeighbor).toBeVisible();
+  const neighborsHeading = drawer.getByRole("heading", {
+    name: "邻居观测（1）",
+  });
+  const attributesHeading = drawer.getByRole("heading", { name: "节点属性" });
+  expect(neighborsHeading.element().getBoundingClientRect().top).toBeLessThan(
+    attributesHeading.element().getBoundingClientRect().top,
+  );
   await drawer.getByText("历史修订", { exact: true }).click();
   await expect
     .element(drawer.getByText(/builtin:system/u).last())
@@ -833,6 +996,7 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   // While drawer response is still pending, neither topology nor drawer commits prematurely.
   await Promise.resolve();
   await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
+  await expect.element(initialNeighbor).toBeInTheDocument();
 
   // Resolve drawer: commits atomically while Worker is held without clearing existing canvas!
   nodeRefreshDeferred.resolve(Response.json(makeNode(roundLabel)));
@@ -840,6 +1004,10 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   await expect
     .element(drawer.getByText("Refreshed Site Gateway"))
     .toBeVisible();
+  await expect.element(initialNeighbor).not.toBeInTheDocument();
+  await expect
+    .element(drawer.getByRole("row", { name: "west-2 本节点上报" }))
+    .toBeInTheDocument();
   await expect.element(tile).toBeVisible();
   expect(page.getByText("正在准备拓扑…").query()).toBeNull();
 

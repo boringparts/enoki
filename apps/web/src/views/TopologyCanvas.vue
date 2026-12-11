@@ -314,9 +314,7 @@ function tileOpacity(nodeId: string): number {
 
 function linkTooltip(link: TopologyPath): string {
   if (!("probeId" in link)) {
-    return link.kind === "gateway"
-      ? `默认网关（${link.sourceTitle} → ${link.targetTitle}）`
-      : `拓扑邻居（${link.sourceTitle} ↔ ${link.targetTitle}）`;
+    return `默认网关（${link.sourceTitle} → ${link.targetTitle}）`;
   }
   if (link.status === "evaluated") {
     const reading =
@@ -365,7 +363,10 @@ function linkStrokeClass(link: TopologyPath): string {
           <LocateFixed :size="18" />
         </button>
       </IconTooltip>
-      <IconTooltip v-if="topology?.probeLinks?.length" label="显示探针连线">
+      <IconTooltip
+        v-if="layout.paths.some((path) => 'probeId' in path)"
+        label="显示探针连线"
+      >
         <Toggle
           v-model="showProbes"
           aria-label="显示探针连线"
