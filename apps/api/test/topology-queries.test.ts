@@ -56,6 +56,164 @@ function assertNoLayoutCoords(payload: unknown): void {
   visit(payload);
 }
 
+void it("isolates interface memberships with a shared gateway witness during a rolling upgrade", async () => {
+  const now = Date.now();
+  await (
+    await createTestWorld({ now })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    const members = [
+      "first",
+      "second",
+      "legacy-one",
+      "legacy-two",
+      "peer",
+      "unproven",
+    ];
+    const graph = async (at: number) =>
+      topologyWithStatusAndProbeLinksSchema.parse(
+        await (
+          await request(`/api/topology?include=status,probeLinks&at=${at}`)
+        ).json(),
+      );
+    for (const [index, observerId] of members.entries()) {
+      await send({
+        observerId,
+        envelopeId: "before",
+        collectorId: "network",
+        collectorVersion: "1",
+        observedAt: now,
+        leaseMs: 60_000,
+        output: {
+          attributes: { "sys.name": observerId },
+          topology: {
+            anchors: [`overlay:${observerId}`],
+            ...(index === 0
+              ? { neighbors: [{ anchors: ["overlay:second"] }] }
+              : {}),
+            lanInterfaces: [
+              {
+                interface: "eth0",
+                address: `10.0.0.${index + 10}`,
+                cidr: "10.0.0.0/24",
+                gatewayIp: "10.0.0.1",
+                neighbors: [
+                  [
+                    "10.0.0.1",
+                    index === 5 ? "02:00:00:00:00:02" : "02:00:00:00:00:01",
+                  ],
+                ],
+              },
+            ],
+          },
+        },
+      });
+    }
+    const before = await graph(now);
+    for (const [index, id] of [
+      [0, "alpha"],
+      [1, "beta"],
+      [4, "alpha"],
+      [5, "alpha"],
+    ] as const) {
+      const observerId = members[index]!;
+      const port = {
+        interface: "eth0",
+        address: `10.0.0.${index + 10}`,
+        cidr: "10.0.0.0/24",
+        gatewayIp: "10.0.0.1",
+        neighbors: [
+          ["10.0.0.1", index === 5 ? "02:00:00:00:00:02" : "02:00:00:00:00:01"],
+        ] as [string, string][],
+        networkMembership: { namespace: "example", id },
+      };
+      await send({
+        observerId,
+        envelopeId: "after",
+        collectorId: "network",
+        collectorVersion: "2",
+        observedAt: now + 1000,
+        leaseMs: 60_000,
+        output: {
+          attributes: { "sys.name": observerId },
+          topology: {
+            anchors: [`overlay:${observerId}`],
+            ...(index === 0
+              ? { neighbors: [{ anchors: ["overlay:second"] }] }
+              : {}),
+            lanInterfaces: [port],
+          },
+        },
+      });
+    }
+    const after = await graph(now + 1000);
+    function member(graph: typeof before, title: string) {
+      const node = graph.nodes.find((entry) => entry.title === title);
+      assert.ok(node, title);
+      assert.equal(node.lanScopes.length, 1, title);
+      return node;
+    }
+    assert.equal(
+      member(before, "first").lanScopes[0],
+      member(before, "second").lanScopes[0],
+    );
+    const first = member(after, "first");
+    const second = member(after, "second");
+    const legacy = member(after, "legacy-one");
+    assert.equal(first.nodeId, member(before, "first").nodeId);
+    assert.equal(first.lanScopes[0], member(after, "peer").lanScopes[0]);
+    assert.equal(legacy.lanScopes[0], member(after, "legacy-two").lanScopes[0]);
+    assert.equal(
+      new Set(
+        [first, second, legacy, member(after, "unproven")].map(
+          (node) => node.lanScopes[0],
+        ),
+      ).size,
+      4,
+    );
+    assert.ok(
+      after.links.some(
+        (link) =>
+          link.kind === "neighbor" &&
+          link.sourceId === first.nodeId &&
+          link.targetId === second.nodeId,
+      ),
+    );
+    await send({
+      observerId: "first",
+      envelopeId: "late",
+      collectorId: "network",
+      collectorVersion: "1",
+      observedAt: now + 500,
+      leaseMs: 60_000,
+      output: {
+        attributes: { "sys.name": "first" },
+        topology: {
+          anchors: ["overlay:first"],
+          neighbors: [{ anchors: ["overlay:second"] }],
+          lanInterfaces: [
+            {
+              interface: "eth0",
+              address: "10.0.0.10",
+              cidr: "10.0.0.0/24",
+              gatewayIp: "10.0.0.1",
+              neighbors: [["10.0.0.1", "02:00:00:00:00:01"]],
+            },
+          ],
+        },
+      },
+    });
+    const middle = await graph(now + 500);
+    assert.equal(
+      member(middle, "first").lanScopes[0],
+      member(middle, "second").lanScopes[0],
+    );
+    assert.deepEqual(await graph(now + 1000), after);
+    assert.deepEqual(await graph(now), before);
+  });
+});
+
 void it("validates query parameters after authentication on identity, addresses, and claims endpoints", async () => {
   await (
     await createTestWorld()

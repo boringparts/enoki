@@ -241,6 +241,14 @@ const lanAddress = z
     message: "Address must belong to the declared CIDR",
   });
 
+const membershipPart = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u);
+const networkMembership = z.strictObject({
+  namespace: membershipPart,
+  id: membershipPart,
+});
+
 export const topologyOutputSchema = z
   .strictObject({
     anchors: z.array(anchor).optional(),
@@ -266,6 +274,7 @@ export const topologyOutputSchema = z
         lanAddress
           .safeExtend({
             bridge: z.boolean().optional(),
+            networkMembership: networkMembership.optional(),
             gatewayIp: topologyIp.optional(),
             neighbors: z.array(z.tuple([topologyIp, mac])).optional(),
           })
@@ -322,6 +331,21 @@ export const topologyOutputSchema = z
       .optional(),
   })
   .superRefine((topology, context) => {
+    const memberships = new Map<string, string>();
+    for (const [i, port] of (topology.lanInterfaces ?? []).entries()) {
+      if (port.networkMembership === undefined) continue;
+      const { namespace, id } = port.networkMembership;
+      const membership = JSON.stringify([namespace, id]);
+      const previous = memberships.get(port.interface);
+      if (previous !== undefined && previous !== membership) {
+        context.addIssue({
+          code: "custom",
+          path: ["lanInterfaces", i, "networkMembership"],
+          message: "Conflicting network memberships on one interface",
+        });
+      }
+      memberships.set(port.interface, membership);
+    }
     const roles = new Map<string, "owned" | "egress">();
     for (const [i, { address, role }] of (
       topology.globalAddresses ?? []

@@ -8,7 +8,12 @@ export type ProbeBinding = {
   sourceId: string;
   targetId?: string;
   /** Stable synthetic endpoint for an address that the observation graph has yet to discover. */
-  targetAddress?: { address: string; scopeKey: string; scopeResolved?: true };
+  targetAddress?: {
+    address: string;
+    scopeKey: string;
+    scopeResolved?: true;
+    scopeObservedAt?: number;
+  };
   refs: Record<string, string>;
   /** Static cross-layer reads recorded by the compiler for host-prepared snapshots. */
   dependencies?: RuleDependencies;

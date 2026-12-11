@@ -215,34 +215,40 @@ function buildObservationFrame(
   function graphAt(time: number): ObservationGraph {
     return evidenceAt(time).graph;
   }
-  function scopeForBinding(scopeKey: string, observedAt?: number) {
+  function continuingScope(scopeKey: string, observedAt?: number) {
     const current = evidence.scopeAliases.get(scopeKey);
-    if (current !== undefined) return current;
-    if (!scopeKey.startsWith("lan:") || observedAt === undefined)
-      return scopeKey;
-    // A representative port can expire. Only ports from the bound domain
-    // can attest continuity, and surviving witnesses must still agree.
+    if (!scopeKey.startsWith("lan:[") || observedAt === undefined)
+      return current ?? scopeKey;
+    const historical = evidenceAt(observedAt);
+    const previousScope = historical.scopeAliases.get(scopeKey) ?? scopeKey;
+    const before = historical.scopeMemberships.get(previousScope);
+    // A surviving representative can belong to just one branch of a split.
     const successors = new Set<string>();
-    for (const [port, domain] of evidenceAt(observedAt).scopeAliases) {
+    for (const [port, domain] of historical.scopeAliases) {
+      if (domain !== previousScope) continue;
       const successor = evidence.scopeAliases.get(port);
-      if (domain === scopeKey && successor !== undefined)
+      if (successor === undefined) continue;
+      const after = evidence.scopeMemberships.get(successor);
+      if (
+        before !== null &&
+        after !== null &&
+        (before === undefined || before === after)
+      )
         successors.add(successor);
     }
-    return successors.size === 1 ? [...successors][0]! : scopeKey;
+    return successors.size === 1 ? successors.values().next().value : undefined;
+  }
+  function scopeForBinding(scopeKey: string, observedAt?: number) {
+    return continuingScope(scopeKey, observedAt) ?? scopeKey;
   }
   function boundAddress(binding: ProbeBinding, activatedAt?: number) {
-    const target = resolveTargetAddress(
-      binding,
-      graphAt,
-      activatedAt,
-      database,
-    );
-    return (
-      target && {
-        address: target.address,
-        scopeKey: scopeForBinding(target.scopeKey, activatedAt),
-      }
-    );
+    const observedAt = binding.targetAddress?.scopeObservedAt ?? activatedAt;
+    const target = resolveTargetAddress(binding, graphAt, observedAt, database);
+    if (target === undefined) return undefined;
+    const scopeKey = continuingScope(target.scopeKey, observedAt);
+    return scopeKey === undefined
+      ? undefined
+      : { address: target.address, scopeKey };
   }
   const current = new Set(graph.nodes.map(({ nodeId }) => nodeId));
   const guardrails = database.readGuardrails(at);
@@ -274,7 +280,8 @@ function buildObservationFrame(
       !retired.has(database.resolveNodeId(binding.sourceId)) &&
       !retired.has(database.resolveNodeId(binding.targetId))
     ) {
-      const target = boundAddress(binding, activatedAt)!;
+      const target = boundAddress(binding, activatedAt);
+      if (target === undefined) continue;
       const { scopeKey } = target;
       const targetId = database.resolveNodeId(binding.targetId);
       const owners = graph.nodes.filter((n) =>
@@ -680,6 +687,7 @@ function resolveEndpointBinding<B extends ProbeBinding>(
   const address = networkAddressSchema.parse(header.target.address);
   const oldTarget = previous?.header.target;
   if (
+    revision !== undefined &&
     previous?.targetAddress &&
     previous.targetId &&
     sourceId === previous.sourceId &&
@@ -692,8 +700,9 @@ function resolveEndpointBinding<B extends ProbeBinding>(
       ...base,
       targetId: previous.targetId,
       targetAddress: {
-        ...frame.boundAddress(previous, revision?.activatedAt)!,
-        scopeResolved: true,
+        ...previous.targetAddress,
+        scopeObservedAt:
+          previous.targetAddress.scopeObservedAt ?? revision.activatedAt,
       },
     } as B;
   const evidence = frame.graphAt(frame.topology.at);
@@ -822,6 +831,8 @@ export function resolveRuleTarget(
   }
   const { targetId } = binding;
   const targetAddress = frame.boundAddress(binding, activatedAt);
+  if (binding.targetAddress !== undefined && targetAddress === undefined)
+    return { nodeId: undefined, targetAddress, unresolved: true };
   if (targetAddress !== undefined) {
     const matched = [...frame.nodes.values()].filter(
       ({ nodeId, addresses }) =>
@@ -1404,7 +1415,7 @@ export function createQueryContext(
     } = {},
   ): ProbeEvaluationOutcome {
     const sourceId = resolveEndpoint(rule.binding.sourceId);
-    const { nodeId: targetId, targetAddress } = targetOf(rule);
+    const { nodeId: targetId, targetAddress, unresolved } = targetOf(rule);
     const ownerNodeId = targetId ?? sourceId;
     const retiredTimes = [
       retiredAt(sourceId),
@@ -1417,6 +1428,17 @@ export function createQueryContext(
         ...(targetId === undefined ? {} : { targetId }),
         ownerNodeId,
         retiredAt: Math.min(...retiredTimes),
+      };
+    }
+    if (unresolved) {
+      return {
+        status: "evaluated",
+        sourceId,
+        ownerNodeId,
+        verdict: { state: "unknown" },
+        staleInput: false,
+        signals: [],
+        measurement: { steps: 0, durationMs: 0, stepBudget: 0 },
       };
     }
 
@@ -1798,7 +1820,12 @@ export function evaluateProbe(
   nextExpiryAt: number;
   staleInput: boolean;
 } {
-  if (ruleTargetsRetired(rule, frame, database)) {
+  const { nodeId: target, unresolved } = resolveRuleTarget(
+    rule,
+    frame,
+    database,
+  );
+  if (unresolved || ruleTargetsRetired(rule, frame, database)) {
     return {
       verdict: { state: "unknown" },
       measurement: { steps: 0, durationMs: 0, stepBudget: 0 },
@@ -1807,7 +1834,6 @@ export function evaluateProbe(
       staleInput: false,
     };
   }
-  const { nodeId: target } = resolveRuleTarget(rule, frame, database);
   const sourceId = database.resolveNodeId(rule.binding.sourceId);
   const trustedEndpoints = new Set<string>([
     sourceId,

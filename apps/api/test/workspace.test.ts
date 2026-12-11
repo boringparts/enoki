@@ -900,6 +900,91 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
   }
 });
 
+void it("keeps a published LAN probe unresolved across a split and a republish", async () => {
+  const at = Date.now();
+  await (
+    await createTestWorld({ now: at })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    const graph = async (time = world.clock.now()) =>
+      (await (
+        await request(`/api/topology?at=${time}&include=status,probeLinks`)
+      ).json()) as import("@enoki/core").TopologyWithStatusAndProbeLinks;
+    const observe = (observerId: string, address: string, id?: string) => {
+      const port = {
+        interface: "eth0",
+        address,
+        cidr: "10.0.0.0/24",
+        gatewayIp: "10.0.0.1",
+        neighbors: [["10.0.0.1", "02:00:00:00:00:01"]] as [string, string][],
+        ...(id === undefined
+          ? {}
+          : { networkMembership: { namespace: "example", id } }),
+      };
+      return send({
+        observerId,
+        envelopeId: crypto.randomUUID(),
+        collectorId: "network",
+        collectorVersion: "1",
+        observedAt: world.clock.now(),
+        leaseMs: 60_000,
+        output: {
+          topology: { lanInterfaces: [port] },
+          attributes: { "sys.name": observerId },
+        },
+      });
+    };
+    await observe("first", "10.0.0.10");
+    await observe("original", "10.0.0.20");
+    const initial = await graph();
+    const first = initial.nodes.find((node) => node.title === "first")!;
+    const original = initial.nodes.find((node) => node.title === "original")!;
+    const scope = first.lanScopes[0]!;
+    const publish = async (
+      name: string,
+      targetScope = scope,
+      probeId = "appliance",
+    ) => {
+      const { state, files } = await (
+        await request("/api/workspace/pull")
+      ).json();
+      const source = `import type { ProbeDefinition } from "@enoki/sdk";
+export default {name:${JSON.stringify(name)}, source:"first", target:{address:"10.0.0.20",scope:${JSON.stringify(targetScope)}}, evaluate(ctx){return ctx.up();}} satisfies ProbeDefinition;`;
+      const pushed = await request("/api/workspace/push", "POST", {
+        state,
+        files: { ...files, [`probes/${probeId}.ts`]: source },
+      });
+      assert.equal(pushed.status, 200, await pushed.clone().text());
+    };
+    await publish("Appliance");
+    assert.equal((await graph()).probeLinks[0]?.targetId, original.nodeId);
+    world.clock.advance(1000);
+    await observe("first", "10.0.0.10", "alpha");
+    await observe("other", "10.0.0.20", "alpha");
+    await observe("original", "10.0.0.20", "beta");
+    assert.deepEqual((await graph()).probeLinks, []);
+    const current = await (
+      await request("/api/probes/appliance/result")
+    ).json();
+    assert.equal(current.verdict?.state, "unknown");
+    assert.equal((await graph(at)).probeLinks[0]?.targetId, original.nodeId);
+    world.clock.advance(1);
+    await publish("Renamed appliance");
+    assert.deepEqual((await graph()).probeLinks, []);
+    const originalScope = (await graph()).nodes.find(
+      (node) => node.nodeId === original.nodeId,
+    )!.lanScopes[0]!;
+    await publish("Pinned to a confirmed LAN", originalScope, "pinned");
+    assert.equal((await graph()).probeLinks[0]?.targetId, original.nodeId);
+    world.clock.advance(1);
+    await observe("original", "10.0.0.20", "gamma");
+    assert.deepEqual((await graph()).probeLinks, []);
+    const pinned = await (await request("/api/probes/pinned/result")).json();
+    assert.equal(pinned.verdict?.state, "unknown");
+  });
+});
+
 void it("keeps a bound probe and its guardrail on the surviving bridge when a LAN representative expires", async () => {
   const samples = (id: string) =>
     readScenarioSamples("all-in-one", {

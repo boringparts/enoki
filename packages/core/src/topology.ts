@@ -150,17 +150,30 @@ function broadcastDomains(ports: readonly LanPort[]) {
   }
   const interfaces = new Map<string, string>();
   const witnessesByObserver = new Map<string, Map<string, string | null>>();
+  const declared = new Map<string, Set<string>>();
+  for (const { nodeId, value } of ports) {
+    if (value.networkMembership === undefined) continue;
+    const local = JSON.stringify([nodeId, value.interface]);
+    const memberships = declared.get(local) ?? new Set<string>();
+    const { namespace, id } = value.networkMembership;
+    memberships.add(JSON.stringify([namespace, id]));
+    declared.set(local, memberships);
+  }
   for (const { nodeId, key, value, witnesses } of ports) {
     const local = JSON.stringify([nodeId, value.interface]);
     const representative = interfaces.get(local) ?? key;
     interfaces.set(local, representative);
     join(key, representative);
+    const memberships = declared.get(local);
+    // Conflicting self observations cannot attest continuity to another interface.
+    if (memberships !== undefined && memberships.size > 1) continue;
+    const membership = memberships?.values().next().value;
     const pairs =
       value.mac === undefined
         ? witnesses
         : [...witnesses, [value.address, value.mac] as const];
     for (const [ip, mac] of pairs) {
-      const pair = `${ip}/${mac}`;
+      const pair = JSON.stringify([membership, ip, mac]);
       const observers =
         witnessesByObserver.get(pair) ?? new Map<string, string | null>();
       const previous = observers.get(nodeId);
@@ -186,11 +199,20 @@ function broadcastDomains(ports: readonly LanPort[]) {
     return `lan:${root(port.key)}`;
   }
   const networks = new Map<string, Set<string>>();
+  const scopeMemberships = new Map<string, string | null>();
   for (const port of ports) {
     const scopeKey = scopeFor(port);
     const cidrs = networks.get(scopeKey) ?? new Set<string>();
     cidrs.add(port.value.cidr);
     networks.set(scopeKey, cidrs);
+    const memberships = declared.get(
+      JSON.stringify([port.nodeId, port.value.interface]),
+    );
+    if (memberships !== undefined) {
+      const membership =
+        memberships.size === 1 ? memberships.values().next().value! : null;
+      scopeMemberships.set(scopeKey, membership);
+    }
   }
   const lanScopes: LanScope[] = [...networks].map(([scopeKey, cidrs]) => ({
     scopeKey,
@@ -205,7 +227,7 @@ function broadcastDomains(ports: readonly LanPort[]) {
     );
     return { scopeKey, cidrs: local.length ? local : cidrs };
   });
-  return { scopeFor, lanScopes, displayScopes };
+  return { scopeFor, lanScopes, displayScopes, scopeMemberships };
 }
 
 export function stringAttribute(
@@ -516,7 +538,8 @@ export function collectObservationGraph(
     if (owners.size > 1)
       report({ kind: "anchor", anchor, nodeIds: [...owners].sort() });
   }
-  const { scopeFor, lanScopes, displayScopes } = broadcastDomains(ports);
+  const { scopeFor, lanScopes, displayScopes, scopeMemberships } =
+    broadcastDomains(ports);
   const portsByNode = new Map<string, LanPort[]>();
   const lanOwners = new Map<string, Set<string>>();
   const routable = new Set<string>();
@@ -810,6 +833,7 @@ export function collectObservationGraph(
   return {
     graph,
     scopeAliases,
+    scopeMemberships,
     project,
     nodeIdForNeighbor,
     anchorOwners,
