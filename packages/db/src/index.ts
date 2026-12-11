@@ -9,6 +9,7 @@ export type {
   AlertBinding,
   AlertRevision,
   LanScopeBinding,
+  LanScopeConfirmation,
   ProbeBinding,
   ProbeRevision,
   RuleActivation,

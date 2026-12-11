@@ -541,9 +541,9 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         transact(() => rules.activateRule(...args)),
       confirmLanScope: (...args: Parameters<typeof rules.confirmLanScope>) =>
         transact(() => rules.confirmLanScope(...args)),
-      invalidateLanConfirmation: (
-        ...args: Parameters<typeof rules.invalidateLanConfirmation>
-      ) => transact(() => rules.invalidateLanConfirmation(...args)),
+      recordLanConfirmationContradiction: (
+        ...args: Parameters<typeof rules.recordLanConfirmationContradiction>
+      ) => transact(() => rules.recordLanConfirmationContradiction(...args)),
       activateLens: (...args: Parameters<typeof lenses.activateLens>) =>
         transact(() => lenses.activateLens(...args)),
       markLensSeed: (...args: Parameters<typeof lenses.markLensSeed>) =>
@@ -682,6 +682,8 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       readLanPortObservationCandidates:
         observationsStore.readLanPortObservationCandidates,
       topologyHistoryRetainedFrom: history.cutoff,
+      readDifferentLanMembershipAt:
+        observationsStore.readDifferentLanMembershipAt,
       lanMembershipHistoryAgrees(
         ports: LanScopeBinding["ports"],
         from: number,
@@ -691,12 +693,12 @@ export function openDatabase(path: string, now: () => number = Date.now) {
         const retainedFrom = history.cutoff();
         return (
           (membership === undefined || from >= retainedFrom) &&
-          !observationsStore.hasDifferentLanMembership(
+          observationsStore.readDifferentLanMembershipAt(
             ports,
             Math.max(from, retainedFrom),
             at,
             membership,
-          )
+          ) === undefined
         );
       },
       readTimeline: (from: number, at: number, limit: number) =>
