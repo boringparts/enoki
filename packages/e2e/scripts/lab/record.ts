@@ -65,6 +65,7 @@ createServer(async (request, response) => {
     });
     const acknowledgement = await result.text();
     if (result.status === 202 && JSON.parse(acknowledgement).ok === true) {
+      const acceptedAt = Date.now();
       const digest = createHash("sha256")
         .update((request.headers.authorization ?? "").replace(/^Bearer /iu, ""))
         .digest("hex");
@@ -76,6 +77,7 @@ createServer(async (request, response) => {
       entry.line =
         JSON.stringify({
           receivedAt,
+          acceptedAt,
           observerId,
           body: JSON.parse(decoded),
         }) + "\n";

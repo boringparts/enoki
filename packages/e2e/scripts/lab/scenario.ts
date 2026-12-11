@@ -103,6 +103,11 @@ export interface Envelope {
 }
 
 type System = "systemd" | "openwrt" | "volatile-init";
+export type RecordedBatch =
+  ScenarioArchive["phases"][number]["batches"][number] & {
+    acceptedAt: number;
+  };
+
 export async function createScenario(run: LabRun, switchRoutes = true) {
   const { image } = await productionBuild();
   const {
@@ -506,12 +511,8 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line) as T);
-  const recorded = async (): Promise<
-    ScenarioArchive["phases"][number]["batches"]
-  > =>
-    readRecorderNdjson<ScenarioArchive["phases"][number]["batches"][number]>(
-      "/tmp/accepted.ndjson",
-    );
+  const recorded = (): Promise<RecordedBatch[]> =>
+    readRecorderNdjson<RecordedBatch>("/tmp/accepted.ndjson");
   const ingestEncodings = () =>
     readRecorderNdjson<IngestEncodingEntry>("/tmp/ingest-encodings.ndjson");
   const smtpMessages = () =>
@@ -565,7 +566,16 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
   let cursor = 0;
   const checkpoint = async (name: string) => {
     const batches = await recorded();
-    phases.push({ name, batches: batches.slice(cursor) });
+    phases.push({
+      name,
+      batches: batches
+        .slice(cursor)
+        .map(({ receivedAt, observerId, body }) => ({
+          receivedAt,
+          observerId,
+          body,
+        })),
+    });
     cursor = batches.length;
   };
   const acceptedBatches = async () =>

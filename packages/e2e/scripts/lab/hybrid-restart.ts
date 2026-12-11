@@ -93,11 +93,12 @@ export async function verifyHybridRestart(
         (batches) =>
           targets.every(({ role }) => {
             const accepted = batches
+              // A request can reach the recorder before the replacement is listening.
               .filter(
-                ({ observerId, receivedAt }) =>
+                ({ observerId, acceptedAt }) =>
                   observerId === role &&
-                  receivedAt >= bootStartedAt &&
-                  receivedAt < bootStartedAt + 60_000,
+                  acceptedAt >= bootStartedAt &&
+                  acceptedAt < bootStartedAt + 60_000,
               )
               .flatMap(({ body }) =>
                 "envelopes" in body ? body.envelopes : [body],
