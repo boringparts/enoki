@@ -68,4 +68,5 @@ const blocks = computed(() => {
       @retry="retryOutcome(block)"
     />
   </div>
+  <slot v-else name="empty" />
 </template>

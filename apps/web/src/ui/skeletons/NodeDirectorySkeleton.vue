@@ -1,5 +1,5 @@
 <template>
-  <ul aria-hidden="true">
+  <ul aria-hidden="true" class="directory-columns">
     <li v-for="card in 8" :key="card">
       <div
         class="flex h-full min-h-35 flex-col justify-between rounded-xl border border-line bg-panel px-4 py-4"

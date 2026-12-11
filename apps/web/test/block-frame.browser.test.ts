@@ -1033,7 +1033,7 @@ it.each(["node overview", "topology drawer"])(
       {
         [`/api/topology?at=${at}&include=status%2CprobeLinks`]:
           topologyWithStatus(surface),
-        [`/api/probe-results?at=${at}&node=${nodeId}&include=recent%2Cavailability`]:
+        [`/api/probe-results?at=${at}&node=${nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
           { at, items: [] } satisfies ProbeResultsCollection,
         [`/api${href}?at=${at}`]: {
           ...node,

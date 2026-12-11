@@ -129,12 +129,12 @@ const unitLabels: Record<MetricUnit, string> = {
                   v-if="entry.latest"
                   class="block text-xs wrap-anywhere text-muted"
                 >
-                  {{ entry.latest.provenance.observerId }} ·
-                  {{ entry.latest.provenance.collectorId }} ·
-                  {{ entry.latest.provenance.collectorVersion }} ·
-                  {{
-                    displayObservationTime(entry.latest.provenance.observedAt)
+                  {{ entry.latest.provenance.observerId }}，{{
+                    entry.latest.provenance.collectorId
                   }}
+                  {{ entry.latest.provenance.collectorVersion }}（{{
+                    displayObservationTime(entry.latest.provenance.observedAt)
+                  }}）
                 </span>
               </span>
               <span class="inline-flex shrink-0 items-center gap-2">

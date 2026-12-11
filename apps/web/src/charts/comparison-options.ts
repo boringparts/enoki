@@ -46,8 +46,8 @@ export function resolveComparisonMode(
   return "rank-bar";
 }
 
-function unallocatedColor(stale: boolean): string {
-  return stale ? "#b2bac4" : "#cbd5e1";
+function unallocatedColor(theme: ChartThemePalette, stale: boolean): string {
+  return stale ? theme.staleUnallocated : theme.unallocated;
 }
 
 function isFiniteNumber(value: number | null | undefined): value is number {
@@ -183,7 +183,7 @@ export function getComparisonLegendItems(
         key: entry.key,
         label: entry.label,
         color: entry.isUnallocated
-          ? unallocatedColor(spec.stale)
+          ? unallocatedColor(theme, spec.stale)
           : pickChartColor(index, spec.stale, theme),
         detail,
         detailTitle: reading.title,
@@ -208,7 +208,7 @@ export function getComparisonLegendItems(
       items.push({
         key: unallocatedKey,
         label: "未分配",
-        color: unallocatedColor(spec.stale),
+        color: unallocatedColor(theme, spec.stale),
       });
     }
     return items;
@@ -317,7 +317,7 @@ function buildSingleBarOption(
           [
             {
               color: entry.isUnallocated
-                ? unallocatedColor(spec.stale)
+                ? unallocatedColor(theme, spec.stale)
                 : barColor,
               label: spec.title,
               valueText,
@@ -366,7 +366,7 @@ function buildSingleBarOption(
           value: entry.value ?? null,
           itemStyle: {
             color: entry.isUnallocated
-              ? unallocatedColor(spec.stale)
+              ? unallocatedColor(theme, spec.stale)
               : barColor,
             borderRadius: [0, 3, 3, 0],
           },
@@ -406,7 +406,7 @@ function buildDonutOption(
     .map((entry, index) => ({
       ...entry,
       color: entry.isUnallocated
-        ? unallocatedColor(spec.stale)
+        ? unallocatedColor(theme, spec.stale)
         : pickChartColor(index, spec.stale, theme),
     }))
     .filter(
@@ -541,7 +541,7 @@ function buildMultiMetricOption(
   const showUnallocated = isParts && multiPartsHasUnallocated(spec);
   if (showUnallocated) {
     const hidden = hiddenKeys.has(unallocatedKey);
-    const color = unallocatedColor(spec.stale);
+    const color = unallocatedColor(theme, spec.stale);
     series.push({
       id: unallocatedKey,
       name: "未分配",
@@ -604,7 +604,7 @@ function buildMultiMetricOption(
           if (rem > 0) {
             const reading = formatReading(rem, spec.unit, spec.at);
             rows.push({
-              color: unallocatedColor(spec.stale),
+              color: unallocatedColor(theme, spec.stale),
               label: "未分配",
               valueText: reading.text,
               valueTitle: reading.title,

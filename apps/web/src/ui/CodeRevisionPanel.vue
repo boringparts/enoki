@@ -17,6 +17,7 @@ import {
 import { computed, ref, watch } from "vue";
 
 import { displayObservationTime } from "../state/observation-time.ts";
+import TypeScriptCode from "./TypeScriptCode.vue";
 
 export type CodeRevisionEntry = {
   revisionId: number;
@@ -66,39 +67,6 @@ const index = computed(() =>
 );
 const revision = computed(() => props.revisions[index.value]);
 const previous = computed(() => props.revisions[index.value + 1]);
-
-const difference = computed(() => {
-  const before = previous.value?.source.split("\n") ?? [];
-  const after = revision.value?.source.split("\n") ?? [];
-  let start = 0;
-  while (
-    start < before.length &&
-    start < after.length &&
-    before[start] === after[start]
-  )
-    start++;
-  let end = 0;
-  while (
-    end < before.length - start &&
-    end < after.length - start &&
-    before[before.length - end - 1] === after[after.length - end - 1]
-  )
-    end++;
-  return [
-    ...after
-      .slice(0, start)
-      .map((line) => ({ line: `  ${line}`, kind: "context" })),
-    ...before
-      .slice(start, before.length - end)
-      .map((line) => ({ line: `- ${line}`, kind: "removed" })),
-    ...after
-      .slice(start, after.length - end)
-      .map((line) => ({ line: `+ ${line}`, kind: "added" })),
-    ...after
-      .slice(after.length - end)
-      .map((line) => ({ line: `  ${line}`, kind: "context" })),
-  ];
-});
 </script>
 
 <template>
@@ -166,16 +134,9 @@ const difference = computed(() => {
         </ToggleGroupItem>
       </ToggleGroupRoot>
     </div>
-    <pre
-      v-if="mode === 'source'"
-      class="max-h-[60dvh] overflow-auto rounded-md border border-line bg-paper p-3 text-xs"
-    ><code>{{ revision.source }}</code></pre>
-    <pre
-      v-else
-      class="max-h-[60dvh] overflow-auto rounded-md border border-line bg-paper p-3 text-xs"
-    ><code><span
-      v-for="(entry, line) in difference" :key="line" class="block"
-      :class="{ 'bg-emerald-50 text-emerald-800': entry.kind === 'added', 'bg-rose-50 text-rose-800': entry.kind === 'removed' }"
-    >{{ entry.line }}</span></code></pre>
+    <TypeScriptCode
+      :source="revision.source"
+      :previous="mode === 'diff' ? previous?.source : undefined"
+    />
   </template>
 </template>

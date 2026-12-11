@@ -592,7 +592,7 @@ it("renders bidirectional mirror flows with non-negative physical readings, capa
     .toBeVisible();
 });
 
-it("keeps symmetric zero-centered axis on bidirectional charts when hiding inbound, draws bilateral ±capacity lines, and enforces zero baseline on close-valued bucketed bars", async () => {
+it("preserves signed scales and keeps close-valued buckets visible during pointer movement", async () => {
   await page.viewport(960, 640);
   const start = Date.UTC(2025, 0, 1, 12, 0);
   const end = start + 600_000;
@@ -847,4 +847,32 @@ it("keeps symmetric zero-centered axis on bidirectional charts when hiding inbou
   expect(gapWithNull).toBeGreaterThan(adjacentGap * 1.8);
   expect(firstBar!.maxHeight / thirdBar!.maxHeight).toBeGreaterThan(0.9);
   expect(firstBar!.maxHeight).toBeGreaterThan(barCanvas.height * 0.45);
+
+  const rect = barCanvas.getBoundingClientRect();
+  const y = Math.round(barCanvas.height * 0.45);
+  const centers = clusters.map(({ startX, endX }) =>
+    Math.round((startX + endX) / 2),
+  );
+  const barsAreVisible = () =>
+    centers.every((x) => barCtx.getImageData(x, y, 1, 1).data[3]! > 80);
+  expect(barsAreVisible()).toBe(true);
+  let lostBars = false;
+  function sample() {
+    if (!barsAreVisible()) lostBars = true;
+    frame = requestAnimationFrame(sample);
+  }
+  let frame = requestAnimationFrame(sample);
+  try {
+    for (const x of [...centers, ...centers, ...centers]) {
+      await page.elementLocator(barCanvas).hover({
+        position: {
+          x: Math.round((x / barCanvas.width) * rect.width),
+          y: Math.round((y / barCanvas.height) * rect.height),
+        },
+      });
+    }
+  } finally {
+    cancelAnimationFrame(frame);
+  }
+  expect(lostBars).toBe(false);
 });

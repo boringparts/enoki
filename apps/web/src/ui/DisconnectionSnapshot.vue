@@ -88,7 +88,7 @@ onUnmounted(() => controller?.abort());
     >
       <span>冻存快照</span>
       <span class="text-xs font-normal text-muted tabular-nums"
-        >{{ snapshotSummary.entries }} 条现场记录 · {{ sizeLabel }}</span
+        >{{ snapshotSummary.entries }} 条现场记录（{{ sizeLabel }}）</span
       >
     </CollapsibleTrigger>
     <CollapsibleContent>
@@ -99,16 +99,11 @@ onUnmounted(() => controller?.abort());
         <div
           v-else-if="errorMessage"
           role="alert"
-          class="flex flex-wrap items-center gap-2 rounded-md border border-line bg-paper p-3 text-sm"
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"
         >
-          <span class="text-muted">{{ errorMessage }}</span>
-          <button
-            type="button"
-            class="cursor-pointer rounded-md border border-line bg-panel px-2 py-1 text-sm font-medium text-action outline-none hover:border-ink/40 hover:bg-paper focus-visible:ring-2 focus-visible:ring-action/50"
-            @click="load"
-          >
-            重试
-          </button>
+          <span class="font-medium">加载失败</span>
+          <button type="button" class="inline-retry" @click="load">重试</button>
+          <p class="w-full wrap-anywhere">{{ errorMessage }}</p>
         </div>
         <pre
           v-else-if="snapshot"

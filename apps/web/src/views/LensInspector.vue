@@ -16,6 +16,7 @@ import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import CodeInspectorSkeleton from "../ui/skeletons/CodeInspectorSkeleton.vue";
+import TypeScriptCode from "../ui/TypeScriptCode.vue";
 
 const { lensId, title, triggerClass } = defineProps<{
   lensId: string;
@@ -87,10 +88,7 @@ const descriptionId = useId();
           <template #skeleton>
             <CodeInspectorSkeleton />
           </template>
-          <pre
-            v-if="data"
-            class="mt-4 max-h-[60dvh] overflow-auto rounded-md border border-line bg-paper p-3 text-xs"
-          ><code>{{ data.source }}</code></pre>
+          <TypeScriptCode v-if="data" class="mt-4" :source="data.source" />
         </AsyncRegion>
       </DialogContent>
     </DialogPortal>

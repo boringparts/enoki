@@ -103,16 +103,14 @@ const guardrailSections = computed(() =>
             v-if="node.attributeRevisions[key]"
             class="text-xs wrap-anywhere text-muted"
           >
-            <span>{{
-              node.attributeRevisions[key].provenance.observerId
-            }}</span>
-            · {{ node.attributeRevisions[key].provenance.collectorId }} ·
-            {{ node.attributeRevisions[key].provenance.collectorVersion }} ·
-            {{
+            {{ node.attributeRevisions[key].provenance.observerId }}，{{
+              node.attributeRevisions[key].provenance.collectorId
+            }}
+            {{ node.attributeRevisions[key].provenance.collectorVersion }}（{{
               displayObservationTime(
                 node.attributeRevisions[key].provenance.observedAt,
               )
-            }}
+            }}）
           </dd>
           <dd v-if="node.attributeHistory?.[key]?.length">
             <CollapsibleRoot unmount-on-hide>
@@ -146,8 +144,9 @@ const guardrailSections = computed(() =>
                       >
                     </p>
                     <p class="text-xs wrap-anywhere text-muted">
-                      {{ revision.provenance.observerId }} ·
-                      {{ revision.provenance.collectorId }} ·
+                      {{ revision.provenance.observerId }}，{{
+                        revision.provenance.collectorId
+                      }}
                       {{ revision.provenance.collectorVersion }}
                     </p>
                   </li>

@@ -99,15 +99,14 @@ watch(
 </script>
 
 <template>
-  <AsyncRegion :state="screen">
+  <AsyncRegion
+    :state="screen"
+    :empty-title="directory?.nodes.length === 0 ? '暂无节点。' : undefined"
+  >
     <template #skeleton>
-      <NodeDirectorySkeleton class="directory-columns" />
+      <NodeDirectorySkeleton />
     </template>
-    <p v-if="directory?.nodes.length === 0" class="text-sm text-muted">
-      暂无节点。
-    </p>
     <ul
-      v-else
       ref="directoryList"
       class="directory-columns relative"
       :style="layout && { height: `${layout.height}px` }"
@@ -164,33 +163,6 @@ watch(
 </template>
 
 <style scoped>
-.directory-columns {
-  --directory-columns: 1;
-  --directory-gap: calc(var(--spacing) * 4);
-  display: grid;
-  grid-template-columns: repeat(var(--directory-columns), minmax(0, 1fr));
-  align-items: start;
-  gap: var(--directory-gap);
-}
-
-@media (width >= 640px) {
-  .directory-columns {
-    --directory-columns: 2;
-  }
-}
-
-@media (width >= 1024px) {
-  .directory-columns {
-    --directory-columns: 3;
-  }
-}
-
-@media (width >= 1280px) {
-  .directory-columns {
-    --directory-columns: 4;
-  }
-}
-
 .placed {
   --directory-step: calc(
     (100% + var(--directory-gap)) / var(--directory-columns)

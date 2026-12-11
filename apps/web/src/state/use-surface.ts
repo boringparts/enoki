@@ -54,6 +54,8 @@ export type ScreenGroupOptions = {
   sourceKey?: string | undefined;
   /** Optional title shown in the persistent refresh-failure toast. */
   refreshErrorTitle?: string | undefined;
+  /** Observation timestamp of a retained view whose data is independent of the refresh round. */
+  refreshToastAt?: (() => number | undefined) | undefined;
 };
 
 export type ScreenQueryRole = "primary" | "detail";
@@ -351,13 +353,13 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
     activeRounds.delete(round.id);
     round.staged.clear();
     clearGroupSwitchTimer();
-    if (causeSlot !== undefined) causeSlot.causedFailure = true;
     const message = describeSurfaceError(error);
     let hasRetainedData = false;
     for (const slot of round.pending) {
       slot.roundId = undefined;
       abortSlot(slot);
-      clearSlotSwitchTimer(slot);
+      if (round.isTimeSwitch) resetSlotData(slot);
+      else clearSlotSwitchTimer(slot);
       slot.loading.value = false;
       slot.refreshing.value = false;
       slot.failed.value = true;
@@ -366,6 +368,11 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
       if (slot.data.value !== undefined) hasRetainedData = true;
     }
     round.pending.clear();
+    if (causeSlot !== undefined) causeSlot.causedFailure = true;
+    if (round.isTimeSwitch) {
+      groupLastSuccessAt.value = undefined;
+      groupSettledAt.value = undefined;
+    }
     groupErrorMessage.value = message;
     groupFailureSeq.value += 1;
     if (hasRetainedData) roundFailed.value = true;
@@ -519,7 +526,8 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
           ) {
             slot.roundId = undefined;
             slot.inFlight = false;
-            clearSlotSwitchTimer(slot);
+            if (round.isTimeSwitch) resetSlotData(slot);
+            else clearSlotSwitchTimer(slot);
             slot.loading.value = false;
             slot.refreshing.value = false;
             slot.failed.value = true;
@@ -586,6 +594,10 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
         const roundChanged =
           !firstRun &&
           (curRefreshRound !== prevRefreshRound || groupRetryChanged);
+        const switchingTime =
+          timeChanged ||
+          (roundChanged &&
+            [...activeRounds.values()].some((round) => round.isTimeSwitch));
 
         if (
           syncLiveClock &&
@@ -602,7 +614,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
 
         const targetAt = effectiveAt.value;
 
-        if (timeChanged) {
+        if (switchingTime) {
           if (releaseRefresh !== undefined) clearScreenRefreshTimer();
           clearGroupSwitchTimer();
           for (const round of activeRounds.values()) {
@@ -779,7 +791,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
         kind: "persistent",
         title: groupRefreshErrorTitle,
         message: resolvedGroupErrorMessage.value,
-        settledAt: groupSettledAt.value,
+        settledAt: options.refreshToastAt?.() ?? groupSettledAt.value,
         onRetry: reloadGroup,
       });
     } else {

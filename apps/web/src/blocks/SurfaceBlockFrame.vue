@@ -5,6 +5,7 @@ import BlockStateOverlay from "../ui/BlockStateOverlay.vue";
 import LensInspector from "../views/LensInspector.vue";
 import ComparisonBlock from "./ComparisonBlock.vue";
 import type { LensBlockModel } from "./lens-block-model.ts";
+import LensFailureStatus from "./LensFailureStatus.vue";
 import MeterBlock from "./MeterBlock.vue";
 import SeriesBlock from "./SeriesBlock.vue";
 import StatBlock from "./StatBlock.vue";
@@ -128,11 +129,14 @@ const meterReading = computed(() =>
         数据不足
       </BlockStateOverlay>
       <BlockStateOverlay v-else-if="block.state === 'failed'" tone="failed">
-        <span>计算失败</span>
+        <LensFailureStatus
+          v-if="block.failureReason"
+          :reason="block.failureReason"
+        />
         <button
           type="button"
           :disabled="retrying"
-          class="pointer-events-auto cursor-pointer font-medium text-retry-link underline underline-offset-3 disabled:opacity-50"
+          class="inline-retry"
           @click="emit('retry')"
         >
           重试

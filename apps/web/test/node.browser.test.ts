@@ -30,7 +30,7 @@ it("retries incomplete node detail at the same encoded path and observation time
   };
   const responses: Record<string, unknown> = {
     [`/api${path}`]: { ...node, topologyConflicts: undefined },
-    [`/api/probe-results?at=0&node=${encodeURIComponent(nodeId)}&include=recent%2Cavailability`]:
+    [`/api/probe-results?at=0&node=${encodeURIComponent(nodeId)}&include=recent%2Cavailability&nodeScope=endpoints`]:
       { at: 0, items: [] },
   };
   await renderSurfaceView(() => h(NodeView, { nodeId }), path, responses, {
@@ -130,7 +130,7 @@ it.each(["alwaysOn", "retired"] as const)(
       `${node.href}?at=${at}`,
       {
         [`/api${node.href}?at=${at}`]: node,
-        [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability`]:
+        [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
           { at, items: [] },
       },
     );
@@ -484,7 +484,7 @@ it("expands a disconnection frozen snapshot on demand under the guardrails and o
     `${node.href}?at=${t0}`,
     {
       [`/api${node.href}?at=${t0}`]: node,
-      [`/api/probe-results?at=${t0}&node=${node.nodeId}&include=recent%2Cavailability`]:
+      [`/api/probe-results?at=${t0}&node=${node.nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
         { at: t0, items: [] },
       [`/api/timeline/${eventRef}?at=${t0}`]: {
         at: t0,
@@ -759,7 +759,7 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   await expect.element(page.getByText("瞬时值", { exact: true })).toBeVisible();
   await expect.element(page.getByText("°C", { exact: true })).toBeVisible();
   await expect
-    .element(page.getByText(/obs-edge · builtin:thermal · 2\.1\.0/u))
+    .element(page.getByText(/obs-edge，builtin:thermal 2\.1\.0/u))
     .toBeVisible();
   await expect.element(page.getByText(/48\.5 °C/u)).toBeVisible();
   await expect.element(page.getByText("net.lan0.tx_bytes")).toBeVisible();

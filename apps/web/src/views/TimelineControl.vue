@@ -12,7 +12,7 @@ import {
   PaginationPrev,
   PaginationRoot,
 } from "reka-ui";
-import { computed, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { computed, ref, shallowRef, useId, useTemplateRef, watch } from "vue";
 import { RouterLink } from "vue-router";
 
 import { readTimeline } from "../state/api.ts";
@@ -39,6 +39,8 @@ const pageButtonClass =
   "h-9 rounded-md px-2 text-sm outline-none enabled:hover:bg-paper focus-visible:ring-2 focus-visible:ring-action/50 disabled:text-muted/60";
 const open = ref(false);
 const selection = ref("");
+const invalidSelection = ref(false);
+const selectionErrorId = useId();
 const position = shallowRef<{ at: number; cursors: string[] }>();
 const page = computed(() => (position.value?.cursors.length ?? 0) + 1);
 const eventScroll = useTemplateRef<HTMLDivElement>("eventScroll");
@@ -50,7 +52,11 @@ const timelineQuery = useScreenQuery(
       : undefined,
   (query, _screenAt, signal) =>
     readTimeline({ ...query, limit: pageSize }, signal),
-  { sourceKey: "dialog:timeline", refreshOnObservationTimeChange: false },
+  {
+    sourceKey: "dialog:timeline",
+    refreshOnObservationTimeChange: false,
+    refreshToastAt: (): number | undefined => timelineQuery.data.value?.at,
+  },
 );
 const data = timelineQuery.data;
 // Reka uses a numeric total to bound Next. The cursor exposes one more page at a time.
@@ -104,8 +110,13 @@ async function show(time?: number): Promise<void> {
 
 function apply(): void {
   const time = parseDateTimeInput(selection.value);
+  invalidSelection.value = time === undefined;
   if (time !== undefined) void show(time);
 }
+
+watch([open, selection], () => {
+  invalidSelection.value = false;
+});
 </script>
 
 <template>
@@ -157,6 +168,10 @@ function apply(): void {
               type="datetime-local"
               step="0.001"
               required
+              :aria-invalid="invalidSelection ? 'true' : undefined"
+              :aria-describedby="
+                invalidSelection ? selectionErrorId : undefined
+              "
               class="min-w-0 rounded-md border border-line bg-paper px-2 py-1.5 text-ink outline-none focus:border-action"
             />
           </label>
@@ -176,6 +191,14 @@ function apply(): void {
               <FastForward :size="18" />
             </button>
           </IconTooltip>
+          <p
+            v-if="invalidSelection"
+            :id="selectionErrorId"
+            role="alert"
+            class="basis-full text-sm text-red-800"
+          >
+            请输入有效的观察时刻。
+          </p>
         </form>
         <PaginationRoot
           :page="page"
@@ -209,16 +232,19 @@ function apply(): void {
         </PaginationRoot>
         <div
           ref="eventScroll"
-          class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-panel contain-content"
+          class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-panel contain-content"
         >
-          <AsyncRegion :state="timelineQuery" size="panel">
+          <AsyncRegion
+            :state="timelineQuery"
+            size="panel"
+            :empty-title="
+              data?.events.length === 0 ? '这个时段暂无事件。' : undefined
+            "
+          >
             <template #skeleton>
               <TimelineSkeleton />
             </template>
-            <p v-if="data?.events.length === 0" class="py-6 text-sm text-muted">
-              这个时段暂无事件。
-            </p>
-            <ol v-else class="divide-y divide-line">
+            <ol class="divide-y divide-line">
               <li
                 v-for="event in data?.events"
                 :key="event.eventRef"
@@ -260,8 +286,10 @@ function apply(): void {
                   <template v-else-if="event.kind === 'disconnectionRecord'">
                     <span class="mt-1 block text-sm font-medium">断联恢复</span>
                     <span class="block text-sm wrap-anywhere"
-                      >{{ event.observerId }} ·
-                      {{ displayObservationTime(event.startedAt) }} 起</span
+                      >{{ event.observerId }}，{{
+                        displayObservationTime(event.startedAt)
+                      }}
+                      起</span
                     >
                   </template>
                   <template
@@ -275,8 +303,9 @@ function apply(): void {
                     >
                     <span class="block text-sm"
                       >{{ alertStateLabels[event.fromState] }} →
-                      {{ alertStateLabels[event.toState] }} ·
-                      {{ causeLabels[event.cause] }}</span
+                      {{ alertStateLabels[event.toState] }}（{{
+                        causeLabels[event.cause]
+                      }}）</span
                     >
                     <span
                       v-if="event.suppressedReason"
@@ -286,7 +315,7 @@ function apply(): void {
                   </template>
                   <template v-else-if="event.kind === 'caseArchived'">
                     <span class="mt-1 block text-sm font-medium wrap-anywhere"
-                      >{{ event.title }} · 已归档</span
+                      >{{ event.title }}（已归档）</span
                     >
                     <span class="block text-sm wrap-anywhere">{{
                       event.verdict
@@ -294,7 +323,7 @@ function apply(): void {
                   </template>
                   <template v-else-if="event.kind === 'nodeRetired'">
                     <span class="mt-1 block text-sm font-medium wrap-anywhere"
-                      >{{ event.title }} · 已退役</span
+                      >{{ event.title }}（已退役）</span
                     >
                   </template>
                 </button>

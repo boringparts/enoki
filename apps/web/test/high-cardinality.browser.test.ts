@@ -105,7 +105,7 @@ it("lays out every dense LAN, guest, node and probe route in Chromium", async ()
       titles.get(link.sourceId) +
       " → " +
       titles.get(link.targetId) +
-      ("name" in link ? " · " + link.name : "");
+      ("name" in link ? `（${link.name}）` : "");
     return [label, link] as const;
   });
   expect(

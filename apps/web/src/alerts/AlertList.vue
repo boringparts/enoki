@@ -73,7 +73,6 @@ function formatDuration(activeSince: number): string {
             >
               {{ alert.subjectTitle ?? alert.subjectNodeId }}
             </RouterLink>
-            <span class="text-muted select-none" aria-hidden="true">·</span>
           </template>
           <AlertInspector
             :alert-id="alert.alertId"

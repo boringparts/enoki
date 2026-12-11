@@ -3,6 +3,7 @@ import { computed } from "vue";
 
 import BlockStateOverlay from "../ui/BlockStateOverlay.vue";
 import type { ScalarLensBlock } from "./lens-block-model.ts";
+import LensFailureStatus from "./LensFailureStatus.vue";
 import MeterBlock from "./MeterBlock.vue";
 import StatBlock from "./StatBlock.vue";
 import { formatMeterReading } from "./unit-format.ts";
@@ -58,11 +59,14 @@ const meterReading = computed(() =>
         role="status"
         class="inline-flex flex-wrap items-baseline gap-x-2 text-rose-900"
       >
-        <span>计算失败</span>
+        <LensFailureStatus
+          v-if="block.failureReason"
+          :reason="block.failureReason"
+        />
         <button
           type="button"
           :disabled="retrying"
-          class="relative z-10 cursor-pointer font-medium underline underline-offset-2 disabled:opacity-50"
+          class="inline-retry relative z-10"
           @click.prevent.stop="emit('retry')"
         >
           重试
@@ -107,11 +111,14 @@ const meterReading = computed(() =>
         compact
       >
         <template v-if="block.state === 'failed'">
-          <span class="font-medium">计算失败</span>
+          <LensFailureStatus
+            v-if="block.failureReason"
+            :reason="block.failureReason"
+          />
           <button
             type="button"
             :disabled="retrying"
-            class="pointer-events-auto relative z-10 cursor-pointer font-medium text-action underline underline-offset-2 disabled:opacity-50"
+            class="inline-retry relative z-10"
             @click.prevent.stop="emit('retry')"
           >
             重试

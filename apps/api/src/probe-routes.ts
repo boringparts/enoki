@@ -370,30 +370,42 @@ export function probeRouter(
         ? failure(context, 404, "probe_not_found")
         : context.json(availability, 200);
     })
-    .get("/probe-results", scalarQuery("at", "node", "include"), (context) => {
-      if (database === undefined || probes === undefined)
-        return failure(context, 503, "database_unavailable");
-      const {
-        at: time,
-        node,
-        include: includeRaw,
-      } = context.req.valid("query");
-      const now = clock.now();
-      const at = time === undefined ? now : observedTime(time);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      const include = parseInclude(includeRaw, [
-        "recent",
-        "availability",
-      ] as const);
-      if (include === undefined) return failure(context, 400, "invalid_query");
-      const result = database.withReadSnapshot(() =>
-        probes.readProbeResults(at, now, {
-          ...(node === undefined ? {} : { node }),
-          includeRecent: include.has("recent"),
-          includeAvailability: include.has("availability"),
-        }),
-      );
-      return context.json(result, 200);
-    });
+    .get(
+      "/probe-results",
+      scalarQuery("at", "node", "include", "nodeScope"),
+      (context) => {
+        if (database === undefined || probes === undefined)
+          return failure(context, 503, "database_unavailable");
+        const {
+          at: time,
+          node,
+          include: includeRaw,
+          nodeScope,
+        } = context.req.valid("query");
+        const now = clock.now();
+        const at = time === undefined ? now : observedTime(time);
+        if (at === undefined)
+          return failure(context, 400, "invalid_observation_time");
+        const include = parseInclude(includeRaw, [
+          "recent",
+          "availability",
+        ] as const);
+        if (
+          include === undefined ||
+          (nodeScope !== undefined &&
+            (node === undefined || nodeScope !== "endpoints"))
+        ) {
+          return failure(context, 400, "invalid_query");
+        }
+        const result = database.withReadSnapshot(() =>
+          probes.readProbeResults(at, now, {
+            ...(node === undefined ? {} : { node }),
+            ...(nodeScope === undefined ? {} : { nodeScope }),
+            includeRecent: include.has("recent"),
+            includeAvailability: include.has("availability"),
+          }),
+        );
+        return context.json(result, 200);
+      },
+    );
 }

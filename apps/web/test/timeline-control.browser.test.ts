@@ -87,6 +87,12 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   await dialog.getByRole("button", { name: "重试" }).click();
   expect(reads[0]).toMatchObject({ at: null, limit: "20" });
   await expect.element(input).toHaveValue("2025-05-12T12:00");
+  await input.fill("10000-05-11T10:30");
+  await dialog.getByRole("button", { name: "应用" }).click();
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent("请输入有效的观察时刻。");
+  await expect.element(input).toHaveAttribute("aria-invalid", "true");
   await input.fill("2025-05-11T10:30:42.375");
   await dialog.getByRole("button", { name: "应用" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
@@ -97,11 +103,11 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
 
   await trigger.click();
   await expect
-    .element(dialog.getByRole("button", { name: /链路恢复 · 已归档/u }))
+    .element(dialog.getByRole("button", { name: /链路恢复（已归档）/u }))
     .toBeVisible();
   expect(reads.at(-1)).toMatchObject({ at: null, limit: "20" });
   await expect.element(input).toHaveValue("2025-05-11T10:30:42.375");
-  await dialog.getByRole("button", { name: /链路恢复 · 已归档/u }).click();
+  await dialog.getByRole("button", { name: /链路恢复（已归档）/u }).click();
   await expect.element(dialog).not.toBeInTheDocument();
   await expect.element(time).toHaveTextContent("2025-05-11 08:20:15Z");
   expect(router.currentRoute.value.query.at).toBe(String(event.observedAt));
@@ -411,13 +417,15 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
     at: start + 30_000,
     events: [newest, ...firstPage.slice(0, 19)],
   };
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(reads.at(-1)).toEqual(olderPageQuery);
   failOlder = true;
   await vi.advanceTimersByTimeAsync(30_000);
 
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
   await expect
-    .element(toastRegion.getByText(/2025-05-12 12:00:00(?:\.\d+)?Z/u))
+    .element(toastRegion.getByText("2025-05-12 12:00:00Z", { exact: true }))
     .toBeVisible();
   expect(reads.at(-1)).toEqual(olderPageQuery);
 
@@ -624,7 +632,7 @@ it("displays suppressedReason and alert revision attribution on alert transition
   const dialog = page.getByRole("dialog", { name: "观察时间线" });
   await expect.element(dialog.getByText("根分区水位")).toBeVisible();
   await expect
-    .element(dialog.getByText("恢复正常 → 预警 · 告警修订"))
+    .element(dialog.getByText("恢复正常 → 预警（告警修订）"))
     .toBeVisible();
   await expect
     .element(dialog.getByText("通知已抑制：静默窗口内跳过通知"))

@@ -40,9 +40,11 @@ const fallbackSelection = shallowRef<TopologyNodeWithStatus | NodeSurface>();
 let selectionTrigger: HTMLAnchorElement | undefined;
 let neighborSelectionAt: number | undefined;
 
+const drawnTopology = shallowRef<TopologyRenderSurface>();
 const screen = useScreenGroup({
   syncLiveClock: true,
   sourceKey: "group:topology",
+  refreshToastAt: () => drawnTopology.value?.at,
 });
 const {
   data: topology,
@@ -52,7 +54,10 @@ const {
   () => true,
   (_sel, at, signal) => readTopology(at, signal),
 );
-const drawnTopology = shallowRef<TopologyRenderSurface>();
+const topologySelectionAt = ref<number>();
+watch(topology, () => (topologySelectionAt.value = replayAt.value), {
+  flush: "sync",
+});
 const nodeQuery = screen.query(
   () => selectedNodeId.value,
   async (nodeId, at, signal) => {
@@ -240,6 +245,7 @@ onUnmounted(() => layoutObserver?.disconnect());
     >
       <TopologyCanvas
         :topology="topology"
+        :topology-selection-at="topologySelectionAt"
         :network-loading="screen.initialLoading.value"
         :network-error="
           screen.blockingError.value
@@ -285,7 +291,7 @@ onUnmounted(() => layoutObserver?.disconnect());
         </div>
         <div
           :key="selection.nodeId"
-          class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2 pb-4 sm:px-5 sm:pb-5"
+          class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pt-2 pb-4 sm:px-5 sm:pb-5"
         >
           <AsyncRegion :state="nodeQuery" size="panel">
             <template #skeleton>

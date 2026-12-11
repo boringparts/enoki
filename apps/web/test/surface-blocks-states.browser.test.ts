@@ -309,7 +309,7 @@ it("keeps sibling blocks visible when one card fails and recovers the failed car
   };
   const responses: Record<string, unknown> = {
     [`/api${baseNode.href}?at=1000`]: node,
-    [`/api/probe-results?at=1000&node=${baseNode.nodeId}&include=recent%2Cavailability`]:
+    [`/api/probe-results?at=1000&node=${baseNode.nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
       { at: 1000, items: [] },
   };
   await renderSurfaceView(
@@ -591,7 +591,7 @@ it("passes live observationAt on single-track series retry, stays in retry when 
 
   const chartFigure = page.getByRole("figure", { name: "灾备代理流量" });
   await expect.element(chartFigure).toBeVisible();
-  expect(page.getByText("n00000002 · net").query()).toBeNull();
+  expect(page.getByText("n00000002，net").query()).toBeNull();
 
   await chartFigure.getByRole("button", { name: "重试" }).click();
   expect(resultSearchParams[0]).toBe(`?at=${serverAt}`);

@@ -1,6 +1,7 @@
 import type { LensBlockOutcome } from "@enoki/core";
 import { onUnmounted, ref, watch, type WatchSource } from "vue";
 
+import { describeLensFailure } from "../blocks/lens-failure.ts";
 import { dismissToast, upsertToast } from "../ui/toast.ts";
 import { describeSurfaceError, readLensResult } from "./api.ts";
 
@@ -45,47 +46,54 @@ export function useLensBlockRetries(
 
   async function retryOutcome(outcome: LensRetryTarget): Promise<void> {
     const { blockId, lensId, nodeId } = outcome;
+    if (controllers.has(blockId)) return;
     const toastKey = retryToastKey(outcome);
-    controllers.get(blockId)?.abort();
+    const observationAt = getObservationAt();
     const controller = new AbortController();
     controllers.set(blockId, controller);
     retrying.value = new Set([...retrying.value, blockId]);
+    function reportFailure(message: string): void {
+      activeToastKeys.add(toastKey);
+      upsertToast({
+        sourceKey: toastKey,
+        kind: "transient",
+        title: `${outcome.title}重试失败`,
+        message,
+        settledAt: observationAt,
+        onRetry: () => {
+          void retryOutcome(outcome);
+        },
+      });
+    }
     try {
       const result = await readLensResult(
         {
           lensId,
           nodeId,
-          at: getObservationAt(),
+          at: observationAt,
         },
         controller.signal,
       );
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      const next = new Map(overrides.value);
+      next.set(blockId, result.item);
+      overrides.value = next;
+      if (result.item.status === "failed") {
+        reportFailure(describeLensFailure(result.item.error));
+      } else {
         dismissToast(toastKey);
         activeToastKeys.delete(toastKey);
-        const next = new Map(overrides.value);
-        next.set(blockId, result.item);
-        overrides.value = next;
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
-        activeToastKeys.add(toastKey);
-        upsertToast({
-          sourceKey: toastKey,
-          kind: "transient",
-          title: `${outcome.title}重试失败`,
-          message: describeSurfaceError(error),
-          settledAt: getObservationAt(),
-          onRetry: () => {
-            void retryOutcome(outcome);
-          },
-        });
-      }
-      // Keep the block in its failed state so the user can retry again.
+      if (!controller.signal.aborted)
+        reportFailure(describeSurfaceError(error));
     } finally {
-      if (controllers.get(blockId) === controller) controllers.delete(blockId);
-      const nextRetrying = new Set(retrying.value);
-      nextRetrying.delete(blockId);
-      retrying.value = nextRetrying;
+      if (controllers.get(blockId) === controller) {
+        controllers.delete(blockId);
+        const nextRetrying = new Set(retrying.value);
+        nextRetrying.delete(blockId);
+        retrying.value = nextRetrying;
+      }
     }
   }
 

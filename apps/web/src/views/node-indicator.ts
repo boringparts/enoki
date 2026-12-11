@@ -26,8 +26,9 @@ export const alertStateLabels: Record<AlertState, string> = {
   unknown: "未知",
 };
 
-export const probeStateLabels: Record<ProbeState, string> = {
+export const probeStateLabels: Record<ProbeState | "failed", string> = {
   up: "通过",
   down: "故障",
   unknown: "未知",
+  failed: "执行失败",
 };

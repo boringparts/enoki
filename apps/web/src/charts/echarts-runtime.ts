@@ -50,6 +50,8 @@ export type ChartThemePalette = {
   readonly fontSize: number;
   readonly palette: readonly string[];
   readonly stalePalette: readonly string[];
+  readonly unallocated: string;
+  readonly staleUnallocated: string;
 };
 
 use([
@@ -153,16 +155,16 @@ const darkPalette = [
   "#e4c56f",
   "#78cad0",
   "#e9b48a",
-  "#aabbd1",
+  "#b7b7b7",
 ] as const;
 
 const darkStalePalette = [
-  "#9ba7b5",
-  "#8292a5",
-  "#b0bbc8",
-  "#748394",
-  "#a4adba",
-  "#8995a3",
+  "#aaaaaa",
+  "#929292",
+  "#bdbdbd",
+  "#828282",
+  "#b2b2b2",
+  "#989898",
 ] as const;
 
 function readCssVar(
@@ -190,6 +192,8 @@ export function resolveChartTheme(
       fontSize: 12,
       palette: defaultPalette,
       stalePalette: defaultStalePalette,
+      unallocated: "#cbd5e1",
+      staleUnallocated: "#b2bac4",
     };
   }
   const root = document.documentElement;
@@ -208,6 +212,8 @@ export function resolveChartTheme(
     fontSize: Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 12,
     palette: dark ? darkPalette : defaultPalette,
     stalePalette: dark ? darkStalePalette : defaultStalePalette,
+    unallocated: dark ? "#c4c4c4" : "#cbd5e1",
+    staleUnallocated: dark ? "#a8a8a8" : "#b2bac4",
   };
 }
 
@@ -220,11 +226,9 @@ export function pickChartColor(
   return colors[index % colors.length]!;
 }
 
-/** Initializes an ECharts Canvas instance with dirty-rect rendering enabled. */
 export function createEChart(container: HTMLElement): EChartsType {
   return init(container, undefined, {
     renderer: "canvas",
-    useDirtyRect: true,
   });
 }
 

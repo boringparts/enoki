@@ -5,6 +5,20 @@ import ScalarBlockGridSkeleton from "./ScalarBlockGridSkeleton.vue";
 <template>
   <div class="space-y-5" aria-hidden="true">
     <div
+      class="divide-y divide-line rounded-xl border border-line bg-panel px-4"
+    >
+      <div
+        v-for="row in 2"
+        :key="row"
+        class="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5"
+      >
+        <div class="h-5 w-10 animate-pulse rounded-full bg-line/60" />
+        <div class="h-3.5 w-16 animate-pulse rounded bg-line/50" />
+        <div class="h-4 w-32 animate-pulse rounded bg-line/60" />
+        <div class="ml-auto h-3 w-14 animate-pulse rounded bg-line/50" />
+      </div>
+    </div>
+    <div
       class="divide-y divide-line rounded-xl border border-line bg-panel px-4 py-1 sm:px-5"
     >
       <div
@@ -34,10 +48,10 @@ import ScalarBlockGridSkeleton from "./ScalarBlockGridSkeleton.vue";
       <div
         class="grid grid-cols-3 gap-4 border-y border-line bg-paper px-4 py-2"
       >
-        <div class="h-3.5 w-16 animate-pulse rounded bg-line/60" />
-        <div class="h-3.5 w-20 animate-pulse rounded bg-line/60" />
+        <div class="h-3.5 w-16 max-w-full animate-pulse rounded bg-line/60" />
+        <div class="h-3.5 w-20 max-w-full animate-pulse rounded bg-line/60" />
         <div
-          class="h-3.5 w-14 justify-self-end animate-pulse rounded bg-line/60"
+          class="h-3.5 w-14 max-w-full justify-self-end animate-pulse rounded bg-line/60"
         />
       </div>
       <div class="divide-y divide-line">
@@ -46,10 +60,10 @@ import ScalarBlockGridSkeleton from "./ScalarBlockGridSkeleton.vue";
           :key="row"
           class="grid grid-cols-3 gap-4 px-4 py-2.5"
         >
-          <div class="h-4 w-24 animate-pulse rounded bg-line/50" />
-          <div class="h-4 w-28 animate-pulse rounded bg-line/50" />
+          <div class="h-4 w-24 max-w-full animate-pulse rounded bg-line/50" />
+          <div class="h-4 w-28 max-w-full animate-pulse rounded bg-line/50" />
           <div
-            class="h-4 w-16 justify-self-end animate-pulse rounded bg-line/50"
+            class="h-4 w-16 max-w-full justify-self-end animate-pulse rounded bg-line/50"
           />
         </div>
       </div>

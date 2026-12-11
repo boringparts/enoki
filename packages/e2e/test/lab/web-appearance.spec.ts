@@ -64,7 +64,10 @@ for (const { format, type, bytes } of icons) {
     page,
   }) => {
     const directory = await mkdtemp(join(tmpdir(), "enoki-appearance-"));
-    const title = 'Homelab <Lab> & "主网"';
+    const title =
+      format === "svg"
+        ? 'Homelab <Lab> & "主网" ' + "家庭网络".repeat(85)
+        : 'Homelab <Lab> & "主网"';
     const path = `/run/enoki-favicon.${format}`;
     const file = join(directory, `favicon.${format}`);
     try {
@@ -95,6 +98,26 @@ for (const { format, type, bytes } of icons) {
           });
         }
         expect((await page.request.post(url)).status()).toBe(404);
+        if (format === "svg") {
+          await page.unroute("**/assets/*.js");
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.reload();
+          const unlock = page.getByRole("dialog", {
+            name: `解锁 ${title}`,
+            exact: true,
+          });
+          await expect(unlock.getByLabel("访问密钥")).toBeVisible();
+          expect(
+            await unlock.evaluate(
+              (dialog) => dialog.scrollWidth <= dialog.clientWidth,
+            ),
+          ).toBe(true);
+          const header = await page.locator("header").boundingBox();
+          const heading = await unlock.getByRole("heading").boundingBox();
+          expect(
+            header && heading && heading.y >= header.y + header.height,
+          ).toBe(true);
+        }
       });
     } finally {
       await rm(directory, { recursive: true, force: true });
@@ -176,7 +199,7 @@ test("system and remembered themes are visible before the application starts", a
       });
       expect(beforeMount.width).toBe(390);
       expect(beforeMount.alpha, beforeMount.background).toBe(255);
-      expect(beforeMount.red, beforeMount.background).toBeLessThan(128);
+      expect(beforeMount.background).toBe("rgb(23, 23, 23)");
 
       await page.emulateMedia({ colorScheme: "light" });
       await page.reload();
@@ -190,7 +213,7 @@ test("system and remembered themes are visible before the application starts", a
       await page.unroute("**/assets/*.js");
       await page.reload();
       const theme = page.getByRole("button", { name: "主题" });
-      const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+      const unlock = page.getByRole("dialog", { name: "解锁 enoki" });
       await expect(unlock.getByLabel("访问密钥")).toBeFocused();
       await expect(page.locator("#app > div")).toHaveCSS(
         "background-color",

@@ -50,6 +50,9 @@ import { readonly, ref } from "vue";
 const storageKey = "enoki.adminToken";
 type SessionStatus = "checking" | "locked" | "unlocked" | "unavailable";
 const status = ref<SessionStatus>("checking");
+const sessionFailure = ref<string>();
+export const sessionErrorMessage = readonly(sessionFailure);
+const unexpectedCenterResponse = "中心服务返回异常，请稍后重试。";
 
 /** Typed request error carrying HTTP status or schema classification for UI error states. */
 export class SurfaceRequestError extends Error {
@@ -80,7 +83,7 @@ export function describeSurfaceError(error: unknown): string {
       return "访问凭据无效或已过期，请重新解锁。";
     }
     if (error.status !== undefined && error.status >= 500) {
-      return "中心服务返回异常，请稍后重试。";
+      return unexpectedCenterResponse;
     }
     return "请求未成功完成，请重试。";
   }
@@ -327,12 +330,20 @@ export async function readCases(
 }
 
 export async function checkSession(): Promise<void> {
+  const checkedToken = token;
   status.value = "checking";
+  sessionFailure.value = undefined;
   try {
     const response = await api.session.$get({ query: {} });
+    if (token !== checkedToken) return;
     if (response.status === 204) status.value = "unlocked";
-    else if (response.status !== 401) status.value = "unavailable";
-  } catch {
+    else if (response.status !== 401) {
+      sessionFailure.value = unexpectedCenterResponse;
+      status.value = "unavailable";
+    }
+  } catch (error) {
+    if (token !== checkedToken) return;
+    sessionFailure.value = describeSurfaceError(error);
     status.value = "unavailable";
   }
 }
@@ -484,6 +495,7 @@ export async function readProbeResults(
         at: at?.toString(),
         node,
         include: include?.length ? include.join(",") : undefined,
+        nodeScope: node === undefined ? undefined : "endpoints",
       },
     },
     { init: { signal } },
@@ -672,7 +684,7 @@ export async function readTimelineEvent(
 
 export async function unlockSession(
   candidate: string,
-): Promise<"accepted" | "rejected" | "unavailable"> {
+): Promise<"accepted" | "rejected" | { message: string }> {
   try {
     const response = await api.session.$get(
       { query: {} },
@@ -682,11 +694,11 @@ export async function unlockSession(
       },
     );
     if (response.status === 401) return "rejected";
-    if (response.status !== 204) return "unavailable";
+    if (response.status !== 204) return { message: unexpectedCenterResponse };
     setToken(candidate);
     status.value = "unlocked";
     return "accepted";
-  } catch {
-    return "unavailable";
+  } catch (error) {
+    return { message: describeSurfaceError(error) };
   }
 }

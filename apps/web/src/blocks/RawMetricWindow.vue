@@ -52,11 +52,7 @@ const hasValues = computed(
           <SeriesBlock underlay />
           <BlockStateOverlay tone="failed" role="alert">
             <span class="font-medium">加载失败</span>
-            <button
-              type="button"
-              class="pointer-events-auto cursor-pointer font-medium text-action underline underline-offset-4"
-              @click="retry()"
-            >
+            <button type="button" class="inline-retry" @click="retry()">
               重试
             </button>
             <p v-if="message" class="w-full text-center">{{ message }}</p>

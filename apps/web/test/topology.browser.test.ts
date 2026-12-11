@@ -140,7 +140,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
   const routes = canvas.getByRole("img", { name: / → /u });
   const probe = canvas.getByRole("img", {
-    name: "north-0 → south-0 · Probe south-0",
+    name: "north-0 → south-0（Probe south-0）",
   });
   await expect.element(probe).toBeVisible();
   const withProbes = positions();
@@ -150,7 +150,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   expect(withProbes).not.toEqual(before);
   expect(routes.elements()).toHaveLength(23);
   const parallel = canvas.getByRole("img", {
-    name: "north-0 → south-0 · Parallel probe",
+    name: "north-0 → south-0（Parallel probe）",
   });
   await expect.element(parallel).toBeVisible();
   const start = (element: HTMLElement | SVGElement) =>
@@ -174,7 +174,7 @@ it("fits nested LAN and host frames and routes the dense graph around its tiles"
   );
   let roundedTurn = false;
   for (const link of [...topology.links, ...(topology.probeLinks ?? [])]) {
-    const label = `${link.sourceId} → ${link.targetId}${"name" in link ? ` · ${link.name}` : ""}`;
+    const label = `${link.sourceId} → ${link.targetId}${"name" in link ? `（${link.name}）` : ""}`;
     const route = canvas
       .getByRole("img", { name: label, exact: true })
       .element();
@@ -360,10 +360,11 @@ it("spotlights direct paths and opens the selected node's detail drawer", async 
   const topology = topologyWithStatus(networkSurface());
   await renderSurfaceView(TopologyView, "/topology", {
     "/api/topology?include=status%2CprobeLinks": topology,
-    "/api/probe-results?node=west-0&include=recent%2Cavailability": {
-      at: topology.at,
-      items: [],
-    },
+    "/api/probe-results?node=west-0&include=recent%2Cavailability&nodeScope=endpoints":
+      {
+        at: topology.at,
+        items: [],
+      },
     "/api/nodes/west-0": {
       ...networkSurface().nodes.find(({ nodeId }) => nodeId === "west-0")!,
       role: "Site gateway",
@@ -527,8 +528,8 @@ it("keeps a gateway and multiple probes between the same nodes individually reac
   for (const [route, hint] of [
     ["west-1 → west-0", "默认网关（west-1 → west-0）"],
     ...surface.probeLinks.map(({ name }) => [
-      `west-1 → west-0 · ${name}`,
-      `${name} · 故障`,
+      `west-1 → west-0（${name}）`,
+      `${name}，故障`,
     ]),
   ] as const) {
     const link = canvas.getByRole("img", { name: route, exact: true });
@@ -589,7 +590,7 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
         role: at === firstAt ? "First snapshot" : "Later snapshot",
       };
       responses[
-        `/api/probe-results?at=${at}&node=${nodeId}&include=recent%2Cavailability`
+        `/api/probe-results?at=${at}&node=${nodeId}&include=recent%2Cavailability&nodeScope=endpoints`
       ] = emptyProbeResults(at);
     }
   }
@@ -715,8 +716,8 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
           return Promise.resolve(
             Response.json({ ...topologyWithStatus(topology), at: 0 }),
           );
-        case "/api/probe-results?at=0&node=west-0&include=recent%2Cavailability":
-        case "/api/probe-results?at=0&node=west-1&include=recent%2Cavailability":
+        case "/api/probe-results?at=0&node=west-0&include=recent%2Cavailability&nodeScope=endpoints":
+        case "/api/probe-results?at=0&node=west-1&include=recent%2Cavailability&nodeScope=endpoints":
           return Promise.resolve(Response.json({ at: 0, items: [] }));
         case "/api/nodes/west-0?at=0": {
           const { promise, resolve } = Promise.withResolvers<Response>();
@@ -1252,14 +1253,21 @@ it("centers layout progress and error retry in the exposed canvas area and updat
 
   await router.push("/topology?at=2000");
   await expect.poll(() => workers.controls.length).toBe(2);
-  // Existing canvas layout stays mounted across time switch while isolated drawer 404 surfaces a toast.
+  // The requested node is absent at the new time, so its drawer reports the failed selection.
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(toastRegion.getByRole("button", { name: "重试" }))
+    .element(drawer.getByRole("alert").getByRole("button", { name: "重试" }))
     .toBeVisible();
   await expect
-    .element(drawer.getByRole("heading", { name: "west-0" }))
+    .element(
+      drawer
+        .getByRole("alert")
+        .getByText("请求的对象不存在或在该观察时刻尚未记录。"),
+    )
     .toBeVisible();
+  await expect
+    .element(toastRegion.getByRole("listitem"))
+    .not.toBeInTheDocument();
   workers.controls.at(-1)!.release();
 
   // Triggering a re-layout via viewport aspect-ratio change while drawer is open centers progress in exposed canvas.
@@ -1285,7 +1293,7 @@ it("centers layout progress and error retry in the exposed canvas area and updat
     drawerOpenStatusRect.top + drawerOpenStatusRect.height / 2,
   ).toBeCloseTo(exposedCanvasRect.top + exposedCanvasRect.height / 2, 0);
 
-  // Close the drawer mid-layout -> progress re-centers across the full canvas, and drawer toast clears.
+  // Closing the drawer mid-layout re-centers progress across the full canvas.
   await drawer.getByRole("button", { name: "关闭" }).click();
   await expect.element(drawer).not.toBeInTheDocument();
   await expect
@@ -1423,31 +1431,31 @@ it("renders failed and insufficient probe link tooltips with Chinese status with
   await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 
   const failedRoute = canvas
-    .getByRole("img", { name: "north-0 → south-0 · Failed cross probe" })
+    .getByRole("img", { name: "north-0 → south-0（Failed cross probe）" })
     .element();
   showLinkTooltip(failedRoute);
   const tooltip = page.getByRole("tooltip");
   await expect
     .element(tooltip)
-    .toHaveTextContent("Failed cross probe · 探针执行失败 · timeout 50ms");
+    .toHaveTextContent("Failed cross probe，执行失败（timeout 50ms）");
   const failedText = tooltip.element().textContent ?? "";
-  expect(failedText).toContain("探针执行失败");
+  expect(failedText).toContain("执行失败");
   expect(failedText).toContain("timeout 50ms");
-  expect(failedText).not.toContain("· 未知 ·");
+  expect(failedText).not.toContain("未知");
 
   hideLinkTooltip(failedRoute);
   await expect.element(tooltip).not.toBeInTheDocument();
 
   const insuffRoute = canvas
     .getByRole("img", {
-      name: "north-1 → south-1 · Insufficient cross probe",
+      name: "north-1 → south-1（Insufficient cross probe）",
     })
     .element();
   showLinkTooltip(insuffRoute);
   await expect
     .element(tooltip)
     .toHaveTextContent(
-      `Insufficient cross probe · 数据不足 · 保留起点 ${displayObservationTime(surface.at - 30_000)}`,
+      `Insufficient cross probe，数据不足（保留起点 ${displayObservationTime(surface.at - 30_000)}）`,
     );
   const insuffText = tooltip.element().textContent ?? "";
   expect(insuffText).toContain("数据不足");
@@ -1519,11 +1527,11 @@ it("opens the pure-code probe inspector from a probe link without outcome banner
     canvas.getByRole("img", { name, exact: true });
   const tooltip = page.getByRole("tooltip");
 
-  const evaluatedRoute = route("north-0 → south-0 · South reachability");
+  const evaluatedRoute = route("north-0 → south-0（South reachability）");
   showLinkTooltip(evaluatedRoute.element());
   await expect
     .element(tooltip)
-    .toHaveTextContent("South reachability · 故障 · 443/tcp");
+    .toHaveTextContent("South reachability，故障，443/tcp");
   hideLinkTooltip(evaluatedRoute.element());
   await expect.element(tooltip).not.toBeInTheDocument();
 
@@ -1545,7 +1553,7 @@ it("opens the pure-code probe inspector from a probe link without outcome banner
   await evaluatedDialog.getByRole("button", { name: "关闭" }).click();
   await expect.element(evaluatedDialog).not.toBeInTheDocument();
 
-  const failedRoute = route("north-1 → south-1 · Failed cross probe");
+  const failedRoute = route("north-1 → south-1（Failed cross probe）");
   failedRoute
     .element()
     .dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -1622,7 +1630,7 @@ it("updates an open probe inspector definition when the observation time changes
     .toHaveAttribute("aria-pressed", "true");
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const route = canvas.getByRole("img", {
-    name: "north-0 → south-0 · Current probe",
+    name: "north-0 → south-0（Current probe）",
   });
   route.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
   const dialog = page.getByRole("dialog", { name: "Current probe" });
@@ -1681,7 +1689,7 @@ it("clears the probe link tooltip when opening the probe inspector from the canv
     .toHaveAttribute("aria-pressed", "true");
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   const route = canvas.getByRole("img", {
-    name: "north-0 → south-0 · Current probe",
+    name: "north-0 → south-0（Current probe）",
   });
   showLinkTooltip(route.element());
   const tooltip = page.getByRole("tooltip");
@@ -1703,10 +1711,10 @@ it("does not overflow the viewport or redraw the topology when opening, switchin
     [`/api/topology?at=${surface.at}&include=status%2CprobeLinks`]:
       topologyWithStatus(surface),
     [`/api${first!.href}?at=${surface.at}`]: first,
-    [`/api/probe-results?at=${surface.at}&node=${first!.nodeId}&include=recent%2Cavailability`]:
+    [`/api/probe-results?at=${surface.at}&node=${first!.nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
       { at: surface.at, items: [] },
     [`/api${second!.href}?at=${surface.at}`]: second,
-    [`/api/probe-results?at=${surface.at}&node=${second!.nodeId}&include=recent%2Cavailability`]:
+    [`/api/probe-results?at=${surface.at}&node=${second!.nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
       { at: surface.at, items: [] },
   });
 

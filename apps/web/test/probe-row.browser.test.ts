@@ -41,7 +41,7 @@ it("formats 90-day probe availability without rounding up across thresholds", ()
   expect(formatProbeAvailability({ up: 2, down: 2, unknown: 0 })).toBe("50%");
 });
 
-it("hides ProbeList when empty and renders 3-state dots, formatted readings, and 90d stats without legacy degraded column or subtitle prose", async () => {
+it("hides ProbeList when empty and renders probe statuses, formatted readings, and 90d stats without legacy degraded column or subtitle prose", async () => {
   await page.viewport(1100, 720);
   const at = Date.UTC(2025, 0, 10, 12, 0, 0);
   const from = (Math.floor(at / dayMs) - 89) * dayMs;
@@ -64,6 +64,17 @@ it("hides ProbeList when empty and renders 3-state dots, formatted readings, and
       outcome: {
         status: "evaluated",
         verdict: { state: "down", reading: { value: "96.44.133.225" } },
+      },
+    },
+    {
+      evaluationId: encodeProbeEvaluationId(at - 15_000, "e4"),
+      probeId: "egress-ai",
+      observedAt: at - 15_000,
+      revisionId: 1,
+      outcome: {
+        status: "failed",
+        errorCode: "probe_evaluation_failed",
+        error: "规则执行超时",
       },
     },
     {
@@ -129,7 +140,7 @@ it("hides ProbeList when empty and renders 3-state dots, formatted readings, and
     name: "AI 分流出口 90 天统计",
   });
   await expect
-    .element(summaryDialog.getByText("通过 9 · 故障 1 · 未知 2"))
+    .element(summaryDialog.getByText("通过 9，故障 1，未知 2"))
     .toBeVisible();
   expect(summaryDialog.getByText("降级").query()).toBeNull();
   await summaryDialog.getByRole("button", { name: "关闭" }).click();
@@ -145,10 +156,15 @@ it("hides ProbeList when empty and renders 3-state dots, formatted readings, and
   expect(groupRect.top).toBeGreaterThanOrEqual(pillRect.bottom);
   expect(Math.abs(groupRect.left - pillRect.left)).toBeLessThanOrEqual(2);
   const dots = group.getByRole("button").elements();
-  expect(dots).toHaveLength(3);
+  expect(dots).toHaveLength(4);
   expect(dots[0]!.className).toContain("bg-slate-400");
   expect(dots[1]!.className).toContain("bg-rose-700");
-  expect(dots[2]!.className).toContain("bg-emerald-600");
+  expect(dots[3]!.className).toContain("bg-emerald-600");
+  const failedDot = group.getByRole("button", { name: /执行失败$/u });
+  await expect.element(failedDot).toBeVisible();
+  expect(getComputedStyle(failedDot.element()).backgroundImage).not.toBe(
+    getComputedStyle(dots[1]!).backgroundImage,
+  );
 
   await page.elementLocator(dots[0]!).click();
   const detailRegion = page.getByRole("region", {
@@ -162,7 +178,13 @@ it("hides ProbeList when empty and renders 3-state dots, formatted readings, and
     .toBeVisible();
   expect(detailRegion.getByText("无补充输出").query()).toBeNull();
 
-  await page.elementLocator(dots[2]!).click();
+  await failedDot.click();
+  await expect
+    .element(detailRegion.getByText("执行失败", { exact: true }))
+    .toBeVisible();
+  await expect.element(detailRegion.getByText("规则执行超时")).toBeVisible();
+
+  await page.elementLocator(dots[3]!).click();
   await expect
     .element(detailRegion.getByText("通过", { exact: true }))
     .toBeVisible();

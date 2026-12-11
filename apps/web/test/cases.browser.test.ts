@@ -137,7 +137,13 @@ it("accepts a valid empty case index in live mode without showing the replay ver
   });
   await router.push("/cases");
   await render(CaseView, { global: { plugins: [router] } });
-  await expect.element(page.getByText("暂无案卷")).toBeVisible();
+  const empty = page.getByRole("status").getByText("暂无案卷");
+  await expect.element(empty).toBeVisible();
+  const { left, width } = empty.element().getBoundingClientRect();
+  expect(left + width / 2).toBeCloseTo(
+    document.documentElement.clientWidth / 2,
+    0,
+  );
   await expect
     .element(page.getByRole("button", { name: "重试" }))
     .not.toBeInTheDocument();

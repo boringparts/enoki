@@ -11,6 +11,7 @@
   --color-on-action: #ffffff;
   --color-scrim: #262626;
   --color-placeholder: #a7b7c5;
+  --color-chart-grid: #94a3b8;
   --color-retry-link: #6c2b3c;
   --animate-drawer-in: drawer-in 200ms ease-out;
   @keyframes drawer-in {
@@ -26,14 +27,15 @@
 }
 
 :root[data-theme="dark"] {
-  --color-panel: #20242a;
-  --color-line: #414955;
-  --color-ink: #edf0f4;
-  --color-muted: #aab4c2;
-  --color-action: #d8e1ed;
-  --color-on-action: #171b22;
+  --color-panel: #222222;
+  --color-line: #3d3d3d;
+  --color-ink: #eeeeee;
+  --color-muted: #adadad;
+  --color-action: #dddddd;
+  --color-on-action: #171717;
   --color-scrim: #000000;
-  --color-placeholder: #556476;
+  --color-placeholder: #595959;
+  --color-chart-grid: #767676;
   --color-retry-link: #ffc0cf;
 
   /* Status surfaces, borders, markers and text use the same utilities in either theme. */
@@ -56,11 +58,38 @@
   --color-sky-200: #3e5877;
   --color-sky-700: #83b9fa;
   --color-sky-800: #afd0ff;
-  --color-slate-50: #292f38;
-  --color-slate-400: #97a6ba;
-  --color-slate-500: #8291a8;
+  --color-violet-50: #2c2236;
+  --color-violet-200: #77558d;
+  --color-violet-700: #c69ce0;
+  --color-violet-800: #ead2fa;
+  --color-slate-50: #292929;
+  --color-slate-400: #a4a4a4;
+  --color-slate-500: #909090;
 }
 
 @utility icon-button {
   @apply inline-grid size-10 shrink-0 place-items-center rounded-lg border border-line text-ink outline-none hover:border-ink/40 hover:bg-paper focus-visible:ring-2 focus-visible:ring-ink/70;
+}
+
+@utility inline-retry {
+  @apply pointer-events-auto cursor-pointer rounded-sm font-medium text-retry-link underline underline-offset-3 outline-none focus-visible:ring-2 focus-visible:ring-action/50 disabled:opacity-50;
+}
+
+@utility directory-columns {
+  --directory-columns: 1;
+  --directory-gap: calc(var(--spacing) * 4);
+  display: grid;
+  grid-template-columns: repeat(var(--directory-columns), minmax(0, 1fr));
+  align-items: start;
+  gap: var(--directory-gap);
+
+  @variant sm {
+    --directory-columns: 2;
+  }
+  @variant lg {
+    --directory-columns: 3;
+  }
+  @variant xl {
+    --directory-columns: 4;
+  }
 }

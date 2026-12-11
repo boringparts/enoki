@@ -731,7 +731,7 @@ onUnmounted(() => {
     class="relative w-full min-w-0 select-none"
     :class="[
       heightPx === undefined ? heightClass : undefined,
-      { '[--color-line:#94a3b8]': underlay },
+      { '[--color-line:var(--color-chart-grid)]': underlay },
     ]"
     :style="heightPx !== undefined ? { height: `${heightPx}px` } : undefined"
     @pointermove="handleHostPointerMove"

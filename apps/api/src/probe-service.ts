@@ -682,6 +682,7 @@ export function createProbeService(
     now: number,
     options: {
       node?: string;
+      nodeScope?: "endpoints";
       includeRecent?: boolean;
       includeAvailability?: boolean;
     } = {},
@@ -699,14 +700,18 @@ export function createProbeService(
     const bundle = getProbesBundle(at, now, query);
     const items: ProbeResultCollectionItem[] = [];
     for (const entry of bundle.items) {
-      if (entry.outcome.status === "inactive") continue;
-      if (
-        filterNodeId !== undefined &&
-        entry.outcome.ownerNodeId !== filterNodeId
-      )
-        continue;
+      const { outcome } = entry;
+      if (outcome.status === "inactive") continue;
+      if (filterNodeId !== undefined) {
+        const matches =
+          options.nodeScope === "endpoints"
+            ? outcome.sourceId === filterNodeId ||
+              outcome.targetId === filterNodeId
+            : outcome.ownerNodeId === filterNodeId;
+        if (!matches) continue;
+      }
       items.push({
-        ...buildProbeItem(entry, entry.outcome),
+        ...buildProbeItem(entry, outcome),
         ...(options.includeRecent
           ? {
               recent: database.readRecentProbeEvaluations(entry.path, at, now),

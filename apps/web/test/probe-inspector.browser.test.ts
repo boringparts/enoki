@@ -20,6 +20,15 @@ it("switches revisions, toggles source/diff cleanly, and keeps ProbeInspector st
   onTestFinished,
 }) => {
   const at = Date.UTC(2025, 0, 1, 10, 0, 0);
+  const source = [
+    "export default probe((ctx) => {",
+    "  /* Keep the characters",
+    "   * <&> as text. */",
+    "  const ip = ctx.self.attr('egress.ip');",
+    "  return ip === '174.137.58.162' ? ctx.up() : ctx.down();",
+    "});",
+    "",
+  ].join("\n");
   const definition: ProbeDefinitionResponse = {
     at,
     probeId: "egress-ai",
@@ -34,22 +43,12 @@ it("switches revisions, toggles source/diff cleanly, and keeps ProbeInspector st
     },
     sourceId: "forest",
     targetId: "band-1",
-    source: [
-      "export default probe((ctx) => {",
-      "  const ip = ctx.self.attr('egress.ip');",
-      "  return ip === '174.137.58.162' ? ctx.up() : ctx.down();",
-      "});",
-    ].join("\n"),
+    source,
     revisions: [
       {
         revisionId: 2,
         activatedAt: at - 60_000,
-        source: [
-          "export default probe((ctx) => {",
-          "  const ip = ctx.self.attr('egress.ip');",
-          "  return ip === '174.137.58.162' ? ctx.up() : ctx.down();",
-          "});",
-        ].join("\n"),
+        source,
       },
       {
         revisionId: 1,
@@ -94,6 +93,34 @@ it("switches revisions, toggles source/diff cleanly, and keeps ProbeInspector st
   const dialog = page.getByRole("dialog", { name: "AI 分流出口" });
   await expect.element(dialog.getByText("probes/egress-ai.ts")).toBeVisible();
   await expect.element(dialog.getByText(/174\.137\.58\.162/u)).toBeVisible();
+  const code = dialog.element().querySelector("code")!;
+  const colorOf = (sample: string) => {
+    const text = document.createTreeWalker(
+      dialog.element().querySelector("code")!,
+      NodeFilter.SHOW_TEXT,
+    );
+    while (text.nextNode()) {
+      if (text.currentNode.textContent?.includes(sample))
+        return getComputedStyle(text.currentNode.parentElement!).color;
+    }
+    return undefined;
+  };
+  expect(colorOf("export")).not.toBe(colorOf("'174.137.58.162'"));
+  const selection = window.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(code);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  const clipboard = new DataTransfer();
+  code.dispatchEvent(
+    new ClipboardEvent("copy", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: clipboard,
+    }),
+  );
+  expect(clipboard.getData("text/plain")).toBe(source);
+  selection.removeAllRanges();
   expect(dialog.element().querySelectorAll("table")).toHaveLength(0);
   expect(dialog.getByText("最近求值").query()).toBeNull();
   expect(dialog.getByText("通过率").query()).toBeNull();
@@ -113,6 +140,18 @@ it("switches revisions, toggles source/diff cleanly, and keeps ProbeInspector st
       ),
     )
     .toBeVisible();
+  expect(colorOf("return")).not.toBe(colorOf("'174.137.58.162'"));
+  const lightKeyword = colorOf("return");
+  const root = document.documentElement;
+  const previousTheme = root.getAttribute("data-theme");
+  try {
+    root.dataset.theme = "dark";
+    expect(colorOf("return")).not.toBe(lightKeyword);
+    expect(colorOf("return")).not.toBe(colorOf("'174.137.58.162'"));
+  } finally {
+    if (previousTheme === null) root.removeAttribute("data-theme");
+    else root.dataset.theme = previousTheme;
+  }
 
   await dialog.getByRole("combobox", { name: "修订" }).click();
   await page.getByRole("option", { name: /09:00:00Z/u }).click();

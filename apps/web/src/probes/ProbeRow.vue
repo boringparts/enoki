@@ -201,7 +201,7 @@ function dayCellColor({ up, down, unknown }: ProbeCounts): string {
 }
 
 function dotClass(outcome: RecordedProbeEvaluation["outcome"]): string {
-  if (outcome.status === "failed") return "bg-rose-700";
+  if (outcome.status === "failed") return "failed-dot";
   switch (outcome.verdict.state) {
     case "up":
       return "bg-emerald-600";
@@ -214,13 +214,13 @@ function dotClass(outcome: RecordedProbeEvaluation["outcome"]): string {
 
 function outcomeText(outcome: RecordedProbeEvaluation["outcome"]): string {
   return outcome.status === "failed"
-    ? "故障"
+    ? probeStateLabels.failed
     : probeStateLabels[outcome.verdict.state];
 }
 
 function outcomePillClass(outcome: RecordedProbeEvaluation["outcome"]): string {
   if (outcome.status === "failed") {
-    return "border-rose-200 bg-rose-50 text-rose-800";
+    return "border-violet-200 bg-violet-50 text-violet-800";
   }
   switch (outcome.verdict.state) {
     case "up":
@@ -233,7 +233,7 @@ function outcomePillClass(outcome: RecordedProbeEvaluation["outcome"]): string {
 }
 
 function dotLabel(evaluation: RecordedProbeEvaluation): string {
-  return `${displayObservationTime(evaluation.observedAt)} · ${outcomeText(evaluation.outcome)}`;
+  return `${displayObservationTime(evaluation.observedAt)}，${outcomeText(evaluation.outcome)}`;
 }
 
 function utcDayLabel(from: number): string {
@@ -290,8 +290,9 @@ function utcDayLabel(from: number): string {
                   </IconTooltip>
                 </div>
                 <p class="mt-3 text-xs text-ink tabular-nums">
-                  通过 {{ summary.counts.up }} · 故障
-                  {{ summary.counts.down }} · 未知 {{ summary.counts.unknown }}
+                  {{
+                    `通过 ${summary.counts.up}，故障 ${summary.counts.down}，未知 ${summary.counts.unknown}`
+                  }}
                 </p>
                 <div
                   v-if="summary.gaps.length"
@@ -550,7 +551,7 @@ function utcDayLabel(from: number): string {
                   </p>
                   <p
                     v-else-if="activeEvaluation.outcome.status === 'failed'"
-                    class="mt-1.5 text-sm text-rose-900 wrap-anywhere"
+                    class="mt-1.5 text-sm text-violet-800 wrap-anywhere"
                   >
                     {{ activeEvaluation.outcome.error }}
                   </p>
@@ -568,3 +569,13 @@ function utcDayLabel(from: number): string {
     </div>
   </li>
 </template>
+
+<style scoped>
+.failed-dot {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--color-violet-700) 0 2px,
+    var(--color-violet-200) 2px 4px
+  );
+}
+</style>

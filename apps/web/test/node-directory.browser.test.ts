@@ -452,13 +452,17 @@ it.each([
     const surface = networkSurface();
     const directory = directoryWithStatus(surface);
     const node = { ...directory.nodes[0]!, topologyConflicts: [] };
+    const emptyAt = directory.at + 1;
     const statusPath = `/api/nodes?at=${directory.at}&include=status`;
     const lensesPath = `/api/lens-results?scope=node&at=${directory.at}&kinds=meter%2Cstat`;
     const responses: Record<string, unknown> = {
       [statusPath]: { at: directory.at, nodes: [{ ...node, [field]: value }] },
       [lensesPath]: emptyNodeLensResults(directory.at),
+      [`/api/nodes?at=${emptyAt}&include=status`]: { at: emptyAt, nodes: [] },
+      [`/api/lens-results?scope=node&at=${emptyAt}&kinds=meter%2Cstat`]:
+        emptyNodeLensResults(emptyAt),
     };
-    await renderSurfaceView(
+    const router = await renderSurfaceView(
       NodeDirectoryView,
       `/nodes?at=${directory.at}`,
       responses,
@@ -473,6 +477,14 @@ it.each([
     await expect
       .element(page.getByRole("heading", { name: node.title }))
       .toBeVisible();
+    await router.push(`/nodes?at=${emptyAt}`);
+    const empty = page.getByRole("status").getByText("暂无节点。");
+    await expect.element(empty).toBeVisible();
+    const bounds = empty.element().getBoundingClientRect();
+    expect(bounds.left + bounds.width / 2).toBeCloseTo(
+      document.documentElement.clientWidth / 2,
+      0,
+    );
   },
 );
 

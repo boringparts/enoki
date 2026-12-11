@@ -26,6 +26,8 @@ export default defineConfig((configEnv) =>
               "echarts/charts",
               "echarts/components",
               "echarts/renderers",
+              "refractor/core",
+              "refractor/typescript",
             ],
           },
           test: {

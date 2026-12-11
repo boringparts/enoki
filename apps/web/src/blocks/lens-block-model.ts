@@ -9,6 +9,7 @@ import type {
   ComparisonChartInput,
   SeriesChartInput,
 } from "../charts/types.ts";
+import { describeLensFailure } from "./lens-failure.ts";
 
 type BlockViewState = "available" | "partial" | "insufficient" | "failed";
 type VisibleOutcome = Exclude<LensBlockOutcome, { status: "not_applicable" }>;
@@ -27,6 +28,7 @@ type BlockMetadata = {
   stale: boolean;
   state: BlockViewState;
   missing?: string | undefined;
+  failureReason?: string | undefined;
 };
 
 export type LensBlockModel = BlockMetadata &
@@ -91,6 +93,10 @@ function toLensBlock(
     blockId: outcome.blockId,
     nodeId: outcome.nodeId,
     title: block?.title ?? outcome.title,
+    failureReason:
+      outcome.status === "failed"
+        ? describeLensFailure(outcome.error)
+        : undefined,
     stale:
       block?.stale ??
       (outcome.status === "insufficient" ? (outcome.stale ?? false) : false),

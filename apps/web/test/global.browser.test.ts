@@ -289,14 +289,56 @@ it("retries truncated probe or lens collections and renders explicitly empty glo
   await retry.click();
   await expect.element(retry).toBeVisible();
 
-  // Attempt 3: all collections return explicit empty results -> renders cleanly with zero fallback DOM, no empty banner, and zero status banner.
+  // Attempt 3: the successful empty screen has one page-level state.
   attempt = 3;
   await retry.click();
-  await expect.element(page.getByRole("status")).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("status").getByText("暂无概览内容"))
+    .toBeVisible();
   expect(page.getByRole("region", { name: "活跃告警" }).query()).toBeNull();
   expect(page.getByRole("region", { name: "探针" }).query()).toBeNull();
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
   expect(document.querySelectorAll("figure")).toHaveLength(0);
+});
+
+it("shows the overview empty state when a retry removes its last visible block", async () => {
+  const at = 1000;
+  const lens = {
+    lensId: "conditional",
+    blockId: '["lenses/conditional.ts",null,"conditional"]',
+    scope: "global",
+    kind: "stat",
+    title: "条件指标",
+  } as const;
+  await renderSurfaceView(GlobalView, `/?at=${at}`, {
+    [`/api/alerts?at=${at}`]: { at, alerts: [] } satisfies ActiveAlertsResponse,
+    [`/api/probe-results?at=${at}&include=recent%2Cavailability`]: {
+      at,
+      items: [],
+    } satisfies ProbeResultsCollection,
+    [`/api/lens-results?scope=global&at=${at}`]: {
+      at,
+      scope: "global",
+      versionScope: "current",
+      items: [
+        {
+          ...lens,
+          status: "failed",
+          errorCode: "lens_evaluation_failed",
+          error: "Projection failed",
+        },
+      ],
+    } satisfies LensResultsCollection,
+    [`/api/lenses/conditional/result?at=${at}`]: {
+      at,
+      versionScope: "current",
+      item: { ...lens, status: "not_applicable" },
+    } satisfies LensResultResponse,
+  });
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect
+    .element(page.getByRole("status").getByText("暂无概览内容"))
+    .toBeVisible();
 });
 
 it("passes the same observation time to alerts, probes and lenses, commits out-of-order arrivals atomically, and retains the previous screen on refresh failure", async ({
@@ -598,7 +640,7 @@ it("isolates a single failed global card and recovers it in place while keeping 
         kind: "series",
         title: "灾备代理流量",
         errorCode: "lens_evaluation_failed",
-        error: "Series projection crashed",
+        error: "上游流量数据格式错误",
       },
     ],
   };
@@ -644,6 +686,8 @@ it("isolates a single failed global card and recovers it in place while keeping 
       inputs: [],
     },
   };
+  const retryResponse = Promise.withResolvers<Response>();
+  let retryRequests = 0;
 
   const originalFetch = window.fetch.bind(window);
   const transport = vi
@@ -665,11 +709,16 @@ it("isolates a single failed global card and recovers it in place while keeping 
         return Promise.resolve(Response.json(lensCollection));
       }
       if (key === `/api/lenses/proxy-traffic/result?at=${at}`) {
-        return Promise.resolve(Response.json(recovered));
+        if (++retryRequests === 1)
+          return Promise.resolve(
+            Response.json({ ...recovered, item: lensCollection.items[2] }),
+          );
+        return retryResponse.promise;
       }
       return Promise.resolve(new Response(null, { status: 404 }));
     });
   onTestFinished(() => {
+    clearToasts();
     transport.mockRestore();
     lockSession();
   });
@@ -679,7 +728,10 @@ it("isolates a single failed global card and recovers it in place while keeping 
     routes: [{ path: "/", component: GlobalView }],
   });
   await router.push(`/?at=${at}`);
-  await render(GlobalView, { global: { plugins: [router] } });
+  const Screen = defineComponent({
+    render: () => [h(GlobalView), h(ToastHost)],
+  });
+  await render(Screen, { global: { plugins: [router] } });
 
   await expect
     .element(page.getByText("剩余 42 天", { exact: true }))
@@ -715,7 +767,25 @@ it("isolates a single failed global card and recovers it in place while keeping 
   await expect
     .poll(() => chartFigure.element().getAttribute("data-block-id"))
     .toBe(chartBlockId);
-  await chartFigure.getByRole("button", { name: "重试" }).click();
+  await page.viewport(390, 844);
+  await chartFigure.getByRole("button", { name: "计算失败" }).click();
+  const failure = page.getByRole("dialog", { name: "计算失败" });
+  await expect.element(failure.getByText("上游流量数据格式错误")).toBeVisible();
+  const retry = chartFigure.getByRole("button", { name: "重试" });
+  await retry.click();
+  await expect.element(failure).not.toBeInTheDocument();
+  const toast = page
+    .getByRole("region", { name: "通知" })
+    .getByRole("listitem");
+  await expect.element(toast.getByText("灾备代理流量重试失败")).toBeVisible();
+  await expect.element(toast.getByText("上游流量数据格式错误")).toBeVisible();
+  await expect.element(chartFigure.getByText("计算失败")).toBeVisible();
+  const toastRetry = toast.getByRole("button", { name: "重试" });
+  await toastRetry.click();
+  await expect.element(retry).toBeDisabled();
+  await toastRetry.click();
+  expect(retryRequests).toBe(2);
+  retryResponse.resolve(Response.json(recovered));
   await expect
     .element(chartFigure.element().querySelector("canvas")!)
     .toBeVisible();
@@ -725,6 +795,7 @@ it("isolates a single failed global card and recovers it in place while keeping 
   await expect
     .element(chartFigure.getByText("发送", { exact: true }))
     .toBeVisible();
+  await expect.element(toast).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("button", { name: "交换机管理页" }))
     .toBeVisible();

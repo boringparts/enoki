@@ -9,6 +9,7 @@ import {
 } from "../state/api.ts";
 import { useScreenGroup } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
+import ContentState from "../ui/ContentState.vue";
 import GlobalSkeleton from "../ui/skeletons/GlobalSkeleton.vue";
 
 const screen = useScreenGroup({
@@ -37,7 +38,7 @@ const lenses = screen.query(
     </template>
     <div
       v-if="alerts.data.value && probes.data.value && lenses.data.value"
-      class="space-y-5"
+      class="flex flex-1 flex-col gap-5"
     >
       <AlertList
         :alerts="alerts.data.value.alerts"
@@ -51,7 +52,19 @@ const lenses = screen.query(
       <SurfaceBlocks
         :outcomes="lenses.data.value.items"
         :observation-at="lenses.data.value.at"
-      />
+      >
+        <template #empty>
+          <ContentState
+            v-if="
+              alerts.data.value.alerts.length === 0 &&
+              probes.data.value.items.length === 0
+            "
+            kind="empty"
+            title="暂无概览内容"
+            class="min-h-[50dvh]"
+          />
+        </template>
+      </SurfaceBlocks>
     </div>
   </AsyncRegion>
 </template>

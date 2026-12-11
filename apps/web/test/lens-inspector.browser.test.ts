@@ -342,7 +342,7 @@ it("shows the renamed current title with historical readings and opens current s
     `${node.href}?at=${at}`,
     {
       [`/api${node.href}?at=${at}`]: node,
-      [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability`]:
+      [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
         { at, items: [] },
       "/api/lenses/relay-certificate": lensDefinition(
         "relay-certificate",
@@ -389,7 +389,7 @@ it("opens current lens source from a block title inside the topology drawer with
   await renderSurfaceView(TopologyView, `/topology?at=${at}`, {
     [`/api/topology?at=${at}&include=status%2CprobeLinks`]:
       topologyWithStatus(topology),
-    [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability`]:
+    [`/api/probe-results?at=${at}&node=${node.nodeId}&include=recent%2Cavailability&nodeScope=endpoints`]:
       { at, items: [] },
     [`/api${node.href}?at=${at}`]: node,
     "/api/lenses/proxy-regions": lensDefinition(

@@ -713,6 +713,15 @@ it("opens chart readings from the keyboard for time series, rankings, and rings"
   const failed = page.getByRole("figure", { name: "失败的图表" });
   failed.getByRole("button", { name: "失败的图表" }).element().focus();
   await userEvent.keyboard("{Tab}");
+  const failureButton = failed.getByRole("button", { name: "计算失败" });
+  await expect.element(failureButton).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  const reason = page.getByRole("dialog", { name: "计算失败" });
+  await expect.element(reason.getByText("fixture failure")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(reason).not.toBeInTheDocument();
+  await expect.element(failureButton).toHaveFocus();
+  await userEvent.keyboard("{Tab}");
   await expect
     .element(failed.getByRole("button", { name: "重试" }))
     .toHaveFocus();

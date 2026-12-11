@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ProbeLink } from "@enoki/core";
-import { AlertCircle, LocateFixed, ShieldCheck } from "@lucide/vue";
+import { LocateFixed, ShieldCheck } from "@lucide/vue";
 import { Toggle } from "reka-ui";
 import {
   computed,
@@ -18,7 +18,9 @@ import {
   displayObservationTime,
   useObservationTime,
 } from "../state/observation-time.ts";
+import ContentState from "../ui/ContentState.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
+import { dismissToast, upsertToast } from "../ui/toast.ts";
 import { probeStateLabels } from "./node-indicator.ts";
 import NodeIndicatorDot from "./NodeIndicatorDot.vue";
 import {
@@ -30,6 +32,7 @@ import {
 
 const props = defineProps<{
   topology?: TopologyRenderSurface | undefined;
+  topologySelectionAt?: number | undefined;
   networkLoading?: boolean;
   networkError?: string | undefined;
   slowTimeSwitch?: boolean;
@@ -42,6 +45,13 @@ const emit = defineEmits<{
   drawn: [surface: TopologyRenderSurface | undefined];
   retryNetwork: [];
 }>();
+
+const { at: selectedAt, replayLink } = useObservationTime();
+const drawnSelection = ref<number>();
+const isCurrentSelection = computed(
+  () => drawnSelection.value === selectedAt.value,
+);
+
 function openNode(event: MouseEvent, node: TopologyRenderNode): void {
   if (
     !(event.currentTarget instanceof HTMLAnchorElement) ||
@@ -53,13 +63,20 @@ function openNode(event: MouseEvent, node: TopologyRenderNode): void {
   )
     return;
   event.preventDefault();
-  emit("select", node, event.currentTarget);
+  if (isCurrentSelection.value) emit("select", node, event.currentTarget);
 }
-const { replayLink } = useObservationTime();
 const viewport = useTemplateRef<SVGSVGElement>("viewport");
 const layout = shallowRef<Awaited<ReturnType<typeof layoutTopology>>>();
 const layoutError = ref(false);
 const layoutAttempt = ref(0);
+const layoutToastKey = "topology:layout";
+const layoutFailureMessage = "拓扑布局生成失败，请重试。";
+let drawnAt: number | undefined;
+
+function retryLayout() {
+  layoutAttempt.value += 1;
+}
+
 const size = ref<{ width: number; height: number }>();
 const aspectRatio = computed(() =>
   size.value ? size.value.width / size.value.height : undefined,
@@ -138,39 +155,65 @@ function resetCamera(): void {
   fit();
 }
 
+function clearDrawing(): void {
+  layout.value = undefined;
+  hasFitted = false;
+  hoveredNode.value = undefined;
+  pinnedLink.value = undefined;
+  clearLinkHint();
+}
+
 const isEmptyTopology = computed(
   () => props.topology !== undefined && props.topology.nodes.length === 0,
 );
 const hasNetworkError = computed(
   () => props.networkError !== undefined && props.topology === undefined,
 );
-const showStatusOverlay = computed(
+const waitingForLayout = computed(
   () =>
-    hasNetworkError.value ||
-    layoutError.value ||
-    isEmptyTopology.value ||
     (props.topology === undefined && Boolean(props.networkLoading)) ||
     (props.topology !== undefined &&
       props.topology.nodes.length > 0 &&
       !layout.value),
 );
+const showStatusOverlay = computed(
+  () =>
+    hasNetworkError.value ||
+    layoutError.value ||
+    isEmptyTopology.value ||
+    waitingForLayout.value,
+);
 
 watch(
-  [() => props.topology, aspectRatio, layoutAttempt, showProbes],
-  async ([surface, ratio, , includeProbes], previous, cleanup) => {
+  [
+    () => props.topology,
+    aspectRatio,
+    layoutAttempt,
+    showProbes,
+    () => props.topologySelectionAt,
+  ],
+  async (
+    [surface, ratio, , includeProbes, requestedSelection],
+    previous,
+    cleanup,
+  ) => {
     if (surface === undefined || surface.nodes.length === 0) {
-      layout.value = undefined;
+      clearDrawing();
+      dismissToast(layoutToastKey);
       emit("drawn", surface);
       layoutError.value = false;
       return;
     }
-    if (ratio === undefined) return;
+    if (ratio === undefined || requestedSelection !== selectedAt.value) return;
     const controller = new AbortController();
     cleanup(() => controller.abort());
     const ratioChanged = previous?.[1] !== undefined && ratio !== previous[1];
     // Clear stale tiles across aspect-ratio changes so controls match the active viewport,
     // while keeping the existing drawing and camera across same-viewport data refreshes.
     if (ratioChanged) layout.value = undefined;
+    const retained =
+      layout.value?.includeProbes === includeProbes && isCurrentSelection.value;
+    if (!retained) dismissToast(layoutToastKey);
     layoutError.value = false;
     try {
       const drawing = await layoutTopology(
@@ -179,7 +222,8 @@ watch(
         includeProbes,
         controller.signal,
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || selectedAt.value !== requestedSelection)
+        return;
       const previousDrawing = layout.value;
       const modeChanged =
         previousDrawing !== undefined &&
@@ -189,6 +233,9 @@ watch(
         (previousDrawing.width !== drawing.width ||
           previousDrawing.height !== drawing.height);
       layout.value = drawing;
+      drawnSelection.value = requestedSelection;
+      drawnAt = surface.at;
+      dismissToast(layoutToastKey);
       emit("drawn", surface);
       if (
         hoveredNode.value !== undefined &&
@@ -219,9 +266,23 @@ watch(
         hasFitted = true;
       }
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || selectedAt.value !== requestedSelection)
+        return;
       console.error("Topology layout failed", error);
-      layoutError.value = true;
+      if (retained) {
+        upsertToast({
+          sourceKey: layoutToastKey,
+          kind: "persistent",
+          title: "拓扑刷新失败",
+          message: layoutFailureMessage,
+          settledAt: drawnAt,
+          onRetry: retryLayout,
+        });
+      } else {
+        clearDrawing();
+        emit("drawn", undefined);
+        layoutError.value = true;
+      }
     }
   },
   { immediate: true },
@@ -237,7 +298,10 @@ const resize = new ResizeObserver(([entry]) => {
 onMounted(() => {
   if (viewport.value !== null) resize.observe(viewport.value);
 });
-onUnmounted(() => resize.disconnect());
+onUnmounted(() => {
+  resize.disconnect();
+  dismissToast(layoutToastKey);
+});
 
 function zoom(event: WheelEvent): void {
   const rect = viewport.value?.getBoundingClientRect();
@@ -309,6 +373,7 @@ function enterLink(event: PointerEvent, link: TopologyPath): void {
 }
 
 function activateLink(link: TopologyPath): void {
+  if (!isCurrentSelection.value) return;
   if ("probeId" in link) {
     clearLinkHint();
     emit("inspectProbe", link);
@@ -359,12 +424,12 @@ function linkTooltip(link: TopologyPath): string {
       link.name,
       probeStateLabels[link.verdict.state],
       ...(reading ? [reading.text] : []),
-    ].join(" · ");
+    ].join("，");
   }
   if (link.status === "insufficient") {
-    return `${link.name} · 数据不足 · 保留起点 ${displayObservationTime(link.coverage.retainedFrom)}`;
+    return `${link.name}，数据不足（保留起点 ${displayObservationTime(link.coverage.retainedFrom)}）`;
   }
-  return `${link.name} · 探针执行失败 · ${link.error}`;
+  return `${link.name}，${probeStateLabels.failed}（${link.error}）`;
 }
 
 function linkStrokeClass(link: TopologyPath): string {
@@ -372,7 +437,7 @@ function linkStrokeClass(link: TopologyPath): string {
     if (link.verdict.state === "down") return "stroke-rose-700";
   }
   if ("probeId" in link && link.status === "failed") {
-    return "stroke-rose-700";
+    return "stroke-violet-700";
   }
   if (
     activeLink.value?.linkId === link.linkId ||
@@ -411,48 +476,31 @@ function linkStrokeClass(link: TopologyPath): string {
       </IconTooltip>
     </div>
     <div
+      v-else-if="waitingForLayout && !hasNetworkError && !layoutError"
+      aria-hidden="true"
+      class="absolute top-3 left-3 z-1 size-10 animate-pulse rounded-lg border border-line bg-paper"
+    />
+    <div
       v-if="showStatusOverlay"
       data-topology-status-overlay
-      class="pointer-events-none absolute top-0 left-0 z-1 flex items-center justify-center p-4"
+      class="pointer-events-none absolute top-0 left-0 z-1 flex items-center justify-center"
       :style="{
         right: `${exposedInset?.right ?? 0}px`,
         bottom: `${exposedInset?.bottom ?? 0}px`,
       }"
     >
-      <div
+      <ContentState
         v-if="hasNetworkError || layoutError"
-        role="alert"
-        class="pointer-events-auto w-full max-w-sm rounded-xl border border-line bg-panel/95 p-5 text-center shadow-sm"
-      >
-        <div
-          class="mx-auto mb-2.5 inline-grid size-9 place-items-center rounded-full border border-line bg-paper text-muted"
-          aria-hidden="true"
-        >
-          <AlertCircle :size="16" />
-        </div>
-        <h2 class="text-sm font-semibold text-ink">
-          {{ hasNetworkError ? "暂时无法加载拓扑" : "暂时无法绘制拓扑" }}
-        </h2>
-        <p class="mt-1 text-xs text-muted">
-          {{
-            hasNetworkError ? props.networkError : "拓扑布局生成失败，请重试。"
-          }}
-        </p>
-        <button
-          type="button"
-          class="mt-3 inline-flex h-8 cursor-pointer items-center justify-center rounded-lg bg-action px-3.5 text-xs font-medium text-on-action outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
-          @click="hasNetworkError ? emit('retryNetwork') : layoutAttempt++"
-        >
-          重试
-        </button>
-      </div>
-      <p
+        kind="error"
+        :title="hasNetworkError ? '暂时无法加载拓扑' : '暂时无法绘制拓扑'"
+        :message="hasNetworkError ? props.networkError : layoutFailureMessage"
+        :retry="hasNetworkError ? () => emit('retryNetwork') : retryLayout"
+      />
+      <ContentState
         v-else-if="isEmptyTopology"
-        role="status"
-        class="rounded-xl border border-line bg-panel/95 px-5 py-3 text-sm text-muted shadow-sm"
-      >
-        暂无节点。
-      </p>
+        kind="empty"
+        title="暂无节点。"
+      />
       <div
         v-else
         role="status"
@@ -576,7 +624,7 @@ function linkStrokeClass(link: TopologyPath): string {
           custom
         >
           <a
-            :href="href"
+            :href="isCurrentSelection ? href : undefined"
             :aria-label="tile.node.title"
             :aria-expanded="selected === tile.node.nodeId"
             class="flex h-full w-full items-center gap-2 rounded-lg border bg-panel px-3 text-ink outline-none hover:border-action focus-visible:border-action focus-visible:ring-2 focus-visible:ring-action/50 focus-visible:ring-inset"

@@ -36,6 +36,7 @@
     "echarts": "catalog:",
     "elkjs": "catalog:",
     "hono": "catalog:",
+    "refractor": "catalog:",
     "reka-ui": "catalog:",
     "vue": "catalog:",
     "vue-router": "catalog:"

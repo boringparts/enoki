@@ -400,6 +400,24 @@ import {
   topologyWithStatus,
 } from "./network-surface.ts";
 
+function appRouter() {
+  return createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/", name: "global", component: GlobalView },
+      { path: "/topology", name: "topology", component: TopologyView },
+      { path: "/nodes", name: "nodes", component: NodeDirectoryView },
+      { path: "/cases", name: "cases", component: CaseView },
+      {
+        path: "/nodes/:nodeId",
+        name: "node",
+        component: NodeView,
+        props: true,
+      },
+    ],
+  });
+}
+
 it("renders layout-matched skeletons without generic loading text and centers unreachable session errors in App", async ({
   onTestFinished,
 }) => {
@@ -438,25 +456,7 @@ it("renders layout-matched skeletons without generic loading text and centers un
     lockSession();
   });
 
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [
-      { path: "/", name: "global", component: GlobalView },
-      {
-        path: "/topology",
-        name: "topology",
-        component: { render: () => null },
-      },
-      { path: "/nodes", name: "nodes", component: NodeDirectoryView },
-      { path: "/cases", name: "cases", component: CaseView },
-      {
-        path: "/nodes/:nodeId",
-        name: "node",
-        component: NodeView,
-        props: true,
-      },
-    ],
-  });
+  const router = appRouter();
   await router.push("/");
   await render(App, { global: { plugins: [router] } });
 
@@ -470,7 +470,9 @@ it("renders layout-matched skeletons without generic loading text and centers un
   sessionDeferred.reject(new TypeError("Failed to fetch"));
   const alert = page.getByRole("alert");
   await expect.element(alert).toBeVisible();
-  await expect.element(alert.getByText("暂时无法连接中心")).toBeVisible();
+  await expect
+    .element(alert.getByText("暂时无法连接中心，请检查网络或服务状态。"))
+    .toBeVisible();
   const mainRect = document.querySelector("main")!.getBoundingClientRect();
   const cardRect = alert
     .element()
@@ -489,6 +491,9 @@ it("renders layout-matched skeletons without generic loading text and centers un
   await alert.getByRole("button", { name: "重试" }).click();
   // Attempt 2 returns 503 -> still unavailable, attempt 3 returns 204.
   await expect
+    .element(alert.getByText("中心服务返回异常，请稍后重试。"))
+    .toBeVisible();
+  await expect
     .element(alert.getByRole("button", { name: "重试" }))
     .toBeVisible();
   await alert.getByRole("button", { name: "重试" }).click();
@@ -498,10 +503,54 @@ it("renders layout-matched skeletons without generic loading text and centers un
   expect(page.getByText("正在加载…").query()).toBeNull();
 });
 
+it("associates a rejected key with the input and reports an unavailable center on the form", async ({
+  onTestFinished,
+}) => {
+  let attempts = 0;
+  const responses = [401, 401, 503, 404];
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname !== "/api/session") return originalFetch(input, init);
+      return Promise.resolve(
+        new Response(null, { status: responses[attempts++] ?? 204 }),
+      );
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    lockSession();
+  });
+  const router = appRouter();
+  await router.push("/");
+  await render(App, { global: { plugins: [router] } });
+  const dialog = page.getByRole("dialog", { name: /^解锁 /u });
+  const key = dialog.getByLabelText("访问密钥");
+  const submit = dialog.getByRole("button", { name: "解锁", exact: true });
+  await key.fill("wrong-key");
+  await submit.click();
+  await expect.element(key).toHaveAccessibleDescription("密钥无效，请重试。");
+  await expect.element(key).toHaveAttribute("aria-invalid", "true");
+  await key.fill("another-key");
+  await submit.click();
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent("中心服务返回异常，请稍后重试。");
+  await expect.element(key).not.toHaveAttribute("aria-invalid");
+  await key.fill("last-key");
+  await submit.click();
+  await expect
+    .element(dialog.getByRole("alert"))
+    .toHaveTextContent("中心服务返回异常，请稍后重试。");
+});
+
 it.each([
   {
     name: "GlobalView",
-    component: GlobalView,
     path: "/",
     matcher: (p: string) =>
       p === "/api/alerts" ||
@@ -510,29 +559,24 @@ it.each([
   },
   {
     name: "NodeDirectoryView",
-    component: NodeDirectoryView,
     path: "/nodes",
     matcher: (p: string) => p === "/api/nodes" || p === "/api/lens-results",
   },
   {
     name: "NodeView",
-    component: defineComponent({
-      render: () => h(NodeView, { nodeId: "north-0" }),
-    }),
     path: "/nodes/north-0",
     matcher: (p: string) =>
       p === "/api/nodes/north-0" || p === "/api/probe-results",
   },
   {
     name: "CaseView",
-    component: CaseView,
     path: "/cases",
     matcher: (p: string) => p === "/api/cases",
   },
 ])(
-  "renders quiet layout skeleton and centered retry card for $name",
-  async ({ component, path, matcher }) => {
-    await page.viewport(1280, 820);
+  "keeps the same quiet skeleton through session check and first read for $name",
+  async ({ path, matcher }) => {
+    const session = Promise.withResolvers<Response>();
     let pending = Promise.withResolvers<Response>();
     const originalFetch = window.fetch.bind(window);
     const transport = vi
@@ -542,6 +586,7 @@ it.each([
           input instanceof Request ? input.url : input,
           location.href,
         );
+        if (url.pathname === "/api/session") return session.promise;
         if (matcher(url.pathname)) return pending.promise;
         return originalFetch(input, init);
       });
@@ -551,15 +596,30 @@ it.each([
       lockSession();
     });
 
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: "/:pathMatch(.*)*", component }],
-    });
+    const router = appRouter();
     await router.push(path);
-    await render(component, { global: { plugins: [router] } });
+    await render(App, { global: { plugins: [router] } });
 
+    const checking = page.getByRole("status", { name: "正在检查会话" });
     const skeleton = page.getByRole("status", { name: "内容加载中" });
+    const widths = [390, 1280];
+    const shape = (region: Element) =>
+      Array.from(region.firstElementChild!.children, (block) => {
+        const { width, height } = block.getBoundingClientRect();
+        return [width, height];
+      });
+    await expect.element(checking).toBeVisible();
+    const before = [];
+    for (const width of widths) {
+      await page.viewport(width, 820);
+      before.push(shape(checking.element()));
+    }
+    session.resolve(new Response(null, { status: 204 }));
     await expect.element(skeleton).toBeVisible();
+    for (const [index, width] of widths.entries()) {
+      await page.viewport(width, 820);
+      expect(shape(skeleton.element())).toEqual(before[index]);
+    }
     expect(skeleton.element().getAttribute("aria-busy")).toBe("true");
     expect(page.getByText("正在加载…").query()).toBeNull();
 
@@ -738,10 +798,11 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
   const baseSurface = networkSurface();
   const surface = topologyWithStatus(baseSurface);
   const west0 = baseSurface.nodes.find((n) => n.nodeId === "west-0")!;
+  const session = Promise.withResolvers<Response>();
   let topoDeferred = Promise.withResolvers<Response>();
   let lensesDeferred = Promise.withResolvers<Response>();
   let nodeDeferred = Promise.withResolvers<Response>();
-  let failFirstTopo = true;
+  let requestedTopology = false;
   const originalFetch = window.fetch.bind(window);
   const transport = vi
     .spyOn(window, "fetch")
@@ -750,10 +811,9 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
         input instanceof Request ? input.url : input,
         location.href,
       );
+      if (url.pathname === "/api/session") return session.promise;
       if (url.pathname === "/api/topology") {
-        if (failFirstTopo) {
-          return topoDeferred.promise;
-        }
+        requestedTopology = true;
         return topoDeferred.promise;
       }
       if (url.pathname === "/api/lens-results") {
@@ -779,26 +839,17 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
     lockSession();
   });
 
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [
-      { path: "/topology", component: TopologyView },
-      { path: "/nodes/:nodeId", component: { render: () => null } },
-    ],
-  });
+  const router = appRouter();
   await router.push("/topology?at=1000");
-  await render(
-    defineComponent({
-      setup() {
-        return () =>
-          h("div", { class: "relative h-dvh w-dvw" }, [
-            h(TopologyView),
-            h(ToastHost),
-          ]);
-      },
-    }),
-    { global: { plugins: [router] } },
-  );
+  await render(App, { global: { plugins: [router] } });
+
+  const sessionCard = page.getByRole("status").filter({
+    hasText: "正在准备拓扑…",
+  });
+  await expect.element(sessionCard).toBeVisible();
+  const sessionBounds = sessionCard.element().getBoundingClientRect();
+  session.resolve(new Response(null, { status: 204 }));
+  await expect.poll(() => requestedTopology).toBe(true);
 
   // 1. Frame 0 during network wait: canvas mounted immediately, single centered waiting card, no "正在加载…".
   expect(page.getByText("正在加载…").query()).toBeNull();
@@ -810,6 +861,7 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
     .querySelector("[data-topology-canvas]")!
     .getBoundingClientRect();
   const initialCardRect = waitingCard.getBoundingClientRect();
+  expect(initialCardRect.toJSON()).toEqual(sessionBounds.toJSON());
   expect(initialCardRect.left + initialCardRect.width / 2).toBeCloseTo(
     canvasRect.left + canvasRect.width / 2,
     0,
@@ -831,7 +883,6 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
   );
 
   // 3. Retry: returns to single waiting card during network wait, then stays the exact same card while elkjs runs.
-  failFirstTopo = false;
   topoDeferred = Promise.withResolvers<Response>();
   lensesDeferred = Promise.withResolvers<Response>();
   await alert.getByRole("button", { name: "重试" }).click();
@@ -918,7 +969,7 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
   await expect.element(waitingInExposed).not.toBeInTheDocument();
 });
 
-it("centers initial elkjs layout failure with retry and applies lightweight >150ms slow-switch state on TopologyView", async () => {
+it("keeps the current topology on refresh failure and clears it when switching to an unavailable time", async () => {
   await page.viewport(1200, 820);
   vi.useFakeTimers({
     toFake: [
@@ -930,6 +981,10 @@ it("centers initial elkjs layout failure with retry and applies lightweight >150
     ],
     shouldAdvanceTime: false,
   });
+  vi.setSystemTime(1000);
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
   const workers = installHeldWorkers();
   workers.setHold(false);
   workers.failNextCreation();
@@ -970,6 +1025,7 @@ it("centers initial elkjs layout failure with retry and applies lightweight >150
     });
   onTestFinished(() => {
     clearToasts();
+    visibility.mockRestore();
     workers.restore();
     transport.mockRestore();
     lockSession();
@@ -983,11 +1039,16 @@ it("centers initial elkjs layout failure with retry and applies lightweight >150
       { path: "/nodes/:nodeId", component: { render: () => null } },
     ],
   });
-  await router.push("/topology?at=1000");
-  await render(TopologyView, { global: { plugins: [router] } });
+  await router.push("/topology");
+  const Screen = defineComponent({
+    render: () => [h(TopologyView), h(ToastHost)],
+  });
+  await render(Screen, { global: { plugins: [router] } });
 
   // Initial layout failure shows centered role="alert" card inside canvas.
-  const alert = page.getByRole("alert");
+  const alert = page.getByRole("alert").filter({
+    hasText: /暂时无法(?:绘制|加载)拓扑/u,
+  });
   await expect.element(alert.getByText("暂时无法绘制拓扑")).toBeVisible();
   const canvasRect = document
     .querySelector("[data-topology-canvas]")!
@@ -1005,6 +1066,40 @@ it("centers initial elkjs layout failure with retry and applies lightweight >150
     .element(svg.getByRole("link", { name: "west-0", exact: true }))
     .toBeVisible();
 
+  const viewBox = svg.element().getAttribute("viewBox");
+  workers.failNextCreation();
+  await vi.advanceTimersByTimeAsync(30_000);
+  const toast = page
+    .getByRole("region", { name: "通知" })
+    .getByRole("listitem");
+  await expect.element(toast.getByText("拓扑刷新失败")).toBeVisible();
+  await expect.element(toast.getByText("1970-01-01 00:00:01Z")).toBeVisible();
+  await expect.element(alert).not.toBeInTheDocument();
+  expect(svg.element().getAttribute("viewBox")).toBe(viewBox);
+  await expect
+    .element(svg.getByRole("link", { name: "west-0", exact: true }))
+    .toBeVisible();
+  topoDeferred = Promise.withResolvers<Response>();
+  await vi.advanceTimersByTimeAsync(30_000);
+  topoDeferred.resolve(new Response(null, { status: 503 }));
+  const requestToast = toast.filter({ hasText: "中心服务返回异常" });
+  await expect
+    .element(requestToast.getByText("1970-01-01 00:00:01Z"))
+    .toBeVisible();
+  topoDeferred = undefined;
+  await requestToast.getByRole("button", { name: "重试" }).click();
+  await expect.element(toast).not.toBeInTheDocument();
+
+  const node = svg.getByRole("link", { name: "west-0", exact: true });
+  await expect.element(node).toHaveAttribute("href", "/nodes/west-0");
+  workers.failNextCreation();
+  await router.push("/topology?at=1500");
+  await expect.element(alert.getByText("暂时无法绘制拓扑")).toBeVisible();
+  expect(svg.element().querySelector('a[aria-label="west-0"]')).toBeNull();
+  await expect.element(toast).not.toBeInTheDocument();
+  await alert.getByRole("button", { name: "重试" }).click();
+  await expect.element(node).toHaveAttribute("href", "/nodes/west-0?at=1500");
+
   // Historical switch taking >150ms keeps rendered SVG visible without blocking overlay and applies aria-busy.
   topoDeferred = Promise.withResolvers<Response>();
   lensesDeferred = Promise.withResolvers<Response>();
@@ -1012,8 +1107,27 @@ it("centers initial elkjs layout failure with retry and applies lightweight >150
   await vi.advanceTimersByTimeAsync(160);
   expect(document.querySelector("[data-topology-status-overlay]")).toBeNull();
   expect(svg.element().getAttribute("aria-busy")).toBe("true");
+  await expect.element(svg.getByText("west-0", { exact: true })).toBeVisible();
+  await expect.element(node).not.toBeInTheDocument();
+  await page.viewport(1100, 820);
+  await expect
+    .poll(() => svg.element().getBoundingClientRect().width)
+    .toBeLessThan(1200);
+  await expect.element(svg.getByText("west-0", { exact: true })).toBeVisible();
+  await expect.element(node).not.toBeInTheDocument();
 
-  topoDeferred.resolve(Response.json({ ...surface, at: 2000 }));
-  lensesDeferred.resolve(Response.json(emptyNodeLensResults(2000)));
-  await expect.poll(() => svg.element().getAttribute("aria-busy")).toBeNull();
+  const superseded = topoDeferred;
+  topoDeferred = Promise.withResolvers<Response>();
+  document.dispatchEvent(new Event("visibilitychange"));
+  await nextTick();
+  topoDeferred.resolve(new Response(null, { status: 503 }));
+  await expect.element(alert.getByText("暂时无法加载拓扑")).toBeVisible();
+  await expect.element(node).not.toBeInTheDocument();
+  await expect.element(toast).not.toBeInTheDocument();
+  superseded.resolve(Response.json({ ...surface, at: 2000 }));
+  topoDeferred = undefined;
+  lensesDeferred = undefined;
+  await alert.getByRole("button", { name: "重试" }).click();
+  await expect.element(node).toHaveAttribute("href", "/nodes/west-0?at=2000");
+  await expect.element(alert).not.toBeInTheDocument();
 });

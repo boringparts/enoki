@@ -68,12 +68,14 @@ function guardRuleEntries(ruleIds: readonly string[]) {
     class="mb-4 inline-block text-sm font-medium text-action hover:underline"
     >查看全部案卷</RouterLink
   >
-  <AsyncRegion :state="casesQuery">
+  <AsyncRegion
+    :state="casesQuery"
+    :empty-title="data?.cases.length === 0 ? '暂无案卷' : undefined"
+  >
     <template #skeleton>
       <CasesSkeleton />
     </template>
     <div v-if="data" class="min-w-0 space-y-6">
-      <p v-if="data.cases.length === 0" class="text-sm text-muted">暂无案卷</p>
       <section
         v-for="group in groups"
         v-show="group.cases.length"
@@ -132,7 +134,7 @@ function guardRuleEntries(ruleIds: readonly string[]) {
               v-if="file.resolution && 'exemption' in file.resolution"
               class="text-sm text-muted"
             >
-              免测 · {{ file.resolution.exemption }}
+              免测（{{ file.resolution.exemption }}）
             </p>
             <div
               v-if="file.resolution && 'ruleIds' in file.resolution"
@@ -176,7 +178,7 @@ function guardRuleEntries(ruleIds: readonly string[]) {
                     :key="entry.entryId"
                     class="wrap-anywhere"
                   >
-                    <span>{{ entryLabels[entry.kind] }} · </span>
+                    <span class="mr-2">{{ entryLabels[entry.kind] }}</span>
                     <span class="text-ink">{{ entry.text }}</span>
                     <time
                       class="ml-2 text-xs tabular-nums"

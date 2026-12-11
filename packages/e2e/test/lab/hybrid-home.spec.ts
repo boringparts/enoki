@@ -30,7 +30,7 @@ test("a hybrid home keeps its LAN, cloud probes and roaming laptop in one replay
         rememberToken(lab.adminToken);
         const page = await context.newPage();
         await page.goto(lab.center.url + "/nodes/" + lab.laptopId);
-        const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+        const unlock = page.getByRole("dialog", { name: "解锁 enoki" });
         await unlock.getByLabel("访问密钥").fill(lab.adminToken);
         await unlock.getByRole("button", { name: "解锁" }).click();
         await expect(

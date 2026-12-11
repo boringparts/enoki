@@ -28,7 +28,7 @@ test("draws nested guests and charts their separate memory readings below the ho
           sessionStorage.setItem("enoki-lab.seeded-probes", "true");
         });
         await page.goto(lab.center.url + "/topology");
-        const unlock = page.getByRole("dialog", { name: "解锁 Enoki" });
+        const unlock = page.getByRole("dialog", { name: "解锁 enoki" });
         await unlock.getByLabel("访问密钥").fill(lab.adminToken);
         await unlock.getByRole("button", { name: "解锁" }).click();
         const canvas = page.getByRole("group", { name: "网络拓扑" });
@@ -145,11 +145,38 @@ test("draws nested guests and charts their separate memory readings below the ho
               p.y <= bounds.y + bounds.height,
           ),
         ).toEqual([true, false]);
+        const routerProbe = { name: "软路由来宾在线", exact: true };
+        await canvas
+          .getByRole("link", { name: "Virtual router", exact: true })
+          .first()
+          .click();
+        const targetDrawer = page.getByRole("dialog", {
+          name: "Virtual router",
+        });
+        await expect(targetDrawer.getByRole("button", routerProbe)).toHaveCount(
+          1,
+        );
+        await expect(
+          targetDrawer.getByRole("button", {
+            name: "存储来宾在线",
+            exact: true,
+          }),
+        ).toHaveCount(0);
+        const targetPath = await targetDrawer
+          .getByRole("link", { name: "打开完整节点详情" })
+          .getAttribute("href");
+        assert(targetPath);
+        await targetDrawer.getByRole("button", { name: "关闭" }).click();
         await canvas
           .getByRole("link", { name: "Virtualization host", exact: true })
           .click();
-        await page
-          .getByRole("dialog", { name: "Virtualization host" })
+        const sourceDrawer = page.getByRole("dialog", {
+          name: "Virtualization host",
+        });
+        await expect(sourceDrawer.getByRole("button", routerProbe)).toHaveCount(
+          1,
+        );
+        await sourceDrawer
           .getByRole("link", { name: "打开完整节点详情" })
           .click();
         const node = page.getByRole("main");
@@ -166,6 +193,9 @@ test("draws nested guests and charts their separate memory readings below the ho
           node.getByRole("region", { name: "活跃告警" }),
         ).toHaveCount(0);
         const nodeProbes = node.getByRole("region", { name: "探针" });
+        await expect(nodeProbes.getByRole("button", routerProbe)).toHaveCount(
+          1,
+        );
         await expect(
           nodeProbes.getByRole("button", {
             name: "宿主机可用内存",
@@ -219,6 +249,12 @@ test("draws nested guests and charts their separate memory readings below the ho
         await expect(rawFigure.locator("canvas")).toBeVisible();
         await expect(
           rawRow.getByText("sys.load_5m", { exact: true }),
+        ).toHaveCount(1);
+        await page.goto(new URL(targetPath, lab.center.url).href);
+        await expect(
+          node
+            .getByRole("region", { name: "探针" })
+            .getByRole("button", routerProbe),
         ).toHaveCount(1);
 
         const archive = await lab.capture();

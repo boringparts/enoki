@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { AlertCircle } from "@lucide/vue";
 import {
   NavigationMenuItem,
   NavigationMenuLink,
@@ -11,33 +10,58 @@ import { computed, onMounted, ref } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 
 import { views } from "./router.ts";
-import { checkSession, sessionStatus, unlockSession } from "./state/api.ts";
+import {
+  checkSession,
+  sessionErrorMessage,
+  sessionStatus,
+  unlockSession,
+} from "./state/api.ts";
 import { useObservationTime } from "./state/observation-time.ts";
-import SessionSkeleton from "./ui/skeletons/SessionSkeleton.vue";
+import ContentState from "./ui/ContentState.vue";
+import CasesSkeleton from "./ui/skeletons/CasesSkeleton.vue";
+import GlobalSkeleton from "./ui/skeletons/GlobalSkeleton.vue";
+import NodeDirectorySkeleton from "./ui/skeletons/NodeDirectorySkeleton.vue";
+import NodeSkeleton from "./ui/skeletons/NodeSkeleton.vue";
 import ThemeControl from "./ui/ThemeControl.vue";
 import ToastHost from "./ui/ToastHost.vue";
 import TimelineControl from "./views/TimelineControl.vue";
+import TopologyCanvas from "./views/TopologyCanvas.vue";
 import UnlockDialog from "./views/UnlockDialog.vue";
 
 const pending = ref(false);
+const invalidKey = ref(false);
 const unlockError = ref("");
 const { at, replayLink } = useObservationTime();
 const route = useRoute();
 const fullCanvas = computed(
-  () => route.name === "topology" && sessionStatus.value === "unlocked",
+  () => route.name === "topology" && sessionStatus.value !== "locked",
 );
+const routeSkeleton = computed(() => {
+  switch (route.name) {
+    case "global":
+      return GlobalSkeleton;
+    case "nodes":
+      return NodeDirectorySkeleton;
+    case "node":
+      return NodeSkeleton;
+    case "cases":
+      return CasesSkeleton;
+    default:
+      return undefined;
+  }
+});
 
 onMounted(checkSession);
 
 async function unlock(token: string): Promise<void> {
   if (pending.value) return;
   pending.value = true;
+  invalidKey.value = false;
   unlockError.value = "";
   try {
     const result = await unlockSession(token);
-    if (result === "rejected") unlockError.value = "密钥无效，请重试。";
-    if (result === "unavailable")
-      unlockError.value = "暂时无法连接中心，请重试。";
+    if (result === "rejected") invalidKey.value = true;
+    if (typeof result === "object") unlockError.value = result.message;
   } finally {
     pending.value = false;
   }
@@ -88,7 +112,8 @@ async function unlock(token: string): Promise<void> {
             </NavigationMenuList>
           </NavigationMenuRoot>
           <div
-            v-if="sessionStatus === 'unlocked'"
+            v-if="sessionStatus === 'unlocked' || sessionStatus === 'checking'"
+            :inert="sessionStatus === 'checking'"
             class="col-span-full row-start-2 mb-2 flex items-center justify-self-end"
             :class="
               at === undefined
@@ -103,51 +128,38 @@ async function unlock(token: string): Promise<void> {
       <main
         :class="
           fullCanvas
-            ? 'relative min-h-0 flex-1 overflow-hidden'
+            ? 'relative flex min-h-0 flex-1 flex-col overflow-hidden'
             : 'mx-auto flex w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-8 sm:py-8'
         "
       >
         <RouterView v-if="sessionStatus === 'unlocked'" />
+        <TopologyCanvas
+          v-else-if="sessionStatus === 'checking' && fullCanvas"
+          network-loading
+          :selected="undefined"
+        />
         <div
-          v-else-if="sessionStatus === 'checking'"
+          v-else-if="sessionStatus === 'checking' && routeSkeleton"
           role="status"
           aria-busy="true"
           aria-label="正在检查会话"
           class="w-full min-w-0"
         >
-          <SessionSkeleton />
+          <component :is="routeSkeleton" />
         </div>
-        <div
+        <ContentState
           v-else-if="sessionStatus === 'unavailable'"
-          role="alert"
-          class="flex min-h-[50dvh] w-full flex-1 items-center justify-center p-4"
-        >
-          <div
-            class="w-full max-w-md rounded-xl border border-line bg-panel p-6 text-center shadow-sm"
-          >
-            <div
-              class="mx-auto mb-3 inline-grid size-10 place-items-center rounded-full border border-line bg-paper text-muted"
-              aria-hidden="true"
-            >
-              <AlertCircle :size="18" />
-            </div>
-            <h2 class="text-base font-semibold text-ink">暂时无法连接中心</h2>
-            <p class="mt-1.5 text-sm text-muted">
-              中心服务当前不可达，请确认服务已启动或网络连接正常后重试。
-            </p>
-            <button
-              type="button"
-              class="mt-4 inline-flex h-9 cursor-pointer items-center justify-center rounded-lg bg-action px-4 text-sm font-medium text-on-action outline-none hover:bg-ink focus-visible:ring-2 focus-visible:ring-action/50"
-              @click="checkSession"
-            >
-              重试
-            </button>
-          </div>
-        </div>
+          kind="error"
+          title="暂时无法检查会话"
+          :message="sessionErrorMessage"
+          :retry="checkSession"
+          class="min-h-[50dvh]"
+        />
       </main>
       <UnlockDialog
         v-if="sessionStatus === 'locked'"
         :pending="pending"
+        :invalid-key="invalidKey"
         :error="unlockError"
         @submit="unlock"
       />

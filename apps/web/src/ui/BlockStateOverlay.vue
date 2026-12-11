@@ -55,14 +55,14 @@ defineProps<{
 }
 
 :root[data-theme="dark"] .glass {
-  background: linear-gradient(125deg, #1c2027b3, #27313a68);
-  box-shadow: inset 0 1px 0 #4551609c;
+  background: linear-gradient(125deg, #202020b3, #30303068);
+  box-shadow: inset 0 1px 0 #4d4d4d9c;
   color: var(--color-ink);
 }
 
 :root[data-theme="dark"] .glass .state {
   border-color: var(--color-line);
-  background: #232a34e6;
+  background: #292929e6;
 }
 
 :root[data-theme="dark"] .glass[data-tone="failed"] {

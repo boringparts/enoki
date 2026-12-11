@@ -50,7 +50,7 @@ function pathFor(
   return {
     ...link,
     d,
-    label: `${sourceTitle} → ${targetTitle}${"probeId" in link ? ` · ${link.name}` : ""}`,
+    label: `${sourceTitle} → ${targetTitle}${"probeId" in link ? `（${link.name}）` : ""}`,
     sourceTitle,
     targetTitle,
   };
