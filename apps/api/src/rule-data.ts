@@ -296,10 +296,99 @@ function buildObservationFrame(
         : { lanScope, scopeResolved: true as const }),
     };
   }
+  function lanConfirmation(
+    binding: ProbeBinding,
+    target: NonNullable<ProbeBinding["targetAddress"]>,
+  ) {
+    if (
+      binding.targetId === undefined ||
+      target.scopeObservedAt === undefined ||
+      target.lanScope?.membership !== undefined ||
+      (!target.scopeKey.startsWith("lan:[") &&
+        binding.targetAddress?.scopeResolved === true)
+    )
+      return undefined;
+    return database.readLanConfirmation(
+      binding.targetId,
+      target.scopeObservedAt,
+    );
+  }
+  function confirmationAgrees(
+    confirmation: NonNullable<ReturnType<typeof lanConfirmation>>,
+    publishedAt: number,
+  ) {
+    if (confirmation.invalidated) return false;
+    const from = Math.max(database.topologyHistoryRetainedFrom(), publishedAt);
+    return (
+      confirmation.observedAt < from ||
+      database.lanMembershipHistoryAgrees(
+        confirmation.ports,
+        from,
+        confirmation.observedAt,
+        confirmation.membership,
+      )
+    );
+  }
+  function rememberLanMembership(
+    { binding, activatedAt }: ProbeRevision,
+    changedAt: number,
+  ) {
+    const target = publicationAddress(binding, activatedAt);
+    if (target === undefined) return;
+    const { lanScope, scopeObservedAt } = target;
+    const { targetId } = binding;
+    if (
+      targetId === undefined ||
+      scopeObservedAt === undefined ||
+      scopeObservedAt > at ||
+      lanScope?.membership !== undefined
+    )
+      return;
+    const confirmation = lanConfirmation(binding, target);
+    if (confirmation !== undefined) {
+      if (
+        !confirmation.invalidated &&
+        changedAt <= confirmation.observedAt &&
+        !confirmationAgrees(confirmation, scopeObservedAt)
+      )
+        database.invalidateLanConfirmation(targetId, scopeObservedAt);
+      return;
+    }
+    if (lanScope === undefined) return;
+    const scope = continuingScope(lanScope);
+    if (scope === undefined) return;
+    const membership = evidence.scopeMemberships.get(scope);
+    if (
+      membership == null ||
+      !database.lanMembershipHistoryAgrees(
+        lanScope.ports,
+        scopeObservedAt,
+        at,
+        membership,
+      )
+    )
+      return;
+    database.confirmLanScope(
+      targetId,
+      scopeObservedAt,
+      at,
+      membership,
+      lanScope.ports,
+    );
+  }
   function boundAddress(binding: ProbeBinding, activatedAt?: number) {
     const target = publicationAddress(binding, activatedAt);
     if (target === undefined) return undefined;
     const { address, lanScope, scopeObservedAt } = target;
+    if (scopeObservedAt !== undefined) {
+      const confirmation = lanConfirmation(binding, target);
+      if (confirmation !== undefined && confirmation.observedAt <= at) {
+        if (!confirmationAgrees(confirmation, scopeObservedAt))
+          return undefined;
+        const scopeKey = continuingScope(confirmation);
+        return scopeKey === undefined ? undefined : { address, scopeKey };
+      }
+    }
     if (lanScope === undefined) {
       if (scopeObservedAt === undefined || !target.scopeKey.startsWith("lan:["))
         return { address, scopeKey: scopeForBinding(target.scopeKey) };
@@ -313,7 +402,20 @@ function buildObservationFrame(
       )
         return undefined;
       const scopeKey = scopeForPort(evidence.scopeAliases, port);
+      const ownerScopes = new Set(
+        graph.nodes.flatMap(({ addresses }) =>
+          addresses
+            .filter(
+              (entry) =>
+                entry.address === address &&
+                entry.scope === "lan" &&
+                entry.addressRole === "owned",
+            )
+            .map((entry) => entry.scopeKey),
+        ),
+      );
       return scopeKey !== undefined &&
+        ownerScopes.size <= 1 &&
         evidence.scopeMemberships.get(scopeKey) === undefined &&
         database.lanMembershipHistoryAgrees(
           [port],
@@ -514,6 +616,7 @@ function buildObservationFrame(
     retained,
     graphAt,
     boundAddress,
+    rememberLanMembership,
     publicationAddress,
     lanScopeAt,
     scopeForBinding,

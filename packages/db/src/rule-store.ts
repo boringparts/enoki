@@ -7,6 +7,13 @@ export type LanScopeBinding = {
   membership?: string | null;
 };
 
+type LanScopeConfirmation = {
+  observedAt: number;
+  membership: string;
+  ports: LanScopeBinding["ports"];
+  invalidated: boolean;
+};
+
 export type ProbeBinding = {
   kind: "probe";
   header: ProbeHeader;
@@ -89,6 +96,27 @@ export function createRuleStore(sqlite: DatabaseSync) {
       ON rule_revisions(path) WHERE ended_at IS NULL;
     CREATE INDEX IF NOT EXISTS rule_revision_path
       ON rule_revisions(path, revision_id DESC);
+    CREATE TABLE IF NOT EXISTS lan_scope_confirmations (
+      target_id TEXT NOT NULL,
+      published_at INTEGER NOT NULL,
+      observed_at INTEGER NOT NULL,
+      membership TEXT NOT NULL,
+      ports TEXT NOT NULL,
+      invalidated INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (target_id, published_at)
+    ) STRICT;
+  `);
+  const readLanConfirmation = sqlite.prepare(`
+    SELECT observed_at AS observedAt, membership, ports, invalidated
+    FROM lan_scope_confirmations WHERE target_id = ? AND published_at = ?
+  `);
+  const confirmLanScope = sqlite.prepare(`
+    INSERT INTO lan_scope_confirmations (target_id, published_at, observed_at, membership, ports)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT (target_id, published_at) DO NOTHING
+  `);
+  const invalidateLanConfirmation = sqlite.prepare(`
+    UPDATE lan_scope_confirmations SET invalidated = 1
+    WHERE target_id = ? AND published_at = ?
   `);
   const allCurrent = sqlite.prepare(`
     SELECT ${revisionColumns} FROM rule_revisions WHERE ended_at IS NULL ORDER BY path
@@ -228,6 +256,44 @@ export function createRuleStore(sqlite: DatabaseSync) {
   }
 
   return {
+    readLanConfirmation(
+      targetId: string,
+      publishedAt: number,
+    ): LanScopeConfirmation | undefined {
+      const stored = readLanConfirmation.get(targetId, publishedAt) as
+        | {
+            observedAt: number;
+            membership: string;
+            ports: string;
+            invalidated: number;
+          }
+        | undefined;
+      if (stored === undefined) return undefined;
+      return {
+        observedAt: stored.observedAt,
+        membership: stored.membership,
+        ports: JSON.parse(stored.ports) as LanScopeBinding["ports"],
+        invalidated: stored.invalidated !== 0,
+      };
+    },
+    confirmLanScope(
+      targetId: string,
+      publishedAt: number,
+      observedAt: number,
+      membership: string,
+      ports: LanScopeBinding["ports"],
+    ): void {
+      confirmLanScope.run(
+        targetId,
+        publishedAt,
+        observedAt,
+        membership,
+        JSON.stringify(ports),
+      );
+    },
+    invalidateLanConfirmation(targetId: string, publishedAt: number): void {
+      invalidateLanConfirmation.run(targetId, publishedAt);
+    },
     readRules,
     readRuleHistory,
     readRuleRevision,

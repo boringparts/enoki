@@ -539,6 +539,11 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       ) => transact(() => probes.maintainProbeEvaluations(...args)),
       activateRule: (...args: Parameters<typeof rules.activateRule>) =>
         transact(() => rules.activateRule(...args)),
+      confirmLanScope: (...args: Parameters<typeof rules.confirmLanScope>) =>
+        transact(() => rules.confirmLanScope(...args)),
+      invalidateLanConfirmation: (
+        ...args: Parameters<typeof rules.invalidateLanConfirmation>
+      ) => transact(() => rules.invalidateLanConfirmation(...args)),
       activateLens: (...args: Parameters<typeof lenses.activateLens>) =>
         transact(() => lenses.activateLens(...args)),
       markLensSeed: (...args: Parameters<typeof lenses.markLensSeed>) =>

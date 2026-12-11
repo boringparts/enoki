@@ -331,6 +331,15 @@ export function createProbeService(
         envelopes.length,
         nextIndex + Math.max(1, limit),
       );
+      let topologyChangedAt = Infinity;
+      for (const change of envelopes.slice(nextIndex, endIndex)) {
+        if (change.observedAt <= now && change.output.topology !== undefined)
+          topologyChangedAt = Math.min(topologyChangedAt, change.observedAt);
+      }
+      if (topologyChangedAt < Infinity) {
+        for (const rule of liveRules)
+          frame(now).rememberLanMembership(rule, topologyChangedAt);
+      }
       const sliceStart = nextIndex;
       const retainedFrom = probeRawRetainedFrom(now);
       while (nextIndex < endIndex) {
