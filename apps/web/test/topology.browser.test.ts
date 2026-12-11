@@ -482,44 +482,49 @@ it("labels and spotlights default gateway paths while keeping neighbor paths off
   expect(opacity(gateway.element())).toBe(0.8);
 });
 
-it("keeps a gateway and a probe between the same nodes individually reachable", async () => {
+it("keeps a gateway and multiple probes between the same nodes individually reachable", async () => {
   await page.viewport(1100, 820);
   const surface = networkSurface();
   surface.nodes = surface.nodes.filter(({ nodeId }) =>
     ["west-0", "west-1"].includes(nodeId),
   );
   surface.links = surface.links.filter(({ sourceId }) => sourceId === "west-1");
-  surface.probeLinks = [
-    {
-      ...surface.probeLinks![0]!,
-      sourceId: "west-1",
-      targetId: "west-0",
-    },
-  ];
-  const probe = surface.probeLinks[0]!;
+  const baseProbe = surface.probeLinks![0]!;
+  surface.probeLinks = Array.from({ length: 6 }, (_, index) => ({
+    ...baseProbe,
+    linkId: `probe:parallel-${index}`,
+    probeId: `parallel-${index}`,
+    name: `Parallel probe ${index}`,
+    sourceId: "west-1",
+    targetId: "west-0",
+    status: "evaluated",
+    verdict: { state: "down" },
+  }));
   await renderSurfaceView(TopologyView, "/topology", {
     "/api/topology?include=status%2CprobeLinks": topologyWithStatus(surface),
   });
   await page.getByRole("button", { name: "显示探针连线" }).click();
   const canvas = page.getByRole("group", { name: "网络拓扑" });
-  const gateway = canvas.getByRole("img", {
-    name: "west-1 → west-0",
-    exact: true,
-  });
-  const probeRoute = canvas.getByRole("img", {
-    name: `west-1 → west-0 · ${probe.name}`,
-  });
-  for (const link of [gateway, probeRoute]) {
-    await expect.element(link).toBeInTheDocument();
-    const route = link.element();
-    const path = route.querySelector("path")!;
-    const canHit = [0.2, 0.4, 0.6, 0.8].some((fraction) => {
-      const point = path
-        .getPointAtLength(path.getTotalLength() * fraction)
-        .matrixTransform(path.getScreenCTM()!);
-      return route.contains(document.elementFromPoint(point.x, point.y));
+  const bounds = canvas.element().getBoundingClientRect();
+  for (const [route, hint] of [
+    ["west-1 → west-0", "默认网关（west-1 → west-0）"],
+    ...surface.probeLinks.map(({ name }) => [
+      `west-1 → west-0 · ${name}`,
+      `${name} · 故障`,
+    ]),
+  ] as const) {
+    const link = canvas.getByRole("img", { name: route, exact: true });
+    const path = link.element().querySelector("path")!;
+    const midpoint = path
+      .getPointAtLength(path.getTotalLength() / 2)
+      .matrixTransform(path.getScreenCTM()!);
+    await canvas.hover({
+      position: { x: bounds.width - 24, y: bounds.height - 24 },
     });
-    expect(canHit, route.getAttribute("aria-label")!).toBe(true);
+    await canvas.hover({
+      position: { x: midpoint.x - bounds.left, y: midpoint.y - bounds.top },
+    });
+    await expect.element(page.getByRole("tooltip")).toHaveTextContent(hint);
   }
 });
 
@@ -957,6 +962,13 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
         }
         return Promise.resolve(Response.json(makeNode(roundLabel)));
       }
+      if (url.pathname === "/api/nodes/west-2") {
+        requests.push({ path: url.pathname, at: url.searchParams.get("at") });
+        const peer = topology.nodes.find(({ nodeId }) => nodeId === "west-2")!;
+        return Promise.resolve(
+          Response.json({ ...peer, role: "Retained peer" }),
+        );
+      }
       return originalFetch(input, init);
     });
   onTestFinished(() => {
@@ -1109,6 +1121,27 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   await expect
     .element(toastRegion.getByRole("listitem"))
     .not.toBeInTheDocument();
+
+  const recoveredAt = requests.findLast(
+    ({ path }) => path === "/api/topology",
+  )!.at;
+  const retainedPeer = drawer.getByRole("button", { name: "west-2" });
+  await expect.element(retainedPeer).toBeEnabled();
+  failNextRefresh = true;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect
+    .element(toastRegion.getByText(displayObservationTime(Number(recoveredAt))))
+    .toBeVisible();
+  await retainedPeer.click();
+  await expect
+    .element(
+      page.getByRole("dialog", { name: "west-2" }).getByText("Retained peer"),
+    )
+    .toBeVisible();
+  expect(requests.at(-1)).toEqual({
+    path: "/api/nodes/west-2",
+    at: recoveredAt,
+  });
 });
 
 it("centers layout progress and error retry in the exposed canvas area and updates when drawer toggles during layout", async ({

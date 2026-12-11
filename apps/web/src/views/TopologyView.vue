@@ -31,7 +31,7 @@ import type {
 } from "./topology-layout.ts";
 import TopologyCanvas from "./TopologyCanvas.vue";
 
-const { effectiveAt, replayLink } = useObservationTime();
+const { at: replayAt, replayLink } = useObservationTime();
 const root = useTemplateRef<HTMLDivElement>("root");
 const drawerTitle = useTemplateRef<HTMLSpanElement>("drawerTitle");
 const selectedNodeId = ref<string>();
@@ -43,10 +43,15 @@ const screen = useScreenGroup({
   syncLiveClock: true,
   sourceKey: "group:topology",
 });
-const { data: topology, observationAt: topologyAt } = screen.query(
+const {
+  data: topology,
+  observationAt: topologyAt,
+  refreshing: topologyRefreshing,
+} = screen.query(
   () => true,
   (_sel, at, signal) => readTopology(at, signal),
 );
+const drawnTopology = shallowRef<TopologyRenderSurface>();
 const nodeQuery = screen.query(
   () => selectedNodeId.value,
   async (nodeId, at, signal) => {
@@ -60,15 +65,22 @@ const nodeQuery = screen.query(
     ]);
     return { surface, probes };
   },
-  { role: "detail", sourceKey: "topology:node-drawer" },
+  {
+    role: "detail",
+    sourceKey: "topology:node-drawer",
+    independentAt: () =>
+      drawnTopology.value === topology.value ? topologyAt.value : undefined,
+  },
 );
 const detail = nodeQuery.data;
-const drawnTopology = shallowRef<TopologyRenderSurface>();
 const canSelectObservedNeighbor = computed(
   () =>
     drawnTopology.value === topology.value &&
-    topologyAt.value === effectiveAt.value &&
-    nodeQuery.observationAt.value === effectiveAt.value,
+    topologyAt.value !== undefined &&
+    nodeQuery.observationAt.value === topologyAt.value &&
+    (replayAt.value === undefined || replayAt.value === topologyAt.value) &&
+    !topologyRefreshing.value &&
+    !nodeQuery.refreshing.value,
 );
 const observedNeighbors = computed(() => {
   const graph = drawnTopology.value;

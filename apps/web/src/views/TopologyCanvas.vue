@@ -512,6 +512,20 @@ function linkStrokeClass(link: TopologyPath): string {
           class="pointer-events-stroke fill-none stroke-transparent stroke-14"
         />
       </g>
+      <g v-if="showProbes" aria-hidden="true">
+        <!-- Keep each centerline reachable where expanded hit areas overlap. -->
+        <path
+          v-for="link in paths"
+          :key="link.linkId"
+          :d="link.d"
+          vector-effect="non-scaling-stroke"
+          class="pointer-events-stroke fill-none stroke-transparent stroke-2"
+          data-topology-link
+          @pointerenter="enterLink($event, link)"
+          @pointerleave="clearLinkHint()"
+          @click="activateLink(link)"
+        />
+      </g>
       <foreignObject
         v-for="tile in layout?.tiles"
         :key="tile.id"

@@ -65,6 +65,8 @@ export type ScreenQueryOptions = {
    * while still joining screen refresh rounds atomically.
    */
   role?: ScreenQueryRole | undefined;
+  /** Use a displayed snapshot for independent selections and retries. Coordinated rounds supply their own time. */
+  independentAt?: (() => number | undefined) | undefined;
   /** Stable fault-source key for isolated detail-slot toast notifications. */
   sourceKey?: string | undefined;
   /** Optional title shown in persistent toast notifications for this slot. */
@@ -98,6 +100,7 @@ export interface ScreenGroup extends AsyncSurfaceHandle {
 
 type InternalSlot = {
   role: ScreenQueryRole;
+  independentAt: ScreenQueryOptions["independentAt"];
   sourceKey: string;
   refreshErrorTitle: string;
   select: () => unknown;
@@ -372,8 +375,9 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
   function runSingleSlot(
     slot: InternalSlot,
     selection: unknown,
-    at: number,
+    requestedAt: number,
   ): void {
+    const at = slot.independentAt?.() ?? requestedAt;
     detachFromRound(slot);
     abortSlot(slot);
     clearSlotSwitchTimer(slot);
@@ -847,6 +851,7 @@ export function useScreenGroup(options: ScreenGroupOptions = {}): ScreenGroup {
 
     const slot: InternalSlot = {
       role,
+      independentAt: queryOptions.independentAt,
       sourceKey: slotSourceKey,
       refreshErrorTitle: queryOptions.refreshErrorTitle ?? "刷新失败",
       select,
