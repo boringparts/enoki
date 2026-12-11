@@ -7,12 +7,34 @@ export type LanScopeBinding = {
   membership?: string | null;
 };
 
-type LanScopeConfirmation = {
+export type LanScopeConfirmation = {
+  targetId: string;
+  publishedAt: number;
   observedAt: number;
   membership: string;
   ports: LanScopeBinding["ports"];
-  invalidated: boolean;
+  contradictedAt?: number;
 };
+
+type LanScopeConfirmationRow = Omit<
+  LanScopeConfirmation,
+  "ports" | "contradictedAt"
+> & {
+  ports: string;
+  contradictedAt: number | null;
+};
+
+function lanConfirmation({
+  ports,
+  contradictedAt,
+  ...row
+}: LanScopeConfirmationRow): LanScopeConfirmation {
+  return {
+    ...row,
+    ports: JSON.parse(ports) as LanScopeBinding["ports"],
+    ...(contradictedAt === null ? {} : { contradictedAt }),
+  };
+}
 
 export type ProbeBinding = {
   kind: "probe";
@@ -102,20 +124,32 @@ export function createRuleStore(sqlite: DatabaseSync) {
       observed_at INTEGER NOT NULL,
       membership TEXT NOT NULL,
       ports TEXT NOT NULL,
-      invalidated INTEGER NOT NULL DEFAULT 0,
+      contradicted_at INTEGER,
       PRIMARY KEY (target_id, published_at)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS lan_scope_confirmation_history
+      ON lan_scope_confirmations (observed_at);
   `);
+  const confirmationColumns = `target_id AS targetId, published_at AS publishedAt,
+    observed_at AS observedAt, membership, ports, contradicted_at AS contradictedAt`;
   const readLanConfirmation = sqlite.prepare(`
-    SELECT observed_at AS observedAt, membership, ports, invalidated
+    SELECT ${confirmationColumns}
     FROM lan_scope_confirmations WHERE target_id = ? AND published_at = ?
+  `);
+  const readLanConfirmationsSince = sqlite.prepare(`
+    SELECT ${confirmationColumns}
+    FROM lan_scope_confirmations WHERE observed_at >= ?
   `);
   const confirmLanScope = sqlite.prepare(`
     INSERT INTO lan_scope_confirmations (target_id, published_at, observed_at, membership, ports)
-    VALUES (?, ?, ?, ?, ?) ON CONFLICT (target_id, published_at) DO NOTHING
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (target_id, published_at) DO UPDATE SET
+      observed_at = excluded.observed_at, membership = excluded.membership,
+      ports = excluded.ports, contradicted_at = NULL
+    WHERE excluded.observed_at < lan_scope_confirmations.observed_at
   `);
-  const invalidateLanConfirmation = sqlite.prepare(`
-    UPDATE lan_scope_confirmations SET invalidated = 1
+  const recordLanConfirmationContradiction = sqlite.prepare(`
+    UPDATE lan_scope_confirmations SET contradicted_at = ?
     WHERE target_id = ? AND published_at = ?
   `);
   const allCurrent = sqlite.prepare(`
@@ -261,20 +295,14 @@ export function createRuleStore(sqlite: DatabaseSync) {
       publishedAt: number,
     ): LanScopeConfirmation | undefined {
       const stored = readLanConfirmation.get(targetId, publishedAt) as
-        | {
-            observedAt: number;
-            membership: string;
-            ports: string;
-            invalidated: number;
-          }
+        | LanScopeConfirmationRow
         | undefined;
-      if (stored === undefined) return undefined;
-      return {
-        observedAt: stored.observedAt,
-        membership: stored.membership,
-        ports: JSON.parse(stored.ports) as LanScopeBinding["ports"],
-        invalidated: stored.invalidated !== 0,
-      };
+      return stored === undefined ? undefined : lanConfirmation(stored);
+    },
+    readLanConfirmationsSince(at: number): LanScopeConfirmation[] {
+      return (
+        readLanConfirmationsSince.all(at) as LanScopeConfirmationRow[]
+      ).map(lanConfirmation);
     },
     confirmLanScope(
       targetId: string,
@@ -291,8 +319,15 @@ export function createRuleStore(sqlite: DatabaseSync) {
         JSON.stringify(ports),
       );
     },
-    invalidateLanConfirmation(targetId: string, publishedAt: number): void {
-      invalidateLanConfirmation.run(targetId, publishedAt);
+    recordLanConfirmationContradiction(
+      { targetId, publishedAt }: LanScopeConfirmation,
+      contradictedAt: number | undefined,
+    ): void {
+      recordLanConfirmationContradiction.run(
+        contradictedAt ?? null,
+        targetId,
+        publishedAt,
+      );
     },
     readRules,
     readRuleHistory,

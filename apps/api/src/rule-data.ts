@@ -33,6 +33,7 @@ import {
   type CenterDatabase,
   type CollectorLease,
   type LanScopeBinding,
+  type LanScopeConfirmation,
   type MetricWindowSummary,
   type ProbeBinding,
   type ProbeRevision,
@@ -193,6 +194,114 @@ export function lanPortFromScopeKey(scopeKey: string): LanPortKey | undefined {
   return port as LanPortKey;
 }
 
+function scopeForPort(
+  database: CenterDatabase,
+  aliases: ReadonlyMap<string, string>,
+  [nodeId, iface, cidr]: LanPortKey,
+) {
+  return (
+    aliases.get(`lan:${JSON.stringify([nodeId, iface, cidr])}`) ??
+    aliases.get(
+      `lan:${JSON.stringify([database.resolveNodeId(nodeId), iface, cidr])}`,
+    )
+  );
+}
+
+type GraphEvidence = ReturnType<typeof readGraph>;
+
+function continuingScope(
+  database: CenterDatabase,
+  evidence: GraphEvidence,
+  { ports, membership }: LanScopeBinding,
+) {
+  if (membership === null) return undefined;
+  // A surviving representative can belong to just one branch of a split.
+  const successors = new Set<string>();
+  for (const port of ports) {
+    const successor = scopeForPort(database, evidence.scopeAliases, port);
+    if (successor === undefined) continue;
+    const after = evidence.scopeMemberships.get(successor);
+    if (after === null) return undefined;
+    if (membership === undefined || membership === after)
+      successors.add(successor);
+  }
+  return successors.size === 1 ? successors.values().next().value : undefined;
+}
+
+function confirmationContradiction(
+  database: CenterDatabase,
+  confirmation: LanScopeConfirmation,
+  evidenceAt: (time: number) => GraphEvidence,
+): number | undefined {
+  const retainedFrom = database.topologyHistoryRetainedFrom();
+  const { ports, membership, publishedAt, observedAt, contradictedAt } =
+    confirmation;
+  // Reports older than the retention boundary can no longer be superseded.
+  if (contradictedAt !== undefined && contradictedAt < retainedFrom)
+    return contradictedAt;
+  if (observedAt < retainedFrom) return undefined;
+  const differentAt = database.readDifferentLanMembershipAt(
+    ports,
+    Math.max(retainedFrom, publishedAt),
+    observedAt,
+    membership,
+  );
+  if (differentAt !== undefined) return differentAt;
+  const evidence = evidenceAt(observedAt);
+  const successor = continuingScope(database, evidence, { ports });
+  return successor !== undefined &&
+    evidence.scopeMemberships.get(successor) === membership
+    ? undefined
+    : observedAt;
+}
+
+export function observePublishedLanScopes(
+  database: CenterDatabase,
+  envelopes: readonly ObservationEnvelope[],
+  now: number,
+) {
+  const times = new Set<number>();
+  for (const { observedAt, output } of envelopes) {
+    if (observedAt <= now && output.topology !== undefined)
+      times.add(observedAt);
+  }
+  if (times.size === 0) return;
+  times.add(now);
+  const ordered = [...times].sort((a, b) => a - b);
+  const snapshots = new Map<number, GraphEvidence>();
+  function evidenceAt(at: number) {
+    let evidence = snapshots.get(at);
+    if (evidence === undefined) {
+      evidence = readGraph(database, at, database.readRetiredNodeIds(at));
+      snapshots.set(at, evidence);
+    }
+    return evidence;
+  }
+  for (const confirmation of database.readLanConfirmationsSince(ordered[0]!)) {
+    const contradictedAt = confirmationContradiction(
+      database,
+      confirmation,
+      evidenceAt,
+    );
+    if (contradictedAt !== confirmation.contradictedAt)
+      database.recordLanConfirmationContradiction(confirmation, contradictedAt);
+  }
+  for (const at of ordered) {
+    const rules = database.readRules(at, "probe").filter(({ binding }) => {
+      const target = binding.targetAddress;
+      return (
+        target !== undefined &&
+        target.lanScope?.membership === undefined &&
+        (target.scopeKey.startsWith("lan:[") ||
+          target.scopeResolved === undefined)
+      );
+    });
+    if (rules.length === 0) continue;
+    const frame = buildObservationFrame(database, at, undefined, evidenceAt);
+    for (const rule of rules) frame.rememberLanMembership(rule);
+  }
+}
+
 export function observationFrame(
   database: CenterDatabase,
   at: number,
@@ -211,11 +320,12 @@ function buildObservationFrame(
   database: CenterDatabase,
   at: number,
   includeRetiredNode?: string,
+  sharedEvidenceAt?: (time: number) => GraphEvidence,
 ) {
   const retired = database.readRetiredNodeIds(at, includeRetiredNode);
   const activeCollectorLeases = database.readActiveCollectorLeases(at);
   const collectorLeases = buildCollectorLeaseIndex(activeCollectorLeases);
-  const evidence = readGraph(database, at, retired);
+  const evidence = sharedEvidenceAt?.(at) ?? readGraph(database, at, retired);
   let nextLeaseExpiryAt = evidence.nextIntervalExpiryAt;
   for (const lease of activeCollectorLeases) {
     if (lease.validTo > at && lease.validTo < nextLeaseExpiryAt) {
@@ -227,24 +337,15 @@ function buildObservationFrame(
   function evidenceAt(time: number) {
     let snapshot = snapshots.get(time);
     if (snapshot === undefined) {
-      snapshot = readGraph(database, time, database.readRetiredNodeIds(time));
+      snapshot =
+        sharedEvidenceAt?.(time) ??
+        readGraph(database, time, database.readRetiredNodeIds(time));
       snapshots.set(time, snapshot);
     }
     return snapshot;
   }
   function graphAt(time: number): ObservationGraph {
     return evidenceAt(time).graph;
-  }
-  function scopeForPort(
-    aliases: ReadonlyMap<string, string>,
-    [nodeId, iface, cidr]: LanPortKey,
-  ) {
-    return (
-      aliases.get(`lan:${JSON.stringify([nodeId, iface, cidr])}`) ??
-      aliases.get(
-        `lan:${JSON.stringify([database.resolveNodeId(nodeId), iface, cidr])}`,
-      )
-    );
   }
   function lanScopeAt(
     scopeKey: string,
@@ -253,7 +354,7 @@ function buildObservationFrame(
     const port = lanPortFromScopeKey(scopeKey);
     if (port === undefined) return undefined;
     const historical = evidenceAt(observedAt);
-    const scope = scopeForPort(historical.scopeAliases, port);
+    const scope = scopeForPort(database, historical.scopeAliases, port);
     if (scope === undefined) return undefined;
     const ports = [...historical.scopeAliases]
       .filter(([, domain]) => domain === scope)
@@ -261,26 +362,14 @@ function buildObservationFrame(
     const membership = historical.scopeMemberships.get(scope);
     return { ports, ...(membership === undefined ? {} : { membership }) };
   }
-  function continuingScope({ ports, membership }: LanScopeBinding) {
-    if (membership === null) return undefined;
-    // A surviving representative can belong to just one branch of a split.
-    const successors = new Set<string>();
-    for (const port of ports) {
-      const successor = scopeForPort(evidence.scopeAliases, port);
-      if (successor === undefined) continue;
-      const after = evidence.scopeMemberships.get(successor);
-      if (after === null) return undefined;
-      if (membership === undefined || membership === after)
-        successors.add(successor);
-    }
-    return successors.size === 1 ? successors.values().next().value : undefined;
-  }
   function scopeForBinding(scopeKey: string, observedAt?: number) {
     if (observedAt === undefined)
       return evidence.scopeAliases.get(scopeKey) ?? scopeKey;
     const scope = lanScopeAt(scopeKey, observedAt);
     return (
-      (scope === undefined ? undefined : continuingScope(scope)) ?? scopeKey
+      (scope === undefined
+        ? undefined
+        : continuingScope(database, evidence, scope)) ?? scopeKey
     );
   }
   function publicationAddress(binding: ProbeBinding, activatedAt?: number) {
@@ -313,26 +402,7 @@ function buildObservationFrame(
       target.scopeObservedAt,
     );
   }
-  function confirmationAgrees(
-    confirmation: NonNullable<ReturnType<typeof lanConfirmation>>,
-    publishedAt: number,
-  ) {
-    if (confirmation.invalidated) return false;
-    const from = Math.max(database.topologyHistoryRetainedFrom(), publishedAt);
-    return (
-      confirmation.observedAt < from ||
-      database.lanMembershipHistoryAgrees(
-        confirmation.ports,
-        from,
-        confirmation.observedAt,
-        confirmation.membership,
-      )
-    );
-  }
-  function rememberLanMembership(
-    { binding, activatedAt }: ProbeRevision,
-    changedAt: number,
-  ) {
+  function rememberLanMembership({ binding, activatedAt }: ProbeRevision) {
     const target = publicationAddress(binding, activatedAt);
     if (target === undefined) return;
     const { lanScope, scopeObservedAt } = target;
@@ -345,17 +415,9 @@ function buildObservationFrame(
     )
       return;
     const confirmation = lanConfirmation(binding, target);
-    if (confirmation !== undefined) {
-      if (
-        !confirmation.invalidated &&
-        changedAt <= confirmation.observedAt &&
-        !confirmationAgrees(confirmation, scopeObservedAt)
-      )
-        database.invalidateLanConfirmation(targetId, scopeObservedAt);
-      return;
-    }
+    if (confirmation !== undefined && confirmation.observedAt <= at) return;
     if (lanScope === undefined) return;
-    const scope = continuingScope(lanScope);
+    const scope = continuingScope(database, evidence, lanScope);
     if (scope === undefined) return;
     const membership = evidence.scopeMemberships.get(scope);
     if (
@@ -383,9 +445,12 @@ function buildObservationFrame(
     if (scopeObservedAt !== undefined) {
       const confirmation = lanConfirmation(binding, target);
       if (confirmation !== undefined && confirmation.observedAt <= at) {
-        if (!confirmationAgrees(confirmation, scopeObservedAt))
+        if (
+          confirmationContradiction(database, confirmation, evidenceAt) !==
+          undefined
+        )
           return undefined;
-        const scopeKey = continuingScope(confirmation);
+        const scopeKey = continuingScope(database, evidence, confirmation);
         return scopeKey === undefined ? undefined : { address, scopeKey };
       }
     }
@@ -401,7 +466,7 @@ function buildObservationFrame(
         scopeObservedAt >= database.topologyHistoryRetainedFrom()
       )
         return undefined;
-      const scopeKey = scopeForPort(evidence.scopeAliases, port);
+      const scopeKey = scopeForPort(database, evidence.scopeAliases, port);
       const ownerScopes = new Set(
         graph.nodes.flatMap(({ addresses }) =>
           addresses
@@ -415,7 +480,8 @@ function buildObservationFrame(
         ),
       );
       return scopeKey !== undefined &&
-        ownerScopes.size <= 1 &&
+        (ownerScopes.size === 0 ||
+          (ownerScopes.size === 1 && ownerScopes.has(scopeKey))) &&
         evidence.scopeMemberships.get(scopeKey) === undefined &&
         database.lanMembershipHistoryAgrees(
           [port],
@@ -426,7 +492,7 @@ function buildObservationFrame(
         ? { address, scopeKey }
         : undefined;
     }
-    const scopeKey = continuingScope(lanScope);
+    const scopeKey = continuingScope(database, evidence, lanScope);
     if (scopeKey === undefined) return undefined;
     if (lanScope.membership === undefined && scopeObservedAt !== undefined) {
       // An unmarked publication can acquire a membership only when the original

@@ -759,7 +759,7 @@ export function createObservationStore(
       SELECT DISTINCT value ->> 0 AS node_id, value ->> 1 AS interface_name
       FROM json_each(?)
     )
-    SELECT 1
+    SELECT min(max(t.valid_from, ?)) AS observedAt
     FROM original_interfaces original
     JOIN topology_identities i ON i.node_id = original.node_id
       AND i.identity GLOB 'observer:*'
@@ -770,7 +770,6 @@ export function createObservationStore(
     WHERE json_type(p.value, '$.networkMembership') = 'object'
       AND json_array(p.value ->> '$.networkMembership.namespace',
         p.value ->> '$.networkMembership.id') IS NOT ?
-    LIMIT 1
   `);
 
   function disconnection({
@@ -1372,7 +1371,8 @@ export function createObservationStore(
       }
       return [...times];
     },
-    hasDifferentLanMembership(
+    readDifferentLanMembershipAt(
+      this: void,
       ports: readonly (readonly [
         nodeId: string,
         interfaceName: string,
@@ -1381,19 +1381,19 @@ export function createObservationStore(
       from: number,
       at: number,
       membership: string | undefined,
-    ): boolean {
+    ): number | undefined {
       const interfaces = ports.flatMap(([nodeId, interfaceName]) => {
         const id = canonicalNodeNumericId(nodeId);
         return id === undefined ? [] : [[Number(id), interfaceName]];
       });
-      return (
-        differentLanMembership.get(
-          JSON.stringify(interfaces),
-          at,
-          from,
-          membership ?? null,
-        ) !== undefined
-      );
+      const { observedAt } = differentLanMembership.get(
+        JSON.stringify(interfaces),
+        from,
+        at,
+        from,
+        membership ?? null,
+      ) as { observedAt: number | null };
+      return observedAt ?? undefined;
     },
     readOnlineObservers(
       at: number,

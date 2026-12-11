@@ -30,6 +30,7 @@ import {
 } from "./notification-service.ts";
 import type { Observability } from "./observability.ts";
 import type { ProbeService } from "./probe-service.ts";
+import { observePublishedLanScopes } from "./rule-data.ts";
 import {
   createSurfaceService,
   type SurfaceService,
@@ -378,6 +379,7 @@ export function createApp(
             ? undefined
             : { observerId, report: batch.disconnectionRecord },
           (observations) => {
+            observePublishedLanScopes(database, observations, now);
             if (deferred !== undefined) return;
             probes?.accept(
               observations,
