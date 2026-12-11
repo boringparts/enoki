@@ -2,10 +2,12 @@ import {
   createHash,
   createSign,
   generateKeyPairSync,
+  type KeyObject,
   X509Certificate,
 } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { createServer as createNetServer, type Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import { gunzipSync } from "node:zlib";
@@ -131,15 +133,19 @@ function derTlv(tag: number, content: Buffer): Buffer {
   return Buffer.concat([Buffer.from([tag]), derLen(content.length), content]);
 }
 
-// Generate an in-memory self-signed ECDSA P-256 cert using node:crypto because
+// Generate in-memory ECDSA P-256 certificates using node:crypto because
 // the slim runtime image does not bundle the `openssl` CLI binary.
-function createSelfSignedSmtpCert(): { key: string; cert: string } {
+function createCertificate(
+  commonName: string,
+  authority?: { name: Buffer; privateKey: KeyObject },
+  isAuthority = false,
+) {
   const { privateKey, publicKey } = generateKeyPairSync("ec", {
     namedCurve: "prime256v1",
   });
   const spki = publicKey.export({ format: "der", type: "spki" });
   const version = derTlv(0xa0, Buffer.from([0x02, 0x01, 0x02]));
-  const serial = derTlv(0x02, Buffer.from([0x01]));
+  const serial = derTlv(0x02, Buffer.from([authority === undefined ? 1 : 2]));
   const sigAlg = derTlv(
     0x30,
     Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]),
@@ -148,7 +154,7 @@ function createSelfSignedSmtpCert(): { key: string; cert: string } {
     0x30,
     Buffer.concat([
       Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]),
-      derTlv(0x0c, Buffer.from("enoki.lab", "utf8")),
+      derTlv(0x0c, Buffer.from(commonName, "utf8")),
     ]),
   );
   const name = derTlv(0x30, derTlv(0x31, cnAttr));
@@ -173,21 +179,27 @@ function createSelfSignedSmtpCert(): { key: string; cert: string } {
       derTlv(0x04, sanSeq),
     ]),
   );
-  const extensions = derTlv(0xa3, derTlv(0x30, sanExt));
+  const caExt = derTlv(
+    0x30,
+    Buffer.from("0603551d130101ff040530030101ff", "hex"),
+  );
+  const extensions = derTlv(0xa3, derTlv(0x30, isAuthority ? caExt : sanExt));
   const tbs = derTlv(
     0x30,
     Buffer.concat([
       version,
       serial,
       sigAlg,
-      name,
+      authority?.name ?? name,
       validity,
       name,
       spki,
       extensions,
     ]),
   );
-  const signature = createSign("SHA256").update(tbs).sign(privateKey);
+  const signature = createSign("SHA256")
+    .update(tbs)
+    .sign(authority?.privateKey ?? privateKey);
   const certDer = derTlv(
     0x30,
     Buffer.concat([
@@ -200,12 +212,54 @@ function createSelfSignedSmtpCert(): { key: string; cert: string } {
   const cert = `-----BEGIN CERTIFICATE-----\n${b64.trimEnd()}\n-----END CERTIFICATE-----\n`;
   new X509Certificate(cert);
   return {
+    name,
+    privateKey,
     key: privateKey.export({ format: "pem", type: "pkcs8" }),
     cert,
   };
 }
 
-const smtpCert = createSelfSignedSmtpCert();
+const authority = createCertificate("Enoki Lab CA", undefined, true);
+const releaseCert = createCertificate("enoki.lab", authority);
+const smtpCert = createCertificate("enoki.lab");
+writeFileSync("/tmp/release-certificate.pem", authority.cert);
+
+createHttpsServer(releaseCert, (request, response) => {
+  try {
+    const [, source, label, asset, ...rest] = (request.url ?? "").split("/");
+    const version = /^@boringparts\/enoki@([0-9A-Za-z.-]+)$/u.exec(
+      decodeURIComponent(label ?? ""),
+    )?.[1];
+    if (
+      request.method !== "GET" ||
+      (source !== "releases" &&
+        source !== "damaged" &&
+        source !== "redirected") ||
+      version === undefined ||
+      !/^(?:SHA256SUMS|enoki-edge-(?:x86_64|aarch64)-linux-musl\.tar\.gz)$/u.test(
+        asset ?? "",
+      ) ||
+      rest.length !== 0
+    ) {
+      response.writeHead(404).end();
+      return;
+    }
+    if (source === "redirected") {
+      response
+        .writeHead(302, { location: `/releases/${label}/${asset}` })
+        .end();
+      return;
+    }
+    const bytes = readFileSync(`/tmp/release-assets/${version}/${asset}`);
+    response.end(
+      source === "damaged" && asset !== "SHA256SUMS"
+        ? Buffer.concat([bytes, Buffer.from("damaged archive")])
+        : bytes,
+    );
+  } catch {
+    response.writeHead(404).end();
+  }
+}).listen(4443, "0.0.0.0");
 
 // STARTTLS-capable SMTP sink inside the isolated 10.77.0.0/24 services bridge.
 createNetServer((rawSocket) => {

@@ -55,17 +55,21 @@
         "Cargo.lock",
         "release-requirements.txt",
         "rust-toolchain.toml",
+        "scripts/build-release.ts",
+        "scripts/release-targets.ts",
         "src/**"
       ],
       "outputs": [
         "target/x86_64-unknown-linux-musl/release/enoki-edge",
-        "target/aarch64-unknown-linux-musl/release/enoki-edge"
+        "target/aarch64-unknown-linux-musl/release/enoki-edge",
+        "target/*/upgrade-fixture/enoki-edge"
       ],
       "env": [
         "RUSTFLAGS",
         "RUSTUP_TOOLCHAIN",
         "CARGO_ZIGBUILD_PYTHON_PATH",
-        "CARGO_ZIGBUILD_ZIG_PATH"
+        "CARGO_ZIGBUILD_ZIG_PATH",
+        "ENOKI_EDGE_RELEASE_VERSION"
       ],
       "passThroughEnv": [
         "CARGO_BUILD_JOBS",
@@ -80,7 +84,8 @@
     "test:release": {
       "dependsOn": ["release:prepare"],
       "cache": false,
-      "outputs": ["target/release-archives/*"],
+      "outputs": ["target/release-archives/**"],
+      "env": ["ENOKI_EDGE_RELEASE_VERSION"],
       "passThroughEnv": ["ENOKI_EDGE_RELEASE_ARCHIVE_DIR"],
       "tags": ["quality:heavy"]
     }

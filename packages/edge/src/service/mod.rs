@@ -3,16 +3,17 @@ mod init;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tempfile::{Builder, TempPath};
+use tempfile::{Builder, NamedTempFile, TempPath};
 
 use self::init::InitSystem;
 use crate::buffer::lock_path;
+use crate::release::binary_version;
 
 const PATHS_PREFIX: &str = "# enoki-edge paths: ";
 const BINARY: &str = "/usr/local/bin/enoki-edge";
@@ -51,10 +52,17 @@ impl Service {
         &self,
         source: &Path,
         paths: &ServicePaths,
+        if_absent: bool,
         daemon_args: impl FnOnce(&ServicePaths) -> Vec<OsString>,
     ) -> io::Result<()> {
         let locations = self.locations()?;
         let _lock = lock_installation(&locations.binary)?;
+        if if_absent && optional_metadata(&locations.definition)?.is_some() {
+            return Err(io::Error::new(
+                ErrorKind::AlreadyExists,
+                "The edge service is already registered. Use enoki-edge service upgrade. To resume an interrupted first install, verify the configuration and run service install with a verified binary.",
+            ));
+        }
         let paths = resolve_paths(paths, &locations)?;
         if optional_metadata(&paths.config_dir)?.is_some_and(|metadata| !metadata.is_dir()) {
             return Err(io::Error::new(
@@ -102,17 +110,65 @@ impl Service {
         let _lock = lock_installation(&locations.binary)?;
         let paths = installed_paths(&locations)?
             .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "The service is not installed"))?;
+        self.replace_and_restart(&locations, &paths, source, preflight)
+    }
+
+    pub fn upgrade_online(
+        &self,
+        version: &semver::Version,
+        download: impl FnOnce() -> io::Result<NamedTempFile>,
+        preflight: impl FnOnce(&Path, &ServicePaths) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let locations = self.locations()?;
+        let _lock = lock_installation(&locations.binary)?;
+        let paths = installed_paths(&locations)?
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "The service is not installed"))?;
+        let current = binary_version(&locations.binary)?;
+        match version.cmp(&current) {
+            std::cmp::Ordering::Less => {
+                return Err(io::Error::other(format!(
+                    "Online upgrade requires a version newer than {current}; requested {version}"
+                )));
+            }
+            std::cmp::Ordering::Equal => {
+                verify_running_binary(&locations.binary, &paths.socket_path).map_err(|error| {
+                    io::Error::other(format!(
+                        "Version {version} is installed, but the edge service is not ready: {error}"
+                    ))
+                })?;
+                return Ok(false);
+            }
+            std::cmp::Ordering::Greater => {}
+        }
+        let candidate = download()?;
+        self.replace_and_restart(&locations, &paths, candidate.path(), |staged, paths| {
+            if binary_version(staged)? != *version {
+                return Err(io::Error::other(format!(
+                    "Downloaded edge does not report release version {version}"
+                )));
+            }
+            preflight(staged, paths)
+        })?;
+        Ok(true)
+    }
+
+    fn replace_and_restart(
+        &self,
+        locations: &Locations,
+        paths: &ServicePaths,
+        source: &Path,
+        preflight: impl FnOnce(&Path, &ServicePaths) -> io::Result<()>,
+    ) -> io::Result<()> {
         config_file(&paths.config_dir)?;
         let binary = stage_copy(source, &locations.binary)?;
-        preflight(&binary, &paths)?;
+        preflight(&binary, paths)?;
 
         let previous = stage_copy(&locations.binary, &locations.binary)?;
         replace(binary, &locations.binary)?;
-        if let Err(error) = self.restart(&locations, &paths) {
+        if let Err(error) = self.restart(locations, paths) {
             return Err(upgrade_error(
                 error,
-                replace(previous, &locations.binary)
-                    .and_then(|()| self.restart(&locations, &paths)),
+                replace(previous, &locations.binary).and_then(|()| self.restart(locations, paths)),
             ));
         }
         Ok(())
@@ -182,6 +238,21 @@ impl Service {
             procd_lock,
         })
     }
+}
+
+fn verify_running_binary(binary: &Path, socket: &Path) -> io::Result<()> {
+    use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+
+    let socket = UnixStream::connect(socket)?;
+    let peer = getsockopt(&socket, PeerCredentials)?;
+    let running = fs::metadata(format!("/proc/{}/exe", peer.pid()))?;
+    let installed = fs::metadata(binary)?;
+    if running.dev() != installed.dev() || running.ino() != installed.ino() {
+        return Err(io::Error::other(
+            "The service is running a different binary; restart the service and retry",
+        ));
+    }
+    Ok(())
 }
 
 pub fn config_dir(requested: Option<PathBuf>) -> io::Result<PathBuf> {

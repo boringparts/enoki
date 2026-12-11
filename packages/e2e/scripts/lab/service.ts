@@ -5,6 +5,13 @@ import { phase } from "./lifecycle.ts";
 import { connect } from "./network.ts";
 import type { LabRun } from "./run.ts";
 import { createScenario } from "./scenario.ts";
+import {
+  damagedSource,
+  installerPath,
+  redirectedSource,
+  releaseSource,
+  serveEdgeReleases,
+} from "./service-release.ts";
 
 const binary = "/usr/local/bin/enoki-edge";
 const candidate = "/tmp/upgrade-candidate";
@@ -72,6 +79,7 @@ async function verifyRollback(
   system: System,
   oldHash: string,
   newHash: string,
+  upgrade: () => Promise<string>,
 ) {
   const name = run.container(system);
   const exec = (...args: string[]) => docker("exec", name, ...args);
@@ -85,7 +93,7 @@ async function verifyRollback(
     "sh",
     runtimeDirectory,
   ).then(() => "", String);
-  let upgrade: Promise<string> | undefined;
+  let attempt: Promise<string> | undefined;
   try {
     await until(
       "private trigger directory lock",
@@ -93,10 +101,7 @@ async function verifyRollback(
       Boolean,
       5000,
     );
-    upgrade = exec(binary, "service", "upgrade", "--from", candidate).then(
-      () => "",
-      String,
-    );
+    attempt = upgrade().then(() => "", String);
     await until(
       "candidate installed",
       () => digest(name, binary),
@@ -126,7 +131,7 @@ async function verifyRollback(
     await exec("touch", runtimeDirectory + "/release");
     assert.equal(await lock, "");
   }
-  const message = await upgrade;
+  const message = await attempt;
   assert.match(
     message,
     /The restarted edge service did not open its trigger socket/u,
@@ -136,6 +141,8 @@ async function verifyRollback(
 
 export async function verifyServices(run: LabRun) {
   const scenario = await createScenario(run);
+  const release = await serveEdgeReleases(run);
+  const { fixtureVersion } = release;
   for (const [index, system] of (["systemd", "openwrt"] as const).entries()) {
     await phase(run, `Installing the edge release under ${system}`);
     const memoryRoot = "/mnt/service-root";
@@ -156,7 +163,33 @@ export async function verifyServices(run: LabRun) {
     await link();
     const name = run.container(system);
     const exec = (...args: string[]) => docker("exec", name, ...args);
-    const config = "/etc/enoki";
+    const config = system === "systemd" ? "/etc/enoki" : "/etc/enoki first";
+    const configArgs = system === "systemd" ? [] : ["--config-dir", config];
+    const install = (
+      source = releaseSource,
+      args = configArgs,
+      version = fixtureVersion,
+    ) =>
+      exec(
+        "sh",
+        installerPath,
+        "--version",
+        version,
+        "--release-base-url",
+        source,
+        ...args,
+      );
+    const upgrade = (version: string, source = releaseSource) =>
+      exec(
+        binary,
+        "service",
+        "upgrade",
+        "--version",
+        version,
+        "--release-base-url",
+        source,
+      );
+    await release.prepareHost(name);
     const script = config + "/sample.js";
     const writeCollector = (source: string) =>
       command(
@@ -167,12 +200,46 @@ export async function verifyServices(run: LabRun) {
     await exec("mkdir", "-p", config);
     await exec("mkdir", "-m", "0700", runtimeDirectory);
     await writeCollector(collector);
+    await assert.rejects(install(), (error: Error) =>
+      error.message.includes(
+        `Missing or unreadable Edge configuration: ${config}/edge.toml`,
+      ),
+    );
     await scenario.install(system, {
       title: `Service on ${system}`,
       config:
         `socket_path = "${socket}"\n` +
         'request_timeout_ms = 500\n[[collectors]]\nid = "sample"\npath = "sample.js"',
       intervalMs: 2000,
+      configDir: config,
+      async installNative() {
+        const configDigest = await digest(name, config + "/edge.toml");
+        await assert.rejects(
+          install(releaseSource, ["--config-dir", "/etc/enoki missing"]),
+          /Missing or unreadable Edge configuration: \/etc\/enoki missing\/edge\.toml/u,
+        );
+        await assert.rejects(
+          install(damagedSource),
+          /SHA-256 checksum mismatch/u,
+        );
+        const definition = residues[system][0]!;
+        await assert.rejects(exec("test", "-e", binary));
+        await assert.rejects(exec("test", "-e", definition));
+        await exec("touch", definition);
+        await assert.rejects(
+          install("https://10.77.0.3:1", [
+            "--config-dir",
+            "/etc/enoki missing",
+          ]),
+          /already registered.*upgrade.*resume/u,
+        );
+        await exec("test", "-f", definition);
+        await exec("test", "!", "-s", definition);
+        await assert.rejects(exec("test", "-e", binary));
+        await exec("rm", definition);
+        await install();
+        assert.equal(await digest(name, config + "/edge.toml"), configDigest);
+      },
     });
     if (system === "openwrt") {
       await exec("mkdir", "-p", memoryRoot + "/proc", memoryRoot + "/etc");
@@ -219,39 +286,90 @@ export async function verifyServices(run: LabRun) {
       );
       return pid;
     };
-    const oldHash = await digest(name, "/tmp/enoki-edge");
+    assert.equal(
+      await exec(binary, "--version"),
+      `enoki-edge ${fixtureVersion}`,
+    );
+    const oldHash = await digest(name, binary);
     const originalPid = await active(oldHash);
+    await assert.rejects(install(), /already registered.*upgrade.*resume/u);
+    assert.equal(await nativePid(name, system), originalPid);
+    assert.match(await upgrade(fixtureVersion), /already installed and ready/u);
+    assert.equal(await nativePid(name, system), originalPid);
+    await assert.rejects(
+      upgrade(release.version, damagedSource),
+      /SHA-256 checksum mismatch/u,
+    );
+    assert.equal(await nativePid(name, system), originalPid);
+    assert.equal(await digest(name, binary), oldHash);
     assert.match(await exec("ls", "-ld", socket), /^srw-------/);
     await exec("cp", binary, candidate);
     // A trailer gives a compatible production ELF a distinct on-disk and running digest.
     await exec("sh", "-ec", 'echo compatible-upgrade >> "$1"', "sh", candidate);
-    const newHash = await digest(name, candidate);
-    assert.notEqual(newHash, oldHash);
+    const offlineHash = await digest(name, candidate);
+    assert.notEqual(offlineHash, oldHash);
     const before = await exec("ls", "-i", binary);
-    for (const [invalid, expected] of [
-      ["export async function collect( {", /Collector check failed/u],
-      [collector.replace("1", "Infinity"), /Collector dry-run sample failed/u],
+    const upgradeFromFile = () =>
+      exec(binary, "service", "upgrade", "--from", candidate);
+    for (const [invalid, attempt, expected] of [
+      [
+        "export async function collect( {",
+        upgradeFromFile,
+        /Collector check failed/u,
+      ],
+      [
+        collector.replace("1", "Infinity"),
+        () => upgrade(release.version),
+        /Collector dry-run sample failed/u,
+      ],
     ] as const) {
       await writeCollector(invalid);
-      await assert.rejects(
-        exec(binary, "service", "upgrade", "--from", candidate),
-        expected,
-      );
+      await assert.rejects(attempt(), expected);
       assert.equal(await exec("ls", "-i", binary), before);
       assert.equal(await nativePid(name, system), originalPid);
       await exec(binary, "trigger", "builtin:system", "--socket-path", socket);
     }
     await writeCollector(collector);
+    await phase(run, `Upgrading from a local file under ${system}`);
+    await upgradeFromFile();
+    assert.notEqual(await exec("ls", "-i", binary), before);
+    await active(offlineHash);
+
     await phase(
       run,
-      `Checking real restart rollback and successful upgrade under ${system}`,
+      `Downloading and upgrading to ${release.version} under ${system}`,
     );
-    await verifyRollback(run, system, oldHash, newHash);
-    await active(oldHash);
-    const rolledBack = await exec("ls", "-i", binary);
-    await exec(binary, "service", "upgrade", "--from", candidate);
-    assert.notEqual(await exec("ls", "-i", binary), rolledBack);
-    await active(newHash);
+    await scenario.unpackEdge(system);
+    const newHash = await digest(name, "/tmp/enoki-edge");
+    assert.notEqual(newHash, offlineHash);
+    // Reproduce a process interruption between replacing the executable and restarting it.
+    await exec("ln", binary, binary + ".previous");
+    await exec("cp", "/tmp/enoki-edge", binary + ".pending");
+    await exec("mv", "-f", binary + ".pending", binary);
+    await assert.rejects(
+      upgrade(release.version),
+      /running a different binary/u,
+    );
+    await exec("mv", "-f", binary + ".previous", binary);
+    await verifyRollback(run, system, offlineHash, newHash, () =>
+      upgrade(release.version),
+    );
+    await active(offlineHash);
+    await upgrade(release.version);
+    assert.equal(
+      await exec(binary, "--version"),
+      `enoki-edge ${release.version}`,
+    );
+    const upgradedPid = await active(newHash);
+    assert.equal(await digest(name, config + "/edge.toml"), configHash);
+    assert.equal(await digest(name, script), scriptHash);
+    assert.match(
+      await upgrade(release.version),
+      /already installed and ready/u,
+    );
+    await assert.rejects(upgrade(fixtureVersion), /requires a version newer/u);
+    assert.equal(await nativePid(name, system), upgradedPid);
+    assert.equal(await digest(name, binary), newHash);
 
     await phase(run, `Checking ordinary uninstall and purge under ${system}`);
     // An external CLI remains available after the managed executable is removed.
@@ -261,12 +379,10 @@ export async function verifyServices(run: LabRun) {
     for (const purge of [false, true]) {
       if (purge) {
         await exec("mv", config, customConfig);
-        await exec(
-          "/tmp/service-cli",
-          "service",
-          "install",
-          "--config-dir",
-          customConfig,
+        await install(
+          redirectedSource,
+          ["--config-dir", customConfig],
+          release.version,
         );
         await active(newHash);
       }

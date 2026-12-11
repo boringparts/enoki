@@ -6,7 +6,7 @@ import {
   verifyVolatileInit,
 } from "../../scripts/lab/service.ts";
 
-test("native services reject invalid upgrades, recover the previous release and uninstall cleanly", async () => {
+test("native services install from HTTPS, upgrade, roll back and uninstall cleanly", async () => {
   test.setTimeout(240_000);
   await withLab(verifyServices);
 });

@@ -8,18 +8,25 @@
     "./release/x86_64": "./target/x86_64-unknown-linux-musl/release/enoki-edge",
     "./release/aarch64": "./target/aarch64-unknown-linux-musl/release/enoki-edge",
     "./archive/x86_64": "./target/release-archives/enoki-edge-x86_64-linux-musl.tar.gz",
-    "./archive/aarch64": "./target/release-archives/enoki-edge-aarch64-linux-musl.tar.gz"
+    "./archive/aarch64": "./target/release-archives/enoki-edge-aarch64-linux-musl.tar.gz",
+    "./archive/install": "./target/release-archives/install.sh",
+    "./archive/checksums": "./target/release-archives/SHA256SUMS",
+    "./archive/version": "./target/release-archives/VERSION",
+    "./archive/fixture/x86_64": "./target/release-archives/fixture/enoki-edge-x86_64-linux-musl.tar.gz",
+    "./archive/fixture/aarch64": "./target/release-archives/fixture/enoki-edge-aarch64-linux-musl.tar.gz",
+    "./archive/fixture/checksums": "./target/release-archives/fixture/SHA256SUMS",
+    "./archive/fixture/version": "./target/release-archives/fixture/VERSION"
   },
   "scripts": {
     "build": "cargo build",
-    "format:check": "cargo fmt --all -- --check && oxfmt --list-different package.json turbo.json rust-toolchain.toml tsconfig.json scripts",
+    "format:check": "cargo fmt --all -- --check && oxfmt --list-different package.json turbo.json rust-toolchain.toml tsconfig.json scripts && sh -n assets/install.sh",
     "format:write": "cargo fmt --all && oxfmt --write package.json turbo.json rust-toolchain.toml tsconfig.json scripts",
     "lint": "cargo clippy --all-targets -- -D warnings && oxlint --quiet --format=unix scripts",
     "test": "cargo test && node --test scripts/envelope.test.ts scripts/daemon.test.ts",
     "lint:fix": "oxlint --format=unix scripts --fix",
     "test:release": "node scripts/release.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
-    "release:prepare": "cargo zigbuild --release --locked --target-dir target --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl"
+    "release:prepare": "node scripts/build-release.ts"
   },
   "devDependencies": {
     "@enoki/core": "workspace:*",

@@ -5,6 +5,7 @@ mod config;
 mod daemon;
 mod local;
 mod observability;
+mod release;
 mod script;
 mod service;
 mod telemetry;
@@ -21,13 +22,14 @@ use config::Config;
 fn main() -> ExitCode {
     let started = Instant::now();
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let version_output;
     let (operation, output) = match arguments.as_slice() {
         [] => ("help", help()),
         [flag] if flag == "--help" || flag == "-h" => ("help", help()),
-        [flag] if flag == "--version" || flag == "-V" => (
-            "version",
-            concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION")),
-        ),
+        [flag] if flag == "--version" || flag == "-V" => {
+            version_output = format!("enoki-edge {}", release::RELEASE_VERSION);
+            ("version", version_output.as_str())
+        }
         [command, options @ ..] if command == "run" => return run(options, started),
         [command, options @ ..] if command == "collector" => {
             return local_command("collector", started, local::collector(options));
@@ -53,7 +55,7 @@ fn main() -> ExitCode {
 }
 
 const fn help() -> &'static str {
-    "Usage: enoki-edge run [--config <edge.toml>] [--socket-path <path>] [--buffer-path <path>]\n       enoki-edge collector list | check | dry-run <id> [--config <edge.toml>]\n       enoki-edge types\n       enoki-edge trigger [id] [--config <edge.toml> | --socket-path <path>]\n       enoki-edge status [--config <edge.toml> | --socket-path <path>] [--json]\n       enoki-edge service install [--config-dir <path>] | upgrade --from <path> | uninstall [--purge]\n       enoki-edge [--help | --version]"
+    "Usage: enoki-edge run [--config <edge.toml>] [--socket-path <path>] [--buffer-path <path>]\n       enoki-edge collector list | check | dry-run <id> [--config <edge.toml>]\n       enoki-edge types\n       enoki-edge trigger [id] [--config <edge.toml> | --socket-path <path>]\n       enoki-edge status [--config <edge.toml> | --socket-path <path>] [--json]\n       enoki-edge service install [--config-dir <path>] [--if-absent]\n       enoki-edge service upgrade --from <path> | --version <version> [--release-base-url <url>]\n       enoki-edge service uninstall [--purge]\n       enoki-edge [--help | --version]"
 }
 
 fn invalid_command(started: Instant) -> ExitCode {

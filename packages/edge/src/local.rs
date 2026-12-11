@@ -15,6 +15,7 @@ use crate::buffer::now;
 use crate::builtin;
 use crate::collector::{CollectionContext, Collector, normalize};
 use crate::config::{Config, DEFAULT_CONFIG, DEFAULT_TRIGGER_SOCKET, install_crypto_provider};
+use crate::release;
 use crate::script::Script;
 use crate::trigger;
 use crate::uplink::Uplink;
@@ -332,11 +333,19 @@ pub fn service(arguments: &[OsString]) -> Result<(), String> {
     };
     let mut config_dir = None;
     let mut from = None;
+    let mut version = None;
+    let mut release_base = None;
+    let mut if_absent = false;
     let mut purge = false;
     let mut remaining = options;
     while let Some((flag, tail)) = remaining.split_first() {
         if flag == "--purge" && !purge {
             purge = true;
+            remaining = tail;
+            continue;
+        }
+        if flag == "--if-absent" && !if_absent {
+            if_absent = true;
             remaining = tail;
             continue;
         }
@@ -346,6 +355,8 @@ pub fn service(arguments: &[OsString]) -> Result<(), String> {
         let selected = match flag.to_str() {
             Some("--config-dir") => &mut config_dir,
             Some("--from") => &mut from,
+            Some("--version") => &mut version,
+            Some("--release-base-url") => &mut release_base,
             _ => return Err("Unknown service option".to_owned()),
         };
         if selected.replace(PathBuf::from(path)).is_some() {
@@ -354,13 +365,48 @@ pub fn service(arguments: &[OsString]) -> Result<(), String> {
         remaining = tail;
     }
     let manager = crate::service::Service::detect().map_err(|error| error.to_string())?;
-    let result = match command.to_str() {
-        Some("install") if from.is_none() && !purge => install_service(&manager, config_dir),
-        Some("upgrade") if config_dir.is_none() && !purge => {
-            let from = from.ok_or("Expected service upgrade --from <path>")?;
+    let result = match (command.to_str(), from, version, release_base) {
+        (Some("install"), None, None, None) if !purge => {
+            install_service(&manager, config_dir, if_absent)
+        }
+        (Some("upgrade"), Some(from), None, None)
+            if config_dir.is_none() && !purge && !if_absent =>
+        {
             manager.upgrade(&from, preflight)
         }
-        Some("uninstall") if config_dir.is_none() && from.is_none() => manager.uninstall(purge),
+        (Some("upgrade"), None, Some(version), base)
+            if config_dir.is_none() && !purge && !if_absent =>
+        {
+            let target = release::version(version.to_str().ok_or("Expected a release version")?)
+                .map_err(|error| error.to_string())?;
+            let base = base
+                .as_ref()
+                .map(|value| value.to_str().ok_or("Expected a release base URL"))
+                .transpose()?;
+            manager
+                .upgrade_online(
+                    &target,
+                    || {
+                        runtime()
+                            .map_err(io::Error::other)?
+                            .block_on(release::download(&target, base))
+                    },
+                    preflight,
+                )
+                .and_then(|upgraded| {
+                    if upgraded {
+                        writeln!(io::stdout().lock(), "Upgraded enoki-edge to {target}")
+                    } else {
+                        writeln!(
+                            io::stdout().lock(),
+                            "enoki-edge {target} is already installed and ready"
+                        )
+                    }
+                })
+        }
+        (Some("uninstall"), None, None, None) if config_dir.is_none() && !if_absent => {
+            manager.uninstall(purge)
+        }
         _ => return Err("Invalid service operation or options".to_owned()),
     };
     result.map_err(|error| error.to_string())
@@ -369,6 +415,7 @@ pub fn service(arguments: &[OsString]) -> Result<(), String> {
 fn install_service(
     manager: &crate::service::Service,
     directory: Option<PathBuf>,
+    if_absent: bool,
 ) -> io::Result<()> {
     let directory = crate::service::config_dir(directory)?;
     let config =
@@ -386,7 +433,7 @@ fn install_service(
         socket_path,
         buffer_path,
     };
-    manager.install(&std::env::current_exe()?, &paths, |paths| {
+    manager.install(&std::env::current_exe()?, &paths, if_absent, |paths| {
         vec![
             "run".into(),
             "--config".into(),

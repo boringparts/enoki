@@ -36,18 +36,24 @@ jobs:
       - uses: ./.github/actions/setup-edge-release
       - name: Allow unprivileged ICMP echo sockets
         run: sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
+      - name: Set the edge release version before building and testing
+        run: |
+          version=$(pnpm --filter @boringparts/enoki exec node -p "require('./package.json').version")
+          echo "ENOKI_EDGE_RELEASE_VERSION=$version" >> "$GITHUB_ENV"
       - name: Check source
         env:
           ENOKI_EDGE_RELEASE_ARCHIVE_DIR: ${{ runner.temp }}/enoki-edge
           TURBO_CONCURRENCY: 1
         run: pnpm run check:full
-      - name: Upload the static edge archives and checksums
+      - name: Upload the verified edge release assets
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: enoki-edge-linux-musl
           path: |
             ${{ runner.temp }}/enoki-edge/enoki-edge-*-linux-musl.tar.gz
             ${{ runner.temp }}/enoki-edge/SHA256SUMS
+            ${{ runner.temp }}/enoki-edge/install.sh
+            ${{ runner.temp }}/enoki-edge/VERSION
           if-no-files-found: error
       - name: Build packages in dependency order
         run: pnpm exec turbo run build
@@ -110,7 +116,7 @@ jobs:
             process.stdout.write(version);
           ')
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Download the static edge archives
+      - name: Download the verified edge release assets
         if: steps.publish.outputs.published == 'true' && steps.version.outputs.version != ''
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -124,6 +130,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           cd "$RUNNER_TEMP/enoki-edge"
+          test "$(cat VERSION)" = "$VERSION"
           sha256sum -c SHA256SUMS
           tag="@boringparts/enoki@${VERSION}"
           # Create the release with all edge assets in one command so repositories
@@ -132,6 +139,7 @@ jobs:
             enoki-edge-x86_64-linux-musl.tar.gz \
             enoki-edge-aarch64-linux-musl.tar.gz \
             SHA256SUMS \
+            install.sh \
             --title "$tag" \
             --notes "Release ${tag}." \
             --target "${GITHUB_SHA}"

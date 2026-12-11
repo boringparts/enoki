@@ -299,6 +299,8 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       }[];
       intervalMs?: number;
       attributes?: Record<string, string | number>;
+      configDir?: string;
+      installNative?: () => Promise<void>;
     },
   ) => {
     const system = systems.get(role);
@@ -331,7 +333,9 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       ],
       role,
     );
-    const dir = system === "volatile-init" ? "/boot/enoki" : "/etc/enoki";
+    const dir =
+      options.configDir ??
+      (system === "volatile-init" ? "/boot/enoki" : "/etc/enoki");
     const collectorConfig: string[] = [];
     for (const {
       id,
@@ -346,7 +350,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
       // OpenWrt pivots to its small disk after boot. Write through the live root.
       await command(
         "docker",
-        ["exec", "-i", name, "sh", "-ec", `cat >${dir}/${id}.js`],
+        ["exec", "-i", name, "sh", "-ec", 'cat >"$1"', "sh", `${dir}/${id}.js`],
         await readFile(path),
       );
       collectorConfig.push(
@@ -374,7 +378,7 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         ([key, value]) => JSON.stringify(key) + " = " + JSON.stringify(value),
       ),
     ].join("\n");
-    await unpackEdge(role);
+    if (options.installNative === undefined) await unpackEdge(role);
     await command(
       "docker",
       [
@@ -383,7 +387,9 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         name,
         "sh",
         "-ec",
-        `umask 077; mkdir -p ${dir}; cat >${dir}/edge.toml`,
+        'umask 077; mkdir -p "$1"; cat >"$1/edge.toml"',
+        "sh",
+        dir,
       ],
       config,
     );
@@ -395,8 +401,18 @@ export async function createScenario(run: LabRun, switchRoutes = true) {
         "-ec",
         "cp /tmp/enoki-edge /boot/enoki-edge && /boot/restore-edge && kill -HUP 1",
       );
+    } else if (options.installNative !== undefined) {
+      await options.installNative();
     } else {
-      await docker("exec", name, "/tmp/enoki-edge", "service", "install");
+      await docker(
+        "exec",
+        name,
+        "/tmp/enoki-edge",
+        "service",
+        "install",
+        "--config-dir",
+        dir,
+      );
     }
     if (system === "openwrt") {
       await until(
