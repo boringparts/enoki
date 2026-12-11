@@ -754,6 +754,24 @@ export function createObservationStore(
     ORDER BY valid_from DESC
     LIMIT 4
   `);
+  const differentLanMembership = sqlite.prepare(`
+    WITH original_interfaces AS (
+      SELECT DISTINCT value ->> 0 AS node_id, value ->> 1 AS interface_name
+      FROM json_each(?)
+    )
+    SELECT 1
+    FROM original_interfaces original
+    JOIN topology_identities i ON i.node_id = original.node_id
+      AND i.identity GLOB 'observer:*'
+    JOIN topology_intervals t ON t.observer_id = substr(i.identity, 10)
+      AND t.valid_from <= ? AND t.valid_to > ?
+    JOIN json_each(t.output, '$.lanInterfaces') p
+      ON p.value ->> 'interface' = original.interface_name
+    WHERE json_type(p.value, '$.networkMembership') = 'object'
+      AND json_array(p.value ->> '$.networkMembership.namespace',
+        p.value ->> '$.networkMembership.id') IS NOT ?
+    LIMIT 1
+  `);
 
   function disconnection({
     observerId,
@@ -1353,6 +1371,29 @@ export function createObservationStore(
         times.add(validFrom);
       }
       return [...times];
+    },
+    hasDifferentLanMembership(
+      ports: readonly (readonly [
+        nodeId: string,
+        interfaceName: string,
+        cidr: string,
+      ])[],
+      from: number,
+      at: number,
+      membership: string | undefined,
+    ): boolean {
+      const interfaces = ports.flatMap(([nodeId, interfaceName]) => {
+        const id = canonicalNodeNumericId(nodeId);
+        return id === undefined ? [] : [[Number(id), interfaceName]];
+      });
+      return (
+        differentLanMembership.get(
+          JSON.stringify(interfaces),
+          at,
+          from,
+          membership ?? null,
+        ) !== undefined
+      );
     },
     readOnlineObservers(
       at: number,

@@ -8,6 +8,7 @@ export { openDatabase, type CenterDatabase } from "./database.ts";
 export type {
   AlertBinding,
   AlertRevision,
+  LanScopeBinding,
   ProbeBinding,
   ProbeRevision,
   RuleActivation,

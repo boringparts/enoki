@@ -2,6 +2,11 @@ import type { DatabaseSync } from "node:sqlite";
 
 import type { AlertHeader, ProbeHeader, RuleDependencies } from "@enoki/core";
 
+export type LanScopeBinding = {
+  ports: [nodeId: string, interfaceName: string, cidr: string][];
+  membership?: string | null;
+};
+
 export type ProbeBinding = {
   kind: "probe";
   header: ProbeHeader;
@@ -13,6 +18,7 @@ export type ProbeBinding = {
     scopeKey: string;
     scopeResolved?: true;
     scopeObservedAt?: number;
+    lanScope?: LanScopeBinding;
   };
   refs: Record<string, string>;
   /** Static cross-layer reads recorded by the compiler for host-prepared snapshots. */

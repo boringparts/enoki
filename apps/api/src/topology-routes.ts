@@ -19,6 +19,7 @@ import type { Observability } from "./observability.ts";
 import { createProbeService, type ProbeService } from "./probe-service.ts";
 import {
   createQueryContext,
+  lanPortFromScopeKey,
   observationFrame,
   resolveNodeAt,
   type ObservationFrame,
@@ -219,20 +220,9 @@ function normalizeScopeKeyAt(
   const direct = frame.scopeForBinding(scopeKey);
   if (direct !== scopeKey && activeScopeKeys.has(direct)) return direct;
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(scopeKey.slice("lan:".length));
-  } catch {
-    return scopeKey;
-  }
-  if (
-    !Array.isArray(parsed) ||
-    parsed.length !== 3 ||
-    parsed.some((item) => typeof item !== "string")
-  ) {
-    return scopeKey;
-  }
-  const [rawNodeId, iface, cidr] = parsed as [string, string, string];
+  const port = lanPortFromScopeKey(scopeKey);
+  if (port === undefined) return scopeKey;
+  const [rawNodeId, iface, cidr] = port;
   const canonicalNodeId = database.resolveNodeId(rawNodeId);
   const canonicalKey = `lan:${JSON.stringify([canonicalNodeId, iface, cidr])}`;
   const canonicalDirect = frame.scopeForBinding(canonicalKey);
