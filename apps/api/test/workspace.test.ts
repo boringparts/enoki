@@ -10,8 +10,10 @@ import { createTestWorld } from "@enoki/api/testing";
 import {
   lensPreviewSchema,
   probeResultsCollectionSchema,
+  topologyWithStatusAndProbeLinksSchema,
   workspacePullSchema,
   workspacePushResultSchema,
+  type ObservationEnvelope,
 } from "@enoki/core";
 import { rawRetentionMs } from "@enoki/db";
 import {
@@ -900,88 +902,241 @@ export default {name:"Appliance",source:"hypervisor",target:{address:"172.18.0.2
   }
 });
 
+function lanBindingSamples() {
+  const samples = readScenarioSamples("hybrid-home", {
+    collectorId: "builtin:network",
+  });
+  const source = samples.find(({ observerId }) => observerId === "nas");
+  const original = samples.find(({ observerId }) => observerId === "laptop");
+  const alternate = samples.find(({ observerId }) => observerId === "dns");
+  assert.ok(source && original && alternate);
+  const prefix = "192.168.10.0/24";
+  const target = original.output.topology?.lanInterfaces?.find(
+    ({ cidr }) => cidr === prefix,
+  );
+  const alternatePort = alternate.output.topology?.lanInterfaces?.find(
+    ({ cidr }) => cidr === prefix,
+  );
+  assert.ok(target && alternatePort);
+  const { address: targetAddress, interface: interfaceName } = target;
+  const duplicateAddress = { ...alternatePort, address: targetAddress };
+  function replay(
+    sample: ObservationEnvelope,
+    observedAt: number,
+    id?: string,
+  ) {
+    const topology = sample.output.topology!;
+    const ports =
+      sample === alternate ? [duplicateAddress] : topology.lanInterfaces!;
+    return {
+      ...sample,
+      observedAt,
+      envelopeId: crypto.randomUUID(),
+      output: {
+        ...sample.output,
+        topology: {
+          ...topology,
+          lanInterfaces: ports.map((port) =>
+            id === undefined || port.interface !== interfaceName
+              ? port
+              : { ...port, networkMembership: { namespace: "example", id } },
+          ),
+        },
+      },
+    };
+  }
+  return { source, original, alternate, targetAddress, replay };
+}
+
+async function publishLanProbe(
+  request: ReturnType<typeof centerRequest>,
+  targetAddress: string,
+  scope: string,
+  probeId = "appliance",
+  name = "Appliance",
+) {
+  const { state, files } = await (await request("/api/workspace/pull")).json();
+  const source = `import type { ProbeDefinition } from "@enoki/sdk";
+export default {name:${JSON.stringify(name)}, source:"nas", target:{address:${JSON.stringify(targetAddress)},scope:${JSON.stringify(scope)}}, evaluate(ctx){return ctx.up();}} satisfies ProbeDefinition;`;
+  const pushed = await request("/api/workspace/push", "POST", {
+    state,
+    files: { ...files, [`probes/${probeId}.ts`]: source },
+  });
+  assert.equal(pushed.status, 200, await pushed.clone().text());
+}
+
 void it("keeps a published LAN probe unresolved across a split and a republish", async () => {
-  const at = Date.now();
+  const { source, original, alternate, targetAddress, replay } =
+    lanBindingSamples();
+  const at = source.observedAt;
   await (
     await createTestWorld({ now: at })
   ).run(async (world) => {
     const send = archivedObserver(world);
     const request = centerRequest(world);
     const graph = async (time = world.clock.now()) =>
-      (await (
-        await request(`/api/topology?at=${time}&include=status,probeLinks`)
-      ).json()) as import("@enoki/core").TopologyWithStatusAndProbeLinks;
-    const observe = (observerId: string, address: string, id?: string) => {
-      const port = {
-        interface: "eth0",
-        address,
-        cidr: "10.0.0.0/24",
-        gatewayIp: "10.0.0.1",
-        neighbors: [["10.0.0.1", "02:00:00:00:00:01"]] as [string, string][],
-        ...(id === undefined
-          ? {}
-          : { networkMembership: { namespace: "example", id } }),
-      };
-      return send({
-        observerId,
-        envelopeId: crypto.randomUUID(),
-        collectorId: "network",
-        collectorVersion: "1",
-        observedAt: world.clock.now(),
-        leaseMs: 60_000,
-        output: {
-          topology: { lanInterfaces: [port] },
-          attributes: { "sys.name": observerId },
-        },
-      });
-    };
-    await observe("first", "10.0.0.10");
-    await observe("original", "10.0.0.20");
+      topologyWithStatusAndProbeLinksSchema.parse(
+        await (
+          await request(`/api/topology?at=${time}&include=status,probeLinks`)
+        ).json(),
+      );
+    await send(replay(source, at));
+    await send(replay(original, at));
     const initial = await graph();
-    const first = initial.nodes.find((node) => node.title === "first")!;
-    const original = initial.nodes.find((node) => node.title === "original")!;
+    const first = initial.nodes.find(
+      (node) => node.title === source.observerId,
+    )!;
+    const owner = initial.nodes.find(
+      (node) => node.title === original.observerId,
+    )!;
     const scope = first.lanScopes[0]!;
-    const publish = async (
-      name: string,
-      targetScope = scope,
-      probeId = "appliance",
-    ) => {
-      const { state, files } = await (
-        await request("/api/workspace/pull")
-      ).json();
-      const source = `import type { ProbeDefinition } from "@enoki/sdk";
-export default {name:${JSON.stringify(name)}, source:"first", target:{address:"10.0.0.20",scope:${JSON.stringify(targetScope)}}, evaluate(ctx){return ctx.up();}} satisfies ProbeDefinition;`;
-      const pushed = await request("/api/workspace/push", "POST", {
-        state,
-        files: { ...files, [`probes/${probeId}.ts`]: source },
-      });
-      assert.equal(pushed.status, 200, await pushed.clone().text());
-    };
-    await publish("Appliance");
-    assert.equal((await graph()).probeLinks[0]?.targetId, original.nodeId);
-    world.clock.advance(1000);
-    await observe("first", "10.0.0.10", "alpha");
-    await observe("other", "10.0.0.20", "alpha");
-    await observe("original", "10.0.0.20", "beta");
+    await publishLanProbe(request, targetAddress, scope);
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+    await send(replay(source, at + 1000, "alpha"));
+    await send(replay(alternate, at + 1000, "alpha"));
+    await send(replay(original, at + 1000, "beta"));
     assert.deepEqual((await graph()).probeLinks, []);
     const current = await (
       await request("/api/probes/appliance/result")
     ).json();
     assert.equal(current.verdict?.state, "unknown");
-    assert.equal((await graph(at)).probeLinks[0]?.targetId, original.nodeId);
+    assert.equal((await graph(at)).probeLinks[0]?.targetId, owner.nodeId);
     world.clock.advance(1);
-    await publish("Renamed appliance");
+    await publishLanProbe(
+      request,
+      targetAddress,
+      scope,
+      "appliance",
+      "Renamed appliance",
+    );
     assert.deepEqual((await graph()).probeLinks, []);
     const originalScope = (await graph()).nodes.find(
-      (node) => node.nodeId === original.nodeId,
+      (node) => node.nodeId === owner.nodeId,
     )!.lanScopes[0]!;
-    await publish("Pinned to a confirmed LAN", originalScope, "pinned");
-    assert.equal((await graph()).probeLinks[0]?.targetId, original.nodeId);
-    world.clock.advance(1);
-    await observe("original", "10.0.0.20", "gamma");
+    await publishLanProbe(request, targetAddress, originalScope, "pinned");
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+    await send(replay(original, at + 1002, "gamma"));
     assert.deepEqual((await graph()).probeLinks, []);
     const pinned = await (await request("/api/probes/pinned/result")).json();
     assert.equal(pinned.verdict?.state, "unknown");
+  });
+});
+
+void it("keeps a stable LAN probe bound when its publication observations expire", async () => {
+  const { source, original, targetAddress, replay } = lanBindingSamples();
+  const at = source.observedAt;
+  for (const membership of [undefined, "alpha"]) {
+    await (
+      await createTestWorld({ now: at })
+    ).run(async (world) => {
+      const send = archivedObserver(world);
+      const request = centerRequest(world);
+      const graph = async (time = world.clock.now()) =>
+        topologyWithStatusAndProbeLinksSchema.parse(
+          await (
+            await request(`/api/topology?at=${time}&include=status,probeLinks`)
+          ).json(),
+        );
+      await send(replay(source, at, membership));
+      await send(replay(original, at, membership));
+      const initial = await graph();
+      const first = initial.nodes.find(
+        ({ title }) => title === source.observerId,
+      )!;
+      const owner = initial.nodes.find(
+        ({ title }) => title === original.observerId,
+      )!;
+      await publishLanProbe(request, targetAddress, first.lanScopes[0]!);
+      assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+
+      world.clock.advance(rawRetentionMs + source.leaseMs + 1);
+      await world.restart();
+      assert.deepEqual((await graph(at)).lanScopes, []);
+      await send(replay(original, world.clock.now(), membership));
+      await send(replay(source, world.clock.now(), membership));
+      assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+      const current = await (
+        await request("/api/probes/appliance/result")
+      ).json();
+      assert.equal(current.verdict?.state, "up");
+    });
+  }
+});
+
+void it("does not retarget an unobserved LAN endpoint through newly reported memberships", async () => {
+  const { source, original, alternate, targetAddress, replay } =
+    lanBindingSamples();
+  const at = source.observedAt;
+  await (
+    await createTestWorld({ now: at })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    const graph = async () =>
+      topologyWithStatusAndProbeLinksSchema.parse(
+        await (await request("/api/topology?include=status,probeLinks")).json(),
+      );
+    await send(replay(source, at));
+    const first = (await graph()).nodes.find(
+      ({ title }) => title === source.observerId,
+    )!;
+    await publishLanProbe(request, targetAddress, first.lanScopes[0]!);
+    assert.equal((await graph()).probeLinks.length, 1);
+    await send(replay(source, at + 1000, "alpha"));
+    await send(replay(original, at + 1000, "alpha"));
+    const owner = (await graph()).nodes.find(
+      ({ title }) => title === original.observerId,
+    )!;
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+    await send(replay(source, at + 2000, "beta"));
+    await send(replay(alternate, at + 2000, "beta"));
+    assert.deepEqual((await graph()).probeLinks, []);
+    const current = await (
+      await request("/api/probes/appliance/result")
+    ).json();
+    assert.equal(current.verdict?.state, "unknown");
+  });
+});
+
+void it("keeps the original LAN probe owner through agreeing memberships and rejects a conflicting successor", async () => {
+  const { source, original, alternate, targetAddress, replay } =
+    lanBindingSamples();
+  const at = source.observedAt;
+  await (
+    await createTestWorld({ now: at })
+  ).run(async (world) => {
+    const send = archivedObserver(world);
+    const request = centerRequest(world);
+    const graph = async () =>
+      topologyWithStatusAndProbeLinksSchema.parse(
+        await (await request("/api/topology?include=status,probeLinks")).json(),
+      );
+    await send(replay(source, at));
+    await send(replay(original, at));
+    const initial = await graph();
+    const first = initial.nodes.find(
+      ({ title }) => title === source.observerId,
+    )!;
+    const owner = initial.nodes.find(
+      ({ title }) => title === original.observerId,
+    )!;
+    await publishLanProbe(request, targetAddress, first.lanScopes[0]!);
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+    await send(replay(source, at + 1000, "alpha"));
+    await send(replay(original, at + 1000, "alpha"));
+    assert.equal((await graph()).probeLinks[0]?.targetId, owner.nodeId);
+
+    await send(replay(original, at + 2000, "beta"));
+    await send({
+      ...replay(original, at + 2000, "gamma"),
+      collectorId: "another-network",
+    });
+    await send(replay(alternate, at + 2000, "alpha"));
+    assert.deepEqual((await graph()).probeLinks, []);
+    const current = await (
+      await request("/api/probes/appliance/result")
+    ).json();
+    assert.equal(current.verdict?.state, "unknown");
   });
 });
 

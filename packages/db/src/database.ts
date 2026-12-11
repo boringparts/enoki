@@ -33,7 +33,7 @@ import { createMetricStore } from "./metric-store.ts";
 import { createNotificationStore } from "./notification-store.ts";
 import { createObservationStore } from "./observation-store.ts";
 import { createProbeStore } from "./probe-store.ts";
-import { createRuleStore } from "./rule-store.ts";
+import { createRuleStore, type LanScopeBinding } from "./rule-store.ts";
 import { compareTimelineEvents } from "./timeline-cursor.ts";
 
 const edgeTokens = sqliteTable("edge_tokens", {
@@ -676,6 +676,24 @@ export function openDatabase(path: string, now: () => number = Date.now) {
       readNodeIdentityMetadata: observationsStore.readNodeIdentityMetadata,
       readLanPortObservationCandidates:
         observationsStore.readLanPortObservationCandidates,
+      topologyHistoryRetainedFrom: history.cutoff,
+      lanMembershipHistoryAgrees(
+        ports: LanScopeBinding["ports"],
+        from: number,
+        at: number,
+        membership: string | undefined,
+      ): boolean {
+        const retainedFrom = history.cutoff();
+        return (
+          (membership === undefined || from >= retainedFrom) &&
+          !observationsStore.hasDifferentLanMembership(
+            ports,
+            Math.max(from, retainedFrom),
+            at,
+            membership,
+          )
+        );
+      },
       readTimeline: (from: number, at: number, limit: number) =>
         queryTimeline({ from, at, limit }).events,
       readNodeBlame: observationsStore.readNodeBlame,

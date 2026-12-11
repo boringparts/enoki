@@ -57,117 +57,111 @@ function assertNoLayoutCoords(payload: unknown): void {
 }
 
 void it("isolates interface memberships with a shared gateway witness during a rolling upgrade", async () => {
-  const now = Date.now();
+  const samples = readScenarioSamples("hybrid-home", {
+    collectorId: "builtin:network",
+  });
+  const sample = (id: string) => {
+    const entry = samples.find(({ observerId }) => observerId === id);
+    assert.ok(entry);
+    return entry;
+  };
+  const nas = sample("nas");
+  const laptop = sample("laptop");
+  const router = sample("router");
+  const dns = sample("dns");
+  const now = nas.observedAt;
+  const prefix = "192.168.10.0/24";
+  const port = laptop.output.topology?.lanInterfaces?.find(
+    ({ cidr }) => cidr === prefix,
+  );
+  assert.ok(port);
+  // Keep the recorded gateway witness on one additional participant. The
+  // other interface has the same prefix but has not observed any peers.
+  const peer = {
+    ...laptop,
+    observerId: "peer",
+    output: {
+      topology: { lanInterfaces: [{ ...port, address: "192.168.10.51" }] },
+    },
+  };
+  const unproven = {
+    ...peer,
+    observerId: "unproven",
+    output: {
+      topology: {
+        lanInterfaces: [{ ...port, address: "192.168.10.52", neighbors: [] }],
+      },
+    },
+  };
   await (
     await createTestWorld({ now })
   ).run(async (world) => {
     const send = archivedObserver(world);
     const request = centerRequest(world);
-    const members = [
-      "first",
-      "second",
-      "legacy-one",
-      "legacy-two",
-      "peer",
-      "unproven",
-    ];
     const graph = async (at: number) =>
       topologyWithStatusAndProbeLinksSchema.parse(
         await (
           await request(`/api/topology?include=status,probeLinks&at=${at}`)
         ).json(),
       );
-    for (const [index, observerId] of members.entries()) {
-      await send({
-        observerId,
-        envelopeId: "before",
-        collectorId: "network",
-        collectorVersion: "1",
-        observedAt: now,
-        leaseMs: 60_000,
-        output: {
-          attributes: { "sys.name": observerId },
-          topology: {
-            anchors: [`overlay:${observerId}`],
-            ...(index === 0
-              ? { neighbors: [{ anchors: ["overlay:second"] }] }
-              : {}),
-            lanInterfaces: [
-              {
-                interface: "eth0",
-                address: `10.0.0.${index + 10}`,
-                cidr: "10.0.0.0/24",
-                gatewayIp: "10.0.0.1",
-                neighbors: [
-                  [
-                    "10.0.0.1",
-                    index === 5 ? "02:00:00:00:00:02" : "02:00:00:00:00:01",
-                  ],
-                ],
-              },
-            ],
-          },
-        },
+    for (const observer of [nas, laptop, router]) {
+      const [tailnet] = readScenarioSamples("hybrid-home", {
+        observerId: observer.observerId,
+        collectorId: "builtin:tailscale",
       });
+      assert.ok(tailnet);
+      await send({ ...tailnet, observedAt: now });
+    }
+    for (const entry of [nas, laptop, router, dns, peer, unproven]) {
+      await send({ ...entry, observedAt: now });
     }
     const before = await graph(now);
-    for (const [index, id] of [
-      [0, "alpha"],
-      [1, "beta"],
-      [4, "alpha"],
-      [5, "alpha"],
+    for (const [entry, id] of [
+      [nas, "alpha"],
+      [laptop, "beta"],
+      [peer, "alpha"],
+      [unproven, "alpha"],
     ] as const) {
-      const observerId = members[index]!;
-      const port = {
-        interface: "eth0",
-        address: `10.0.0.${index + 10}`,
-        cidr: "10.0.0.0/24",
-        gatewayIp: "10.0.0.1",
-        neighbors: [
-          ["10.0.0.1", index === 5 ? "02:00:00:00:00:02" : "02:00:00:00:00:01"],
-        ] as [string, string][],
-        networkMembership: { namespace: "example", id },
-      };
       await send({
-        observerId,
-        envelopeId: "after",
-        collectorId: "network",
-        collectorVersion: "2",
+        ...entry,
+        envelopeId: entry.envelopeId + "-marked",
         observedAt: now + 1000,
-        leaseMs: 60_000,
         output: {
-          attributes: { "sys.name": observerId },
+          ...entry.output,
           topology: {
-            anchors: [`overlay:${observerId}`],
-            ...(index === 0
-              ? { neighbors: [{ anchors: ["overlay:second"] }] }
-              : {}),
-            lanInterfaces: [port],
+            ...entry.output.topology,
+            lanInterfaces: entry.output.topology!.lanInterfaces!.map((port) =>
+              port.cidr === prefix
+                ? { ...port, networkMembership: { namespace: "example", id } }
+                : port,
+            ),
           },
         },
       });
     }
     const after = await graph(now + 1000);
-    function member(graph: typeof before, title: string) {
+    function node(graph: typeof before, title: string) {
       const node = graph.nodes.find((entry) => entry.title === title);
       assert.ok(node, title);
-      assert.equal(node.lanScopes.length, 1, title);
       return node;
     }
-    assert.equal(
-      member(before, "first").lanScopes[0],
-      member(before, "second").lanScopes[0],
-    );
-    const first = member(after, "first");
-    const second = member(after, "second");
-    const legacy = member(after, "legacy-one");
-    assert.equal(first.nodeId, member(before, "first").nodeId);
-    assert.equal(first.lanScopes[0], member(after, "peer").lanScopes[0]);
-    assert.equal(legacy.lanScopes[0], member(after, "legacy-two").lanScopes[0]);
+    function scope(graph: typeof before, title: string) {
+      const key = graph.lanScopes.find(
+        ({ scopeKey, cidrs }) =>
+          cidrs.includes(prefix) &&
+          node(graph, title).lanScopes.includes(scopeKey),
+      )?.scopeKey;
+      assert.ok(key, title);
+      return key;
+    }
+    assert.equal(scope(before, "nas"), scope(before, "laptop"));
+    assert.equal(node(before, "nas").nodeId, node(after, "nas").nodeId);
+    assert.equal(scope(after, "nas"), scope(after, "peer"));
+    assert.equal(scope(after, "router"), scope(after, "dns"));
     assert.equal(
       new Set(
-        [first, second, legacy, member(after, "unproven")].map(
-          (node) => node.lanScopes[0],
+        ["nas", "laptop", "router", "unproven"].map((title) =>
+          scope(after, title),
         ),
       ).size,
       4,
@@ -176,39 +170,38 @@ void it("isolates interface memberships with a shared gateway witness during a r
       after.links.some(
         (link) =>
           link.kind === "neighbor" &&
-          link.sourceId === first.nodeId &&
-          link.targetId === second.nodeId,
+          link.sourceId === node(after, "nas").nodeId &&
+          link.targetId === node(after, "laptop").nodeId,
       ),
     );
+
+    const dualStack = nodeSurfaceSchema.parse(
+      await (
+        await request(
+          `/api/nodes/${node(after, "nas").nodeId}?at=${now + 1000}`,
+        )
+      ).json(),
+    );
+    for (const address of ["192.168.10.20", "fd10::20"]) {
+      assert.equal(
+        dualStack.addresses.find((entry) => entry.address === address)
+          ?.scopeKey,
+        scope(after, "nas"),
+      );
+    }
+    assert.equal(
+      dualStack.addresses.find(({ address }) => address === "172.20.0.1")
+        ?.scope,
+      "host",
+    );
+
     await send({
-      observerId: "first",
-      envelopeId: "late",
-      collectorId: "network",
-      collectorVersion: "1",
+      ...nas,
+      envelopeId: nas.envelopeId + "-late",
       observedAt: now + 500,
-      leaseMs: 60_000,
-      output: {
-        attributes: { "sys.name": "first" },
-        topology: {
-          anchors: ["overlay:first"],
-          neighbors: [{ anchors: ["overlay:second"] }],
-          lanInterfaces: [
-            {
-              interface: "eth0",
-              address: "10.0.0.10",
-              cidr: "10.0.0.0/24",
-              gatewayIp: "10.0.0.1",
-              neighbors: [["10.0.0.1", "02:00:00:00:00:01"]],
-            },
-          ],
-        },
-      },
     });
     const middle = await graph(now + 500);
-    assert.equal(
-      member(middle, "first").lanScopes[0],
-      member(middle, "second").lanScopes[0],
-    );
+    assert.equal(scope(middle, "nas"), scope(middle, "laptop"));
     assert.deepEqual(await graph(now + 1000), after);
     assert.deepEqual(await graph(now), before);
   });
