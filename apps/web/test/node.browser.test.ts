@@ -90,6 +90,29 @@ it.each(["alwaysOn", "retired"] as const)(
       ...base,
       lifecycle,
       ...(lifecycle === "retired" ? { retiredAt, snapshotAt } : {}),
+      addresses: [
+        {
+          address: "100.75.214.123",
+          scope: "global" as const,
+          scopeKey: "global",
+          addressRole: "owned" as const,
+          claimAuthority: "self" as const,
+        },
+        {
+          address: "192.168.2.23",
+          scope: "lan" as const,
+          scopeKey: "lan:home",
+          addressRole: "owned" as const,
+          claimAuthority: "self" as const,
+        },
+        {
+          address: "172.17.0.1",
+          scope: "host" as const,
+          scopeKey: "host:north-0",
+          addressRole: "owned" as const,
+          claimAuthority: "self" as const,
+        },
+      ],
       onlineState: "unmanaged" as const,
       nodeIndicator:
         lifecycle === "retired" ? ("healthy" as const) : ("critical" as const),
@@ -176,7 +199,11 @@ it.each(["alwaysOn", "retired"] as const)(
         alertsSection.getByRole("link", { name: node.title }).query(),
       ).toBeNull();
     }
-    await page.getByRole("tab", { name: "护栏与观测" }).click();
+    expect(node.addresses.length).toBeGreaterThan(0);
+    for (const entry of node.addresses) {
+      expect(header.textContent).not.toContain(entry.address);
+    }
+    await page.getByRole("tab", { name: "护栏" }).click();
     await expect.element(page.getByText("当前保存护栏").first()).toBeVisible();
   },
 );
@@ -335,8 +362,8 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   );
   expect(articleEl.getBoundingClientRect().width).toBeGreaterThan(1024);
 
-  // Switch to knowledge tab and expand the collapsed history with the keyboard.
-  await page.getByRole("tab", { name: "护栏与观测" }).click();
+  // Switch to collection tab and expand the collapsed history with the keyboard.
+  await page.getByRole("tab", { name: "采集" }).click();
   const historyTrigger = page.getByRole("button", { name: "历史修订" });
   await expect
     .element(historyTrigger)
@@ -356,14 +383,14 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await expect.element(page.getByText("Updated role")).toBeVisible();
   expect(
     page
-      .getByRole("tab", { name: "护栏与观测" })
+      .getByRole("tab", { name: "采集" })
       .element()
       .getAttribute("data-state"),
   ).toBe("active");
   await expect.element(page.getByText(/builtin:system/u).last()).toBeVisible();
   expect(window.scrollY).toBe(savedScrollY);
 
-  // Refresh fails: keeps Node Alpha, active knowledge tab, expanded details, scroll position, and shows UTC time in deduplicated toast.
+  // Refresh fails: keeps Node Alpha, active collection tab, expanded details, scroll position, and shows local time in deduplicated toast.
   failARefresh = true;
   await vi.advanceTimersByTimeAsync(30_000);
   const toastRegion = page.getByRole("region", { name: "通知" });
@@ -372,7 +399,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
     .toBeVisible();
   expect(
     page
-      .getByRole("tab", { name: "护栏与观测" })
+      .getByRole("tab", { name: "采集" })
       .element()
       .getAttribute("data-state"),
   ).toBe("active");
@@ -391,7 +418,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
     .not.toBeInTheDocument();
   expect(
     page
-      .getByRole("tab", { name: "护栏与观测" })
+      .getByRole("tab", { name: "采集" })
       .element()
       .getAttribute("data-state"),
   ).toBe("active");
@@ -433,7 +460,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
     .toBeVisible();
 });
 
-it("expands a disconnection frozen snapshot on demand under the guardrails and observations tab", async () => {
+it("expands a disconnection frozen snapshot on demand under the collection tab", async () => {
   const t0 = Date.UTC(2025, 0, 1, 12, 0, 0);
   const base = networkSurface().nodes[0]!;
   const recovery: TimelineEvent = {
@@ -497,7 +524,7 @@ it("expands a disconnection frozen snapshot on demand under the guardrails and o
   await expect
     .element(page.getByRole("heading", { name: "Recovery Node" }))
     .toBeVisible();
-  await page.getByRole("tab", { name: "护栏与观测" }).click();
+  await page.getByRole("tab", { name: "采集" }).click();
   await expect
     .element(page.getByRole("heading", { name: "断联恢复" }))
     .toBeVisible();
@@ -507,7 +534,7 @@ it("expands a disconnection frozen snapshot on demand under the guardrails and o
   await expect.element(page.getByText(/carrier dropped/u)).toBeVisible();
 });
 
-it("lists raw metrics on demand under the guardrails and observations tab, expands inline ECharts windows with AsyncRegion/insufficient feedback, and keeps expanded items across polling", async ({
+it("lists raw metrics on demand under the collection tab, expands inline ECharts windows with AsyncRegion/insufficient feedback, and keeps expanded items across polling", async ({
   onTestFinished,
 }) => {
   await page.viewport(1280, 900);
@@ -734,17 +761,17 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   await render(Harness, { global: { plugins: [router] } });
 
   // Overview stays clean with zero fallback charts and does NOT eager-load /metrics before tab switch.
-  const knowledgeTab = page.getByRole("tab", { name: "护栏与观测" });
-  await expect.element(knowledgeTab).toBeVisible();
+  const collectionTab = page.getByRole("tab", { name: "采集" });
+  await expect.element(collectionTab).toBeVisible();
   expect(document.querySelectorAll("figure")).toHaveLength(0);
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
   expect(catalogCalls).toHaveLength(0);
   expect(windowCalls).toHaveLength(0);
 
-  // Clicking 护栏与观测 shows loading skeleton while catalog is pending, then initial error + retry.
+  // Clicking the collection tab shows loading skeleton while catalog is pending, then initial error + retry.
   const catalogDeferred = Promise.withResolvers<Response>();
   catalogPending = catalogDeferred;
-  await knowledgeTab.click();
+  await collectionTab.click();
   await expect
     .element(page.getByRole("status", { name: "内容加载中" }))
     .toBeVisible();
@@ -858,7 +885,7 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
   expect(tempFigure.query()).toBeNull();
 
   await router.push(`/nodes/${nodeId}?at=${t0 - 3_600_000}`);
-  await expect.element(knowledgeTab).not.toBeInTheDocument();
+  await expect.element(collectionTab).not.toBeInTheDocument();
   await expect
     .element(page.getByRole("heading", { name: "Raw Metrics Node" }))
     .toBeVisible();
@@ -866,4 +893,294 @@ it("lists raw metrics on demand under the guardrails and observations tab, expan
     "active",
   );
   expect(document.querySelectorAll("figure")).toHaveLength(0);
+});
+
+it("splits secondary content into auto-hiding overview, network, collection, and guardrail tabs with clean header, collapsed host addresses, lazy metrics, and fallback to overview", async ({
+  onTestFinished,
+}) => {
+  const tLive = Date.UTC(2025, 0, 2, 10, 0, 0);
+  const tEmptyNetwork = tLive - 3_600_000;
+  const base = networkSurface().nodes[0]!;
+  const richNode = {
+    ...base,
+    at: tLive,
+    nodeId: "nas",
+    href: "/nodes/nas",
+    title: "nas",
+    role: "Storage host",
+    addresses: [
+      {
+        address: "172.17.0.1",
+        scope: "host" as const,
+        scopeKey: "host:nas",
+        addressRole: "owned" as const,
+        claimAuthority: "self" as const,
+      },
+      {
+        address: "192.168.2.23",
+        scope: "lan" as const,
+        scopeKey: "lan:home",
+        addressRole: "owned" as const,
+        claimAuthority: "self" as const,
+      },
+      {
+        address: "100.75.214.123",
+        scope: "global" as const,
+        scopeKey: "global",
+        addressRole: "owned" as const,
+        claimAuthority: "self" as const,
+      },
+      {
+        address: "203.0.113.10",
+        scope: "global" as const,
+        scopeKey: "global",
+        addressRole: "egress" as const,
+        claimAuthority: "self" as const,
+      },
+      {
+        address: "172.18.0.1",
+        scope: "host" as const,
+        scopeKey: "host:nas",
+        addressRole: "owned" as const,
+        claimAuthority: "self" as const,
+      },
+    ],
+    guardrail: {
+      pointer: ["SSH on 2222"],
+      taboo: ["Do not reboot during scrub"],
+    },
+    attributes: { "sys.hostname": "nas" },
+    attributeRevisions: {},
+    attributeHistory: {},
+    disconnectionRecords: [],
+    metrics: [
+      { key: "sys.load_1m", kind: "gauge" as const, unit: "count" as const },
+    ],
+    lensOutcomes: [],
+  };
+  const noAddressHistoryNode = {
+    ...richNode,
+    at: tEmptyNetwork,
+    addresses: [],
+  };
+  const hostOnlyNode = {
+    ...base,
+    at: tLive,
+    nodeId: "docker-only",
+    href: "/nodes/docker-only",
+    title: "docker-only",
+    addresses: [
+      {
+        address: "172.19.0.1",
+        scope: "host" as const,
+        scopeKey: "host:docker-only",
+        addressRole: "owned" as const,
+        claimAuthority: "self" as const,
+      },
+    ],
+    guardrail: undefined,
+    attributes: {},
+    attributeRevisions: {},
+    attributeHistory: {},
+    disconnectionRecords: [],
+    metrics: undefined,
+    lensOutcomes: [],
+  };
+  const minimalNode = {
+    ...hostOnlyNode,
+    nodeId: "minimal",
+    href: "/nodes/minimal",
+    title: "minimal",
+    addresses: [],
+  };
+
+  let metricsRequests = 0;
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/session") {
+        return Promise.resolve(Response.json({ authenticated: true }));
+      }
+      if (url.pathname === "/api/nodes/nas") {
+        const at = Number(url.searchParams.get("at") ?? tLive);
+        return Promise.resolve(
+          Response.json(at === tEmptyNetwork ? noAddressHistoryNode : richNode),
+        );
+      }
+      if (url.pathname === "/api/nodes/docker-only") {
+        return Promise.resolve(Response.json(hostOnlyNode));
+      }
+      if (url.pathname === "/api/nodes/minimal") {
+        return Promise.resolve(Response.json(minimalNode));
+      }
+      if (url.pathname === "/api/probe-results") {
+        const at = Number(url.searchParams.get("at") ?? tLive);
+        return Promise.resolve(Response.json({ at, items: [] }));
+      }
+      if (url.pathname === "/api/nodes/nas/metrics") {
+        metricsRequests += 1;
+        return Promise.resolve(
+          Response.json({
+            at: tLive,
+            nodeId: "nas",
+            billingAvailable: false,
+            metrics: [],
+          } satisfies NodeMetricsResponse),
+        );
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    clearToasts();
+    transport.mockRestore();
+    lockSession();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      {
+        path: "/nodes/:nodeId",
+        component: NodeView,
+        props: true,
+      },
+    ],
+  });
+  await router.push(`/nodes/nas?at=${tLive}`);
+  await render(defineComponent({ setup: () => () => h(RouterView) }), {
+    global: { plugins: [router] },
+  });
+
+  // Header shows identity and role without any address chips.
+  const heading = page.getByRole("heading", { name: "nas" });
+  await expect.element(heading).toBeVisible();
+  const header = heading.element().closest("header")!;
+  expect(header.textContent).toContain("Storage host");
+  for (const ip of [
+    "100.75.214.123",
+    "203.0.113.10",
+    "192.168.2.23",
+    "172.17.0.1",
+  ]) {
+    expect(header.textContent).not.toContain(ip);
+  }
+
+  // Exact tab order: overview -> network -> collection -> guardrail.
+  const tabs = page
+    .getByRole("tab")
+    .elements()
+    .map((el) => el.textContent?.trim());
+  expect(tabs).toEqual(["概览", "网络", "采集", "护栏"]);
+
+  // Opening network and guardrail tabs must not trigger raw metrics catalog requests.
+  await page.getByRole("tab", { name: "网络" }).click();
+  expect(metricsRequests).toBe(0);
+  const globalHeading = page.getByRole("heading", {
+    name: "全局",
+    exact: true,
+  });
+  const lanHeading = page.getByRole("heading", { name: "局域网", exact: true });
+  await expect.element(globalHeading).toBeVisible();
+  await expect.element(lanHeading).toBeVisible();
+  await expect.element(page.getByText("100.75.214.123")).toBeVisible();
+  await expect.element(page.getByText("203.0.113.10")).toBeVisible();
+  await expect
+    .element(page.getByText("全局出口", { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("192.168.2.23")).toBeVisible();
+
+  const hostToggle = page.getByRole("button", { name: "本机内部（2）" });
+  await expect.element(hostToggle).toHaveAttribute("aria-expanded", "false");
+  expect(page.getByText("172.17.0.1").query()).toBeNull();
+  expect(globalHeading.element().getBoundingClientRect().top).toBeLessThan(
+    lanHeading.element().getBoundingClientRect().top,
+  );
+  expect(lanHeading.element().getBoundingClientRect().top).toBeLessThan(
+    hostToggle.element().getBoundingClientRect().top,
+  );
+
+  hostToggle.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(hostToggle).toHaveAttribute("aria-expanded", "true");
+  await expect.element(page.getByText("172.17.0.1")).toBeVisible();
+  await expect.element(page.getByText("172.18.0.1")).toBeVisible();
+
+  // Switching to an observation time with no addresses hides the network tab and falls back to overview.
+  await router.push(`/nodes/nas?at=${tEmptyNetwork}`);
+  await expect
+    .element(page.getByRole("tab", { name: "网络" }))
+    .not.toBeInTheDocument();
+  expect(
+    page
+      .getByRole("tab", { name: "概览" })
+      .element()
+      .getAttribute("data-state"),
+  ).toBe("active");
+
+  // Switching back and opening guardrail still skips /metrics; opening collection fetches /metrics and uses updated observation-time copy.
+  await router.push(`/nodes/nas?at=${tLive}`);
+  await page.getByRole("tab", { name: "护栏" }).click();
+  await expect.element(page.getByText("SSH on 2222")).toBeVisible();
+  await expect
+    .element(page.getByText("Do not reboot during scrub"))
+    .toBeVisible();
+  expect(metricsRequests).toBe(0);
+
+  await page.getByRole("tab", { name: "采集" }).click();
+  await expect
+    .element(page.getByText("当前观察时刻暂无原始连续指标。"))
+    .toBeVisible();
+  expect(metricsRequests).toBe(1);
+
+  // Switch from an active network tab to another node that also has a network tab: active tab resets to overview,
+  // empty global/lan groups are omitted, and the sole host group remains collapsed by default.
+  await page.getByRole("tab", { name: "网络" }).click();
+  expect(
+    page
+      .getByRole("tab", { name: "网络" })
+      .element()
+      .getAttribute("data-state"),
+  ).toBe("active");
+  await router.push(`/nodes/docker-only?at=${tLive}`);
+  await expect
+    .element(page.getByRole("heading", { name: "docker-only" }))
+    .toBeVisible();
+  expect(
+    page
+      .getByRole("tab")
+      .elements()
+      .map((el) => el.textContent?.trim()),
+  ).toEqual(["概览", "网络"]);
+  expect(
+    page
+      .getByRole("tab", { name: "概览" })
+      .element()
+      .getAttribute("data-state"),
+  ).toBe("active");
+  await page.getByRole("tab", { name: "网络" }).click();
+  expect(
+    page.getByRole("heading", { name: "全局", exact: true }).query(),
+  ).toBeNull();
+  expect(
+    page.getByRole("heading", { name: "局域网", exact: true }).query(),
+  ).toBeNull();
+  const singleHostToggle = page.getByRole("button", { name: "本机内部（1）" });
+  await expect
+    .element(singleHostToggle)
+    .toHaveAttribute("aria-expanded", "false");
+  expect(page.getByText("172.19.0.1").query()).toBeNull();
+  await singleHostToggle.click();
+  await expect.element(page.getByText("172.19.0.1")).toBeVisible();
+
+  // Minimal node with no secondary content hides the entire tab bar.
+  await router.push(`/nodes/minimal?at=${tLive}`);
+  await expect
+    .element(page.getByRole("heading", { name: "minimal" }))
+    .toBeVisible();
+  expect(page.getByRole("tablist").query()).toBeNull();
 });

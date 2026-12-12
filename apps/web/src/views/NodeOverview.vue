@@ -12,30 +12,49 @@ import AlertList from "../alerts/AlertList.vue";
 import SurfaceBlocks from "../blocks/SurfaceBlocks.vue";
 import ProbeList from "../probes/ProbeList.vue";
 import { formatLocalTimestamp } from "../state/local-time.ts";
-import NodeKnowledge from "./NodeKnowledge.vue";
+import NodeCollectionPanel from "./NodeCollectionPanel.vue";
+import NodeGuardrailPanel from "./NodeGuardrailPanel.vue";
+import NodeNetworkPanel from "./NodeNetworkPanel.vue";
+
+type NodeDetailTab = "overview" | "network" | "collection" | "guardrail";
 
 const {
   node,
   probes = [],
-  hasNeighborObservations,
+  hasAdjacentNodes,
 } = defineProps<{
   node: NodeSurface;
   probes?: readonly ProbeResultCollectionItem[] | undefined;
-  hasNeighborObservations?: boolean;
+  /** True when the hosting topology drawer provides adjacent-node rows for this node. */
+  hasAdjacentNodes?: boolean;
 }>();
-const showKnowledge = computed(() =>
+
+const showNetwork = computed(() =>
+  Boolean(node.addresses.length || hasAdjacentNodes),
+);
+const showCollection = computed(() =>
   Boolean(
-    hasNeighborObservations ||
-    node.guardrail?.pointer.length ||
-    node.guardrail?.taboo.length ||
     node.disconnectionRecords?.length ||
     Object.keys(node.attributes).length ||
     node.metrics?.length,
   ),
 );
-const activeTab = ref<"overview" | "knowledge">("overview");
-watch([showKnowledge, () => node.nodeId], ([visible], [, previousNodeId]) => {
-  if (!visible || node.nodeId !== previousNodeId) {
+const showGuardrail = computed(() =>
+  Boolean(node.guardrail?.pointer.length || node.guardrail?.taboo.length),
+);
+const visibleTabs = computed(() => {
+  const tabs: Array<{ value: NodeDetailTab; label: string }> = [
+    { value: "overview", label: "概览" },
+  ];
+  if (showNetwork.value) tabs.push({ value: "network", label: "网络" });
+  if (showCollection.value) tabs.push({ value: "collection", label: "采集" });
+  if (showGuardrail.value) tabs.push({ value: "guardrail", label: "护栏" });
+  return tabs;
+});
+
+const activeTab = ref<NodeDetailTab>("overview");
+watch([() => node.nodeId, visibleTabs], ([nodeId, tabs], [prevId]) => {
+  if (nodeId !== prevId || !tabs.some((tab) => tab.value === activeTab.value)) {
     activeTab.value = "overview";
   }
 });
@@ -81,7 +100,6 @@ const severityClasses: Record<AlertSeverity, string> = {
 const worstAlertSeverity = computed(
   () => node.highestAlertSeverity ?? highestAlertSeverity(node.activeAlerts),
 );
-const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" };
 </script>
 
 <template>
@@ -134,44 +152,21 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           >{{ severityLabels[worstAlertSeverity] }}</span
         >
       </div>
-      <ul
-        v-if="node.addresses.length"
-        aria-label="地址"
-        class="flex flex-wrap gap-2 pt-2 text-xs"
-      >
-        <li
-          v-for="entry in node.addresses"
-          :key="JSON.stringify(entry)"
-          class="flex max-w-full items-center gap-2 rounded-md border border-line bg-panel px-2 py-1"
-        >
-          <span class="min-w-0 font-mono wrap-anywhere">{{
-            entry.address
-          }}</span>
-          <span class="shrink-0 text-muted"
-            >{{ scopeLabels[entry.scope]
-            }}<template v-if="entry.addressRole === 'egress'"
-              >出口</template
-            ></span
-          >
-        </li>
-      </ul>
     </header>
     <TabsRoot :key="node.nodeId" v-model="activeTab">
       <TabsList
-        v-if="showKnowledge"
+        v-if="visibleTabs.length > 1"
         aria-label="节点概览"
         class="mb-4 flex gap-4 border-b border-line text-sm"
       >
         <TabsTrigger
-          value="overview"
+          v-for="tab in visibleTabs"
+          :key="tab.value"
+          :value="tab.value"
           class="border-b-2 border-transparent px-1.5 pb-2 text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-[state=active]:border-action data-[state=active]:font-semibold data-[state=active]:text-action"
-          >概览</TabsTrigger
         >
-        <TabsTrigger
-          value="knowledge"
-          class="border-b-2 border-transparent px-1.5 pb-2 text-muted outline-none hover:text-action focus-visible:ring-2 focus-visible:ring-action/50 data-[state=active]:border-action data-[state=active]:font-semibold data-[state=active]:text-action"
-          >护栏与观测</TabsTrigger
-        >
+          {{ tab.label }}
+        </TabsTrigger>
       </TabsList>
       <TabsContent value="overview" class="space-y-5">
         <AlertList :alerts="node.activeAlerts" :observation-at="node.at" />
@@ -181,12 +176,18 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
           :observation-at="node.at"
         />
       </TabsContent>
-      <TabsContent v-if="showKnowledge" value="knowledge">
-        <NodeKnowledge :node="node">
-          <template #neighbor-observations>
-            <slot name="neighbor-observations" />
+      <TabsContent v-if="showNetwork" value="network">
+        <NodeNetworkPanel :addresses="node.addresses">
+          <template #adjacent-nodes>
+            <slot name="adjacent-nodes" />
           </template>
-        </NodeKnowledge>
+        </NodeNetworkPanel>
+      </TabsContent>
+      <TabsContent v-if="showCollection" value="collection">
+        <NodeCollectionPanel :node="node" />
+      </TabsContent>
+      <TabsContent v-if="showGuardrail" value="guardrail">
+        <NodeGuardrailPanel :guardrail="node.guardrail" />
       </TabsContent>
     </TabsRoot>
   </article>

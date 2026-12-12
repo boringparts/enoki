@@ -148,6 +148,7 @@ function lensNode(node: NodeSurface, layers?: LensPreloadedLayers): LensNode {
         ...(alert.reading === undefined ? {} : { reading: alert.reading }),
         activeSince: alert.activeSince,
       })),
+    addresses: node.addresses,
   };
 }
 

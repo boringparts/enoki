@@ -969,8 +969,29 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
         links: [...surface.links, ...neighbors],
       });
     for (const nodeId of ["west-4", "north-7"]) {
+      const baseNode = surface.nodes.find((node) => node.nodeId === nodeId)!;
       responses[`/api/nodes/${nodeId}?at=${at}`] = {
-        ...surface.nodes.find((node) => node.nodeId === nodeId)!,
+        ...baseNode,
+        // Verify west-4 (zero addresses) still gets the network tab while north-7 renders scoped addresses above adjacent nodes.
+        addresses:
+          nodeId === "west-4"
+            ? []
+            : [
+                {
+                  address: "100.64.0.7",
+                  scope: "global",
+                  scopeKey: "global",
+                  addressRole: "owned",
+                  claimAuthority: "self",
+                },
+                {
+                  address: "10.0.0.7",
+                  scope: "lan",
+                  scopeKey: "north",
+                  addressRole: "owned",
+                  claimAuthority: "self",
+                },
+              ],
         at,
         role: at === firstAt ? "First snapshot" : "Later snapshot",
       };
@@ -987,9 +1008,12 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
   const canvas = page.getByRole("group", { name: "网络拓扑" });
   await canvas.getByRole("link", { name: "west-4", exact: true }).click();
   const discoveryDrawer = page.getByRole("dialog", { name: "west-4" });
-  await discoveryDrawer.getByRole("tab", { name: "护栏与观测" }).click();
+  await discoveryDrawer.getByRole("tab", { name: "网络" }).click();
+  expect(
+    discoveryDrawer.getByRole("heading", { name: "受管地址" }).query(),
+  ).toBeNull();
   await expect
-    .element(discoveryDrawer.getByRole("heading", { name: "邻居观测（1）" }))
+    .element(discoveryDrawer.getByRole("heading", { name: "邻接节点（1）" }))
     .toBeVisible();
   const observer = discoveryDrawer.getByRole("row", {
     name: "north-7 对端上报",
@@ -1008,13 +1032,31 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
     .element(peerDrawer.getByText("north-7", { exact: true }).first())
     .toHaveFocus();
   await expect.element(peerDrawer.getByText("First snapshot")).toBeVisible();
+  const peerHeader = peerDrawer.element().querySelector("header")!;
+  for (const ip of ["100.64.0.7", "10.0.0.7"]) {
+    expect(peerHeader.textContent).not.toContain(ip);
+  }
   await expect
     .element(peerDrawer.getByRole("link", { name: "打开完整节点详情" }))
     .toHaveAttribute("href", `/nodes/north-7?at=${firstAt}`);
-  await peerDrawer.getByRole("tab", { name: "护栏与观测" }).click();
-  await expect
-    .element(peerDrawer.getByRole("heading", { name: "邻居观测（3）" }))
-    .toBeVisible();
+  expect(
+    peerDrawer
+      .getByRole("tab", { name: "概览" })
+      .element()
+      .getAttribute("data-state"),
+  ).toBe("active");
+  await peerDrawer.getByRole("tab", { name: "网络" }).click();
+  const peerAddressesHeading = peerDrawer.getByRole("heading", {
+    name: "受管地址",
+  });
+  const peerNeighborsHeading = peerDrawer.getByRole("heading", {
+    name: "邻接节点（3）",
+  });
+  await expect.element(peerAddressesHeading).toBeVisible();
+  await expect.element(peerNeighborsHeading).toBeVisible();
+  expect(
+    peerAddressesHeading.element().getBoundingClientRect().top,
+  ).toBeLessThan(peerNeighborsHeading.element().getBoundingClientRect().top);
   for (const row of [
     "south-1 双方上报",
     "west-4 本节点上报",
@@ -1027,7 +1069,7 @@ it("lists unique observed neighbors and opens peers at the selected replay time"
   await router.push(`/topology?at=${laterAt}`);
   await expect.element(peerDrawer.getByText("Later snapshot")).toBeVisible();
   await expect
-    .element(peerDrawer.getByRole("heading", { name: "邻居观测（2）" }))
+    .element(peerDrawer.getByRole("heading", { name: "邻接节点（2）" }))
     .toBeVisible();
   await expect
     .element(peerDrawer.getByRole("row", { name: "west-6 对端上报" }))
@@ -1284,6 +1326,16 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   const makeNode = (role: string) => ({
     ...west0,
     role,
+    addresses: [
+      ...west0.addresses,
+      ...Array.from({ length: 18 }, (_, index) => ({
+        address: `172.16.${index}.1`,
+        scope: "host" as const,
+        scopeKey: "host:west-0",
+        addressRole: "owned" as const,
+        claimAuthority: "self" as const,
+      })),
+    ],
     attributes: longAttributes,
     attributeRevisions: {
       "sys.item_0": {
@@ -1430,31 +1482,32 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   const zoomedBox = tile.element().getBoundingClientRect();
   expect(zoomedBox.width).toBeGreaterThan(initialBox.width + 5);
 
-  // Open west-0 drawer, switch to knowledge tab, expand history and scroll drawer.
+  // Open west-0 drawer, switch to network tab, expand host addresses and scroll drawer.
   await tile.click();
   const drawer = page.getByRole("dialog", { name: "west-0" });
   await expect.element(drawer.getByText("Initial Site Gateway")).toBeVisible();
-  await drawer.getByRole("tab", { name: "护栏与观测" }).click();
+  await drawer.getByRole("tab", { name: "网络" }).click();
   const initialNeighbor = drawer.getByRole("row", {
     name: "west-1 本节点上报",
   });
   await expect.element(initialNeighbor).toBeVisible();
+  const addressesHeading = drawer.getByRole("heading", { name: "受管地址" });
   const neighborsHeading = drawer.getByRole("heading", {
-    name: "邻居观测（1）",
+    name: "邻接节点（1）",
   });
-  const attributesHeading = drawer.getByRole("heading", { name: "节点属性" });
-  expect(neighborsHeading.element().getBoundingClientRect().top).toBeLessThan(
-    attributesHeading.element().getBoundingClientRect().top,
+  expect(addressesHeading.element().getBoundingClientRect().top).toBeLessThan(
+    neighborsHeading.element().getBoundingClientRect().top,
   );
-  await drawer.getByText("历史修订", { exact: true }).click();
-  await expect
-    .element(drawer.getByText(/builtin:system/u).last())
-    .toBeVisible();
+  const hostToggle = drawer.getByRole("button", { name: "本机内部（18）" });
+  await expect.element(hostToggle).toHaveAttribute("aria-expanded", "false");
+  await hostToggle.click();
+  await expect.element(drawer.getByText("172.16.17.1")).toBeVisible();
   const scrollContainer = drawer
     .element()
     .querySelector<HTMLElement>(".overflow-y-auto")!;
   scrollContainer.scrollTop = 160;
   const savedScrollTop = scrollContainer.scrollTop;
+  expect(savedScrollTop).toBeGreaterThan(0);
 
   // Trigger 30s foreground refresh with slow drawer + held layout Worker.
   roundLabel = "Refreshed Site Gateway";
@@ -1504,9 +1557,7 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
   await expect.element(tile).toHaveAttribute("aria-expanded", "true");
   expect(scrollContainer.scrollTop).toBe(savedScrollTop);
-  await expect
-    .element(drawer.getByText(/builtin:system/u).last())
-    .toBeVisible();
+  await expect.element(drawer.getByText("172.16.17.1")).toBeVisible();
 
   // Refresh fails on visibility return: retains round 2 state, shows round 2 observation timestamp in toast and recovers on retry.
   failNextRefresh = true;

@@ -313,7 +313,7 @@ test("draws nested guests and charts their separate memory readings below the ho
         ).toBeVisible();
         await load.getByRole("button", { name: "关闭" }).click();
 
-        await node.getByRole("tab", { name: "护栏与观测" }).click();
+        await node.getByRole("tab", { name: "采集" }).click();
         const rawMetric = page.getByRole("button", {
           name: /\bsys\.load_5m\b/u,
         });

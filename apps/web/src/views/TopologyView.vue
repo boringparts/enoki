@@ -301,12 +301,12 @@ onUnmounted(() => layoutObserver?.disconnect());
               v-if="detail"
               :node="detail.surface"
               :probes="detail.probes.items"
-              :has-neighbor-observations="observedNeighbors.length > 0"
+              :has-adjacent-nodes="observedNeighbors.length > 0"
             >
-              <template #neighbor-observations>
+              <template #adjacent-nodes>
                 <section v-if="observedNeighbors.length">
                   <h2 class="font-semibold">
-                    邻居观测（{{ observedNeighbors.length }}）
+                    邻接节点（{{ observedNeighbors.length }}）
                   </h2>
                   <div class="mt-2 rounded-lg border border-line bg-panel px-3">
                     <table class="w-full table-fixed text-left text-sm">

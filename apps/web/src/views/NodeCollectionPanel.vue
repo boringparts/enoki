@@ -1,69 +1,28 @@
 <script setup lang="ts">
-import {
-  observedAtSchema,
-  type AttributeValue,
-  type NodeSurface,
-} from "@enoki/core";
+import type { AttributeValue, NodeSurface } from "@enoki/core";
 import {
   CollapsibleContent,
   CollapsibleRoot,
   CollapsibleTrigger,
 } from "reka-ui";
-import { computed, inject } from "vue";
-import { routeLocationKey } from "vue-router";
 
 import RawMetricsSection from "../blocks/RawMetricsSection.vue";
 import { formatLocalTimestamp } from "../state/local-time.ts";
 import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
 
-const props = defineProps<{ node: NodeSurface }>();
-const route = inject(routeLocationKey, undefined);
-const replayAt = computed(() => {
-  const query = route?.query.at;
-  if (typeof query !== "string" || !/^-?\d+$/u.test(query)) return undefined;
-  const parsed = observedAtSchema.safeParse(Number(query));
-  return parsed.success ? parsed.data : undefined;
-});
-const displayValue = (value: AttributeValue) =>
-  value === null
+defineProps<{ node: NodeSurface }>();
+
+function displayValue(value: AttributeValue): string {
+  return value === null
     ? "空"
     : typeof value === "string"
       ? value
       : JSON.stringify(value);
-const guardrailLabels = { pointer: "连接与配置", taboo: "操作禁忌" } as const;
-const guardrailSections = computed(() =>
-  (["pointer", "taboo"] as const).flatMap((kind) => {
-    const entries = props.node.guardrail?.[kind];
-    return entries?.length
-      ? [{ kind, label: guardrailLabels[kind], entries }]
-      : [];
-  }),
-);
+}
 </script>
 
 <template>
   <div class="space-y-5">
-    <section v-for="section in guardrailSections" :key="section.kind">
-      <div class="flex flex-wrap items-center gap-2">
-        <h2 class="font-semibold">{{ section.label }}</h2>
-        <span
-          v-if="replayAt !== undefined"
-          class="rounded-full border border-line bg-paper px-2 py-0.5 text-xs font-medium text-muted"
-          >当前保存护栏</span
-        >
-      </div>
-      <ul
-        class="mt-2 space-y-1 rounded-lg border border-line bg-panel p-3 text-sm"
-      >
-        <li
-          v-for="(entry, index) in section.entries"
-          :key="index"
-          class="wrap-anywhere"
-        >
-          {{ entry }}
-        </li>
-      </ul>
-    </section>
     <section v-if="node.disconnectionRecords?.length">
       <h2 class="font-semibold">断联恢复</h2>
       <ul
@@ -74,7 +33,7 @@ const guardrailSections = computed(() =>
           :key="`${entry.observerId}:${entry.startedAt}:${entry.recoveredAt}`"
           class="py-3"
         >
-          <p class="tabular-nums text-muted">
+          <p class="text-muted tabular-nums">
             {{ formatLocalTimestamp(entry.startedAt) }} →
             {{ formatLocalTimestamp(entry.recoveredAt) }}
           </p>
@@ -86,7 +45,6 @@ const guardrailSections = computed(() =>
         </li>
       </ul>
     </section>
-    <slot name="neighbor-observations" />
     <section v-if="Object.keys(node.attributes).length">
       <h2 class="font-semibold">节点属性</h2>
       <dl
@@ -132,7 +90,7 @@ const guardrailSections = computed(() =>
                       </template>
                       <span>{{ displayValue(revision.value) }}</span>
                     </p>
-                    <p class="text-xs tabular-nums text-muted">
+                    <p class="text-xs text-muted tabular-nums">
                       {{ formatLocalTimestamp(revision.firstMs)
                       }}<template
                         v-if="revision.firstMs !== revision.lastConfirmedMs"

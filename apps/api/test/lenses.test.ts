@@ -2413,3 +2413,459 @@ void it("projects default billing lenses for the external cloud hosts from the h
     }
   });
 });
+
+void it("exposes converged scoped addresses on LensNodeReader for node and global lenses across live and historical replay without polluting inputs or stale", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const send = archivedObserver(world);
+    const t1 = world.clock.now();
+
+    await send({
+      observerId: "nas",
+      envelopeId: "env-nas-net-1",
+      collectorId: "builtin:network",
+      collectorVersion: "1.0.0",
+      observedAt: t1,
+      leaseMs: 300_000,
+      output: {
+        topology: {
+          globalAddresses: [
+            {
+              address: "100.75.214.123",
+              role: "owned",
+              interface: "tailscale0",
+            },
+            { address: "198.51.100.10", role: "egress" },
+          ],
+          hostAddresses: [{ address: "172.17.0.1", interface: "docker0" }],
+          lanInterfaces: [
+            {
+              interface: "eth0",
+              address: "192.168.10.20",
+              cidr: "192.168.10.0/24",
+              mac: "aa:bb:cc:dd:ee:01",
+            },
+          ],
+          neighbors: [
+            {
+              anchors: ["tailscale:peer-laptop"],
+              name: "laptop",
+              globalAddresses: ["100.64.0.99"],
+              contact: { active: true, lastSeenAt: t1 },
+            },
+          ],
+        },
+      },
+    });
+
+    const t2 = t1 + 120_000;
+    await send({
+      observerId: "nas",
+      envelopeId: "env-nas-net-2",
+      collectorId: "builtin:network",
+      collectorVersion: "1.0.0",
+      observedAt: t2,
+      leaseMs: 300_000,
+      output: {
+        topology: {
+          globalAddresses: [
+            {
+              address: "100.75.214.123",
+              role: "owned",
+              interface: "tailscale0",
+            },
+            { address: "203.0.113.42", role: "egress" },
+          ],
+          hostAddresses: [{ address: "172.17.0.1", interface: "docker0" }],
+          lanInterfaces: [
+            {
+              interface: "eth0",
+              address: "192.168.10.20",
+              cidr: "192.168.10.0/24",
+              mac: "aa:bb:cc:dd:ee:01",
+            },
+          ],
+        },
+      },
+    });
+
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+    const nodeLensSource = `import type { LensDefinition, LensScopedAddress } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "table",
+  id: "selected-addresses",
+  title: "Selected Addresses",
+  project(ctx) {
+    const entries: readonly LensScopedAddress[] = ctx.self.addresses();
+    if (entries.length === 0) return ctx.notApplicable();
+    const rows = [...entries]
+      .sort((a, b) => a.address.localeCompare(b.address))
+      .map((entry) => ({
+        address: entry.address,
+        scope: entry.scope,
+        role: entry.addressRole,
+        authority: entry.claimAuthority,
+        hasScopeKey: entry.scopeKey.length > 0,
+      }));
+    return ctx.table({
+      columns: [
+        { key: "address", label: "Address" },
+        { key: "scope", label: "Scope" },
+        { key: "role", label: "Role" },
+        { key: "authority", label: "Authority" },
+        { key: "hasScopeKey", label: "Scoped" },
+      ],
+      rows,
+    });
+  },
+} satisfies LensDefinition;`;
+    const globalLensSource = `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  kind: "table",
+  id: "global-egress",
+  title: "Global Egress",
+  project(ctx) {
+    const rows = ctx.nodes().flatMap((node) =>
+      node
+        .addresses()
+        .filter((entry) => entry.scope === "global" && entry.addressRole === "egress")
+        .map((entry) => ({ node: node.title, egress: entry.address })),
+    );
+    return ctx.table({
+      columns: [
+        { key: "node", label: "Node" },
+        { key: "egress", label: "Egress" },
+      ],
+      rows,
+    });
+  },
+} satisfies LensDefinition;`;
+
+    const pushed = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "lenses/selected-addresses.ts": nodeLensSource,
+        "lenses/global-egress.ts": globalLensSource,
+      },
+    });
+    assert.equal(pushed.status, 200, await pushed.clone().text());
+
+    const liveDirectory = await (await request(`/api/nodes?at=${t2}`)).json();
+    const nasId = liveDirectory.nodes.find(
+      (node: { title: string }) => node.title === "nas",
+    )?.nodeId;
+    assert.ok(nasId);
+
+    // Live (t2) node lens reflects updated egress, owned global, lan, and host without inputs or stale.
+    const liveNodeResult = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/selected-addresses/result?node=${encodeURIComponent(nasId)}&at=${t2}`,
+        )
+      ).json(),
+    );
+    assert.equal(liveNodeResult.item.status, "available");
+    if (
+      liveNodeResult.item.status === "available" &&
+      liveNodeResult.item.block.kind === "table"
+    ) {
+      assert.equal(liveNodeResult.item.block.stale, false);
+      assert.deepEqual(liveNodeResult.item.inputs ?? [], []);
+      assert.deepEqual(liveNodeResult.item.block.rows, [
+        {
+          address: "100.75.214.123",
+          scope: "global",
+          role: "owned",
+          authority: "self",
+          hasScopeKey: true,
+        },
+        {
+          address: "172.17.0.1",
+          scope: "host",
+          role: "owned",
+          authority: "self",
+          hasScopeKey: true,
+        },
+        {
+          address: "192.168.10.20",
+          scope: "lan",
+          role: "owned",
+          authority: "self",
+          hasScopeKey: true,
+        },
+        {
+          address: "203.0.113.42",
+          scope: "global",
+          role: "egress",
+          authority: "self",
+          hasScopeKey: true,
+        },
+      ]);
+    }
+
+    // Historical replay (t1) returns the earlier egress IP and also projects neighbor-claimed peer.
+    const replayGlobal = lensResultsCollectionSchema.parse(
+      await (await request(`/api/lens-results?scope=global&at=${t1}`)).json(),
+    );
+    const replayEgress = replayGlobal.items.find(
+      (item) => item.lensId === "global-egress",
+    );
+    assert.equal(replayEgress?.status, "available");
+    if (
+      replayEgress?.status === "available" &&
+      replayEgress.block.kind === "table"
+    ) {
+      assert.equal(replayEgress.block.stale, false);
+      assert.deepEqual(replayEgress.inputs ?? [], []);
+      assert.deepEqual(replayEgress.block.rows, [
+        { node: "nas", egress: "198.51.100.10" },
+      ]);
+    }
+
+    const replayDirectory = await (await request(`/api/nodes?at=${t1}`)).json();
+    const neighborPeer = replayDirectory.nodes.find(
+      (node: { title: string }) => node.title === "laptop",
+    );
+    assert.ok(neighborPeer);
+    const neighborResult = lensResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/lenses/selected-addresses/result?node=${encodeURIComponent(neighborPeer.nodeId)}&at=${t1}`,
+        )
+      ).json(),
+    );
+    assert.equal(neighborResult.item.status, "available");
+    if (
+      neighborResult.item.status === "available" &&
+      neighborResult.item.block.kind === "table"
+    ) {
+      assert.deepEqual(neighborResult.item.block.rows, [
+        {
+          address: "100.64.0.99",
+          scope: "global",
+          role: "owned",
+          authority: "neighbor",
+          hasScopeKey: true,
+        },
+      ]);
+    }
+
+    // Live global lens reflects updated t2 egress IP.
+    const liveGlobal = lensResultsCollectionSchema.parse(
+      await (await request(`/api/lens-results?scope=global&at=${t2}`)).json(),
+    );
+    const liveEgress = liveGlobal.items.find(
+      (item) => item.lensId === "global-egress",
+    );
+    assert.equal(liveEgress?.status, "available");
+    if (
+      liveEgress?.status === "available" &&
+      liveEgress.block.kind === "table"
+    ) {
+      assert.deepEqual(liveEgress.block.rows, [
+        { node: "nas", egress: "203.0.113.42" },
+      ]);
+    }
+  });
+});
+
+void it("enforces readonly LensNodeReader.addresses() boundaries across SDK typecheck and sandbox freeze", async () => {
+  await (
+    await createTestWorld()
+  ).run(async (world) => {
+    const request = centerRequest(world);
+    const send = archivedObserver(world);
+    const t0 = world.clock.now();
+
+    // Seed a node with no addresses yet so mutation lenses can be pushed while returning notApplicable.
+    await send({
+      observerId: "nas",
+      envelopeId: "env-nas-sys-0",
+      collectorId: "builtin:system",
+      collectorVersion: "1.0.0",
+      observedAt: t0,
+      leaseMs: 300_000,
+      output: { attributes: { "sys.hostname": "nas" } },
+    });
+
+    const { state, files } = await (
+      await request("/api/workspace/pull")
+    ).json();
+
+    // 1. ProbeNodeReader must not expose addresses().
+    const probeRejected = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "probes/bad-addresses.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Bad probe",
+  source: "nas",
+  ttlSeconds: 60,
+  evaluate(ctx) {
+    return ctx.up({ value: ctx.self.addresses().length });
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(probeRejected.status, 422);
+    assert.equal((await probeRejected.json()).code, "typecheck_failed");
+
+    // 2. AlertNodeReader must not expose addresses().
+    const alertRejected = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "alerts/bad-addresses.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  title: "Bad alert",
+  evaluate(ctx) {
+    return ctx.self.addresses().length > 0 ? ctx.warning() : ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+      },
+    });
+    assert.equal(alertRejected.status, 422);
+    assert.equal((await alertRejected.json()).code, "typecheck_failed");
+
+    // 3. LensNodeReader.addresses() array and element properties are readonly at compile time.
+    const readonlyArrayRejected = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "lenses/mutate-array.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "mutate-array",
+  title: "Mutate Array",
+  project(ctx) {
+    ctx.self.addresses().push({
+      address: "1.1.1.1",
+      scope: "global",
+      scopeKey: "global",
+      addressRole: "owned",
+      claimAuthority: "self",
+    });
+    return ctx.stat({ value: "done" });
+  },
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(readonlyArrayRejected.status, 422);
+    assert.equal((await readonlyArrayRejected.json()).code, "typecheck_failed");
+
+    const readonlyEntryRejected = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "lenses/mutate-entry.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "mutate-entry",
+  title: "Mutate Entry",
+  project(ctx) {
+    const first = ctx.self.addresses()[0];
+    if (first) first.address = "0.0.0.0";
+    return ctx.stat({ value: "done" });
+  },
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(readonlyEntryRejected.status, 422);
+    assert.equal((await readonlyEntryRejected.json()).code, "typecheck_failed");
+
+    // 4. Bypassing TypeScript at runtime hits Object.freeze on both array and entry without corrupting state.
+    const pushMutators = await request("/api/workspace/push", "POST", {
+      state,
+      files: {
+        ...files,
+        "lenses/runtime-array-mutate.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "runtime-array-mutate",
+  title: "Runtime Array Mutate",
+  project(ctx) {
+    const list = ctx.self.addresses();
+    if (list.length === 0) return ctx.notApplicable();
+    (list as unknown as Array<unknown>).push({ address: "1.1.1.1" });
+    return ctx.stat({ value: String(list.length) });
+  },
+} satisfies LensDefinition;`,
+        "lenses/runtime-entry-mutate.ts": `import type { LensDefinition } from "@enoki/sdk";
+export default {
+  scope: "node",
+  kind: "stat",
+  id: "runtime-entry-mutate",
+  title: "Runtime Entry Mutate",
+  project(ctx) {
+    const first = ctx.self.addresses()[0];
+    if (!first) return ctx.notApplicable();
+    (first as unknown as { address: string }).address = "0.0.0.0";
+    return ctx.stat({ value: first.address });
+  },
+} satisfies LensDefinition;`,
+      },
+    });
+    assert.equal(pushMutators.status, 200, await pushMutators.clone().text());
+
+    const t1 = t0 + 30_000;
+    await send({
+      observerId: "nas",
+      envelopeId: "env-nas-net-1",
+      collectorId: "builtin:network",
+      collectorVersion: "1.0.0",
+      observedAt: t1,
+      leaseMs: 300_000,
+      output: {
+        topology: {
+          globalAddresses: [
+            {
+              address: "100.75.214.123",
+              role: "owned",
+              interface: "tailscale0",
+            },
+          ],
+        },
+      },
+    });
+
+    const directory = await (await request(`/api/nodes?at=${t1}`)).json();
+    const nasId = directory.nodes.find(
+      (node: { title: string }) => node.title === "nas",
+    )?.nodeId;
+    assert.ok(nasId);
+
+    for (const lensId of ["runtime-array-mutate", "runtime-entry-mutate"]) {
+      const result = lensResultResponseSchema.parse(
+        await (
+          await request(
+            `/api/lenses/${lensId}/result?node=${encodeURIComponent(nasId)}&at=${t1}`,
+          )
+        ).json(),
+      );
+      assert.equal(result.item.status, "failed", lensId);
+      if (result.item.status === "failed") {
+        assert.equal(result.item.errorCode, "lens_evaluation_failed");
+      }
+    }
+
+    const nodeDetail = await (
+      await request(`/api/nodes/${encodeURIComponent(nasId)}?at=${t1}`)
+    ).json();
+    assert.deepEqual(
+      nodeDetail.addresses.map((entry: { address: string }) => entry.address),
+      ["100.75.214.123"],
+    );
+  });
+});

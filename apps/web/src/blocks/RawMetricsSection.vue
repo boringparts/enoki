@@ -89,7 +89,7 @@ const unitLabels: Record<MetricUnit, string> = {
           v-if="metricsQuery.data.value.metrics.length === 0"
           class="rounded-lg border border-line bg-panel px-3 py-3 text-sm text-muted"
         >
-          当前观测时刻暂无原始连续指标。
+          当前观察时刻暂无原始连续指标。
         </p>
         <ul
           v-else

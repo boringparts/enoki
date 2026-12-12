@@ -155,16 +155,18 @@ export function subscribeScreenRefresh(
   };
 }
 
+/** Parses a single `?at=<epochMs>` route query parameter into a valid observation time. */
+export function parseReplayQueryAt(query: unknown): number | undefined {
+  if (typeof query !== "string" || !/^-?\d+$/u.test(query)) return undefined;
+  const result = observedAtSchema.safeParse(Number(query));
+  return result.success ? result.data : undefined;
+}
+
 /** Stores the shared observation time in the URL and exposes the active screen `at`. */
 export function useObservationTime() {
   const route = useRoute();
   const router = useRouter();
-  const at = computed(() => {
-    const query = route.query.at;
-    if (typeof query !== "string" || !/^-?\d+$/u.test(query)) return undefined;
-    const result = observedAtSchema.safeParse(Number(query));
-    return result.success ? result.data : undefined;
-  });
+  const at = computed(() => parseReplayQueryAt(route.query.at));
   const effectiveAt: ComputedRef<number> = computed(
     () => at.value ?? liveRoundAt.value,
   );

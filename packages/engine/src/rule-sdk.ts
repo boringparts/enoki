@@ -185,6 +185,13 @@ ${attributes}
     readonly reading?: ProgrammaticReading;
     readonly activeSince: number;
   }
+  export interface LensScopedAddress {
+    readonly address: string;
+    readonly scope: "global" | "lan" | "host";
+    readonly scopeKey: string;
+    readonly addressRole: "owned" | "egress";
+    readonly claimAuthority: "self" | "neighbor";
+  }
   type TableCell = string | number | boolean | null;
   type NumericCellKey<Row> = {
     [Key in keyof Row]-?: Exclude<Row[Key], null> extends number ? Key : never;
@@ -210,6 +217,8 @@ ${attributes}
     readonly onlineState: "up" | "asleep" | "offline" | "unmanaged";
     readonly nodeIndicator: NodeIndicator;
     alerts(): Array<LensActiveAlert<N>>;
+    /** Returns converged scoped addresses for this node at the observation time. */
+    addresses(): readonly LensScopedAddress[];
     attr<K extends keyof A & string>(key: K): A[K] | undefined;
     attr<T = unknown>(key: string & {}): T | undefined;
     metric(key: M | (string & {})): number | undefined;

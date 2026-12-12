@@ -2,7 +2,7 @@
 import ScalarBlockGridSkeleton from "./ScalarBlockGridSkeleton.vue";
 
 defineProps<{
-  /** Adapts probe row and address density for narrower topology drawers. */
+  /** Adapts probe row density for narrower topology drawers. */
   compact?: boolean;
 }>();
 </script>
@@ -16,18 +16,12 @@ defineProps<{
         <div class="h-6 w-16 animate-pulse rounded-full bg-line/60" />
         <div class="h-6 w-20 animate-pulse rounded-full bg-line/60" />
       </div>
-      <div class="flex flex-wrap gap-2 pt-1.5">
-        <div
-          v-for="chip in compact ? 2 : 3"
-          :key="chip"
-          class="h-7 w-36 animate-pulse rounded-md border border-line bg-panel"
-        />
-      </div>
     </div>
 
     <div class="flex gap-4 border-b border-line pb-2">
-      <div class="h-5 w-14 animate-pulse rounded bg-line/60" />
-      <div class="h-5 w-20 animate-pulse rounded bg-line/50" />
+      <div class="h-5 w-10 animate-pulse rounded bg-line/60" />
+      <div class="h-5 w-10 animate-pulse rounded bg-line/50" />
+      <div class="h-5 w-10 animate-pulse rounded bg-line/50" />
     </div>
 
     <div class="space-y-5">

@@ -903,16 +903,19 @@ it("merges network wait and elkjs layout into one steady centered card on Topolo
     0,
   );
 
-  // 4. Release layout -> click west-0 -> right drawer shows compact NodeSkeleton (zero "正在加载…").
+  // 4. Release layout -> click west-0 -> right drawer shows compact NodeSkeleton (zero "正在加载…", no address chip row).
   workers.controls[0]!.release();
   const westTile = page.getByRole("link", { name: "west-0", exact: true });
   await expect.element(westTile).toBeVisible();
   await westTile.click();
   const drawer = page.getByRole("dialog", { name: "west-0" });
-  await expect
-    .element(drawer.getByRole("status", { name: "内容加载中" }))
-    .toBeVisible();
+  const drawerLoading = drawer.getByRole("status", { name: "内容加载中" });
+  await expect.element(drawerLoading).toBeVisible();
   expect(drawer.getByText("正在加载…").query()).toBeNull();
+  const skeletonHeader = drawerLoading
+    .element()
+    .querySelector('[aria-hidden="true"]')?.firstElementChild;
+  expect(skeletonHeader?.children).toHaveLength(3);
 
   // 5. While drawer is open, time switch preserves existing layout (no blocking overlay flash).
   workers.setHold(true);

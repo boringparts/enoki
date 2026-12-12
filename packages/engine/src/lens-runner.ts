@@ -15,6 +15,7 @@ import {
   type NodeIndicator,
   type ProgrammaticReading,
   type Provenance,
+  type ScopedAddress,
   type SemanticUnitKind,
   type ViewBlock,
 } from "@enoki/core";
@@ -44,6 +45,7 @@ export type LensNode = {
   onlineState: "up" | "asleep" | "offline" | "unmanaged";
   nodeIndicator?: NodeIndicator;
   alerts?: readonly LensAlertSnapshot[];
+  addresses?: readonly ScopedAddress[];
 };
 export type LensRead = (
   | {
@@ -813,6 +815,15 @@ function runLens(
       activeSince: alert.activeSince,
     });
   }
+  function freezeScopedAddress(entry: ScopedAddress) {
+    return Object.freeze({
+      address: entry.address,
+      scope: entry.scope,
+      scopeKey: entry.scopeKey,
+      addressRole: entry.addressRole,
+      claimAuthority: entry.claimAuthority,
+    });
+  }
   function freezeProbeSnapshot(snapshot: AlertProbeSnapshot) {
     const reading = freezeReading(snapshot.reading);
     return Object.freeze({
@@ -852,6 +863,9 @@ function runLens(
         : Object.freeze(
             preInjectedAlerts.filter((alert) => alert.subjectNodeId === nodeId),
           );
+    const nodeAddresses = Object.freeze(
+      (node.addresses ?? []).map((entry) => freezeScopedAddress(entry)),
+    );
     const attr = (key: string) =>
       scalar({ nodeId, kind: "attr", key, relative })?.value;
     return Object.freeze({
@@ -860,6 +874,7 @@ function runLens(
       onlineState,
       nodeIndicator,
       alerts: () => nodeAlerts,
+      addresses: () => nodeAddresses,
       attr,
       metric: (key: string) =>
         scalar({ nodeId, kind: "metric", key, relative })?.value,
@@ -960,6 +975,7 @@ function runLens(
     onlineState: "unmanaged",
     nodeIndicator: "unmanaged",
     alerts: [],
+    addresses: [],
   };
   const units = Object.freeze({
     ...Object.fromEntries(
