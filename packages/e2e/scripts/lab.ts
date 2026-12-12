@@ -19,6 +19,8 @@ const [action, scenario, ...extra] = process.argv.slice(2);
 const start = scenario && scenarios.get(scenario);
 if (action === "clean" && scenario === undefined) {
   await LabRun.clean();
+} else if (action === "clean:all" && scenario === undefined) {
+  await LabRun.cleanAll();
 } else if (action === "up" && start && !extra.length) {
   await withLab(async (run, signal) => {
     await phase(run, `Starting resident ${scenario}`);
@@ -43,6 +45,6 @@ if (action === "clean" && scenario === undefined) {
   });
 } else {
   throw new Error(
-    `Usage: lab up <${[...scenarios.keys()].join("|")}> | lab clean`,
+    `Usage: lab up <${[...scenarios.keys()].join("|")}> | lab clean | lab clean:all`,
   );
 }

@@ -32,11 +32,20 @@ export function command(
   options: {
     readonly timeout?: number;
     readonly env?: NodeJS.ProcessEnv;
+    readonly signal?: AbortSignal;
   } = {},
 ) {
   return new Promise<string>((resolve, reject) => {
     if (interruption) {
       reject(interruption);
+      return;
+    }
+    if (options.signal?.aborted) {
+      reject(
+        options.signal.reason instanceof Error
+          ? options.signal.reason
+          : new Error(String(options.signal.reason ?? "Command aborted")),
+      );
       return;
     }
     const child = execFile(
@@ -46,9 +55,14 @@ export function command(
         timeout: options.timeout ?? 30_000,
         maxBuffer: 16 * 1024 * 1024,
         ...(options.env === undefined ? {} : { env: options.env }),
+        ...(options.signal === undefined ? {} : { signal: options.signal }),
       },
       (error, stdout, stderr) => {
-        if (error)
+        if (error) {
+          if (interruption) {
+            reject(interruption);
+            return;
+          }
           reject(
             new Error(
               redact(
@@ -56,7 +70,7 @@ export function command(
               ),
             ),
           );
-        else resolve(stdout.trimEnd());
+        } else resolve(stdout.trimEnd());
       },
     );
     child.stdin?.on("error", () => {});

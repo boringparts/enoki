@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { pruneSupersededLabImages, resolveWorkspaceDigest } from "./images.ts";
+
 const run = promisify(execFile);
 const directory = new URL("../../.local/", import.meta.url);
 const buildRecord = new URL("production.json", directory);
+// Obsolete single-line image ID file replaced by `production.json`.
+const legacyBuildRecord = new URL("production-image", directory);
 
 /** A production image and its root compose file, recorded by the root image preparation task. */
 export type ProductionBuild = {
@@ -49,7 +53,7 @@ export async function packedCli(
 }
 
 if (import.meta.main) {
-  const [, , command, id, composeFile] = process.argv;
+  const [, , command, id, composeFile, workspaceArg] = process.argv;
   assert(
     command === "--record-build" &&
       id &&
@@ -64,4 +68,8 @@ if (import.meta.main) {
     JSON.stringify({ image: id, composeFile } satisfies ProductionBuild) + "\n",
   );
   await rename(temporary, buildRecord);
+  await rm(legacyBuildRecord, { force: true });
+  await pruneSupersededLabImages("center", id, {
+    workspace: workspaceArg || resolveWorkspaceDigest(),
+  });
 }

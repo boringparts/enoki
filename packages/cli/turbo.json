@@ -63,6 +63,12 @@
       "outputs": [],
       "cache": false,
       "tags": ["work:preparation"]
+    },
+    "lab:cli:clean": {
+      "inputs": ["$TURBO_DEFAULT$"],
+      "outputs": [],
+      "cache": false,
+      "tags": ["work:on-demand"]
     }
   }
 }

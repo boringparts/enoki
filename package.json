@@ -16,7 +16,9 @@
     "dev": "turbo run dev",
     "publication:pack": "turbo run build && changeset pack --out-dir .changeset/packed",
     "publication:publish": "changeset publish --from-pack-dir .changeset/packed",
-    "lab:center:prepare": "node scripts/prepare-center.ts"
+    "lab:center:prepare": "node scripts/prepare-center.ts",
+    "lab:clean": "pnpm --filter @enoki/e2e run lab:clean",
+    "lab:clean:all": "pnpm --filter @enoki/e2e run lab:clean:all && pnpm --filter @boringparts/enoki run lab:cli:clean"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:",

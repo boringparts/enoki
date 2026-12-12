@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
 import {
@@ -19,12 +18,10 @@ import {
 import { readScenarioSamples } from "@enoki/test-scenarios";
 
 import { command, redact, secret, until } from "./command.ts";
+import { withSignalGuard } from "./lifecycle.ts";
 import { productionBuild } from "./production.ts";
+import { LabRun, reapComposeResources } from "./run.ts";
 
-const local = fileURLToPath(new URL("../../.local/", import.meta.url));
-const evidence = fileURLToPath(
-  new URL("../../test-results/compose-gate/", import.meta.url),
-);
 const emptyProject = { containers: [], networks: [], volumes: [] } as const;
 
 type ComposeCenter = {
@@ -34,6 +31,20 @@ type ComposeCenter = {
   readonly env: NodeJS.ProcessEnv;
   readonly url: URL;
   readonly token: string;
+};
+
+export type ComposeVerificationResult = {
+  readonly project: string;
+  readonly envDir: string;
+  readonly evidence: string;
+  readonly lockFile: string;
+};
+
+export type ComposeVerificationOptions = {
+  readonly onReady?: (
+    info: ComposeVerificationResult,
+    signal: AbortSignal,
+  ) => Promise<void>;
 };
 
 function composeEnvironment(): NodeJS.ProcessEnv {
@@ -54,6 +65,7 @@ function compose(
   center: Pick<ComposeCenter, "project" | "composeFile" | "envFile" | "env">,
   args: string[],
   timeout = 120_000,
+  signal?: AbortSignal,
 ): Promise<string> {
   return command(
     "docker",
@@ -68,7 +80,11 @@ function compose(
       ...args,
     ],
     undefined,
-    { env: center.env, timeout },
+    {
+      env: center.env,
+      timeout,
+      ...(signal === undefined ? {} : { signal }),
+    },
   );
 }
 
@@ -86,7 +102,7 @@ async function loopbackPort(): Promise<number> {
   return address.port;
 }
 
-async function projectResources(project: string) {
+export async function composeProjectResources(project: string) {
   const filter = `label=com.docker.compose.project=${project}`;
   const list = async (kind: "container" | "network" | "volume") =>
     (
@@ -109,12 +125,17 @@ async function projectResources(project: string) {
   };
 }
 
-async function waitHealthy(center: ComposeCenter) {
+function requestSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  const timer = AbortSignal.timeout(timeoutMs);
+  return signal === undefined ? timer : AbortSignal.any([timer, signal]);
+}
+
+async function waitHealthy(center: ComposeCenter, signal?: AbortSignal) {
   return until(
     "compose center health",
     async () => {
       const response = await fetch(new URL("/api/health", center.url), {
-        signal: AbortSignal.timeout(2000),
+        signal: requestSignal(2000, signal),
       });
       return { status: response.status, body: await response.json() };
     },
@@ -136,26 +157,33 @@ async function json<T>(
   center: ComposeCenter,
   path: string,
   headers: Record<string, string> = adminHeaders(center),
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch(new URL(path, center.url), {
     headers,
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal(10_000, signal),
   });
   assert.equal(response.status, 200, `GET ${path}`);
   return (await response.json()) as T;
 }
 
-async function verifyMissingToken(center: ComposeCenter, envFile: string) {
+async function verifyMissingToken(
+  center: ComposeCenter,
+  envFile: string,
+  signal: AbortSignal,
+) {
   let failure: unknown;
   try {
     await compose(
       { ...center, envFile },
       ["up", "-d", "--wait", "--wait-timeout", "5"],
       60_000,
+      signal,
     );
   } catch (error) {
     failure = error;
   }
+  signal.throwIfAborted();
   assert.ok(
     failure instanceof Error,
     "Compose must reject a missing ENOKI_ADMIN_TOKEN",
@@ -163,15 +191,15 @@ async function verifyMissingToken(center: ComposeCenter, envFile: string) {
   assert.match(failure.message, /ENOKI_ADMIN_TOKEN/u);
   assert.match(failure.message, /set ENOKI_ADMIN_TOKEN in \.env/u);
   assert.deepEqual(
-    await projectResources(center.project),
+    await composeProjectResources(center.project),
     emptyProject,
     "A rejected compose configuration must not create project resources",
   );
 }
 
-async function verifyHttpSurface(center: ComposeCenter) {
+async function verifyHttpSurface(center: ComposeCenter, signal: AbortSignal) {
   const index = await fetch(new URL("/", center.url), {
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal(10_000, signal),
   });
   assert.equal(index.status, 200);
   assert.match(index.headers.get("content-type") ?? "", /text\/html/u);
@@ -180,34 +208,43 @@ async function verifyHttpSurface(center: ComposeCenter) {
   const assetPath = /src="(\/assets\/[^"]+\.js)"/u.exec(html)?.[1];
   assert.ok(assetPath, "Static index must reference a built JavaScript asset");
   const asset = await fetch(new URL(assetPath, center.url), {
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal(10_000, signal),
   });
   assert.equal(asset.status, 200);
   assert.match(asset.headers.get("content-type") ?? "", /javascript/u);
   await asset.body?.cancel();
 
   const unauthorized = await fetch(new URL("/api/topology", center.url), {
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal(10_000, signal),
   });
   assert.equal(unauthorized.status, 401);
   assert.deepEqual(await unauthorized.json(), { code: "unauthorized" });
   const unauthorizedDiag = await fetch(
     new URL("/api/diagnostics", center.url),
-    { signal: AbortSignal.timeout(10_000) },
+    { signal: requestSignal(10_000, signal) },
   );
   assert.equal(unauthorizedDiag.status, 401);
   const authorized = await fetch(
     new URL("/api/topology?include=status,probeLinks", center.url),
-    { headers: adminHeaders(center), signal: AbortSignal.timeout(10_000) },
+    {
+      headers: adminHeaders(center),
+      signal: requestSignal(10_000, signal),
+    },
   );
   assert.equal(authorized.status, 200);
   topologyGraphSchema.parse(await authorized.json());
-  activeAlertsResponseSchema.parse(await json(center, "/api/alerts"));
-  probeResultsCollectionSchema.parse(await json(center, "/api/probe-results"));
-  diagnosticsSnapshotSchema.parse(await json(center, "/api/diagnostics"));
+  activeAlertsResponseSchema.parse(
+    await json(center, "/api/alerts", undefined, signal),
+  );
+  probeResultsCollectionSchema.parse(
+    await json(center, "/api/probe-results", undefined, signal),
+  );
+  diagnosticsSnapshotSchema.parse(
+    await json(center, "/api/diagnostics", undefined, signal),
+  );
 }
 
-async function writeData(center: ComposeCenter) {
+async function writeData(center: ComposeCenter, signal: AbortSignal) {
   const [sample] = readScenarioSamples(
     "all-in-one",
     { observerId: "router", collectorId: "builtin:system" },
@@ -218,7 +255,7 @@ async function writeData(center: ComposeCenter) {
     method: "POST",
     headers: { ...adminHeaders(center), "Content-Type": "application/json" },
     body: JSON.stringify({ observerId: sample.observerId }),
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal(10_000, signal),
   });
   assert.equal(issuance.status, 201);
   const { edgeToken } = issuedEdgeTokenSchema.parse(await issuance.json());
@@ -231,7 +268,7 @@ async function writeData(center: ComposeCenter) {
       "Content-Encoding": "gzip",
     },
     body: gzipSync(JSON.stringify(sample)),
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal(10_000, signal),
   });
   assert.equal(ingestion.status, 202);
   assert.deepEqual(await ingestion.json(), { ok: true });
@@ -240,7 +277,7 @@ async function writeData(center: ComposeCenter) {
     "compose center recorded node",
     async () =>
       topologyGraphSchema.parse(
-        await json(center, "/api/topology?include=status"),
+        await json(center, "/api/topology?include=status", undefined, signal),
       ),
     (value) => value.nodes.length > 0,
     30_000,
@@ -255,7 +292,7 @@ async function writeData(center: ComposeCenter) {
       verdict: "Observation and knowledge data survive a compose restart",
       nodeIds: [nodeId],
     }),
-    signal: AbortSignal.timeout(10_000),
+    signal: requestSignal(10_000, signal),
   });
   assert.equal(created.status, 201);
   const entry = await fetch(
@@ -267,7 +304,7 @@ async function writeData(center: ComposeCenter) {
         kind: "finding",
         text: "Written before the compose restart",
       }),
-      signal: AbortSignal.timeout(10_000),
+      signal: requestSignal(10_000, signal),
     },
   );
   assert.equal(entry.status, 201);
@@ -277,23 +314,24 @@ async function writeData(center: ComposeCenter) {
 async function verifyPersistentData(
   center: ComposeCenter,
   expected: Awaited<ReturnType<typeof writeData>>,
+  signal: AbortSignal,
 ) {
   const tokens = edgeTokenListResponseSchema.parse(
-    await json(center, "/api/edge-tokens"),
+    await json(center, "/api/edge-tokens", undefined, signal),
   );
   assert.ok(
     tokens.tokens.some((token) => token.observerId === expected.observerId),
     "Edge credential must survive the compose restart",
   );
   const graph = topologyGraphSchema.parse(
-    await json(center, "/api/topology?include=status"),
+    await json(center, "/api/topology?include=status", undefined, signal),
   );
   assert.ok(
     graph.nodes.some((node) => node.nodeId === expected.nodeId),
     "Observed node must survive the compose restart",
   );
   const record = caseRecordSchema.parse(
-    await json(center, "/api/cases/compose-gate"),
+    await json(center, "/api/cases/compose-gate", undefined, signal),
   );
   assert.deepEqual(record.nodeIds, [expected.nodeId]);
   assert.equal(
@@ -304,13 +342,17 @@ async function verifyPersistentData(
   assert.equal(record.entries[0]?.text, "Written before the compose restart");
 }
 
-async function saveEvidence(center: ComposeCenter, failure: unknown) {
-  await mkdir(evidence, { recursive: true, mode: 0o700 });
+async function saveEvidence(
+  center: ComposeCenter,
+  evidenceDir: string,
+  failure: unknown,
+) {
+  await mkdir(evidenceDir, { recursive: true, mode: 0o700 });
   const message =
     failure instanceof Error
       ? (failure.stack ?? failure.message)
       : String(failure);
-  await writeFile(join(evidence, "failure.log"), redact(message) + "\n", {
+  await writeFile(join(evidenceDir, "failure.log"), redact(message) + "\n", {
     flag: "a",
   });
   for (const [name, args] of [
@@ -319,10 +361,10 @@ async function saveEvidence(center: ComposeCenter, failure: unknown) {
   ] as const) {
     try {
       const output = await compose(center, [...args], 60_000);
-      await writeFile(join(evidence, name), redact(output));
+      await writeFile(join(evidenceDir, name), redact(output));
     } catch (error) {
       await writeFile(
-        join(evidence, name),
+        join(evidenceDir, name),
         redact(`Could not capture compose ${args[0]}: ${String(error)}\n`),
       );
     }
@@ -332,107 +374,169 @@ async function saveEvidence(center: ComposeCenter, failure: unknown) {
 /**
  * Deploys the production image through the root compose file, then verifies its HTTP surface,
  * restart persistence and teardown. The root image preparation task records the compose path.
+ *
+ * When `options.onReady` is provided, it runs after `compose up --wait` and `/api/health` succeed,
+ * receiving the run metadata and interruption `AbortSignal`. Returns the resolved project and path
+ * metadata once teardown succeeds cleanly.
  */
-export async function verifyComposeDeployment(): Promise<void> {
+export async function verifyComposeDeployment(
+  options: ComposeVerificationOptions = {},
+): Promise<ComposeVerificationResult> {
   const { image, composeFile } = await productionBuild();
-  const project = `enoki-gate-${randomUUID()}`;
+  const lease = await LabRun.reserveCompose();
+  const info: ComposeVerificationResult = {
+    project: lease.project,
+    envDir: lease.envDir,
+    evidence: lease.evidence,
+    lockFile: lease.lockFile,
+  };
   const token = secret(randomBytes(32).toString("base64url"));
   const port = await loopbackPort();
-  await mkdir(local, { recursive: true, mode: 0o700 });
-  const directory = await mkdtemp(join(local, "compose-"));
-  const baseEnvironment = [
-    `ENOKI_IMAGE=${image}`,
-    `ENOKI_BIND=127.0.0.1:${port}`,
-  ].join("\n");
-  const envFile = join(directory, "center.env");
-  const missingTokenFile = join(directory, "missing-token.env");
-  await writeFile(envFile, `${baseEnvironment}\nENOKI_ADMIN_TOKEN=${token}\n`, {
-    mode: 0o600,
-  });
-  await writeFile(missingTokenFile, `${baseEnvironment}\n`, { mode: 0o600 });
+  const envFile = join(lease.envDir, "center.env");
+  const missingTokenFile = join(lease.envDir, "missing-token.env");
   const center: ComposeCenter = {
-    project,
+    project: lease.project,
     composeFile,
     envFile,
     env: composeEnvironment(),
     url: new URL(`http://127.0.0.1:${port}`),
     token,
   };
+  let envPrepared = false;
 
-  let failure: unknown;
-  try {
-    await verifyMissingToken(center, missingTokenFile);
-    await compose(
-      center,
-      ["up", "-d", "--wait", "--wait-timeout", "90"],
-      180_000,
-    );
-    const mapping = await compose(center, ["port", "center", "3000"]);
-    assert.equal(mapping, `127.0.0.1:${port}`);
-    await waitHealthy(center);
-    const [container] = (await compose(center, ["ps", "-q", "center"])).split(
-      "\n",
-    );
-    assert.ok(container, "Compose must expose the center container");
-    const mounts = await command("docker", [
-      "inspect",
-      "-f",
-      "{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}} {{end}}",
-      container,
-    ]);
-    assert.ok(
-      mounts.includes(`volume:${project}_enoki-data:/data`),
-      `Expected the named data volume, got: ${mounts}`,
-    );
-    const processStatus = await command("docker", [
-      "exec",
-      container,
-      "cat",
-      "/proc/1/status",
-    ]);
-    assert.match(processStatus, /^Uid:\s+[1-9]\d*\s+[1-9]\d*\s+/mu);
-
-    await verifyHttpSurface(center);
-    const expected = await writeData(center);
-    await compose(center, ["restart"], 120_000);
-    await waitHealthy(center);
-    await verifyPersistentData(center, expected);
-
-    await compose(center, ["stop", "--timeout", "30"], 60_000);
-    assert.equal(
-      await command("docker", [
-        "inspect",
-        "-f",
-        "{{.State.ExitCode}}",
-        container,
-      ]),
-      "0",
-      "SIGTERM must stop the center gracefully",
-    );
-    await compose(center, ["down", "--volumes", "--remove-orphans"], 120_000);
-    assert.deepEqual(
-      await projectResources(project),
-      emptyProject,
-      "Compose teardown must remove containers, networks and temporary volumes",
-    );
-  } catch (error) {
-    failure = error;
-    try {
-      await saveEvidence(center, error);
-    } catch (evidenceError) {
-      process.stderr.write(
-        `Could not save compose evidence: ${String(evidenceError)}\n`,
+  return withSignalGuard(
+    async (signal) => {
+      await mkdir(lease.envDir, { recursive: true, mode: 0o700 });
+      const baseEnvironment = [
+        `ENOKI_IMAGE=${image}`,
+        `ENOKI_BIND=127.0.0.1:${port}`,
+      ].join("\n");
+      await writeFile(
+        envFile,
+        `${baseEnvironment}\nENOKI_ADMIN_TOKEN=${token}\n`,
+        { mode: 0o600 },
       );
-    }
-    try {
-      await compose(center, ["down", "--volumes", "--remove-orphans"], 120_000);
-    } catch (cleanupError) {
-      process.stderr.write(
-        `Could not clean the compose project: ${String(cleanupError)}\n`,
+      await writeFile(missingTokenFile, `${baseEnvironment}\n`, {
+        mode: 0o600,
+      });
+      envPrepared = true;
+
+      await verifyMissingToken(center, missingTokenFile, signal);
+      await compose(
+        center,
+        ["up", "-d", "--wait", "--wait-timeout", "90"],
+        180_000,
+        signal,
       );
-    }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-  if (failure !== undefined) throw failure;
+      const mapping = await compose(
+        center,
+        ["port", "center", "3000"],
+        120_000,
+        signal,
+      );
+      assert.equal(mapping, `127.0.0.1:${port}`);
+      await waitHealthy(center, signal);
+
+      if (options.onReady !== undefined) {
+        await options.onReady(info, signal);
+      }
+
+      const [container] = (
+        await compose(center, ["ps", "-q", "center"], 120_000, signal)
+      ).split("\n");
+      assert.ok(container, "Compose must expose the center container");
+      const mounts = await command(
+        "docker",
+        [
+          "inspect",
+          "-f",
+          "{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}} {{end}}",
+          container,
+        ],
+        undefined,
+        { signal },
+      );
+      assert.ok(
+        mounts.includes(`volume:${lease.project}_enoki-data:/data`),
+        `Expected the named data volume, got: ${mounts}`,
+      );
+      const processStatus = await command(
+        "docker",
+        ["exec", container, "cat", "/proc/1/status"],
+        undefined,
+        { signal },
+      );
+      assert.match(processStatus, /^Uid:\s+[1-9]\d*\s+[1-9]\d*\s+/mu);
+
+      await verifyHttpSurface(center, signal);
+      const expected = await writeData(center, signal);
+      await compose(center, ["restart"], 120_000, signal);
+      await waitHealthy(center, signal);
+      await verifyPersistentData(center, expected, signal);
+
+      await compose(center, ["stop", "--timeout", "30"], 60_000, signal);
+      assert.equal(
+        await command(
+          "docker",
+          ["inspect", "-f", "{{.State.ExitCode}}", container],
+          undefined,
+          { signal },
+        ),
+        "0",
+        "SIGTERM must stop the center gracefully",
+      );
+      await compose(
+        center,
+        ["down", "--volumes", "--remove-orphans"],
+        120_000,
+        signal,
+      );
+      assert.deepEqual(
+        await composeProjectResources(lease.project),
+        emptyProject,
+        "Compose teardown must remove containers, networks and temporary volumes",
+      );
+      return info;
+    },
+    async (failure) => {
+      let cleanTeardown = failure === undefined;
+      try {
+        if (failure !== undefined) {
+          try {
+            await saveEvidence(center, lease.evidence, failure);
+          } catch (evidenceError) {
+            process.stderr.write(
+              `Could not save compose evidence: ${String(evidenceError)}\n`,
+            );
+          }
+          try {
+            if (envPrepared) {
+              await compose(
+                center,
+                ["down", "--volumes", "--remove-orphans"],
+                120_000,
+              );
+            }
+          } catch (cleanupError) {
+            process.stderr.write(
+              `Could not clean the compose project via compose down: ${String(cleanupError)}\n`,
+            );
+          }
+          const remaining = await reapComposeResources(lease.project);
+          if (remaining.length > 0) {
+            process.stderr.write(
+              `Could not clean residual compose resources: ${remaining.join("\n")}\n`,
+            );
+          }
+          const resources = await composeProjectResources(lease.project);
+          cleanTeardown =
+            resources.containers.length === 0 &&
+            resources.networks.length === 0 &&
+            resources.volumes.length === 0;
+        }
+      } finally {
+        await lease.release(cleanTeardown);
+      }
+    },
+  );
 }

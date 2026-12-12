@@ -13,6 +13,7 @@
     "test:e2e": "playwright test",
     "lab:up": "node scripts/lab.ts up",
     "lab:clean": "node scripts/lab.ts clean",
+    "lab:clean:all": "node scripts/lab.ts clean:all",
     "lab:images:prepare": "node scripts/prepare-images.ts",
     "lab:snapshots:refresh": "node scripts/refresh-snapshots.ts"
   },
