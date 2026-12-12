@@ -1,5 +1,12 @@
 # @boringparts/enoki
 
+## 0.4.0
+
+### Minor Changes
+
+- Split node detail and topology drawer views into auto-hiding overview, network, collection, and guardrail tabs, move scoped addresses out of the node header with host addresses collapsed by default, and expose readonly `LensNodeReader.addresses()` in `@enoki/sdk`.
+- Render web UI timestamps, charts, timeline inputs, and 90-day probe availability tables in the browser's local timezone, and add an optional IANA `tz` query parameter to probe availability HTTP endpoints.
+
 ## 0.3.0
 
 ### Minor Changes
