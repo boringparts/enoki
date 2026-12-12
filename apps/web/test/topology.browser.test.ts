@@ -1,7 +1,7 @@
 import type { ProbeDefinitionResponse, ProbeLink } from "@enoki/core";
 import { beforeEach, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
@@ -301,7 +301,7 @@ it("renders uniform single-line tiles without fetching node lens results", async
   for (const tile of tiles.elements()) expect(tile.children).toHaveLength(2);
 });
 
-it("renders an equal-size fit and probe-link icon toolbar with shared tooltips", async () => {
+it("keeps fit and the probe toggle together at the desktop top left", async () => {
   await page.viewport(1100, 820);
   const topology = topologyWithStatus(networkSurface());
   const router = createRouter({
@@ -324,6 +324,11 @@ it("renders an equal-size fit and probe-link icon toolbar with shared tooltips",
   expect(fitBox.width).toBeCloseTo(toggleBox.width, 1);
   expect(fitBox.height).toBeCloseTo(toggleBox.height, 1);
   expect(fitBox.width).toBeCloseTo(fitBox.height, 1);
+  const rect = canvas.element().getBoundingClientRect();
+  expect(fitBox.left - rect.left).toBeCloseTo(12, 1);
+  expect(fitBox.top - rect.top).toBeCloseTo(12, 1);
+  expect(toggleBox.left - fitBox.right).toBeCloseTo(8, 1);
+  expect(toggleBox.top - rect.top).toBeCloseTo(12, 1);
 
   await userEvent.tab();
   expect(document.activeElement).toBe(fit.element());
@@ -339,7 +344,6 @@ it("renders an equal-size fit and probe-link icon toolbar with shared tooltips",
 
   const svg = canvas.element() as unknown as SVGSVGElement;
   const initialViewBox = svg.getAttribute("viewBox");
-  const rect = canvas.element().getBoundingClientRect();
   canvas.element().dispatchEvent(
     new WheelEvent("wheel", {
       deltaY: -240,
@@ -353,6 +357,387 @@ it("renders an equal-size fit and probe-link icon toolbar with shared tooltips",
   expect(svg.getAttribute("viewBox")).not.toBe(initialViewBox);
   await fit.click();
   expect(svg.getAttribute("viewBox")).toBe(initialViewBox);
+});
+
+it("offers fixed step-zoom buttons on a wide touch viewport and zooms around the canvas center", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(390, 700);
+  const session = cdp();
+  onTestFinished(async () => {
+    await session.send("Emulation.setTouchEmulationEnabled", {
+      enabled: false,
+    });
+  });
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/topology", component: TopologyCanvas },
+      { path: "/nodes/:nodeId", component: { render: () => null } },
+    ],
+  });
+  await router.push("/topology");
+  await render(TopologyCanvas, {
+    props: {
+      topology: topologyWithStatus(networkSurface()),
+      selected: undefined,
+    },
+    global: { plugins: [router] },
+  });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const tile = canvas.getByRole("link", { name: "west-0", exact: true });
+  const fit = page.getByRole("button", { name: "适应画布" });
+  const zoomIn = page.getByRole("button", { name: "放大拓扑" });
+  const zoomOut = page.getByRole("button", { name: "缩小拓扑" });
+  await expect.element(tile).toBeVisible();
+  const svg = canvas.element() as unknown as SVGSVGElement;
+  const viewAspect = () =>
+    svg.viewBox.baseVal.width / svg.viewBox.baseVal.height;
+  expect(zoomIn.query()).toBeNull();
+  expect(zoomOut.query()).toBeNull();
+  expect(
+    fit.element().getBoundingClientRect().left -
+      canvas.element().getBoundingClientRect().left,
+  ).toBeCloseTo(12, 1);
+
+  await page.viewport(1100, 820);
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await expect.poll(viewAspect).toBeCloseTo(1100 / 820, 4);
+  await expect.element(tile).toBeVisible();
+  await expect.element(zoomIn).toBeVisible();
+  await expect.element(zoomOut).toBeVisible();
+  const viewport = canvas.element().getBoundingClientRect();
+  const before = tile.element().getBoundingClientRect();
+  const centerX = viewport.left + viewport.width / 2;
+  const centerY = viewport.top + viewport.height / 2;
+  const buttons = zoomIn.element().getBoundingClientRect();
+  expect(viewport.right - buttons.right).toBeLessThan(24);
+  expect(viewport.bottom - buttons.bottom).toBeLessThan(24);
+  expect(fit.element().getBoundingClientRect().top).toBeCloseTo(buttons.top, 1);
+  expect(fit.element().getBoundingClientRect().right).toBeLessThan(
+    zoomOut.element().getBoundingClientRect().left,
+  );
+  expect(zoomOut.element().getBoundingClientRect().right).toBeLessThan(
+    buttons.left,
+  );
+
+  (zoomIn.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard("{Enter}");
+  const closer = tile.element().getBoundingClientRect();
+  expect(closer.width / before.width).toBeCloseTo(1.25, 2);
+  expect(closer.x).toBeCloseTo(centerX + 1.25 * (before.x - centerX), 1);
+  expect(closer.y).toBeCloseTo(centerY + 1.25 * (before.y - centerY), 1);
+  await zoomOut.click();
+  expect(tile.element().getBoundingClientRect().width).toBeCloseTo(
+    before.width,
+    1,
+  );
+
+  for (const [deltaY, limit] of [
+    [-100_000, zoomIn],
+    [100_000, zoomOut],
+  ] as const) {
+    canvas
+      .element()
+      .dispatchEvent(new WheelEvent("wheel", { deltaY, cancelable: true }));
+    await expect.element(limit).toBeDisabled();
+  }
+  await fit.click();
+  expect(tile.element().getBoundingClientRect().width).toBeCloseTo(
+    before.width,
+    1,
+  );
+
+  await page.viewport(860, 110);
+  await expect.poll(viewAspect).toBeCloseTo(860 / 110, 4);
+  await expect.element(tile).toBeVisible();
+  await expect.element(zoomOut).toBeDisabled();
+  const tinyFit = tile.element().getBoundingClientRect().width;
+  await zoomIn.click();
+  expect(tile.element().getBoundingClientRect().width / tinyFit).toBeCloseTo(
+    1.25,
+    2,
+  );
+});
+
+it("adjusts the zoom-out limit to the current drawing after a same-view refresh", async () => {
+  await page.viewport(860, 440);
+  const surface = networkSurface();
+  const nodes = Array.from({ length: 180 }, (_, index) => ({
+    ...surface.nodes[0]!,
+    title: `Chain ${index}`,
+    nodeId: `chain-${index}`,
+    href: `/nodes/chain-${index}`,
+    lanScopes: [],
+  }));
+  const single = {
+    ...surface,
+    nodes: nodes.slice(0, 1),
+    lanScopes: [],
+    links: [],
+    probeLinks: [],
+  };
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/:pathMatch(.*)*", component: TopologyCanvas }],
+  });
+  await router.push("/topology");
+  const view = await render(TopologyCanvas, {
+    props: { topology: topologyWithStatus(single), selected: undefined },
+    global: { plugins: [router] },
+  });
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const first = canvas.getByRole("link", { name: "Chain 0", exact: true });
+  await expect.element(first).toBeVisible();
+  const initial = first.element().getBoundingClientRect().width;
+  canvas.element().dispatchEvent(
+    new WheelEvent("wheel", {
+      deltaY: -80,
+      clientX: 204,
+      clientY: 180,
+      cancelable: true,
+    }),
+  );
+  await expect
+    .poll(() => first.element().getBoundingClientRect().width)
+    .toBeGreaterThan(initial);
+  const zoomed = canvas.element().getAttribute("viewBox");
+
+  const links = nodes.slice(1).map((node, index) => ({
+    kind: "gateway" as const,
+    linkId: `chain-link-${index}`,
+    sourceId: nodes[index]!.nodeId,
+    targetId: node.nodeId,
+  }));
+  await view.rerender({
+    topology: topologyWithStatus({
+      ...single,
+      at: single.at + 1000,
+      nodes,
+      links,
+    }),
+  });
+  await expect
+    .element(canvas.getByRole("link", { name: "Chain 179", exact: true }))
+    .toBeInTheDocument();
+  expect(canvas.element().getAttribute("viewBox")).toBe(zoomed);
+
+  canvas
+    .element()
+    .dispatchEvent(
+      new WheelEvent("wheel", { deltaY: 100_000, cancelable: true }),
+    );
+  await nextTick();
+  const atLimit = first.element().getBoundingClientRect().width;
+  await page.getByRole("button", { name: "适应画布" }).click();
+  expect(atLimit).toBeCloseTo(first.element().getBoundingClientRect().width, 2);
+});
+
+it("pinches from a node and probe link, continues panning after lifting a finger, and accepts the next tap", async ({
+  onTestFinished,
+}) => {
+  await page.viewport(860, 700);
+  const session = cdp();
+  await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  onTestFinished(async () => {
+    await session
+      .send("Input.dispatchTouchEvent", {
+        type: "touchCancel",
+        touchPoints: [],
+      })
+      .catch(() => {});
+    await session.send("Emulation.setTouchEmulationEnabled", {
+      enabled: false,
+    });
+  });
+
+  const surface = networkSurface();
+  const probe = surface.probeLinks![0]!;
+  surface.nodes = surface.nodes.filter(
+    ({ nodeId }) => nodeId === probe.sourceId || nodeId === probe.targetId,
+  );
+  surface.links = [];
+  const source = surface.nodes.find(({ nodeId }) => nodeId === probe.sourceId)!;
+  await renderSurfaceView(TopologyView, "/topology", {
+    "/api/topology?include=status%2CprobeLinks": topologyWithStatus(surface),
+    ["/api/nodes/" + source.nodeId]: source,
+    ["/api/probe-results?node=" +
+    source.nodeId +
+    "&include=recent%2Cavailability&nodeScope=endpoints"]: emptyProbeResults(
+      surface.at,
+    ),
+  });
+
+  const canvas = page.getByRole("group", { name: "网络拓扑" });
+  const node = canvas.getByRole("link", { name: source.title, exact: true });
+  const link = canvas.getByRole("img", { name: /Probe south-0/u });
+  await expect.element(node).toBeVisible();
+  await expect.element(link).toBeInTheDocument();
+  const before = node.element().getBoundingClientRect();
+  const edge = link.element().querySelector("path")!;
+  const edgePoint = edge
+    .getPointAtLength(edge.getTotalLength() / 2)
+    .matrixTransform(edge.getScreenCTM()!);
+  expect(
+    document
+      .elementFromPoint(edgePoint.x, edgePoint.y)
+      ?.closest("[data-topology-link]"),
+  ).not.toBeNull();
+  const start = [
+    {
+      id: 1,
+      x: Math.round(before.left + before.width / 2),
+      y: Math.round(before.top + before.height / 2),
+    },
+    { id: 2, x: Math.round(edgePoint.x), y: Math.round(edgePoint.y) },
+  ];
+  const center = {
+    x: (start[0]!.x + start[1]!.x) / 2,
+    y: (start[0]!.y + start[1]!.y) / 2,
+  };
+  const end = start.map(({ id, x, y }) => ({
+    id,
+    x: center.x + (x - center.x) * 1.25 + 20,
+    y: center.y + (y - center.y) * 1.25 + 12,
+  }));
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [start[0]!],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: start,
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: end,
+  });
+  await expect
+    .poll(() => node.element().getBoundingClientRect().width)
+    .toBeGreaterThan(before.width * 1.2);
+  const zoomed = node.element().getBoundingClientRect();
+  expect(zoomed.width / before.width).toBeCloseTo(1.25, 2);
+  expect(
+    Math.abs(zoomed.x - (center.x + 1.25 * (before.x - center.x) + 20)),
+  ).toBeLessThan(1.5);
+  expect(
+    Math.abs(zoomed.y - (center.y + 1.25 * (before.y - center.y) + 12)),
+  ).toBeLessThan(1.5);
+  expect(page.getByRole("dialog").query()).toBeNull();
+
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [end[1]!],
+  });
+  const remaining = end[0]!;
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ ...remaining, x: remaining.x + 36, y: remaining.y + 24 }],
+  });
+  await expect
+    .poll(() => node.element().getBoundingClientRect().x)
+    .toBeCloseTo(zoomed.x + 36, 0);
+  const moved = node.element().getBoundingClientRect();
+  expect(moved.y).toBeCloseTo(zoomed.y + 24, 0);
+  expect(moved.width).toBeCloseTo(zoomed.width, 2);
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  expect(page.getByRole("dialog").query()).toBeNull();
+
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      { x: moved.left + moved.width / 2, y: moved.top + moved.height / 2 },
+    ],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await expect
+    .element(page.getByRole("dialog", { name: source.title }))
+    .toBeVisible();
+  await page
+    .getByRole("dialog", { name: source.title })
+    .getByRole("button", { name: "关闭" })
+    .click();
+
+  const blank = { id: 3, x: 70, y: 98 };
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [blank],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [blank, { id: 4, x: 140, y: 98 }],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchCancel",
+    touchPoints: [],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [blank],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ ...blank, x: blank.x + 45 }],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await expect
+    .poll(() => node.element().getBoundingClientRect().x)
+    .toBeCloseTo(moved.x + 45, 0);
+  expect(node.element().getBoundingClientRect().width).toBeCloseTo(
+    moved.width,
+    2,
+  );
+
+  canvas
+    .element()
+    .dispatchEvent(
+      new WheelEvent("wheel", { deltaY: 100_000, cancelable: true }),
+    );
+  await expect
+    .element(page.getByRole("button", { name: "缩小拓扑" }))
+    .toBeDisabled();
+  const atLimit = node.element().getBoundingClientRect();
+  const pair = [
+    { id: 5, x: 280, y: 260 },
+    { id: 6, x: 460, y: 260 },
+  ];
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [pair[0]!],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: pair,
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: [{ ...pair[0]!, x: 320 }, pair[1]!],
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchMove",
+    touchPoints: pair.map((point) => ({ ...point, x: point.x + 40 })),
+  });
+  await session.send("Input.dispatchTouchEvent", {
+    type: "touchEnd",
+    touchPoints: [],
+  });
+  await expect
+    .poll(() => node.element().getBoundingClientRect().x - atLimit.x)
+    .toBeCloseTo(40, 0);
+  expect(node.element().getBoundingClientRect().width).toBeCloseTo(
+    atLimit.width,
+    2,
+  );
 });
 
 it("spotlights direct paths and opens the selected node's detail drawer", async () => {

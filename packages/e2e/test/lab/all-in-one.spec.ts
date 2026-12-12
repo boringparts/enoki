@@ -14,12 +14,90 @@ test("draws nested guests and charts their separate memory readings below the ho
 }) => {
   test.setTimeout(240_000);
   await withLab(async (run) => {
+    const lab = await allInOne(run);
+    await test.step("keeps native page zoom outside the touch topology", async () => {
+      await withBrowser(
+        run,
+        browser,
+        "all-in-one-touch",
+        async (context, rememberToken) => {
+          rememberToken(lab.adminToken);
+          const page = await context.newPage();
+          await page.goto(lab.center.url + "/topology?at=" + Date.now());
+          const unlock = page.getByRole("dialog", { name: "解锁 enoki" });
+          await unlock.getByLabel("访问密钥").fill(lab.adminToken);
+          await unlock.getByRole("button", { name: "解锁" }).click();
+          const canvas = page.getByRole("group", { name: "网络拓扑" });
+          const fit = page.getByRole("button", { name: "适应画布" });
+          await expect(fit).toBeVisible();
+          const fitted = await canvas.getAttribute("viewBox");
+          assert(fitted);
+
+          const session = await context.newCDPSession(page);
+          const pageScale = () =>
+            page.evaluate(() => window.visualViewport!.scale);
+          async function spread(y: number) {
+            const points = (radius: number) => [
+              { id: 1, x: 220 - radius, y },
+              { id: 2, x: 220 + radius, y },
+            ];
+            await session.send("Input.dispatchTouchEvent", {
+              type: "touchStart",
+              touchPoints: [points(30)[0]!],
+            });
+            await session.send("Input.dispatchTouchEvent", {
+              type: "touchStart",
+              touchPoints: points(30),
+            });
+            for (const radius of [44, 63, 83, 107]) {
+              await session.send("Input.dispatchTouchEvent", {
+                type: "touchMove",
+                touchPoints: points(radius),
+              });
+            }
+            await session.send("Input.dispatchTouchEvent", {
+              type: "touchEnd",
+              touchPoints: [],
+            });
+          }
+          await spread(365);
+          await expect(canvas).not.toHaveAttribute("viewBox", fitted);
+          expect(await pageScale()).toBeCloseTo(1, 2);
+
+          await fit.tap();
+          await expect(canvas).toHaveAttribute("viewBox", fitted);
+          await spread(28);
+          await expect.poll(pageScale).toBeGreaterThan(1.2);
+          await expect(canvas).toHaveAttribute("viewBox", fitted);
+          await session.send("Emulation.setPageScaleFactor", {
+            pageScaleFactor: 1,
+          });
+          await expect.poll(pageScale).toBeCloseTo(1, 2);
+
+          await canvas
+            .getByRole("link", { name: "Virtual router", exact: true })
+            .first()
+            .tap();
+          const drawer = page.getByRole("dialog", { name: "Virtual router" });
+          await expect(drawer).toBeVisible();
+          const drawerBox = await drawer.boundingBox();
+          assert(drawerBox);
+          await spread(drawerBox.y + 86);
+          await expect.poll(pageScale).toBeGreaterThan(1.2);
+          await expect(canvas).toHaveAttribute("viewBox", fitted);
+        },
+        {
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        },
+      );
+    });
     await withBrowser(
       run,
       browser,
       "all-in-one",
       async (context, rememberToken) => {
-        const lab = await allInOne(run);
         rememberToken(lab.adminToken);
         const page = await context.newPage();
         await page.addInitScript(() => {

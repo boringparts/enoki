@@ -33,6 +33,7 @@
   "dependencies": {
     "@enoki/core": "workspace:*",
     "@lucide/vue": "catalog:",
+    "@vueuse/core": "catalog:",
     "echarts": "catalog:",
     "elkjs": "catalog:",
     "hono": "catalog:",

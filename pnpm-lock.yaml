@@ -209,6 +209,9 @@ catalogs:
     '@vue/tsconfig':
       specifier: ^0.9.1
       version: 0.9.1
+    '@vueuse/core':
+      specifier: 14.4.0
+      version: 14.4.0
     '@xmldom/xmldom':
       specifier: 0.9.12
       version: 0.9.12
@@ -369,6 +372,9 @@ importers:
       '@lucide/vue':
         specifier: 'catalog:'
         version: 1.83.0(vue@3.5.46)
+      '@vueuse/core':
+        specifier: 'catalog:'
+        version: 14.4.0(vue@3.5.46)
       echarts:
         specifier: 'catalog:'
         version: 6.1.0

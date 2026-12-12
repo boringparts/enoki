@@ -3,7 +3,11 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Browser, BrowserContext } from "@playwright/test";
+import type {
+  Browser,
+  BrowserContext,
+  BrowserContextOptions,
+} from "@playwright/test";
 
 import { phase } from "../../scripts/lab/lifecycle.ts";
 import type { LabRun } from "../../scripts/lab/run.ts";
@@ -16,8 +20,9 @@ export async function withBrowser(
     context: BrowserContext,
     rememberToken: (value: string) => void,
   ) => Promise<void>,
+  options?: BrowserContextOptions,
 ) {
-  const context = await browser.newContext();
+  const context = await browser.newContext(options);
   await context.tracing.start({
     name: scenario,
     screenshots: true,

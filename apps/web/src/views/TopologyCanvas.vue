@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ProbeLink } from "@enoki/core";
-import { LocateFixed, ShieldCheck } from "@lucide/vue";
+import { LocateFixed, Minus, Plus, ShieldCheck } from "@lucide/vue";
+import { useResizeObserver } from "@vueuse/core";
 import { Toggle } from "reka-ui";
 import {
   computed,
@@ -82,6 +83,11 @@ const aspectRatio = computed(() =>
   size.value ? size.value.width / size.value.height : undefined,
 );
 const camera = ref({ x: 0, y: 0, scale: 1 });
+const defaultMinScale = 0.04;
+const maxScale = 5;
+const zoomStep = 1.25;
+const coarsePointer = matchMedia("(any-pointer: coarse)");
+const touchControls = ref(coarsePointer.matches);
 let hasFitted = false;
 let userAdjustedCamera = false;
 const hoveredNode = ref<string>();
@@ -105,6 +111,13 @@ const switchingProbeLayout = computed(() => {
     !layoutError.value
   );
 });
+const canAdjustView = computed(
+  () =>
+    layout.value !== undefined &&
+    isCurrentSelection.value &&
+    !props.slowTimeSwitch &&
+    !switchingProbeLayout.value,
+);
 function clearLinkHint(): void {
   hoveredLink.value = undefined;
   linkHint.value = undefined;
@@ -118,36 +131,47 @@ watch(showProbes, (visible) => {
   clearLinkHint();
   pinnedLink.value = undefined;
 });
-const drag = shallowRef<{
-  id: number;
-  x: number;
-  y: number;
-  originX: number;
-  originY: number;
-}>();
+type Point = { x: number; y: number };
+const drag = shallowRef<Point & { id: number }>();
+const touches = new Map<number, Point>();
+let pinchScale = 1;
+let suppressGestureClick = false;
+watch(canAdjustView, (available) => {
+  if (available) return;
+  touches.clear();
+  drag.value = undefined;
+});
 const viewBox = computed(() => {
   if (size.value === undefined) return;
   const { x, y, scale } = camera.value;
   return `${x} ${y} ${size.value.width / scale} ${size.value.height / scale}`;
 });
 
-function fit(): void {
+const fittedCamera = computed(() => {
   if (layout.value === undefined || size.value === undefined) return;
   const { width, height } = size.value;
   const content = layout.value;
-  // Keep the fitted graph below the controls that overlay the SVG.
-  const toolbarInset = 56;
   const gutter = 12;
+  const topInset = !touchControls.value || content.hasProbes ? 56 : gutter;
+  const bottomInset = touchControls.value ? 60 : gutter;
   const scale = Math.min(
     1.25,
     Math.max(1, width - gutter * 2) / Math.max(1, content.width),
-    Math.max(1, height - toolbarInset - gutter) / Math.max(1, content.height),
+    Math.max(1, height - topInset - bottomInset) / Math.max(1, content.height),
   );
-  camera.value = {
+  return {
     scale,
     x: (content.width - width / scale) / 2,
-    y: (content.height - (height + toolbarInset - gutter) / scale) / 2,
+    y: (content.height - (height + topInset - bottomInset) / scale) / 2,
   };
+});
+const minScale = computed(() =>
+  Math.min(defaultMinScale, fittedCamera.value?.scale ?? defaultMinScale),
+);
+
+function fit(): void {
+  const fitted = fittedCamera.value;
+  if (fitted !== undefined) camera.value = fitted;
 }
 
 function resetCamera(): void {
@@ -288,73 +312,154 @@ watch(
   { immediate: true },
 );
 
-const resize = new ResizeObserver(([entry]) => {
+useResizeObserver(viewport, ([entry]) => {
   if (entry === undefined) return;
   const { width, height } = entry.contentRect;
   if (width === 0 || height === 0) return;
   size.value = { width, height };
   if (hasFitted && !userAdjustedCamera) fit();
 });
-onMounted(() => {
-  if (viewport.value !== null) resize.observe(viewport.value);
-});
+function updateTouchControls(event: MediaQueryListEvent): void {
+  touchControls.value = event.matches;
+  if (hasFitted && !userAdjustedCamera) fit();
+}
+onMounted(() => coarsePointer.addEventListener("change", updateTouchControls));
 onUnmounted(() => {
-  resize.disconnect();
+  coarsePointer.removeEventListener("change", updateTouchControls);
   dismissToast(layoutToastKey);
 });
 
-function zoom(event: WheelEvent): void {
-  const rect = viewport.value?.getBoundingClientRect();
-  if (layout.value === undefined || rect === undefined) return;
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
+function adjustView(factor: number, from: Point, to = from): void {
+  if (!canAdjustView.value) return;
   const current = camera.value;
-  const delta =
-    event.deltaY *
-    (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
+  const lowerLimit = Math.min(minScale.value, current.scale);
   const scale = Math.min(
-    5,
-    Math.max(0.04, current.scale * Math.exp(-delta * 0.0015)),
+    maxScale,
+    Math.max(lowerLimit, current.scale * factor),
   );
+  if (scale === current.scale && from.x === to.x && from.y === to.y) return;
   userAdjustedCamera = true;
   camera.value = {
     scale,
-    x: current.x + x / current.scale - x / scale,
-    y: current.y + y / current.scale - y / scale,
+    x: current.x + from.x / current.scale - to.x / scale,
+    y: current.y + from.y / current.scale - to.y / scale,
   };
 }
 
-function startPan(event: PointerEvent): void {
+function zoomWithWheel(event: WheelEvent): void {
+  const rect = viewport.value?.getBoundingClientRect();
+  if (rect === undefined) return;
+  const delta =
+    event.deltaY *
+    (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
+  adjustView(Math.exp(-delta * 0.0015), {
+    x: event.clientX - rect.left,
+    y: event.clientY - rect.top,
+  });
+}
+
+function stepZoom(factor: number): void {
+  if (size.value === undefined) return;
+  adjustView(factor, {
+    x: (size.value.width - (props.exposedInset?.right ?? 0)) / 2,
+    y: (size.value.height - (props.exposedInset?.bottom ?? 0)) / 2,
+  });
+}
+
+function startPointer(event: PointerEvent): void {
+  if (event.button !== 0 || !canAdjustView.value) return;
+  const id = event.pointerId;
+  const point = { x: event.clientX, y: event.clientY };
+
+  if (event.pointerType === "touch") {
+    if (touches.size === 2 || (touches.size === 0 && drag.value)) return;
+    touches.set(id, point);
+    if (touches.size === 2) {
+      drag.value = undefined;
+      pinchScale = camera.value.scale;
+      suppressGestureClick = true;
+      hoveredNode.value = undefined;
+      clearLinkHint();
+      for (const touchId of touches.keys())
+        viewport.value?.setPointerCapture(touchId);
+      return;
+    }
+  } else if (touches.size > 0 || drag.value !== undefined) return;
+
+  suppressGestureClick = false;
   if (
-    event.button !== 0 ||
-    (event.target instanceof Element &&
-      event.target.closest("a,[data-topology-link]"))
+    event.target instanceof Element &&
+    event.target.closest("a,[data-topology-link]")
   )
     return;
-  drag.value = {
-    id: event.pointerId,
-    x: event.clientX,
-    y: event.clientY,
-    originX: camera.value.x,
-    originY: camera.value.y,
-  };
-  viewport.value?.setPointerCapture(event.pointerId);
+  drag.value = { id, ...point };
+  viewport.value?.setPointerCapture(id);
 }
 
-function pan(event: PointerEvent): void {
-  if (drag.value?.id !== event.pointerId) return;
-  if (event.clientX !== drag.value.x || event.clientY !== drag.value.y) {
-    userAdjustedCamera = true;
+function pinch(previous: Point, point: Point, other: Point): void {
+  const rect = viewport.value?.getBoundingClientRect();
+  if (rect === undefined) return;
+  const previousDistance = Math.max(
+    1,
+    Math.hypot(previous.x - other.x, previous.y - other.y),
+  );
+  const distance = Math.max(
+    1,
+    Math.hypot(point.x - other.x, point.y - other.y),
+  );
+  // Keep measuring the gesture through a zoom limit. Clamping each move would
+  // turn a two-finger translation into zoom when one contact arrives first.
+  pinchScale *= distance / previousDistance;
+  adjustView(
+    pinchScale / camera.value.scale,
+    {
+      x: (previous.x + other.x) / 2 - rect.left,
+      y: (previous.y + other.y) / 2 - rect.top,
+    },
+    {
+      x: (point.x + other.x) / 2 - rect.left,
+      y: (point.y + other.y) / 2 - rect.top,
+    },
+  );
+}
+
+function movePointer(event: PointerEvent): void {
+  const id = event.pointerId;
+  const point = { x: event.clientX, y: event.clientY };
+  const previousTouch = touches.get(id);
+  if (previousTouch !== undefined) {
+    touches.set(id, point);
+    for (const [otherId, other] of touches) {
+      if (id === otherId) continue;
+      pinch(previousTouch, point, other);
+      return;
+    }
   }
-  camera.value = {
-    ...camera.value,
-    x: drag.value.originX - (event.clientX - drag.value.x) / camera.value.scale,
-    y: drag.value.originY - (event.clientY - drag.value.y) / camera.value.scale,
-  };
+  if (drag.value?.id !== id) return;
+  adjustView(1, drag.value, point);
+  drag.value = { id, ...point };
 }
 
-function endPan(event: PointerEvent): void {
-  if (drag.value?.id === event.pointerId) drag.value = undefined;
+function endPointer(event: PointerEvent): void {
+  const id = event.pointerId;
+  // Taking over a touch from a node or link can fire lostpointercapture there.
+  if (
+    event.type === "lostpointercapture" &&
+    viewport.value?.hasPointerCapture(id)
+  )
+    return;
+  if (drag.value?.id === id) drag.value = undefined;
+  const wasPinching = touches.size === 2;
+  if (touches.delete(id) && wasPinching) {
+    for (const [remainingId, point] of touches)
+      drag.value = { id: remainingId, ...point };
+  }
+}
+
+function cancelGestureClick(event: MouseEvent): void {
+  if (!suppressGestureClick || event.detail === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 function enterLink(event: PointerEvent, link: TopologyPath): void {
@@ -451,22 +556,65 @@ function linkStrokeClass(link: TopologyPath): string {
 
 <template>
   <div data-topology-canvas class="absolute inset-0 overflow-hidden bg-panel">
-    <div v-if="layout" class="absolute top-3 left-3 z-1 flex gap-2">
-      <IconTooltip label="适应画布">
-        <button
-          type="button"
-          aria-label="适应画布"
-          class="icon-button bg-panel shadow-sm"
-          @click="resetCamera"
-        >
-          <LocateFixed :size="18" />
-        </button>
-      </IconTooltip>
-      <IconTooltip v-if="layout.hasProbes" label="显示探针连线">
+    <div
+      v-if="layout || (waitingForLayout && !hasNetworkError && !layoutError)"
+      :aria-hidden="layout ? undefined : true"
+      class="pointer-events-none absolute inset-0 z-1 flex items-start gap-2 p-3"
+    >
+      <div
+        role="group"
+        aria-label="调整拓扑视角"
+        class="flex gap-1.5 any-pointer-coarse:absolute any-pointer-coarse:right-3 any-pointer-coarse:bottom-3"
+        :class="layout ? 'pointer-events-auto' : 'animate-pulse'"
+      >
+        <template v-if="layout">
+          <IconTooltip label="适应画布">
+            <button
+              type="button"
+              aria-label="适应画布"
+              class="icon-button cursor-pointer bg-panel shadow-sm any-pointer-coarse:size-11"
+              @click="resetCamera"
+            >
+              <LocateFixed :size="18" />
+            </button>
+          </IconTooltip>
+          <div class="hidden gap-1.5 any-pointer-coarse:flex">
+            <button
+              type="button"
+              aria-label="缩小拓扑"
+              class="icon-button size-11 bg-panel shadow-sm enabled:cursor-pointer disabled:opacity-50"
+              :disabled="!canAdjustView || camera.scale <= minScale"
+              @click="stepZoom(1 / zoomStep)"
+            >
+              <Minus :size="18" />
+            </button>
+            <button
+              type="button"
+              aria-label="放大拓扑"
+              class="icon-button size-11 bg-panel shadow-sm enabled:cursor-pointer disabled:opacity-50"
+              :disabled="!canAdjustView || camera.scale >= maxScale"
+              @click="stepZoom(zoomStep)"
+            >
+              <Plus :size="18" />
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <div
+            class="size-10 rounded-lg border border-line bg-paper any-pointer-coarse:size-11"
+          />
+          <div
+            v-for="step in 2"
+            :key="step"
+            class="hidden size-11 rounded-lg border border-line bg-paper any-pointer-coarse:block"
+          />
+        </template>
+      </div>
+      <IconTooltip v-if="layout?.hasProbes" label="显示探针连线">
         <Toggle
           v-model="showProbes"
           aria-label="显示探针连线"
-          class="icon-button shadow-sm"
+          class="icon-button pointer-events-auto shadow-sm"
           :class="
             showProbes ? 'border-action bg-action/10 text-action' : 'bg-panel'
           "
@@ -475,11 +623,6 @@ function linkStrokeClass(link: TopologyPath): string {
         </Toggle>
       </IconTooltip>
     </div>
-    <div
-      v-else-if="waitingForLayout && !hasNetworkError && !layoutError"
-      aria-hidden="true"
-      class="absolute top-3 left-3 z-1 size-10 animate-pulse rounded-lg border border-line bg-paper"
-    />
     <div
       v-if="showStatusOverlay"
       data-topology-status-overlay
@@ -531,12 +674,13 @@ function linkStrokeClass(link: TopologyPath): string {
           : undefined
       "
       :viewBox="viewBox"
-      @wheel.prevent="zoom"
-      @pointerdown="startPan"
-      @pointermove="pan"
-      @pointerup="endPan"
-      @pointercancel="endPan"
-      @lostpointercapture="endPan"
+      @wheel.prevent="zoomWithWheel"
+      @click.capture="cancelGestureClick"
+      @pointerdown="startPointer"
+      @pointermove="movePointer"
+      @pointerup="endPointer"
+      @pointercancel="endPointer"
+      @lostpointercapture="endPointer"
     >
       <g
         v-for="frame in layout?.frames"

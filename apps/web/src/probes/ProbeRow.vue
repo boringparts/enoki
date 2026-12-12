@@ -7,6 +7,7 @@ import {
   type RecordedProbeEvaluation,
 } from "@enoki/core";
 import { X } from "@lucide/vue";
+import { useResizeObserver, useTimeoutFn } from "@vueuse/core";
 import {
   PopoverAnchor,
   PopoverArrow,
@@ -16,7 +17,7 @@ import {
   PopoverRoot,
   PopoverTrigger,
 } from "reka-ui";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 
 import { formatProgrammaticReading } from "../blocks/unit-format.ts";
 import { displayObservationTime } from "../state/observation-time.ts";
@@ -49,8 +50,6 @@ const dotsGroupRef = ref<HTMLElement>();
 const dotElements = new Map<string, HTMLButtonElement>();
 const dotRefsVersion = ref(0);
 const stripWidth = ref(0);
-let resizeObserver: ResizeObserver | undefined;
-let hoverCloseTimer: ReturnType<typeof setTimeout> | undefined;
 
 function setDotRef(evaluationId: string, el: unknown): void {
   if (el instanceof HTMLButtonElement) {
@@ -63,28 +62,15 @@ function setDotRef(evaluationId: string, el: unknown): void {
   }
 }
 
-function cancelHoverClose(): void {
-  if (hoverCloseTimer !== undefined) {
-    clearTimeout(hoverCloseTimer);
-    hoverCloseTimer = undefined;
-  }
-}
-
 onMounted(() => {
   const track = dotsTrackRef.value;
   if (!track) return;
   const initialWidth = track.getBoundingClientRect().width;
   if (initialWidth > 0) stripWidth.value = initialWidth;
-  if (typeof ResizeObserver === "undefined") return;
-  resizeObserver = new ResizeObserver((entries) => {
-    const width = entries[0]?.contentRect.width ?? 0;
-    if (width > 0) stripWidth.value = width;
-  });
-  resizeObserver.observe(track);
 });
-onUnmounted(() => {
-  resizeObserver?.disconnect();
-  cancelHoverClose();
+useResizeObserver(dotsTrackRef, ([entry]) => {
+  const width = entry?.contentRect.width ?? 0;
+  if (width > 0) stripWidth.value = width;
 });
 
 const summary = computed(() => resolveProbeAvailabilitySummary(probe));
@@ -122,6 +108,15 @@ const isInsufficientStrip = computed(
 const hoveredId = ref<string>();
 const focusedId = ref<string>();
 const pinnedId = ref<string>();
+const { start: scheduleHoverClose, stop: cancelHoverClose } = useTimeoutFn(
+  (expectedId?: string) => {
+    if (expectedId === undefined || hoveredId.value === expectedId) {
+      hoveredId.value = undefined;
+    }
+  },
+  120,
+  { immediate: false },
+);
 
 const activeEvaluation = computed(() => {
   const id = hoveredId.value ?? focusedId.value ?? pinnedId.value;
@@ -152,16 +147,6 @@ const activeDotReading = computed(() => {
 function enterDot(evaluationId: string): void {
   cancelHoverClose();
   hoveredId.value = evaluationId;
-}
-
-function scheduleHoverClose(expectedId?: string): void {
-  cancelHoverClose();
-  hoverCloseTimer = setTimeout(() => {
-    hoverCloseTimer = undefined;
-    if (expectedId === undefined || hoveredId.value === expectedId) {
-      hoveredId.value = undefined;
-    }
-  }, 120);
 }
 
 function togglePin(evaluationId: string): void {

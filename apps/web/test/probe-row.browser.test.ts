@@ -5,7 +5,7 @@ import {
   type ProbeResultCollectionItem,
   type RecordedProbeEvaluation,
 } from "@enoki/core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { render } from "vitest-browser-vue";
 import { page, userEvent } from "vitest/browser";
 import { defineComponent, h } from "vue";
@@ -41,7 +41,9 @@ it("formats 90-day probe availability without rounding up across thresholds", ()
   expect(formatProbeAvailability({ up: 2, down: 2, unknown: 0 })).toBe("50%");
 });
 
-it("hides ProbeList when empty and renders probe statuses, formatted readings, and 90d stats without legacy degraded column or subtitle prose", async () => {
+it("shows probe statuses, readings, 90-day stats and transitions between evaluation tooltips", async ({
+  onTestFinished,
+}) => {
   await page.viewport(1100, 720);
   const at = Date.UTC(2025, 0, 10, 12, 0, 0);
   const from = (Math.floor(at / dayMs) - 89) * dayMs;
@@ -166,10 +168,32 @@ it("hides ProbeList when empty and renders probe statuses, formatted readings, a
     getComputedStyle(dots[1]!).backgroundImage,
   );
 
-  await page.elementLocator(dots[0]!).click();
   const detailRegion = page.getByRole("region", {
     name: "AI 分流出口 求值详情",
   });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  await page.elementLocator(dots[0]!).hover();
+  await expect
+    .element(detailRegion.getByText("未知", { exact: true }))
+    .toBeVisible();
+  await page.elementLocator(dots[1]!).hover();
+  await expect
+    .element(detailRegion.getByText("故障", { exact: true }))
+    .toBeVisible();
+  await detailRegion.hover();
+  await vi.advanceTimersByTimeAsync(160);
+  await expect.element(detailRegion.getByText("96.44.133.225")).toBeVisible();
+  await region
+    .getByRole("button", { name: "AI 分流出口", exact: true })
+    .hover();
+  await vi.advanceTimersByTimeAsync(160);
+  await expect.element(detailRegion).not.toBeInTheDocument();
+  vi.useRealTimers();
+
+  await page.elementLocator(dots[0]!).click();
   await expect
     .element(detailRegion.getByText("未知", { exact: true }))
     .toBeVisible();
@@ -231,9 +255,16 @@ it("caps probe dots to at most 180 and shows insufficient underlay overlay", asy
   });
 
   const group = page.getByRole("group", { name: "近期求值记录" });
-  expect(group.getByRole("button").elements().length).toBeLessThanOrEqual(
-    recentProbeEvaluationLimit,
-  );
+  const dots = group.getByRole("button");
+  await expect.element(dots.last()).toBeVisible();
+  const wideCount = dots.elements().length;
+  expect(wideCount).toBeLessThanOrEqual(recentProbeEvaluationLimit);
+  const latest = dots.last().element().getAttribute("aria-label");
+  await page.viewport(390, 720);
+  await expect.poll(() => dots.elements().length).toBeLessThan(wideCount);
+  expect(dots.last().element().getAttribute("aria-label")).toBe(latest);
+  await page.viewport(1400, 720);
+  await expect.poll(() => dots.elements().length).toBe(wideCount);
   await expect.element(page.getByText("数据不足")).toBeVisible();
 });
 
