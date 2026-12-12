@@ -17,11 +17,11 @@ import { RouterLink } from "vue-router";
 
 import { readTimeline } from "../state/api.ts";
 import {
-  dateTimeInput,
-  displayObservationTime,
-  parseDateTimeInput,
-  useObservationTime,
-} from "../state/observation-time.ts";
+  formatLocalDateTimeInput,
+  formatLocalTimestamp,
+  parseLocalDateTimeInput,
+} from "../state/local-time.ts";
+import { useObservationTime } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
@@ -94,10 +94,11 @@ watch(
     const justOpened = isOpen && !wasOpen;
     const routeChanged = routeAt !== prevRouteAt;
     if (justOpened || routeChanged) {
-      selection.value = candidate === undefined ? "" : dateTimeInput(candidate);
+      selection.value =
+        candidate === undefined ? "" : formatLocalDateTimeInput(candidate);
     } else if (candidate !== undefined && selection.value === "") {
       // A timeline response can seed the input without discarding an edited value.
-      selection.value = dateTimeInput(candidate);
+      selection.value = formatLocalDateTimeInput(candidate);
     }
   },
   { immediate: true },
@@ -109,7 +110,7 @@ async function show(time?: number): Promise<void> {
 }
 
 function apply(): void {
-  const time = parseDateTimeInput(selection.value);
+  const time = parseLocalDateTimeInput(selection.value);
   invalidSelection.value = time === undefined;
   if (time !== undefined) void show(time);
 }
@@ -121,7 +122,7 @@ watch([open, selection], () => {
 
 <template>
   <DialogRoot v-model:open="open">
-    <IconTooltip :label="at === undefined ? '时间线' : '观察时刻（UTC）'">
+    <IconTooltip :label="at === undefined ? '时间线' : '观察时刻'">
       <DialogTrigger
         aria-label="时间线"
         :aria-describedby="at === undefined ? undefined : 'observation-time'"
@@ -137,7 +138,7 @@ watch([open, selection], () => {
           :datetime="new Date(at).toISOString()"
           class="text-xs font-medium whitespace-nowrap tabular-nums"
         >
-          {{ displayObservationTime(at) }}
+          {{ formatLocalTimestamp(at) }}
         </time>
       </DialogTrigger>
     </IconTooltip>
@@ -162,7 +163,7 @@ watch([open, selection], () => {
           @submit.prevent="apply"
         >
           <label class="grid grow gap-1.5 text-sm text-muted">
-            观察时刻（UTC）
+            观察时刻
             <input
               v-model="selection"
               type="datetime-local"
@@ -259,7 +260,7 @@ watch([open, selection], () => {
                     :datetime="new Date(event.observedAt).toISOString()"
                     class="text-xs tabular-nums text-muted"
                   >
-                    {{ displayObservationTime(event.observedAt) }}
+                    {{ formatLocalTimestamp(event.observedAt) }}
                   </time>
                   <template v-if="event.kind === 'attributeRevision'">
                     <span
@@ -287,7 +288,7 @@ watch([open, selection], () => {
                     <span class="mt-1 block text-sm font-medium">断联恢复</span>
                     <span class="block text-sm wrap-anywhere"
                       >{{ event.observerId }}，{{
-                        displayObservationTime(event.startedAt)
+                        formatLocalTimestamp(event.startedAt)
                       }}
                       起</span
                     >

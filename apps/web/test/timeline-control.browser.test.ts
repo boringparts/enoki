@@ -14,16 +14,19 @@ import { createMemoryHistory, createRouter } from "vue-router";
 
 import ProbeInspector from "../src/probes/ProbeInspector.vue";
 import { lockSession } from "../src/state/api.ts";
+import { parseLocalDateTimeInput } from "../src/state/local-time.ts";
 import { useScreenGroup } from "../src/state/use-surface.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
 import TimelineControl from "../src/views/TimelineControl.vue";
 
 import "../src/style.css";
+import { overrideBrowserTimeZone } from "./surface-view.ts";
 
-it("applies a UTC observation time, jumps to an event and returns to live", async ({
+it("applies a browser-local observation time, jumps to an event and returns to live", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   const liveAt = Date.UTC(2025, 4, 12, 12);
   vi.setSystemTime(liveAt);
   const baseEvent: TimelineEvent = {
@@ -79,24 +82,36 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
   await render(TimelineControl, { global: { plugins: [router] } });
   const trigger = page.getByRole("button", { name: "时间线" });
   const dialog = page.getByRole("dialog", { name: "观察时间线" });
-  const input = dialog.getByLabelText("观察时刻（UTC）");
+  const input = dialog.getByLabelText("观察时刻");
   const time = trigger.getByRole("time");
 
   expect(reads).toHaveLength(0);
   await trigger.click();
   await dialog.getByRole("button", { name: "重试" }).click();
   expect(reads[0]).toMatchObject({ at: null, limit: "20" });
-  await expect.element(input).toHaveValue("2025-05-12T12:00");
+  // 2025-05-12T12:00:00Z -> 2025-05-12T20:00 in Asia/Shanghai (+08:00).
+  await expect.element(input).toHaveValue("2025-05-12T20:00");
   await input.fill("10000-05-11T10:30");
   await dialog.getByRole("button", { name: "应用" }).click();
   await expect
     .element(dialog.getByRole("alert"))
     .toHaveTextContent("请输入有效的观察时刻。");
   await expect.element(input).toHaveAttribute("aria-invalid", "true");
-  await input.fill("2025-05-11T10:30:42.375");
+  // Overflow calendar dates and non-T date strings are rejected rather than rolled forward or parsed as UTC.
+  expect(parseLocalDateTimeInput("2025-02-31T10:30")).toBeUndefined();
+  expect(parseLocalDateTimeInput("2025-05-11 10:30")).toBeUndefined();
+  // 2025-05-11T18:30:42.375 in Asia/Shanghai -> 2025-05-11T10:30:42.375Z.
+  await input.fill("2025-05-11T18:30:42.375");
   await dialog.getByRole("button", { name: "应用" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  await expect.element(time).toHaveTextContent("2025-05-11 10:30:42.375Z");
+  await expect.element(time).toHaveTextContent("2025-05-11 18:30:42.375");
+  await expect
+    .element(time)
+    .toHaveAttribute("datetime", "2025-05-11T10:30:42.375Z");
+  await trigger.hover();
+  await expect
+    .element(page.getByRole("tooltip", { name: "观察时刻" }))
+    .toBeVisible();
   expect(router.currentRoute.value.query.at).toBe(
     String(Date.UTC(2025, 4, 11, 10, 30, 42, 375)),
   );
@@ -106,10 +121,14 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
     .element(dialog.getByRole("button", { name: /链路恢复（已归档）/u }))
     .toBeVisible();
   expect(reads.at(-1)).toMatchObject({ at: null, limit: "20" });
-  await expect.element(input).toHaveValue("2025-05-11T10:30:42.375");
+  await expect.element(input).toHaveValue("2025-05-11T18:30:42.375");
   await dialog.getByRole("button", { name: /链路恢复（已归档）/u }).click();
   await expect.element(dialog).not.toBeInTheDocument();
-  await expect.element(time).toHaveTextContent("2025-05-11 08:20:15Z");
+  // 2025-05-11T08:20:15Z -> 2025-05-11 16:20:15 in Asia/Shanghai (no suffix).
+  await expect.element(time).toHaveTextContent("2025-05-11 16:20:15");
+  await expect
+    .element(time)
+    .toHaveAttribute("datetime", "2025-05-11T08:20:15.000Z");
   expect(router.currentRoute.value.query.at).toBe(String(event.observedAt));
 
   await trigger.click();
@@ -123,6 +142,7 @@ it("applies a UTC observation time, jumps to an event and returns to live", asyn
 it("browses cursor pages across same-millisecond events and reopens at the last page after replay", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("UTC");
   const centerAt = Date.UTC(2025, 4, 12, 12);
   const linkedAt = centerAt - 60_000;
   const tiedAt = centerAt - 20_000;
@@ -204,7 +224,7 @@ it("browses cursor pages across same-millisecond events and reopens at the last 
   const previous = dialog.getByRole("button", { name: "上一页" });
   const next = dialog.getByRole("button", { name: "下一页" });
   const latest = dialog.getByRole("button", { name: "最新一页" });
-  const input = dialog.getByLabelText("观察时刻（UTC）");
+  const input = dialog.getByLabelText("观察时刻");
 
   await trigger.click();
   await expect.element(dialog.getByText("第 1 页")).toBeVisible();
@@ -261,6 +281,7 @@ it("browses cursor pages across same-millisecond events and reopens at the last 
 it("refreshes older pages inside their original bounds and reads new arrivals on the latest page", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("UTC");
   const start = Date.UTC(2025, 4, 12, 12, 0, 0);
   const visibility = vi
     .spyOn(document, "visibilityState", "get")
@@ -425,7 +446,7 @@ it("refreshes older pages inside their original bounds and reads new arrivals on
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect.element(dialog.getByText(/link bounced/u)).toBeVisible();
   await expect
-    .element(toastRegion.getByText("2025-05-12 12:00:00Z", { exact: true }))
+    .element(toastRegion.getByText("2025-05-12 12:00:00", { exact: true }))
     .toBeVisible();
   expect(reads.at(-1)).toEqual(olderPageQuery);
 
@@ -637,4 +658,83 @@ it("displays suppressedReason and alert revision attribution on alert transition
   await expect
     .element(dialog.getByText("通知已抑制：静默窗口内跳过通知"))
     .toBeVisible();
+});
+
+it("formats winter and summer historical timestamps using each instant's own DST offset", async ({
+  onTestFinished,
+}) => {
+  await overrideBrowserTimeZone("America/New_York");
+  const winterAt = Date.UTC(2025, 0, 15, 12, 0, 0); // EST (-05:00) -> 07:00:00
+  const summerAt = Date.UTC(2025, 6, 15, 12, 0, 0); // EDT (-04:00) -> 08:00:00
+  const winterBase: TimelineEvent = {
+    kind: "disconnectionRecord",
+    observedAt: winterAt,
+    startedAt: Date.UTC(2025, 0, 15, 11, 30, 0), // EST -> 06:30:00
+    recoveredAt: winterAt,
+    observerId: "ny-edge",
+    frozenSnapshot: { attributes: {}, metrics: [], logs: [] },
+  };
+  const winterEvent: TimelineEventListItem = {
+    kind: "disconnectionRecord",
+    observedAt: winterBase.observedAt,
+    startedAt: winterBase.startedAt,
+    recoveredAt: winterBase.recoveredAt,
+    observerId: winterBase.observerId,
+    eventRef: encodeTimelineEventRef(winterBase),
+    snapshotSummary: { bytes: 42, entries: 0 },
+  };
+  const summerEvent: TimelineEvent = {
+    kind: "caseArchived",
+    observedAt: summerAt,
+    caseId: "summer-case",
+    title: "夏季演练",
+    verdict: "正常",
+    nodeIds: [],
+  };
+  const events: TimelineEventListItem[] = [
+    { ...summerEvent, eventRef: encodeTimelineEventRef(summerEvent) },
+    winterEvent,
+  ];
+  const originalFetch = window.fetch.bind(window);
+  const transport = vi
+    .spyOn(window, "fetch")
+    .mockImplementation((input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : input,
+        location.href,
+      );
+      if (url.pathname === "/api/timeline") {
+        return Promise.resolve(Response.json({ at: summerAt, events }));
+      }
+      return originalFetch(input, init);
+    });
+  onTestFinished(() => {
+    transport.mockRestore();
+    lockSession();
+  });
+
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: "/", component: TimelineControl }],
+  });
+  await router.push(`/?at=${summerAt}`);
+  await render(TimelineControl, { global: { plugins: [router] } });
+
+  const trigger = page.getByRole("button", { name: "时间线" });
+  await expect
+    .element(trigger.getByRole("time"))
+    .toHaveTextContent("2025-07-15 08:00:00");
+  await trigger.click();
+
+  const dialog = page.getByRole("dialog", { name: "观察时间线" });
+  await expect
+    .element(dialog.getByLabelText("观察时刻"))
+    .toHaveValue("2025-07-15T08:00");
+  await expect.element(dialog.getByText("2025-07-15 08:00:00")).toBeVisible();
+  await expect.element(dialog.getByText("2025-01-15 07:00:00")).toBeVisible();
+  await expect
+    .element(dialog.getByText("ny-edge，2025-01-15 06:30:00 起"))
+    .toBeVisible();
+  // Nonexistent spring-forward DST wall time (2025-03-09 02:30 in America/New_York) is rejected.
+  expect(parseLocalDateTimeInput("2025-03-09T02:30")).toBeUndefined();
 });

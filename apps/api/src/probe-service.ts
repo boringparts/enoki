@@ -629,6 +629,7 @@ export function createProbeService(
     options: {
       includeRecent?: boolean;
       includeAvailability?: boolean;
+      timeZone?: string;
     } = {},
     query?: QueryContext,
   ): ProbeResultResponse | undefined {
@@ -640,7 +641,14 @@ export function createProbeService(
         ? { recent: database.readRecentProbeEvaluations(path, at, now) }
         : {}),
       ...(options.includeAvailability
-        ? { availability: database.readProbeAvailability(path, at, now) }
+        ? {
+            availability: database.readProbeAvailability(
+              path,
+              at,
+              now,
+              options.timeZone,
+            ),
+          }
         : {}),
     };
     const bundle = getProbesBundle(at, now, query);
@@ -685,6 +693,7 @@ export function createProbeService(
       nodeScope?: "endpoints";
       includeRecent?: boolean;
       includeAvailability?: boolean;
+      timeZone?: string;
     } = {},
     query?: QueryContext,
   ): ProbeResultsCollection {
@@ -719,7 +728,12 @@ export function createProbeService(
           : {}),
         ...(options.includeAvailability
           ? {
-              availability: database.readProbeAvailability(entry.path, at, now),
+              availability: database.readProbeAvailability(
+                entry.path,
+                at,
+                now,
+                options.timeZone,
+              ),
             }
           : {}),
       });

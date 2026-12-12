@@ -1,17 +1,18 @@
-import { formatUnitValue } from "@enoki/core";
 import type { BarSeriesOption, LineSeriesOption } from "echarts/charts";
 import type {
   DataZoomComponentOption,
   MarkLineComponentOption,
 } from "echarts/components";
 
-import { formatReading } from "../blocks/unit-format.ts";
+import { formatReading, formatWebUnitValue } from "../blocks/unit-format.ts";
+import {
+  formatLocalTimeRange,
+  formatLocalTimestamp,
+} from "../state/local-time.ts";
 import { hasSeriesSamples } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
   escapeChartHtml,
-  formatUtcShortTime,
-  formatUtcTimestamp,
   pickChartColor,
   renderTooltipCardHtml,
   type ChartThemePalette,
@@ -119,20 +120,9 @@ function buildTooltipHtml(
   spec: SeriesChartInput,
   theme: ChartThemePalette,
 ): string {
-  const startText = formatUtcTimestamp(
-    bucketRange ? bucketRange.from : anchorTs,
-  );
-  const rangeSuffix = bucketRange
-    ? (() => {
-        const startDate = startText.slice(0, 10);
-        const endFull = formatUtcTimestamp(bucketRange.to);
-        const endPart =
-          endFull.slice(0, 10) === startDate
-            ? formatUtcShortTime(bucketRange.to)
-            : endFull;
-        return ` – ${endPart}`;
-      })()
-    : "";
+  const { start: startText, suffix: rangeSuffix } = bucketRange
+    ? formatLocalTimeRange(bucketRange.from, bucketRange.to)
+    : { start: formatLocalTimestamp(anchorTs), suffix: "" };
 
   const rows: TooltipCardRow[] = visibleLookups.map(
     ({ line, color, byTimestamp }) => {
@@ -151,7 +141,7 @@ function buildTooltipHtml(
       };
     },
   );
-  const headerHtml = `<div class="flex items-center justify-between gap-3 border-b pb-1 text-[11px]" style="border-color:${escapeChartHtml(theme.line)}"><span><span class="font-medium tabular-nums">${escapeChartHtml(startText)}</span>${rangeSuffix ? `<span class="tabular-nums">${escapeChartHtml(rangeSuffix)}</span>` : ""}</span><span style="color:${escapeChartHtml(theme.muted)}">UTC</span></div>`;
+  const headerHtml = `<div class="flex items-center gap-3 border-b pb-1 text-[11px]" style="border-color:${escapeChartHtml(theme.line)}"><span><span class="font-medium tabular-nums">${escapeChartHtml(startText)}</span>${rangeSuffix ? `<span class="tabular-nums">${escapeChartHtml(rangeSuffix)}</span>` : ""}</span></div>`;
 
   return renderTooltipCardHtml(headerHtml, rows, theme);
 }
@@ -326,7 +316,7 @@ export function buildSeriesOption(
 
   // Keep objective physical capacity reference lines visible even when all lines are toggled off.
   if (capacity !== undefined) {
-    const labelText = formatUnitValue(capacity, spec.unit, { at: spec.at });
+    const labelText = formatWebUnitValue(capacity, spec.unit, { at: spec.at });
     const markLineData: NonNullable<MarkLineComponentOption["data"]> =
       relation === "bidirectional" && capacity > 0
         ? [
@@ -380,7 +370,6 @@ export function buildSeriesOption(
   };
 
   return {
-    useUTC: true,
     animation: false,
     textStyle: {
       color: theme.ink,
@@ -476,7 +465,7 @@ export function buildSeriesOption(
         fontFamily: theme.fontFamily,
         fontSize: 11,
         formatter: (value: number) =>
-          formatUnitValue(
+          formatWebUnitValue(
             relation === "bidirectional" ? Math.abs(value) : value,
             spec.unit,
             { at: spec.at, compact: true },

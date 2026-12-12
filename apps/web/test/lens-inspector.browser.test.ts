@@ -17,7 +17,7 @@ import LensInspector from "../src/views/LensInspector.vue";
 import NodeView from "../src/views/NodeView.vue";
 import TopologyView from "../src/views/TopologyView.vue";
 import { networkSurface, topologyWithStatus } from "./network-surface.ts";
-import { renderSurfaceView } from "./surface-view.ts";
+import { overrideBrowserTimeZone, renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
@@ -368,6 +368,7 @@ it("shows the renamed current title with historical readings and opens current s
 });
 
 it("opens current lens source from a block title inside the topology drawer without closing the drawer", async () => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(1280, 820);
   const topology = networkSurface();
   const baseNode = topology.nodes[0]!;
@@ -415,7 +416,7 @@ it("opens current lens source from a block title inside the topology drawer with
   await expect.element(statTitle).toBeVisible();
   await expect
     .element(drawer.getByText("剩余 3 小时 20 分钟"))
-    .toHaveAttribute("title", "2025-01-01 03:20:00 UTC");
+    .toHaveAttribute("title", "2025-01-01 11:20:00");
   const meterCard = meterTitle.element().closest("header")!.parentElement!;
   const statCard = statTitle.element().closest("header")!.parentElement!;
   expect(meterCard.getBoundingClientRect().top).toBe(

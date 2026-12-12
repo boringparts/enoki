@@ -7,22 +7,6 @@ import { currentCenterNow } from "./api.ts";
 /** Foreground automatic refresh cadence across all views on a screen. */
 export const screenRefreshIntervalMs = 30_000;
 
-export function dateTimeInput(at: number): string {
-  return new Date(at).toISOString().slice(0, -1);
-}
-
-export function parseDateTimeInput(value: string): number | undefined {
-  const parsed = observedAtSchema.safeParse(Date.parse(`${value}Z`));
-  return parsed.success ? parsed.data : undefined;
-}
-
-export function displayObservationTime(at: number): string {
-  return new Date(at)
-    .toISOString()
-    .replace("T", " ")
-    .replace(/\.000Z$/u, "Z");
-}
-
 const liveRoundAt = ref(currentCenterNow());
 const refreshRound = ref(0);
 

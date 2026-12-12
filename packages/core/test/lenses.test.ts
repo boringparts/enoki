@@ -223,6 +223,14 @@ void it("validates and formats declarative UnitFormat rules and lensUnits preset
   );
   assert.equal(formatUnitValue(12), "12");
   assert.equal(formatUnitValue(Number.NaN, lensUnits.bytes), "—");
+  assert.equal(
+    formatUnitValue(Date.UTC(2025, 0, 1, 12, 0), lensUnits.timestamp),
+    "2025年1月1日 12:00 UTC",
+  );
+  assert.equal(
+    formatUnitValue(Date.UTC(2025, 0, 1, 0, 0), lensUnits.timestamp),
+    "2025年1月1日",
+  );
   const rawWindowSurface = projectMetricWindowSurface(
     "n1",
     {

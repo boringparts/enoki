@@ -365,21 +365,6 @@ export function escapeChartHtml(text: string): string {
     .replaceAll("'", "&#39;");
 }
 
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/** Formats an epoch millisecond timestamp as `YYYY-MM-DD HH:mm:ss` in UTC. */
-export function formatUtcTimestamp(ms: number): string {
-  const d = new Date(ms);
-  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
-}
-
-export function formatUtcShortTime(ms: number): string {
-  const d = new Date(ms);
-  return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}:${pad2(d.getUTCSeconds())}`;
-}
-
 export type TooltipCardRow = {
   readonly color?: string | undefined;
   readonly label: string;

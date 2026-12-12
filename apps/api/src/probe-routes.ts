@@ -3,7 +3,11 @@ import {
   decodeProbeEvaluationId,
   rulePathSchema,
 } from "@enoki/core";
-import { probeRawRetainedFrom, type CenterDatabase } from "@enoki/db";
+import {
+  isValidTimeZone,
+  probeRawRetainedFrom,
+  type CenterDatabase,
+} from "@enoki/db";
 import { Hono } from "hono";
 
 import {
@@ -215,32 +219,44 @@ export function probeRouter(
         ? failure(context, 404, "probe_revision_not_found")
         : context.json(response, 200);
     })
-    .get("/probes/:probeId/result", scalarQuery("at", "include"), (context) => {
-      if (database === undefined || probes === undefined)
-        return failure(context, 503, "database_unavailable");
-      const probeId = context.req.param("probeId");
-      const path = probePath(probeId);
-      const { at: time, include: includeRaw } = context.req.valid("query");
-      const now = clock.now();
-      const at = time === undefined ? now : observedTime(time);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      const include = parseInclude(includeRaw, [
-        "recent",
-        "availability",
-      ] as const);
-      if (include === undefined) return failure(context, 400, "invalid_query");
-      if (path === undefined) return failure(context, 404, "probe_not_found");
-      const result = database.withReadSnapshot(() =>
-        probes.readProbe(probeId, at, now, {
-          includeRecent: include.has("recent"),
-          includeAvailability: include.has("availability"),
-        }),
-      );
-      return result === undefined
-        ? failure(context, 404, "probe_not_found")
-        : context.json(result, 200);
-    })
+    .get(
+      "/probes/:probeId/result",
+      scalarQuery("at", "include", "tz"),
+      (context) => {
+        if (database === undefined || probes === undefined)
+          return failure(context, 503, "database_unavailable");
+        const probeId = context.req.param("probeId");
+        const path = probePath(probeId);
+        const {
+          at: time,
+          include: includeRaw,
+          tz,
+        } = context.req.valid("query");
+        const now = clock.now();
+        const at = time === undefined ? now : observedTime(time);
+        if (at === undefined)
+          return failure(context, 400, "invalid_observation_time");
+        const include = parseInclude(includeRaw, [
+          "recent",
+          "availability",
+        ] as const);
+        if (include === undefined)
+          return failure(context, 400, "invalid_query");
+        if (tz !== undefined && !isValidTimeZone(tz))
+          return failure(context, 400, "invalid_time_zone");
+        if (path === undefined) return failure(context, 404, "probe_not_found");
+        const result = database.withReadSnapshot(() =>
+          probes.readProbe(probeId, at, now, {
+            includeRecent: include.has("recent"),
+            includeAvailability: include.has("availability"),
+            ...(tz === undefined ? {} : { timeZone: tz }),
+          }),
+        );
+        return result === undefined
+          ? failure(context, 404, "probe_not_found")
+          : context.json(result, 200);
+      },
+    )
     .get(
       "/probes/:probeId/evaluations",
       scalarQuery("at", "from", "limit", "cursor"),
@@ -347,32 +363,39 @@ export function probeRouter(
         return context.json(found.evaluation, 200);
       },
     )
-    .get("/probes/:probeId/availability", scalarQuery("at"), (context) => {
-      if (database === undefined)
-        return failure(context, 503, "database_unavailable");
-      const probeId = context.req.param("probeId");
-      const path = probePath(probeId);
-      const { at: time } = context.req.valid("query");
-      const now = clock.now();
-      const at = time === undefined ? now : observedTime(time);
-      if (at === undefined)
-        return failure(context, 400, "invalid_observation_time");
-      if (path === undefined) return failure(context, 404, "probe_not_found");
-      const availability = database.withReadSnapshot(() => {
-        if (database.readRuleLifespan(path, at) === undefined) return undefined;
-        return {
-          at,
-          probeId,
-          ...database.readProbeAvailability(path, at, now),
-        };
-      });
-      return availability === undefined
-        ? failure(context, 404, "probe_not_found")
-        : context.json(availability, 200);
-    })
+    .get(
+      "/probes/:probeId/availability",
+      scalarQuery("at", "tz"),
+      (context) => {
+        if (database === undefined)
+          return failure(context, 503, "database_unavailable");
+        const probeId = context.req.param("probeId");
+        const path = probePath(probeId);
+        const { at: time, tz } = context.req.valid("query");
+        const now = clock.now();
+        const at = time === undefined ? now : observedTime(time);
+        if (at === undefined)
+          return failure(context, 400, "invalid_observation_time");
+        if (tz !== undefined && !isValidTimeZone(tz))
+          return failure(context, 400, "invalid_time_zone");
+        if (path === undefined) return failure(context, 404, "probe_not_found");
+        const availability = database.withReadSnapshot(() => {
+          if (database.readRuleLifespan(path, at) === undefined)
+            return undefined;
+          return {
+            at,
+            probeId,
+            ...database.readProbeAvailability(path, at, now, tz),
+          };
+        });
+        return availability === undefined
+          ? failure(context, 404, "probe_not_found")
+          : context.json(availability, 200);
+      },
+    )
     .get(
       "/probe-results",
-      scalarQuery("at", "node", "include", "nodeScope"),
+      scalarQuery("at", "node", "include", "nodeScope", "tz"),
       (context) => {
         if (database === undefined || probes === undefined)
           return failure(context, 503, "database_unavailable");
@@ -381,6 +404,7 @@ export function probeRouter(
           node,
           include: includeRaw,
           nodeScope,
+          tz,
         } = context.req.valid("query");
         const now = clock.now();
         const at = time === undefined ? now : observedTime(time);
@@ -397,12 +421,15 @@ export function probeRouter(
         ) {
           return failure(context, 400, "invalid_query");
         }
+        if (tz !== undefined && !isValidTimeZone(tz))
+          return failure(context, 400, "invalid_time_zone");
         const result = database.withReadSnapshot(() =>
           probes.readProbeResults(at, now, {
             ...(node === undefined ? {} : { node }),
             ...(nodeScope === undefined ? {} : { nodeScope }),
             includeRecent: include.has("recent"),
             includeAvailability: include.has("availability"),
+            ...(tz === undefined ? {} : { timeZone: tz }),
           }),
         );
         return context.json(result, 200);

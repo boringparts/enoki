@@ -5,7 +5,7 @@ import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/state/api.ts";
-import { displayObservationTime } from "../src/state/observation-time.ts";
+import { formatLocalTimestamp } from "../src/state/local-time.ts";
 import { useScreenQuery } from "../src/state/use-surface.ts";
 import AsyncRegion from "../src/ui/AsyncRegion.vue";
 import { clearToasts, dismissToast, upsertToast } from "../src/ui/toast.ts";
@@ -57,7 +57,7 @@ it("deduplicates persistent failure toasts per sourceKey, keeps them open across
   await expect.element(items).toBeVisible();
   expect(items.elements()).toHaveLength(1);
   await expect
-    .element(region.getByText(displayObservationTime(settledAt)))
+    .element(region.getByText(formatLocalTimestamp(settledAt)))
     .toBeVisible();
   // Fixed corner overlay must not push page layout downward.
   expect(content.element().getBoundingClientRect().top).toBe(initialTop);
@@ -280,7 +280,7 @@ it("drives AsyncRegion through skeleton, centered blocking error, <150ms and >15
   pending.reject(new Error("poll 1 failed"));
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(toastRegion.getByText(displayObservationTime(t1)))
+    .element(toastRegion.getByText(formatLocalTimestamp(t1)))
     .toBeVisible();
   expect(toastRegion.getByRole("listitem").elements()).toHaveLength(1);
 
@@ -1073,7 +1073,9 @@ it("keeps the current topology on refresh failure and clears it when switching t
     .getByRole("region", { name: "通知" })
     .getByRole("listitem");
   await expect.element(toast.getByText("拓扑刷新失败")).toBeVisible();
-  await expect.element(toast.getByText("1970-01-01 00:00:01Z")).toBeVisible();
+  await expect
+    .element(toast.getByText(formatLocalTimestamp(1000)))
+    .toBeVisible();
   await expect.element(alert).not.toBeInTheDocument();
   expect(svg.element().getAttribute("viewBox")).toBe(viewBox);
   await expect
@@ -1084,7 +1086,7 @@ it("keeps the current topology on refresh failure and clears it when switching t
   topoDeferred.resolve(new Response(null, { status: 503 }));
   const requestToast = toast.filter({ hasText: "中心服务返回异常" });
   await expect
-    .element(requestToast.getByText("1970-01-01 00:00:01Z"))
+    .element(requestToast.getByText(formatLocalTimestamp(1000)))
     .toBeVisible();
   topoDeferred = undefined;
   await requestToast.getByRole("button", { name: "重试" }).click();

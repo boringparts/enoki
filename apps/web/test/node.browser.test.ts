@@ -12,7 +12,7 @@ import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
 import { lockSession } from "../src/state/api.ts";
-import { displayObservationTime } from "../src/state/observation-time.ts";
+import { formatLocalTimestamp } from "../src/state/local-time.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
 import NodeView from "../src/views/NodeView.vue";
@@ -143,8 +143,8 @@ it.each(["alwaysOn", "retired"] as const)(
       .closest("header")!;
     if (lifecycle === "retired") {
       expect(header.textContent).toContain("已退役");
-      expect(header.textContent).toContain(displayObservationTime(retiredAt));
-      expect(header.textContent).toContain(displayObservationTime(snapshotAt));
+      expect(header.textContent).toContain(formatLocalTimestamp(retiredAt));
+      expect(header.textContent).toContain(formatLocalTimestamp(snapshotAt));
       expect(header.textContent).toContain("快照截至");
       await expect
         .element(page.getByRole("group", { name: "节点生命周期" }))
@@ -368,7 +368,7 @@ it("uses full available width, cancels stale node switches and preserves tab, de
   await vi.advanceTimersByTimeAsync(30_000);
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(toastRegion.getByText(displayObservationTime(round2At)))
+    .element(toastRegion.getByText(formatLocalTimestamp(round2At)))
     .toBeVisible();
   expect(
     page

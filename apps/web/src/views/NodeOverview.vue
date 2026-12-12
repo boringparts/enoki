@@ -11,7 +11,7 @@ import { computed, ref, watch } from "vue";
 import AlertList from "../alerts/AlertList.vue";
 import SurfaceBlocks from "../blocks/SurfaceBlocks.vue";
 import ProbeList from "../probes/ProbeList.vue";
-import { displayObservationTime } from "../state/observation-time.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
 import NodeKnowledge from "./NodeKnowledge.vue";
 
 const {
@@ -115,7 +115,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
             <time
               :datetime="new Date(node.retiredAt).toISOString()"
               class="tabular-nums"
-              >{{ displayObservationTime(node.retiredAt) }}</time
+              >{{ formatLocalTimestamp(node.retiredAt) }}</time
             >
           </span>
           <span v-if="node.snapshotAt !== undefined" class="text-xs text-muted">
@@ -123,7 +123,7 @@ const scopeLabels = { global: "全局", lan: "局域网", host: "本机内部" }
             <time
               :datetime="new Date(node.snapshotAt).toISOString()"
               class="tabular-nums"
-              >{{ displayObservationTime(node.snapshotAt) }}</time
+              >{{ formatLocalTimestamp(node.snapshotAt) }}</time
             >
           </span>
         </template>

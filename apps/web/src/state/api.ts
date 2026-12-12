@@ -47,6 +47,8 @@ import { hc } from "hono/client";
 import type { JSONValue } from "hono/utils/types";
 import { readonly, ref } from "vue";
 
+import { browserTimeZone } from "./local-time.ts";
+
 const storageKey = "enoki.adminToken";
 type SessionStatus = "checking" | "locked" | "unlocked" | "unavailable";
 const status = ref<SessionStatus>("checking");
@@ -496,6 +498,7 @@ export async function readProbeResults(
         node,
         include: include?.length ? include.join(",") : undefined,
         nodeScope: node === undefined ? undefined : "endpoints",
+        tz: include?.includes("availability") ? browserTimeZone() : undefined,
       },
     },
     { init: { signal } },

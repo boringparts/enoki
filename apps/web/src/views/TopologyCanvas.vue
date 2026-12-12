@@ -15,10 +15,8 @@ import {
 import { RouterLink } from "vue-router";
 
 import { formatProgrammaticReading } from "../blocks/unit-format.ts";
-import {
-  displayObservationTime,
-  useObservationTime,
-} from "../state/observation-time.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
+import { useObservationTime } from "../state/observation-time.ts";
 import ContentState from "../ui/ContentState.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import { dismissToast, upsertToast } from "../ui/toast.ts";
@@ -532,7 +530,7 @@ function linkTooltip(link: TopologyPath): string {
     ].join("，");
   }
   if (link.status === "insufficient") {
-    return `${link.name}，数据不足（保留起点 ${displayObservationTime(link.coverage.retainedFrom)}）`;
+    return `${link.name}，数据不足（保留起点 ${formatLocalTimestamp(link.coverage.retainedFrom)}）`;
   }
   return `${link.name}，${probeStateLabels.failed}（${link.error}）`;
 }

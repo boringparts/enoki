@@ -10,10 +10,8 @@ import { RouterLink, useRoute } from "vue-router";
 import AlertInspector from "../alerts/AlertInspector.vue";
 import ProbeInspector from "../probes/ProbeInspector.vue";
 import { readCases } from "../state/api.ts";
-import {
-  displayObservationTime,
-  useObservationTime,
-} from "../state/observation-time.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
+import { useObservationTime } from "../state/observation-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import { resolveGuardRuleTarget } from "../ui/guard-rule.ts";
@@ -104,7 +102,7 @@ function guardRuleEntries(ruleIds: readonly string[]) {
                   new Date(file.archivedAt ?? file.updatedAt).toISOString()
                 "
               >
-                {{ displayObservationTime(file.archivedAt ?? file.updatedAt) }}
+                {{ formatLocalTimestamp(file.archivedAt ?? file.updatedAt) }}
               </time>
             </div>
             <div class="flex flex-wrap items-baseline gap-2">
@@ -183,7 +181,7 @@ function guardRuleEntries(ruleIds: readonly string[]) {
                     <time
                       class="ml-2 text-xs tabular-nums"
                       :datetime="new Date(entry.at).toISOString()"
-                      >{{ displayObservationTime(entry.at) }}</time
+                      >{{ formatLocalTimestamp(entry.at) }}</time
                     >
                   </li>
                 </ol>

@@ -16,7 +16,7 @@ import {
 } from "reka-ui";
 import { computed, ref, watch } from "vue";
 
-import { displayObservationTime } from "../state/observation-time.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
 import TypeScriptCode from "./TypeScriptCode.vue";
 
 export type CodeRevisionEntry = {
@@ -101,7 +101,7 @@ const previous = computed(() => props.revisions[index.value + 1]);
                   class="relative flex cursor-pointer items-center rounded-md py-1.5 pr-8 pl-2 text-sm text-ink outline-none select-none data-[highlighted]:bg-paper data-[state=checked]:font-medium data-[state=checked]:text-action"
                 >
                   <SelectItemText>{{
-                    displayObservationTime(entry.activatedAt)
+                    formatLocalTimestamp(entry.activatedAt)
                   }}</SelectItemText>
                   <SelectItemIndicator class="absolute right-2">
                     <Check :size="14" />

@@ -1882,3 +1882,394 @@ export default { scope: "global", title: "Consumer",
     assert.ok((await secondEvaluations()) > afterPush);
   });
 });
+
+void it("buckets 90-day probe availability by optional IANA tz across availability endpoints and rejects invalid tz", async () => {
+  const startAt = Date.UTC(2025, 2, 8, 15, 30, 0);
+  await (
+    await createTestWorld({ now: startAt, leaseExpiryGraceMs: 0 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken } = await client.issueEdgeToken("tz-node");
+
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("tz-node", "tz-0", startAt, {
+        leaseMs: 7_200_000,
+        serviceUp: true,
+      }),
+    );
+
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/tz-probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "Timezone Probe",
+  source: "tz-node",
+  evaluate(ctx) {
+    return ctx.self.attr("service.up") ? ctx.up() : ctx.down();
+  },
+} satisfies ProbeDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    // 2025-03-08 16:30 UTC is still Mar 8 in UTC, but 2025-03-09 00:30 in Asia/Shanghai.
+    const nextHourAt = world.clock.advance(3_600_000);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("tz-node", "tz-1", nextHourAt, {
+        leaseMs: 7_200_000,
+        serviceUp: false,
+      }),
+    );
+
+    // Advance past 18:00 UTC so both 15:xx and 16:xx are complete probe_hours buckets,
+    // and add a trailing partial-hour evaluation at 18:15 UTC.
+    const trailingAt = Date.UTC(2025, 2, 8, 18, 15, 0);
+    world.clock.advance(trailingAt - nextHourAt);
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("tz-node", "tz-2", trailingAt, {
+        leaseMs: 7_200_000,
+        serviceUp: true,
+      }),
+    );
+
+    // Default (omitted tz) stays UTC across all three availability endpoints.
+    const utcAvail = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/tz-probe/availability?at=${trailingAt}`)
+      ).json(),
+    );
+    assert.equal(utcAvail.days.length, 90);
+    assert.equal(utcAvail.from, Date.UTC(2024, 11, 9, 0, 0, 0));
+    assert.equal(utcAvail.days[89]!.from, Date.UTC(2025, 2, 8, 0, 0, 0));
+    assert.deepEqual(utcAvail.days[89]!.counts, { up: 2, down: 1, unknown: 0 });
+    assert.deepEqual(utcAvail.counts, { up: 2, down: 1, unknown: 0 });
+
+    const utcResult = probeResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/probes/tz-probe/result?at=${trailingAt}&include=availability`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(utcResult.availability?.days[89], utcAvail.days[89]);
+
+    const utcCollection = probeResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/probe-results?at=${trailingAt}&include=availability`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(
+      utcCollection.items[0]?.availability?.days[89],
+      utcAvail.days[89],
+    );
+
+    // Asia/Shanghai (+08:00): 15:30Z is 2025-03-08 23:30 (day 88); 16:30Z and 18:15Z are 2025-03-09 (day 89).
+    const shanghaiAvail = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(
+          `/api/probes/tz-probe/availability?at=${trailingAt}&tz=${encodeURIComponent("Asia/Shanghai")}`,
+        )
+      ).json(),
+    );
+    assert.equal(shanghaiAvail.days.length, 90);
+    assert.equal(shanghaiAvail.from, Date.UTC(2024, 11, 9, 16, 0, 0));
+    assert.equal(shanghaiAvail.days[88]!.from, Date.UTC(2025, 2, 7, 16, 0, 0));
+    assert.deepEqual(shanghaiAvail.days[88]!.counts, {
+      up: 1,
+      down: 0,
+      unknown: 0,
+    });
+    assert.equal(shanghaiAvail.days[89]!.from, Date.UTC(2025, 2, 8, 16, 0, 0));
+    assert.deepEqual(shanghaiAvail.days[89]!.counts, {
+      up: 1,
+      down: 1,
+      unknown: 0,
+    });
+    assert.deepEqual(shanghaiAvail.counts, { up: 2, down: 1, unknown: 0 });
+
+    const shanghaiResult = probeResultResponseSchema.parse(
+      await (
+        await request(
+          `/api/probes/tz-probe/result?at=${trailingAt}&include=availability&tz=${encodeURIComponent("Asia/Shanghai")}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(shanghaiResult.availability?.days.slice(88), [
+      shanghaiAvail.days[88],
+      shanghaiAvail.days[89],
+    ]);
+
+    const shanghaiCollection = probeResultsCollectionSchema.parse(
+      await (
+        await request(
+          `/api/probe-results?at=${trailingAt}&include=availability&tz=${encodeURIComponent("Asia/Shanghai")}`,
+        )
+      ).json(),
+    );
+    assert.deepEqual(
+      shanghaiCollection.items[0]?.availability?.days.slice(88),
+      [shanghaiAvail.days[88], shanghaiAvail.days[89]],
+    );
+
+    // Invalid tz returns 400 on all three endpoints.
+    for (const invalidTz of ["Invalid/Zone", "", "+08:00", "UTC+8"]) {
+      const encoded = encodeURIComponent(invalidTz);
+      assert.equal(
+        (
+          await request(
+            `/api/probes/tz-probe/availability?at=${trailingAt}&tz=${encoded}`,
+          )
+        ).status,
+        400,
+        `availability should reject tz=${invalidTz}`,
+      );
+      assert.equal(
+        (
+          await request(
+            `/api/probes/tz-probe/result?at=${trailingAt}&include=availability&tz=${encoded}`,
+          )
+        ).status,
+        400,
+        `result should reject tz=${invalidTz}`,
+      );
+      assert.equal(
+        (
+          await request(
+            `/api/probe-results?at=${trailingAt}&include=availability&tz=${encoded}`,
+          )
+        ).status,
+        400,
+        `probe-results should reject tz=${invalidTz}`,
+      );
+    }
+  });
+});
+
+void it("handles DST 23h/25h transitions, half-hour straddling boundaries without double-counting, upper Date bounds, and UTC background rules", async () => {
+  // 2025-03-09 in America/New_York is a 23-hour spring-forward day (05:00Z -> next day 04:00Z).
+  // Same instants also exercise Asia/Kolkata (+05:30) whose local midnight sits at 18:30Z.
+  const t0 = Date.UTC(2025, 2, 8, 18, 10, 0); // 2025-03-08 23:40 IST, 2025-03-08 13:10 EST
+  await (
+    await createTestWorld({ now: t0, leaseExpiryGraceMs: 0 })
+  ).run(async (world) => {
+    const client = createScenarioClient(world);
+    const request = centerRequest(world);
+    const { edgeToken } = await client.issueEdgeToken("dst-node");
+
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("dst-node", "d-0", t0, {
+        leaseMs: 86_400_000,
+        serviceUp: true,
+      }),
+    );
+
+    const pulled = workspacePullSchema.parse(
+      await (await request("/api/workspace/pull")).json(),
+    );
+    const push = await request("/api/workspace/push", "POST", {
+      state: pulled.state,
+      files: {
+        ...pulled.files,
+        "probes/dst-probe.ts": `import type { ProbeDefinition } from "@enoki/sdk";
+export default {
+  name: "DST Probe",
+  source: "dst-node",
+  evaluate(ctx) {
+    return ctx.self.attr("service.up") ? ctx.up() : ctx.down();
+  },
+} satisfies ProbeDefinition;`,
+        // Background alert exposes ctx.probe().availability so we can verify it stays on 90 UTC days.
+        "alerts/utc-availability-guard.ts": `import type { AlertDefinition } from "@enoki/sdk";
+export default {
+  scope: "global",
+  title: "UTC Availability Guard",
+  evaluate(ctx) {
+    const ratio = ctx.probe("dst-probe").availability;
+    return ratio !== null && ratio < 1
+      ? ctx.warning({ value: ratio })
+      : ctx.ok();
+  },
+} satisfies AlertDefinition;`,
+      },
+    });
+    assert.equal(push.status, 200, await push.clone().text());
+
+    const schedule: Array<[string, number, boolean]> = [
+      // Same UTC hour 18:xx as t0, but AFTER 18:30Z -> 2025-03-09 00:15 IST!
+      ["d-1", Date.UTC(2025, 2, 8, 18, 45, 0), false],
+      // Complete interior hour for both Kolkata (01:40 IST Mar 9) & New York (15:10 EST Mar 8).
+      ["d-2", Date.UTC(2025, 2, 8, 20, 10, 0), true],
+      // Just before NY Mar 9 midnight (05:00Z): 04:45Z -> NY Mar 8, Kolkata Mar 9 10:15.
+      ["d-3", Date.UTC(2025, 2, 9, 4, 45, 0), false],
+      // Inside NY 23h day Mar 9 (05:00Z..Mar 10 04:00Z): 05:15Z -> NY Mar 9, Kolkata Mar 9 10:45.
+      ["d-4", Date.UTC(2025, 2, 9, 5, 15, 0), true],
+      // Late inside NY 23h day Mar 9: Mar 10 03:30Z (23:30 EDT Mar 9!).
+      ["d-5", Date.UTC(2025, 2, 10, 3, 30, 0), false],
+      // After NY Mar 10 midnight (04:00Z EDT): Mar 10 04:15Z (00:15 EDT Mar 10!).
+      ["d-6", Date.UTC(2025, 2, 10, 4, 15, 0), true],
+    ];
+
+    for (const [id, at, serviceUp] of schedule) {
+      world.clock.advance(at - world.clock.now());
+      await client.ingest(
+        edgeToken,
+        probeEnvelope("dst-node", id, at, {
+          leaseMs: 86_400_000,
+          serviceUp,
+        }),
+      );
+    }
+
+    const springQueryAt = Date.UTC(2025, 2, 10, 6, 30, 0);
+    world.clock.advance(springQueryAt - world.clock.now());
+
+    // 1. America/New_York across 23-hour spring-forward day (2025-03-09).
+    const nySpring = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(
+          `/api/probes/dst-probe/availability?at=${springQueryAt}&tz=${encodeURIComponent("America/New_York")}`,
+        )
+      ).json(),
+    );
+    const nyMar8 = nySpring.days[87]!;
+    const nyMar9 = nySpring.days[88]!;
+    const nyMar10 = nySpring.days[89]!;
+    assert.equal(nyMar8.from, Date.UTC(2025, 2, 8, 5, 0, 0));
+    assert.equal(nyMar9.from, Date.UTC(2025, 2, 9, 5, 0, 0));
+    assert.equal(nyMar10.from, Date.UTC(2025, 2, 10, 4, 0, 0));
+    assert.equal(nyMar10.from - nyMar9.from, 23 * 3_600_000);
+    // Mar 8 NY: d-0 (up), d-1 (down), d-2 (up), d-3 (down) -> 2 up, 2 down
+    assert.deepEqual(nyMar8.counts, { up: 2, down: 2, unknown: 0 });
+    // Mar 9 NY (23h): d-4 (up), d-5 (down) -> 1 up, 1 down
+    assert.deepEqual(nyMar9.counts, { up: 1, down: 1, unknown: 0 });
+    // Mar 10 NY: d-6 (up) -> 1 up
+    assert.deepEqual(nyMar10.counts, { up: 1, down: 0, unknown: 0 });
+    assert.deepEqual(nySpring.counts, { up: 4, down: 3, unknown: 0 });
+    assert.equal(nySpring.availability, 4 / 7);
+
+    // 2. Asia/Kolkata (+05:30) straddling 18:30Z midnight with zero duplication/omission.
+    const kolkata = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(
+          `/api/probes/dst-probe/availability?at=${springQueryAt}&tz=${encodeURIComponent("Asia/Kolkata")}`,
+        )
+      ).json(),
+    );
+    const istMar8 = kolkata.days[87]!;
+    const istMar9 = kolkata.days[88]!;
+    const istMar10 = kolkata.days[89]!;
+    assert.equal(istMar8.from, Date.UTC(2025, 2, 7, 18, 30, 0));
+    assert.equal(istMar9.from, Date.UTC(2025, 2, 8, 18, 30, 0));
+    assert.equal(istMar10.from, Date.UTC(2025, 2, 9, 18, 30, 0));
+    // IST Mar 8: only d-0 (18:10Z = 23:40 IST) -> 1 up
+    assert.deepEqual(istMar8.counts, { up: 1, down: 0, unknown: 0 });
+    // IST Mar 9: d-1 (18:45Z = 00:15 IST), d-2 (20:10Z), d-3 (04:45Z), d-4 (05:15Z) -> 2 up, 2 down
+    assert.deepEqual(istMar9.counts, { up: 2, down: 2, unknown: 0 });
+    // IST Mar 10: d-5 (03:30Z = 09:00 IST), d-6 (04:15Z = 09:45 IST) -> 1 up, 1 down
+    assert.deepEqual(istMar10.counts, { up: 1, down: 1, unknown: 0 });
+    assert.deepEqual(kolkata.counts, { up: 4, down: 3, unknown: 0 });
+    assert.equal(kolkata.availability, 4 / 7);
+
+    // 3. Verify background alert ctx.probe().availability stays on 90 UTC days:
+    //    at 2025-06-07 16:30Z, the UTC window starts 2025-03-10 00:00Z (includes d-5 down & d-6 up -> 2/3),
+    //    whereas Asia/Shanghai (2025-06-08 00:30) starts 2025-03-10 16:00Z (only b-0 up -> 1.0).
+    const boundaryAt = Date.UTC(2025, 5, 7, 16, 30, 0);
+    world.clock.advance(boundaryAt - world.clock.now());
+    await client.ingest(
+      edgeToken,
+      probeEnvelope("dst-node", "b-0", boundaryAt, {
+        leaseMs: 86_400_000,
+        serviceUp: true,
+      }),
+    );
+    const shanghaiBoundary = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(
+          `/api/probes/dst-probe/availability?at=${boundaryAt}&tz=${encodeURIComponent("Asia/Shanghai")}`,
+        )
+      ).json(),
+    );
+    const utcBoundary = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(`/api/probes/dst-probe/availability?at=${boundaryAt}`)
+      ).json(),
+    );
+    assert.equal(shanghaiBoundary.availability, 1);
+    assert.equal(utcBoundary.availability, 2 / 3);
+    // Background alert sees UTC availability (2/3 < 1) rather than Asia/Shanghai (1), so it stays in warning!
+    const activeAlerts = (await (
+      await request(`/api/alerts?at=${boundaryAt}`)
+    ).json()) as {
+      alerts: Array<{
+        alertId: string;
+        status?: string;
+        severity?: string;
+        reading?: { value: number };
+      }>;
+    };
+    const guardAlert = activeAlerts.alerts.find(
+      (entry) => entry.alertId === "utc-availability-guard",
+    );
+    assert.ok(guardAlert);
+    assert.equal(guardAlert.reading?.value, 2 / 3);
+
+    // 4. America/New_York 25-hour fall-back day (2025-11-02: 04:00Z -> Nov 3 05:00Z).
+    const fallStart = Date.UTC(2025, 10, 2, 4, 15, 0); // 00:15 EDT Nov 2
+    const fallLate = Date.UTC(2025, 10, 3, 4, 30, 0); // 23:30 EST Nov 2 (25th hour!)
+    const fallNext = Date.UTC(2025, 10, 3, 5, 15, 0); // 00:15 EST Nov 3
+    for (const [id, at, serviceUp] of [
+      ["f-0", fallStart, true],
+      ["f-1", fallLate, false],
+      ["f-2", fallNext, true],
+    ] as const) {
+      world.clock.advance(at - world.clock.now());
+      await client.ingest(
+        edgeToken,
+        probeEnvelope("dst-node", id, at, {
+          // Exceeds the 25-hour fall-back day so no expiry fires between f-0 and f-1.
+          leaseMs: 100_000_000,
+          serviceUp,
+        }),
+      );
+    }
+    const fallQueryAt = Date.UTC(2025, 10, 3, 7, 15, 0);
+    world.clock.advance(fallQueryAt - world.clock.now());
+    const nyFall = probeAvailabilityDetailSchema.parse(
+      await (
+        await request(
+          `/api/probes/dst-probe/availability?at=${fallQueryAt}&tz=${encodeURIComponent("America/New_York")}`,
+        )
+      ).json(),
+    );
+    const nyNov2 = nyFall.days[88]!;
+    const nyNov3 = nyFall.days[89]!;
+    assert.equal(nyNov2.from, Date.UTC(2025, 10, 2, 4, 0, 0));
+    assert.equal(nyNov3.from, Date.UTC(2025, 10, 3, 5, 0, 0));
+    assert.equal(nyNov3.from - nyNov2.from, 25 * 3_600_000);
+    assert.deepEqual(nyNov2.counts, { up: 1, down: 1, unknown: 0 });
+    assert.deepEqual(nyNov3.counts, { up: 1, down: 0, unknown: 0 });
+
+    // 5. Extreme upper JS Date bound (+8_640_000_000_000_000) succeeds cleanly in positive-offset zones.
+    for (const tz of ["Asia/Shanghai", "Pacific/Kiritimati"]) {
+      const upper = await request(
+        `/api/probes/dst-probe/availability?at=8640000000000000&tz=${encodeURIComponent(tz)}`,
+      );
+      assert.equal(upper.status, 200, `upper bound failed for ${tz}`);
+      const parsed = probeAvailabilityDetailSchema.parse(await upper.json());
+      assert.equal(parsed.days.length, 90);
+      assert.ok(parsed.days[89]!.from <= 8_640_000_000_000_000);
+    }
+  });
+});

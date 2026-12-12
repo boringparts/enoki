@@ -5,10 +5,8 @@ import { defineComponent, h, nextTick, ref } from "vue";
 import { createMemoryHistory, createRouter, RouterView } from "vue-router";
 
 import { lockSession } from "../src/state/api.ts";
-import {
-  displayObservationTime,
-  refreshObservationRound,
-} from "../src/state/observation-time.ts";
+import { formatLocalTimestamp } from "../src/state/local-time.ts";
+import { refreshObservationRound } from "../src/state/observation-time.ts";
 import { useScreenGroup } from "../src/state/use-surface.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
@@ -274,7 +272,7 @@ it("retains GlobalView surface with last success timestamp when auto-refresh fai
   await expect.element(page.getByText("24", { exact: true })).toBeVisible();
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(toastRegion.getByText(displayObservationTime(start)))
+    .element(toastRegion.getByText(formatLocalTimestamp(start)))
     .toBeVisible();
 
   mode = "recovered";

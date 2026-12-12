@@ -21,7 +21,8 @@ import {
 } from "@enoki/core";
 
 import { retentionBatchSize } from "./history-retention.ts";
-import { ceilHour, floorHour, hourMs } from "./metric-hours.ts";
+import { ceilHour, floorHour } from "./metric-hours.ts";
+import { resolveAvailabilityDayStarts } from "./probe-availability-days.ts";
 
 const dayMs = 86_400_000;
 export const probeRawRetentionMs = 365 * dayMs;
@@ -259,35 +260,30 @@ export function createProbeStore(sqlite: DatabaseSync) {
     WHERE probe_path = ? AND observed_at BETWEEN ? AND ?
     LIMIT 1
   `);
-  const dailyHourCounts = sqlite.prepare(`
-    SELECT CAST(floor(hour_start / ${dayMs}.0) AS INTEGER) * ${dayMs} AS day,
-      sum(up_count) AS up,
-      sum(down_count) AS down,
-      sum(unknown_count) AS unknown
+  const hourCountsInRange = sqlite.prepare(`
+    SELECT hour_start AS hourStart,
+      up_count AS up,
+      down_count AS down,
+      unknown_count AS unknown
     FROM probe_hours
-    WHERE probe_path = ? AND hour_start >= ? AND hour_start + ${hourMs} <= ?
-    GROUP BY day
-    ORDER BY day
+    WHERE probe_path = ? AND hour_start >= ? AND hour_start < ?
+    ORDER BY hour_start
   `);
-  const dailyRawCounts = sqlite.prepare(`
-    SELECT CAST(floor(observed_at / ${dayMs}.0) AS INTEGER) * ${dayMs} AS day,
-      state,
+  const rawCountsInRange = sqlite.prepare(`
+    SELECT state,
       count(*) AS count
     FROM probe_evaluations
     WHERE probe_path = ? AND observed_at >= ? AND observed_at < ?
       AND state IN ('up', 'down', 'unknown')
-    GROUP BY day, state
-    ORDER BY day
+    GROUP BY state
   `);
-  const dailyRawCountsInclusive = sqlite.prepare(`
-    SELECT CAST(floor(observed_at / ${dayMs}.0) AS INTEGER) * ${dayMs} AS day,
-      state,
+  const rawCountsInRangeInclusive = sqlite.prepare(`
+    SELECT state,
       count(*) AS count
     FROM probe_evaluations
     WHERE probe_path = ? AND observed_at >= ? AND observed_at <= ?
       AND state IN ('up', 'down', 'unknown')
-    GROUP BY day, state
-    ORDER BY day
+    GROUP BY state
   `);
   const removeRaw = sqlite.prepare(
     `DELETE FROM probe_evaluations WHERE rowid IN (
@@ -579,71 +575,122 @@ export function createProbeStore(sqlite: DatabaseSync) {
         evaluations: rows.map((row) => toRecordedEvaluation(probeId, row)),
       };
     },
-    /** Computes 90-day `up / (up + down)` availability using `probe_hours` for complete retained hours and `probe_evaluations` for partial edges. */
+    /**
+     * Computes 90-day `up / (up + down)` availability across natural calendar days in `timeZone`
+     * (default `"UTC"`), using `probe_hours` for complete interior hours and `probe_evaluations`
+     * for retention edges, trailing partial hours, and sub-hour boundary splits.
+     *
+     * @param timeZone - IANA time zone identifier satisfying `isValidTimeZone` (defaults to `"UTC"`).
+     * @throws {RangeError} When `timeZone` is not a valid IANA time zone identifier.
+     */
     readProbeAvailability(
       probePath: string,
       at: number,
       now = at,
+      timeZone = "UTC",
     ): ProbeAvailabilitySummary {
-      const start = (Math.floor(at / dayMs) - 89) * dayMs;
-      const days = Array.from({ length: 90 }, (_day, index) => ({
-        from: start + index * dayMs,
+      const dayStarts = resolveAvailabilityDayStarts(at, timeZone);
+      const start = dayStarts[0]!;
+      const days = dayStarts.map((from) => ({
+        from,
         counts: blankCounts(),
       }));
       const counts = blankCounts();
       const retainedFrom = probeRawRetainedFrom(now);
       const rawStart = Math.max(start, retainedFrom);
-      const hourStart = Math.max(start, firstRetainedHour(now));
+      const firstHour = firstRetainedHour(now);
 
-      function addDayCount(day: number, state: ProbeState, count: number) {
+      function addDayCount(
+        dayIndex: number,
+        state: ProbeState,
+        count: number,
+      ): void {
         if (count === 0) return;
-        const idx = Math.round((day - start) / dayMs);
-        if (idx >= 0 && idx < 90) {
-          days[idx]!.counts[state] += count;
-          counts[state] += count;
+        days[dayIndex]!.counts[state] += count;
+        counts[state] += count;
+      }
+
+      function addRawRange(
+        dayIndex: number,
+        from: number,
+        to: number,
+        inclusive: boolean,
+      ): void {
+        const statement = inclusive
+          ? rawCountsInRangeInclusive
+          : rawCountsInRange;
+        for (const row of statement.all(probePath, from, to) as Array<{
+          state: ProbeState;
+          count: number;
+        }>) {
+          addDayCount(dayIndex, row.state, row.count);
         }
       }
 
       if (at >= rawStart) {
-        const trailingStart = Math.max(rawStart, floorHour(at));
-        if (trailingStart <= hourStart) {
-          for (const row of dailyRawCountsInclusive.all(
-            probePath,
-            rawStart,
-            at,
-          ) as Array<{ day: number; state: ProbeState; count: number }>) {
-            addDayCount(row.day, row.state, row.count);
-          }
-        } else {
-          if (rawStart < hourStart) {
-            for (const row of dailyRawCounts.all(
-              probePath,
-              rawStart,
-              hourStart,
-            ) as Array<{ day: number; state: ProbeState; count: number }>) {
-              addDayCount(row.day, row.state, row.count);
+        const hourRanges = Array.from<
+          { readonly lo: number; readonly hi: number } | undefined
+        >({ length: dayStarts.length });
+        let minHourLo: number | undefined;
+        let maxHourHi: number | undefined;
+
+        for (let index = 0; index < dayStarts.length; index++) {
+          const isLast = index === dayStarts.length - 1;
+          const dayStart = dayStarts[index]!;
+          const dayEnd = isLast ? at : dayStarts[index + 1]!;
+          const segStart = Math.max(dayStart, rawStart);
+          if (isLast ? segStart > at : segStart >= dayEnd) continue;
+
+          const hourLo = Math.max(ceilHour(segStart), firstHour);
+          const hourHi = floorHour(dayEnd);
+
+          if (hourLo < hourHi) {
+            hourRanges[index] = { lo: hourLo, hi: hourHi };
+            if (minHourLo === undefined) minHourLo = hourLo;
+            maxHourHi = hourHi;
+
+            if (segStart < hourLo) {
+              addRawRange(index, segStart, hourLo, false);
             }
+            if (isLast) {
+              addRawRange(index, hourHi, at, true);
+            } else if (hourHi < dayEnd) {
+              addRawRange(index, hourHi, dayEnd, false);
+            }
+          } else {
+            addRawRange(index, segStart, dayEnd, isLast);
           }
-          for (const row of dailyHourCounts.all(
+        }
+
+        if (minHourLo !== undefined && maxHourHi !== undefined) {
+          let dayIndex = 0;
+          for (const row of hourCountsInRange.all(
             probePath,
-            hourStart,
-            at,
+            minHourLo,
+            maxHourHi,
           ) as Array<{
-            day: number;
+            hourStart: number;
             up: number;
             down: number;
             unknown: number;
           }>) {
-            addDayCount(row.day, "up", row.up);
-            addDayCount(row.day, "down", row.down);
-            addDayCount(row.day, "unknown", row.unknown);
-          }
-          for (const row of dailyRawCountsInclusive.all(
-            probePath,
-            trailingStart,
-            at,
-          ) as Array<{ day: number; state: ProbeState; count: number }>) {
-            addDayCount(row.day, row.state, row.count);
+            while (
+              dayIndex < hourRanges.length &&
+              (hourRanges[dayIndex] === undefined ||
+                row.hourStart >= hourRanges[dayIndex]!.hi)
+            ) {
+              dayIndex++;
+            }
+            const range = hourRanges[dayIndex];
+            if (
+              range !== undefined &&
+              row.hourStart >= range.lo &&
+              row.hourStart < range.hi
+            ) {
+              addDayCount(dayIndex, "up", row.up);
+              addDayCount(dayIndex, "down", row.down);
+              addDayCount(dayIndex, "unknown", row.unknown);
+            }
           }
         }
       }

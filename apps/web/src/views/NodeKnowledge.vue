@@ -13,7 +13,7 @@ import { computed, inject } from "vue";
 import { routeLocationKey } from "vue-router";
 
 import RawMetricsSection from "../blocks/RawMetricsSection.vue";
-import { displayObservationTime } from "../state/observation-time.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
 import DisconnectionSnapshot from "../ui/DisconnectionSnapshot.vue";
 
 const props = defineProps<{ node: NodeSurface }>();
@@ -75,8 +75,8 @@ const guardrailSections = computed(() =>
           class="py-3"
         >
           <p class="tabular-nums text-muted">
-            {{ displayObservationTime(entry.startedAt) }} →
-            {{ displayObservationTime(entry.recoveredAt) }}
+            {{ formatLocalTimestamp(entry.startedAt) }} →
+            {{ formatLocalTimestamp(entry.recoveredAt) }}
           </p>
           <DisconnectionSnapshot
             :event-ref="entry.eventRef"
@@ -107,7 +107,7 @@ const guardrailSections = computed(() =>
               node.attributeRevisions[key].provenance.collectorId
             }}
             {{ node.attributeRevisions[key].provenance.collectorVersion }}（{{
-              displayObservationTime(
+              formatLocalTimestamp(
                 node.attributeRevisions[key].provenance.observedAt,
               )
             }}）
@@ -133,13 +133,13 @@ const guardrailSections = computed(() =>
                       <span>{{ displayValue(revision.value) }}</span>
                     </p>
                     <p class="text-xs tabular-nums text-muted">
-                      {{ displayObservationTime(revision.firstMs)
+                      {{ formatLocalTimestamp(revision.firstMs)
                       }}<template
                         v-if="revision.firstMs !== revision.lastConfirmedMs"
                       >
                         →
                         {{
-                          displayObservationTime(revision.lastConfirmedMs)
+                          formatLocalTimestamp(revision.lastConfirmedMs)
                         }}</template
                       >
                     </p>

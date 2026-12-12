@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import {
-  formatUnitValue,
   metricUnitFormat,
   metricUnitScale,
   type MetricUnit,
@@ -15,10 +14,11 @@ import { ref, watch } from "vue";
 
 import { provideCursorSyncScope } from "../charts/index.ts";
 import { readNodeMetrics } from "../state/api.ts";
-import { displayObservationTime } from "../state/observation-time.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
 import { useScreenQuery } from "../state/use-surface.ts";
 import AsyncRegion from "../ui/AsyncRegion.vue";
 import RawMetricWindow from "./RawMetricWindow.vue";
+import { formatWebUnitValue } from "./unit-format.ts";
 
 const props = defineProps<{ nodeId: string }>();
 
@@ -133,7 +133,7 @@ const unitLabels: Record<MetricUnit, string> = {
                     entry.latest.provenance.collectorId
                   }}
                   {{ entry.latest.provenance.collectorVersion }}（{{
-                    displayObservationTime(entry.latest.provenance.observedAt)
+                    formatLocalTimestamp(entry.latest.provenance.observedAt)
                   }}）
                 </span>
               </span>
@@ -143,7 +143,7 @@ const unitLabels: Record<MetricUnit, string> = {
                   class="font-medium text-ink tabular-nums"
                 >
                   {{
-                    formatUnitValue(
+                    formatWebUnitValue(
                       entry.latest.value * metricUnitScale(entry.unit),
                       metricUnitFormat(entry.unit),
                     )

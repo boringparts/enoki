@@ -587,7 +587,7 @@ export async function readProbesAndAlerts(
 
   const result = await client.api.probes[":probeId"].result.$get({
     param: { probeId: "dns" },
-    query: { at: "0", include: "recent,availability" },
+    query: { at: "0", include: "recent,availability", tz: "Asia/Shanghai" },
   });
   expectTypeOf(result.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
@@ -596,7 +596,7 @@ export async function readProbesAndAlerts(
     (await result.json()) satisfies ProbeResultResponse;
   await client.api.probes[":probeId"].result.$get({
     param: { probeId: "dns" },
-    // @ts-expect-error Single probe result accepts only at and include.
+    // @ts-expect-error Single probe result accepts only at, include, and tz.
     query: { node: "n1" },
   });
 
@@ -634,7 +634,7 @@ export async function readProbesAndAlerts(
 
   const availability = await client.api.probes[":probeId"].availability.$get({
     param: { probeId: "dns" },
-    query: { at: "0" },
+    query: { at: "0", tz: "Asia/Shanghai" },
   });
   expectTypeOf(availability.status).toEqualTypeOf<
     200 | 400 | 401 | 404 | 500 | 503
@@ -643,17 +643,22 @@ export async function readProbesAndAlerts(
     (await availability.json()) satisfies ProbeAvailabilityDetail;
   await client.api.probes[":probeId"].availability.$get({
     param: { probeId: "dns" },
-    // @ts-expect-error Probe availability accepts only at.
+    // @ts-expect-error Probe availability accepts only at and tz.
     query: { node: "n1" },
   });
 
   const results = await client.api["probe-results"].$get({
-    query: { at: "0", node: "n1", include: "recent,availability" },
+    query: {
+      at: "0",
+      node: "n1",
+      include: "recent,availability",
+      tz: "Asia/Shanghai",
+    },
   });
   expectTypeOf(results.status).toEqualTypeOf<200 | 400 | 401 | 500 | 503>();
   if (results.status === 200)
     (await results.json()) satisfies ProbeResultsCollection;
-  // @ts-expect-error Probe results collection only accepts at, node, and include.
+  // @ts-expect-error Probe results collection only accepts at, node, include, nodeScope, and tz.
   await client.api["probe-results"].$get({ query: { typo: "1" } });
 }
 

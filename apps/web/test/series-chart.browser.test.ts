@@ -12,7 +12,7 @@ import { page, userEvent } from "vitest/browser";
 
 import SeriesBlock from "../src/blocks/SeriesBlock.vue";
 import GlobalView from "../src/views/GlobalView.vue";
-import { renderSurfaceView } from "./surface-view.ts";
+import { overrideBrowserTimeZone, renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
@@ -34,6 +34,7 @@ function pointerPositionForTimestamp(
 it("draws compact countdown ticks and a single numeric limit, and hovers the detailed countdown", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(960, 640);
   const drawText = vi.spyOn(CanvasRenderingContext2D.prototype, "fillText");
   onTestFinished(() => drawText.mockRestore());
@@ -104,13 +105,14 @@ it("draws compact countdown ticks and a single numeric limit, and hovers the det
   });
   await expect
     .element(region.getByText("剩余 3 小时 20 分钟", { exact: true }))
-    .toHaveAttribute("title", "1970-01-01 03:30:00 UTC");
+    .toHaveAttribute("title", "1970-01-01 11:30:00");
   await expect
-    .element(region.getByText("1970-01-01 03:30:00 UTC", { exact: true }))
+    .element(region.getByText("1970-01-01 11:30:00", { exact: true }))
     .toBeVisible();
 });
 
-it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, and bounded UTC tooltip across gaps", async () => {
+it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, and bounded local-time tooltip across gaps", async () => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(960, 640);
   const start = Date.UTC(2025, 0, 1, 23, 59);
   const end = start + 120_000;
@@ -181,7 +183,7 @@ it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, 
       .toBe(true);
   }
 
-  // Hovering the middle timestamp shows UTC time, primary value, and "—" for the standby gap.
+  // Hovering the middle timestamp shows local time without UTC suffix, primary value, and "—" for the standby gap.
   const canvasLocator = page.elementLocator(canvas);
   const midPos = pointerPositionForTimestamp(
     canvas,
@@ -191,8 +193,11 @@ it("renders ECharts canvas with @theme palette, accessible HTML legend toggles, 
   );
   await canvasLocator.hover({ position: midPos });
   await expect
-    .element(region.getByText("2025-01-02 00:00:00", { exact: true }))
+    .element(region.getByText("2025-01-02 08:00:00", { exact: true }))
     .toBeVisible();
+  expect(
+    region.element().querySelector("[data-chart-tooltip]")?.textContent,
+  ).not.toContain("UTC");
   await expect
     .element(region.getByText("24 毫秒", { exact: true }))
     .toBeVisible();
@@ -345,9 +350,15 @@ it("switches series swatch and canvas colors to a low-saturation grayscale palet
   expect(spread).toBeLessThanOrEqual(24);
 });
 
-it("renders bucketSeconds interval bars, parts stacking, and custom step UnitFormat with UTC range tooltip", async () => {
+it("renders bucketSeconds interval bars, parts stacking, and custom step UnitFormat with local range tooltip", async ({
+  onTestFinished,
+}) => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(960, 640);
-  const start = Date.UTC(2025, 0, 1, 0, 0);
+  const drawText = vi.spyOn(CanvasRenderingContext2D.prototype, "fillText");
+  onTestFinished(() => drawText.mockRestore());
+  // 14:30Z -> 22:30 Asia/Shanghai: bucket 0 is same-day (22:30-23:30), bucket 1 crosses local midnight (23:30-00:30), bucket 2 is null.
+  const start = Date.UTC(2025, 0, 1, 14, 30);
   const hour = 3_600_000;
   const block: Extract<ViewBlock, { kind: "series" }> = {
     kind: "series",
@@ -368,8 +379,8 @@ it("renders bucketSeconds interval bars, parts stacking, and custom step UnitFor
         status: "available",
         buckets: [
           [start, start + hour, 1_073_741_824],
-          [start + hour, start + 2 * hour, null],
-          [start + 2 * hour, start + 3 * hour, 536_870_912],
+          [start + hour, start + 2 * hour, 268_435_456],
+          [start + 2 * hour, start + 3 * hour, null],
         ],
       },
       {
@@ -380,8 +391,8 @@ it("renders bucketSeconds interval bars, parts stacking, and custom step UnitFor
         status: "available",
         buckets: [
           [start, start + hour, 536_870_912],
-          [start + hour, start + 2 * hour, null],
-          [start + 2 * hour, start + 3 * hour, 268_435_456],
+          [start + hour, start + 2 * hour, 536_870_912],
+          [start + 2 * hour, start + 3 * hour, null],
         ],
       },
     ],
@@ -391,8 +402,18 @@ it("renders bucketSeconds interval bars, parts stacking, and custom step UnitFor
   const region = page.getByRole("region", { name: "每小时流量分布" });
   const canvas = region.element().querySelector("canvas")!;
   await expect.element(canvas).toBeVisible();
+  const context = canvas.getContext("2d");
+  // X-axis ticks are rendered in Asia/Shanghai (23:00 / 00:00 / 01:00) instead of UTC (15:00 / 16:00 / 17:00).
+  await expect
+    .poll(() =>
+      drawText.mock.calls
+        .filter((_call, index) => drawText.mock.contexts[index] === context)
+        .map(([label]) => label),
+    )
+    .toContain("23:00");
 
   const canvasLocator = page.elementLocator(canvas);
+  // Bucket 0 (14:30Z..15:30Z -> 22:30..23:30 Asia/Shanghai): same local day collapses end date.
   const firstBucketPos = pointerPositionForTimestamp(
     canvas,
     start + hour * 0.5,
@@ -401,9 +422,14 @@ it("renders bucketSeconds interval bars, parts stacking, and custom step UnitFor
   );
   await canvasLocator.hover({ position: firstBucketPos });
   await expect
-    .element(region.getByText("2025-01-01 00:00:00", { exact: true }))
+    .element(region.getByText("2025-01-01 22:30:00", { exact: true }))
     .toBeVisible();
-  await expect.element(region.getByText(/01:00:00/u)).toBeVisible();
+  await expect
+    .element(region.getByText("– 23:30:00", { exact: true }))
+    .toBeVisible();
+  expect(
+    region.element().querySelector("[data-chart-tooltip]")?.textContent,
+  ).not.toContain("UTC");
   await expect
     .element(region.getByText("1 GiB", { exact: true }))
     .toBeVisible();
@@ -411,10 +437,25 @@ it("renders bucketSeconds interval bars, parts stacking, and custom step UnitFor
     .element(region.getByText("512 MiB", { exact: true }))
     .toBeVisible();
 
-  // Middle null bucket shows "—" in tooltip.
-  const gapBucketPos = pointerPositionForTimestamp(
+  // Bucket 1 (15:30Z..16:30Z -> 2025-01-01 23:30..2025-01-02 00:30): crosses local midnight so full end date+time is kept.
+  const crossDayBucketPos = pointerPositionForTimestamp(
     canvas,
     start + hour * 1.5,
+    start,
+    start + 3 * hour,
+  );
+  await canvasLocator.hover({ position: crossDayBucketPos });
+  await expect
+    .element(region.getByText("2025-01-01 23:30:00", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(region.getByText("– 2025-01-02 00:30:00", { exact: true }))
+    .toBeVisible();
+
+  // Last null bucket shows "—" in tooltip.
+  const gapBucketPos = pointerPositionForTimestamp(
+    canvas,
+    start + hour * 2.5,
     start,
     start + 3 * hour,
   );
@@ -875,4 +916,51 @@ it("preserves signed scales and keeps close-valued buckets visible during pointe
     cancelAnimationFrame(frame);
   }
   expect(lostBars).toBe(false);
+});
+
+it("formats winter and summer series tooltip timestamps using each point's own DST offset", async () => {
+  await overrideBrowserTimeZone("America/New_York");
+  await page.viewport(960, 640);
+  const winterAt = Date.UTC(2025, 0, 15, 12, 0, 0); // EST (-05:00) -> 07:00:00
+  const summerAt = Date.UTC(2025, 6, 15, 12, 0, 0); // EDT (-04:00) -> 08:00:00
+  const block: SeriesSurface = {
+    kind: "series",
+    blockId: "dst-series",
+    title: "跨季延迟",
+    unit: lensUnits.duration,
+    stale: false,
+    from: winterAt,
+    to: summerAt,
+    lines: [
+      {
+        label: "主节点",
+        nodeId: "ny-1",
+        metricKey: "net.latency",
+        points: [
+          [winterAt, 15],
+          [summerAt, 22],
+        ],
+      },
+    ],
+  };
+
+  await render(SeriesBlock, { props: { block } });
+  const region = page.getByRole("region", { name: "跨季延迟" });
+  const canvas = region.element().querySelector("canvas")!;
+  await expect.element(canvas).toBeVisible();
+
+  const canvasLocator = page.elementLocator(canvas);
+  await canvasLocator.hover({
+    position: pointerPositionForTimestamp(canvas, winterAt, winterAt, summerAt),
+  });
+  await expect
+    .element(region.getByText("2025-01-15 07:00:00", { exact: true }))
+    .toBeVisible();
+
+  await canvasLocator.hover({
+    position: pointerPositionForTimestamp(canvas, summerAt, winterAt, summerAt),
+  });
+  await expect
+    .element(region.getByText("2025-07-15 08:00:00", { exact: true }))
+    .toBeVisible();
 });

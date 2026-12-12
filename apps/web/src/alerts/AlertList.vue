@@ -1,17 +1,13 @@
 <script setup lang="ts">
-import {
-  formatUnitValue,
-  lensUnits,
-  type ActiveAlert,
-  type AlertSeverity,
-} from "@enoki/core";
+import { lensUnits, type ActiveAlert, type AlertSeverity } from "@enoki/core";
 import { RouterLink } from "vue-router";
 
-import { formatProgrammaticReading } from "../blocks/unit-format.ts";
 import {
-  displayObservationTime,
-  useObservationTime,
-} from "../state/observation-time.ts";
+  formatProgrammaticReading,
+  formatWebUnitValue,
+} from "../blocks/unit-format.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
+import { useObservationTime } from "../state/observation-time.ts";
 import AlertInspector from "./AlertInspector.vue";
 
 const {
@@ -39,7 +35,7 @@ const severityClasses: Record<AlertSeverity, string> = {
 
 function formatDuration(activeSince: number): string {
   const deltaMs = Math.max(0, resolvedAt() - activeSince);
-  return formatUnitValue(deltaMs, lensUnits.duration);
+  return formatWebUnitValue(deltaMs, lensUnits.duration);
 }
 </script>
 
@@ -97,7 +93,7 @@ function formatDuration(activeSince: number): string {
           </span>
           <span
             class="text-xs text-muted"
-            :title="displayObservationTime(alert.activeSince)"
+            :title="formatLocalTimestamp(alert.activeSince)"
           >
             {{ formatDuration(alert.activeSince) }}
           </span>

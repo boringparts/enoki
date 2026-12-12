@@ -20,7 +20,7 @@ import {
 import { computed, onMounted, ref } from "vue";
 
 import { formatProgrammaticReading } from "../blocks/unit-format.ts";
-import { displayObservationTime } from "../state/observation-time.ts";
+import { formatLocalDate, formatLocalTimestamp } from "../state/local-time.ts";
 import BlockStateOverlay from "../ui/BlockStateOverlay.vue";
 import IconTooltip from "../ui/IconTooltip.vue";
 import { probeStateLabels } from "../views/node-indicator.ts";
@@ -218,11 +218,7 @@ function outcomePillClass(outcome: RecordedProbeEvaluation["outcome"]): string {
 }
 
 function dotLabel(evaluation: RecordedProbeEvaluation): string {
-  return `${displayObservationTime(evaluation.observedAt)}，${outcomeText(evaluation.outcome)}`;
-}
-
-function utcDayLabel(from: number): string {
-  return new Date(from).toISOString().slice(0, 10);
+  return `${formatLocalTimestamp(evaluation.observedAt)}，${outcomeText(evaluation.outcome)}`;
 }
 </script>
 
@@ -294,8 +290,8 @@ function utcDayLabel(from: number): string {
                       :key="`${gap.from}-${gap.to}`"
                       class="tabular-nums"
                       >{{ idx > 0 ? "；" : ""
-                      }}{{ displayObservationTime(gap.from) }} —
-                      {{ displayObservationTime(gap.to) }}</span
+                      }}{{ formatLocalTimestamp(gap.from) }} —
+                      {{ formatLocalTimestamp(gap.to) }}</span
                     >
                   </p>
                 </div>
@@ -321,7 +317,7 @@ function utcDayLabel(from: number): string {
                     >
                       <tr>
                         <th scope="col" class="px-2.5 py-1.5 font-medium">
-                          UTC 日期
+                          日期
                         </th>
                         <th
                           scope="col"
@@ -346,7 +342,7 @@ function utcDayLabel(from: number): string {
                     <tbody class="divide-y divide-line tabular-nums">
                       <tr v-for="day in orderedDays" :key="day.from">
                         <td class="px-2.5 py-1 font-mono">
-                          {{ utcDayLabel(day.from) }}
+                          {{ formatLocalDate(day.from) }}
                         </td>
                         <td class="px-2 py-1 text-right">
                           {{ day.counts.up }}
@@ -508,9 +504,7 @@ function utcDayLabel(from: number): string {
                         "
                         class="font-mono text-muted tabular-nums"
                       >
-                        {{
-                          displayObservationTime(activeEvaluation.observedAt)
-                        }}
+                        {{ formatLocalTimestamp(activeEvaluation.observedAt) }}
                       </time>
                     </div>
                     <IconTooltip

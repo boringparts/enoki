@@ -11,7 +11,7 @@ import {
   ToastViewport,
 } from "reka-ui";
 
-import { displayObservationTime } from "../state/observation-time.ts";
+import { formatLocalTimestamp } from "../state/local-time.ts";
 import IconTooltip from "./IconTooltip.vue";
 import { dismissToast, useToasts } from "./toast.ts";
 
@@ -64,7 +64,7 @@ const { toasts } = useToasts();
                 :datetime="new Date(item.settledAt).toISOString()"
                 class="font-medium tabular-nums text-ink"
               >
-                {{ displayObservationTime(item.settledAt) }}
+                {{ formatLocalTimestamp(item.settledAt) }}
               </time>
             </p>
           </ToastDescription>

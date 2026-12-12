@@ -2,9 +2,29 @@ import {
   formatUnitValue,
   type ProgrammaticReading,
   type UnitFormat,
+  type UnitFormatContext,
 } from "@enoki/core";
 
-/** Formats a reading and includes the absolute UTC deadline for a countdown. */
+import {
+  formatLocalChineseTimestamp,
+  formatLocalTimestamp,
+} from "../state/local-time.ts";
+
+/**
+ * Formats a numeric reading for Web views using the browser's local time zone for semantic
+ * timestamps while delegating all other units to `@enoki/core`.
+ */
+export function formatWebUnitValue(
+  value: number,
+  unit?: UnitFormat,
+  context: UnitFormatContext = {},
+): string {
+  if (!Number.isFinite(value)) return "—";
+  if (unit?.kind === "timestamp") return formatLocalChineseTimestamp(value);
+  return formatUnitValue(value, unit, context);
+}
+
+/** Formats a reading and includes the absolute local-time deadline for a countdown. */
 export function formatReading(
   value: string | number | boolean | null | undefined,
   unit?: UnitFormat,
@@ -13,20 +33,13 @@ export function formatReading(
   if (value == null) return { text: "—" };
   if (typeof value !== "number") return { text: String(value) };
 
-  const text = formatUnitValue(value, unit, { at });
+  const text = formatWebUnitValue(value, unit, { at });
   if (unit?.kind !== "countdown") return { text };
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) return { text };
-  return {
-    text,
-    title: date
-      .toISOString()
-      .replace("T", " ")
-      .replace(/(?:\.000)?Z$/u, " UTC"),
-  };
+  const title = formatLocalTimestamp(value);
+  return title === "—" ? { text } : { text, title };
 }
 
-/** Formats an optional probe or alert programmatic reading using the core unit formatter. */
+/** Formats an optional probe or alert programmatic reading for Web display using local time formatting. */
 export function formatProgrammaticReading(
   reading: ProgrammaticReading | undefined,
   at?: number,

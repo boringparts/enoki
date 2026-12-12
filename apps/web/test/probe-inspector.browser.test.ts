@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from "vue-router";
 
 import ProbeInspector from "../src/probes/ProbeInspector.vue";
 import { lockSession } from "../src/state/api.ts";
+import { overrideBrowserTimeZone } from "./surface-view.ts";
 
 import "../src/style.css";
 
@@ -19,6 +20,7 @@ function createInspectorRouter() {
 it("switches revisions, toggles source/diff cleanly, and keeps ProbeInspector strictly pure code", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   const at = Date.UTC(2025, 0, 1, 10, 0, 0);
   const source = [
     "export default probe((ctx) => {",
@@ -154,7 +156,8 @@ it("switches revisions, toggles source/diff cleanly, and keeps ProbeInspector st
   }
 
   await dialog.getByRole("combobox", { name: "修订" }).click();
-  await page.getByRole("option", { name: /09:00:00Z/u }).click();
+  // 2025-01-01 09:00:00 UTC -> 2025-01-01 17:00:00 Asia/Shanghai (no suffix).
+  await page.getByRole("option", { name: "2025-01-01 17:00:00" }).click();
   await expect
     .element(dialog.getByText(/return ip \? ctx\.up\(\) : ctx\.down\(\);/u))
     .toBeVisible();

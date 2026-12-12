@@ -11,13 +11,14 @@ import { page, userEvent } from "vitest/browser";
 
 import ComparisonBlock from "../src/blocks/ComparisonBlock.vue";
 import GlobalView from "../src/views/GlobalView.vue";
-import { renderSurfaceView } from "./surface-view.ts";
+import { overrideBrowserTimeZone, renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
 it("draws compact comparison ticks and hovers the full countdown at the selected observation time", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(960, 640);
   const drawText = vi.spyOn(CanvasRenderingContext2D.prototype, "fillText");
   onTestFinished(() => drawText.mockRestore());
@@ -84,10 +85,11 @@ it("draws compact comparison ticks and hovers the full countdown at the selected
   });
   await expect
     .element(region.getByText("剩余 3 小时 20 分钟", { exact: true }))
-    .toHaveAttribute("title", "1970-01-01 03:30:00 UTC");
+    .toHaveAttribute("title", "1970-01-01 11:30:00");
 });
 
 it("renders every semantic unit in scalar cards and chart hover details", async () => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(960, 640);
   const at = Date.UTC(2025, 0, 1, 12);
   const readings = [
@@ -95,7 +97,7 @@ it("renders every semantic unit in scalar cards and chart hover details", async 
     ["byte rate", lensUnits.bytesPerSec, 2048, "2 KiB/s"],
     ["bit rate", lensUnits.bitsPerSec, 2_500_000, "2.5 Mbit/s"],
     ["duration", lensUnits.duration, 12_000_000, "3 小时 20 分钟"],
-    ["timestamp", lensUnits.timestamp, at, "2025年1月1日 12:00 UTC"],
+    ["timestamp", lensUnits.timestamp, at, "2025年1月1日 20:00"],
     ["countdown", lensUnits.countdown, at + 12_000_000, "剩余 3 小时 20 分钟"],
     ["percentage", lensUnits.percent, 12.5, "12.5%"],
     ["temperature", lensUnits.celsius, 23.5, "23.5 °C"],

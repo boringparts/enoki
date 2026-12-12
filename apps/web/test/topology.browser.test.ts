@@ -6,7 +6,7 @@ import { defineComponent, h, nextTick } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/state/api.ts";
-import { displayObservationTime } from "../src/state/observation-time.ts";
+import { formatLocalTimestamp } from "../src/state/local-time.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
 import TopologyCanvas from "../src/views/TopologyCanvas.vue";
@@ -1096,14 +1096,21 @@ it("cancels pending detail when switching or closing and keeps the latest drawer
         input instanceof Request ? input.url : input,
         location.href,
       );
+      if (
+        url.pathname === "/api/probe-results" &&
+        url.searchParams.get("at") === "0" &&
+        url.searchParams.get("include") === "recent,availability" &&
+        url.searchParams.get("nodeScope") === "endpoints" &&
+        (url.searchParams.get("node") === "west-0" ||
+          url.searchParams.get("node") === "west-1")
+      ) {
+        return Promise.resolve(Response.json({ at: 0, items: [] }));
+      }
       switch (url.pathname + url.search) {
         case "/api/topology?at=0&include=status%2CprobeLinks":
           return Promise.resolve(
             Response.json({ ...topologyWithStatus(topology), at: 0 }),
           );
-        case "/api/probe-results?at=0&node=west-0&include=recent%2Cavailability&nodeScope=endpoints":
-        case "/api/probe-results?at=0&node=west-1&include=recent%2Cavailability&nodeScope=endpoints":
-          return Promise.resolve(Response.json({ at: 0, items: [] }));
         case "/api/nodes/west-0?at=0": {
           const { promise, resolve } = Promise.withResolvers<Response>();
           pending.push({ signal: init?.signal, resolve });
@@ -1510,7 +1517,7 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   document.dispatchEvent(new Event("visibilitychange"));
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(toastRegion.getByText(displayObservationTime(t2)))
+    .element(toastRegion.getByText(formatLocalTimestamp(t2)))
     .toBeVisible();
   await expect
     .element(drawer.getByText("Refreshed Site Gateway"))
@@ -1535,7 +1542,7 @@ it("preserves zoom/pan, selection, probe toggle, drawer scroll and canvas while 
   failNextRefresh = true;
   await vi.advanceTimersByTimeAsync(30_000);
   await expect
-    .element(toastRegion.getByText(displayObservationTime(Number(recoveredAt))))
+    .element(toastRegion.getByText(formatLocalTimestamp(Number(recoveredAt))))
     .toBeVisible();
   await retainedPeer.click();
   await expect
@@ -1840,7 +1847,7 @@ it("renders failed and insufficient probe link tooltips with Chinese status with
   await expect
     .element(tooltip)
     .toHaveTextContent(
-      `Insufficient cross probe，数据不足（保留起点 ${displayObservationTime(surface.at - 30_000)}）`,
+      `Insufficient cross probe，数据不足（保留起点 ${formatLocalTimestamp(surface.at - 30_000)}）`,
     );
   const insuffText = tooltip.element().textContent ?? "";
   expect(insuffText).toContain("数据不足");

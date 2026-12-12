@@ -16,11 +16,11 @@ import { defineComponent, h } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
 
 import { lockSession } from "../src/state/api.ts";
-import { displayObservationTime } from "../src/state/observation-time.ts";
+import { formatLocalTimestamp } from "../src/state/local-time.ts";
 import { clearToasts } from "../src/ui/toast.ts";
 import ToastHost from "../src/ui/ToastHost.vue";
 import GlobalView from "../src/views/GlobalView.vue";
-import { renderSurfaceView } from "./surface-view.ts";
+import { overrideBrowserTimeZone, renderSurfaceView } from "./surface-view.ts";
 
 import "../src/style.css";
 
@@ -116,7 +116,8 @@ function certificateOutcome(
   };
 }
 
-it("renders a countdown against each settled replay time and exposes the full midnight deadline in UTC", async () => {
+it("renders a countdown against each settled replay time and exposes the full local deadline", async () => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   const due = Date.UTC(2025, 0, 2);
   const lensId = "instance-expiry";
   const title = "实例到期";
@@ -195,17 +196,14 @@ it("renders a countdown against each settled replay time and exposes the full mi
   );
   await expect
     .element(meterReading)
-    .toHaveAttribute(
-      "title",
-      "2025-01-02 00:00:00 UTC / 2025-01-02 01:00:00 UTC",
-    );
+    .toHaveAttribute("title", "2025-01-02 08:00:00 / 2025-01-02 09:00:00");
   for (const { at, label } of times) {
     await router.push(`/?at=${at}`);
     const reading = page.getByText(label, { exact: true });
     await expect.element(reading).toBeVisible();
     await expect
       .element(reading)
-      .toHaveAttribute("title", "2025-01-02 00:00:00 UTC");
+      .toHaveAttribute("title", "2025-01-02 08:00:00");
   }
 });
 
@@ -344,6 +342,7 @@ it("shows the overview empty state when a retry removes its last visible block",
 it("passes the same observation time to alerts, probes and lenses, commits out-of-order arrivals atomically, and retains the previous screen on refresh failure", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   vi.useFakeTimers({
     toFake: ["Date", "setTimeout", "clearTimeout"],
     shouldAdvanceTime: false,
@@ -410,6 +409,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
   expect(alertQueries[0]!.get("at")).toBe(String(t1));
   expect(probeQueries[0]!.get("at")).toBe(String(t1));
   expect(probeQueries[0]!.get("include")).toBe("recent,availability");
+  expect(probeQueries[0]!.get("tz")).toBe("Asia/Shanghai");
   expect(probeQueries[0]!.get("node")).toBeNull();
   expect(lensQueries[0]!.get("at")).toBe(String(t1));
   expect(lensQueries[0]!.get("scope")).toBe("global");
@@ -527,7 +527,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
   lensDeferred.resolve(new Response(null, { status: 500 }));
   const toastRegion = page.getByRole("region", { name: "通知" });
   await expect
-    .element(toastRegion.getByText(displayObservationTime(t2)))
+    .element(toastRegion.getByText(formatLocalTimestamp(t2)))
     .toBeVisible();
   await expect
     .element(page.getByText("剩余 43 天", { exact: true }))
@@ -575,6 +575,7 @@ it("passes the same observation time to alerts, probes and lenses, commits out-o
 it("isolates a single failed global card and recovers it in place while keeping alerts and probe rows visible", async ({
   onTestFinished,
 }) => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(1280, 900);
   const at = Date.UTC(2025, 0, 1, 0, 1);
   const chartBlockId = '["lenses/proxy-traffic.ts",null,"proxy-traffic"]';
@@ -702,7 +703,10 @@ it("isolates a single failed global card and recovers it in place while keeping 
       if (key === `/api/alerts?at=${at}`) {
         return Promise.resolve(Response.json(alertsCollection));
       }
-      if (key === `/api/probe-results?at=${at}&include=recent%2Cavailability`) {
+      if (
+        key ===
+        `/api/probe-results?at=${at}&include=recent%2Cavailability&tz=${encodeURIComponent("Asia/Shanghai")}`
+      ) {
         return Promise.resolve(Response.json(probeCollection));
       }
       if (key === `/api/lens-results?scope=global&at=${at}`) {
@@ -747,7 +751,7 @@ it("isolates a single failed global card and recovers it in place while keeping 
     .toBeVisible();
   await expect
     .element(alertsRegion.getByText("剩余 28 天", { exact: true }))
-    .toHaveAttribute("title", "2025-01-29 00:01:00 UTC");
+    .toHaveAttribute("title", "2025-01-29 08:01:00");
   await expect
     .element(alertsRegion.getByText("1 小时", { exact: true }))
     .toBeVisible();

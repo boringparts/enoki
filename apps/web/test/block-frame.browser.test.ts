@@ -25,9 +25,10 @@ import {
   networkSurface,
   topologyWithStatus,
 } from "./network-surface.ts";
-import { renderSurfaceView } from "./surface-view.ts";
+import { overrideBrowserTimeZone, renderSurfaceView } from "./surface-view.ts";
 
 it("formats UnitFormat columns in tables with automatic right alignment, tabular numerals, true zero, stale grayscale, and exposed source trigger", async () => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(1280, 900);
   const at = Date.UTC(2025, 0, 1, 12, 0);
   const tableOutcomes: LensBlockOutcome[] = [
@@ -74,7 +75,8 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
             loss: 0,
             received: null,
             link: null,
-            recorded: Date.UTC(2025, 0, 1),
+            // 2024-12-31T16:00Z is exact local midnight 2025-01-01 00:00 in Asia/Shanghai.
+            recorded: Date.UTC(2024, 11, 31, 16, 0),
             expiry: null,
             temperature: null,
             power: null,
@@ -182,7 +184,9 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     .element(zeroRow.getByRole("cell", { name: "0", exact: true }))
     .toBeVisible();
   await expect
-    .element(zeroRow.getByRole("cell", { name: "2025年1月1日", exact: true }))
+    .element(
+      zeroRow.getByRole("cell", { name: "2025年1月1日 00:00", exact: true }),
+    )
     .toBeVisible();
   await expect
     .element(zeroRow.getByRole("cell", { name: "0%", exact: true }))
@@ -209,7 +213,7 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
     "2.5%",
     "2 KiB/s",
     "2.5 Mbit/s",
-    "2025年1月1日 12:00 UTC",
+    "2025年1月1日 20:00",
     "23.5 °C",
     "1.25 kW",
     "12 V",
@@ -235,7 +239,7 @@ it("formats UnitFormat columns in tables with automatic right alignment, tabular
   });
   await expect
     .element(deadline)
-    .toHaveAttribute("title", "2025-01-01 15:20:00 UTC");
+    .toHaveAttribute("title", "2025-01-01 23:20:00");
   const card = table.element().closest("[data-block-id]")!;
   expect(card.querySelector("[data-block-overlay]")).toBeNull();
   expect(card.textContent).not.toContain("数据不足");

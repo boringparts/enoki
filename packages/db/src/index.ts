@@ -22,6 +22,7 @@ export type {
   StoredAlertRuntimeRecord,
   WriteAlertRuntimeInput,
 } from "./alert-store.ts";
+export { isValidTimeZone } from "./probe-availability-days.ts";
 export {
   probeHourRetentionMs,
   probeRawRetainedFrom,

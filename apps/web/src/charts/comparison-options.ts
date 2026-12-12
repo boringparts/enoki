@@ -1,7 +1,6 @@
-import { formatUnitValue } from "@enoki/core";
 import type { BarSeriesOption, PieSeriesOption } from "echarts/charts";
 
-import { formatReading } from "../blocks/unit-format.ts";
+import { formatReading, formatWebUnitValue } from "../blocks/unit-format.ts";
 import { hasComparisonValues, isMultiMetricItem } from "./chart-data.ts";
 import {
   baseHtmlTooltipOptions,
@@ -340,7 +339,7 @@ function buildSingleBarOption(
         fontFamily: theme.fontFamily,
         fontSize: 11,
         formatter: (value: number) =>
-          formatUnitValue(value, spec.unit, { at: spec.at, compact: true }),
+          formatWebUnitValue(value, spec.unit, { at: spec.at, compact: true }),
       },
       splitLine: { lineStyle: { color: theme.line, type: "dashed" } },
     },
@@ -383,7 +382,7 @@ function buildSingleBarOption(
                   const entry = entries[params.dataIndex];
                   if (entry?.value === undefined) return "无样本";
                   const pct = pctFor(entry.value);
-                  const value = formatUnitValue(entry.value, spec.unit, {
+                  const value = formatWebUnitValue(entry.value, spec.unit, {
                     at: spec.at,
                   });
                   return pct !== undefined ? `${value} (${pct})` : value;
@@ -644,7 +643,7 @@ function buildMultiMetricOption(
         fontFamily: theme.fontFamily,
         fontSize: 11,
         formatter: (value: number) =>
-          formatUnitValue(
+          formatWebUnitValue(
             hasBidirectional ? Math.abs(value) : value,
             spec.unit,
             { at: spec.at, compact: true },

@@ -16,7 +16,7 @@ import {
   emptyNodeLensResults,
   networkSurface,
 } from "./network-surface.ts";
-import { renderSurfaceView } from "./surface-view.ts";
+import { overrideBrowserTimeZone, renderSurfaceView } from "./surface-view.ts";
 
 it("places the directory in the shortest columns at each breakpoint and preserves its keyboard order", async () => {
   await page.viewport(639, 900);
@@ -287,6 +287,7 @@ it("shows partial meter readings and decorative empty tracks at the normal heigh
 });
 
 it("shows each node state as a labeled dot and pairs compact lens cards in parallel without check counts", async () => {
+  await overrideBrowserTimeZone("Asia/Shanghai");
   await page.viewport(1280, 900);
   const surface = networkSurface();
   const directory = directoryWithStatus(surface);
@@ -393,18 +394,13 @@ it("shows each node state as a labeled dot and pairs compact lens cards in paral
   const firstCard = page.getByRole("article", { name: /\bnorth-0\b/u });
   await expect.element(firstCard.getByText("0.42")).toBeVisible();
   const expiry = firstCard.getByText("剩余 3 小时 20 分钟", { exact: true });
-  await expect
-    .element(expiry)
-    .toHaveAttribute("title", "2025-01-01 03:20:00 UTC");
+  await expect.element(expiry).toHaveAttribute("title", "2025-01-01 11:20:00");
   const meterReading = firstCard.getByText("剩余 1 分钟 / 剩余 1 小时", {
     exact: true,
   });
   await expect
     .element(meterReading)
-    .toHaveAttribute(
-      "title",
-      "2025-01-01 00:01:00 UTC / 2025-01-01 01:00:00.005 UTC",
-    );
+    .toHaveAttribute("title", "2025-01-01 08:01:00 / 2025-01-01 09:00:00.005");
   const renewal = firstCard.getByRole("progressbar", { name: "续期区间" });
   await expect
     .element(renewal)
