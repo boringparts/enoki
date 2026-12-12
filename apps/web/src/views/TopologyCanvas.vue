@@ -614,10 +614,8 @@ function linkStrokeClass(link: TopologyPath): string {
         <Toggle
           v-model="showProbes"
           aria-label="显示探针连线"
-          class="icon-button pointer-events-auto shadow-sm"
-          :class="
-            showProbes ? 'border-action bg-action/10 text-action' : 'bg-panel'
-          "
+          class="icon-button pointer-events-auto bg-panel shadow-sm"
+          :class="{ 'border-action text-action': showProbes }"
         >
           <ShieldCheck :size="18" />
         </Toggle>
