@@ -1,5 +1,18 @@
 # @boringparts/enoki
 
+## 0.3.0
+
+### Minor Changes
+
+- Configure the web title and favicon with `ENOKI_WEB_TITLE` and `ENOKI_WEB_FAVICON`. The browser remembers its theme and applies it on first paint.
+- Pinch to zoom the topology on touchscreens, or use the canvas controls. The browser remembers whether to show probe links.
+- Show probes in both endpoint overviews, and highlight TypeScript in source and revision diffs.
+
+### Patch Changes
+
+- Match the probe-link toggle background to the other topology buttons in both themes.
+- Use route-specific loading skeletons and consistent empty and error states. Fix chart bars turning white when moving the pointer across them.
+
 ## 0.2.0
 
 ### Minor Changes
